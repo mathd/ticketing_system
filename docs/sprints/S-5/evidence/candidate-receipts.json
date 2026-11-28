@@ -1,0 +1,111 @@
+{
+  "candidate": "abe80d979bc00496f73c576f6605a545e117121c",
+  "packetDigest": "18d8c2d3c34a08f2df89c2ce6f89f0cc5bec0d0f3ec78d95e69c442dfa6399fa",
+  "packetPath": "packet.md.gz",
+  "receipts": [
+    {
+      "path": "backoffice.log.gz",
+      "sha256Uncompressed": "1cc7b165a3a68f8a886173c787f0ccc95703878bb945540db289b570c14bfc48"
+    },
+    {
+      "path": "browser.log.gz",
+      "sha256Uncompressed": "3a0ec211cc8b7472046d50c9bc300fa7d184b62733b078e7b916c9513267d293"
+    },
+    {
+      "path": "focus-and-browser-runner.log.gz",
+      "sha256Uncompressed": "dab63551c7467eeb4c3881912b6633579055fa1f1979ce6446ec3586552ce02b"
+    },
+    {
+      "path": "storefront.log.gz",
+      "sha256Uncompressed": "cf05e5b3d8eb2f85337c0827e2116bfb0116b8e52ae2fb13eb7ffaa098e2f7a1"
+    },
+    {
+      "path": "reset-mail.log.gz",
+      "sha256Uncompressed": "ed44bc37106ddafe8ae8d1a4ea2d4ef10e3f4ef110efbb133b8843fca564ccae"
+    },
+    {
+      "path": "stack-down.log.gz",
+      "sha256Uncompressed": "5e4df55007ef79a887d13fd21c7565bf03db67d22f30088247944bc9446c78f9"
+    },
+    {
+      "path": "stack-up.log.gz",
+      "sha256Uncompressed": "ce9544155979e40b2e63f71bec1e8f35396d62b8b37ac82dc57483ba11296b58"
+    },
+    {
+      "path": "trial-1-checkout-fr.log.gz",
+      "sha256Uncompressed": "97500432b0c5f5ff174945be7813cf8e505f5697553526f594adc433fddc28c0"
+    },
+    {
+      "path": "trial-1-checkout.log.gz",
+      "sha256Uncompressed": "84d38ab8bca347389536e4c088309dcbd053ee68151ce2852e885c67e1e325af"
+    },
+    {
+      "path": "trial-2-checkout-fr.log.gz",
+      "sha256Uncompressed": "7f91a851cfc3ddd9739e8b023c260ecb09b73255a6e1ff36c235f363b950e4ef"
+    },
+    {
+      "path": "trial-2-checkout.log.gz",
+      "sha256Uncompressed": "0518add408faaf12f150ab36f485227912575b0a6a19cc43b56a5f0a9a3ba08c"
+    },
+    {
+      "path": "trial-3-checkout-fr.log.gz",
+      "sha256Uncompressed": "d487e0a6eacdf7cb7934ed979dfcfeaaad4cc9f188b98132751cfcafc10f79aa"
+    },
+    {
+      "path": "trial-3-checkout.log.gz",
+      "sha256Uncompressed": "945374a56d67b69feb93bb3d4628e82469211d94ae325c8a56c73081a7b6678e"
+    },
+    {
+      "path": "trial-4-checkout-fr.log.gz",
+      "sha256Uncompressed": "99eb0cc5911a6d3c20509ef3688c536a15dad5d8f4b18fcc9b602e2bc71d9787"
+    },
+    {
+      "path": "trial-4-checkout.log.gz",
+      "sha256Uncompressed": "a3ee9168d55869f6eb2f7a8fba72666d518396a8d1a7bd3c5b6f10122db163fa"
+    },
+    {
+      "path": "trial-5-checkout-fr.log.gz",
+      "sha256Uncompressed": "f4b6ebc740564eca3fd06cf707a28c026def868f9decd48a3b5357c1a5a737ff"
+    },
+    {
+      "path": "trial-5-checkout.log.gz",
+      "sha256Uncompressed": "ba0d05cd9910c214da29fdd5ed75bd79714c099d9d033f09d187a33d95ce5e30"
+    },
+    {
+      "path": "trial-6-checkout-fr.log.gz",
+      "sha256Uncompressed": "5e83acf93fc8d2549e799787a4af7e201c011b388990bc9e5fad55d91501cb5c"
+    },
+    {
+      "path": "trial-6-checkout.log.gz",
+      "sha256Uncompressed": "1bfa44cb8d3c35168c04eae373219904e21beda9d762101e173676c2b27a4181"
+    },
+    {
+      "path": "trial-7-checkout-fr.log.gz",
+      "sha256Uncompressed": "e6f2bfcd15e6eea25bcdd3a3dea271e1785b56ffa651c7a127bef9a9bffcac33"
+    },
+    {
+      "path": "trial-7-checkout.log.gz",
+      "sha256Uncompressed": "d0e1be541f6a1e42725f4aee2235202d290253b53a42fd5ee9c30903e2593c14"
+    },
+    {
+      "path": "trial-8-checkout-fr.log.gz",
+      "sha256Uncompressed": "b468c3f927c1ca01a263d61b07718cf8718e93f0238fe8411258019ccd7cff34"
+    },
+    {
+      "path": "trial-8-checkout.log.gz",
+      "sha256Uncompressed": "69f4eba1601f922b1460d0a26be3771669ab9e39ee3a935b6c4d0b1ad4eb36cd"
+    },
+    {
+      "path": "trials-runner.log.gz",
+      "sha256Uncompressed": "06933fd7bb81d05902bb8b994d9c0294123d4574819187db20b8b69efec06544"
+    },
+    {
+      "path": "gate.verdict.gz",
+      "sha256Uncompressed": "31fb0c4328dffbc25717374e9e59822eb777e03b0d7e644142d2b49a62d09d0b"
+    },
+    {
+      "path": "gate.log.gz",
+      "sha256Uncompressed": "64406316ce5ab16812e68a308447aa913d9e3043da156261f0778160b310da12"
+    }
+  ]
+}
