@@ -708,24 +708,303 @@ func TestGatewayProxyTracePropagation(t *testing.T) {
 	}
 }
 
-// TKT-557 (D5): the gateway refuses a resolved HTTP_WRITE_TIMEOUT below 30 s
-// before any resource or listener. The child has no route configuration, so a
-// deleted guard fails later on a different error; it never listens.
-func TestGatewayStartupRefusesAWriteTimeoutBelow30s(t *testing.T) {
+// runGatewayChild runs the real gateway entrypoint in a child process with
+// only the given variables and no route configuration. Every outcome is a
+// startup error; a child that is still running after 30s failed to refuse.
+func runGatewayChild(t *testing.T, env ...string) (string, error) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^$")
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), gatewayChildEnv + "=run",
-		"HTTP_WRITE_TIMEOUT=29s", "OTEL_SDK_DISABLED=true", "PORT=0"}
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), gatewayChildEnv + "=run",
+		"OTEL_SDK_DISABLED=true", "PORT=0"}, env...)
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
-		t.Fatalf("the gateway did not stop within 30s: the guard did not refuse; output:\n%s", out)
-	}
-	if err == nil || !strings.Contains(string(out), "HTTP_WRITE_TIMEOUT must be at least 30s") {
-		t.Fatalf("err=%v, want the write-timeout refusal; output:\n%s", err, out)
+		t.Fatalf("the gateway did not stop within 30s: no startup check refused; output:\n%s", out)
 	}
 	if strings.Contains(string(out), "listening") {
-		t.Fatal("the refused gateway started a listener")
+		t.Fatalf("the refused gateway started a listener; output:\n%s", out)
+	}
+	return string(out), err
+}
+
+// TKT-557 (D5): the gateway refuses a resolved HTTP_WRITE_TIMEOUT below 30 s
+// before any resource or listener. The child has no route configuration, so a
+// deleted guard fails later on a different error; it never listens. The write
+// floor runs before the proxy check, so the operator sees this message and not
+// the proxy upper-bound message that 29s would also cause.
+func TestGatewayStartupRefusesAWriteTimeoutBelow30s(t *testing.T) {
+	out, err := runGatewayChild(t, "HTTP_WRITE_TIMEOUT=29s")
+	if err == nil || !strings.Contains(out, "HTTP_WRITE_TIMEOUT must be at least 30s") {
+		t.Fatalf("err=%v, want the write-timeout refusal; output:\n%s", err, out)
+	}
+}
+
+// TKT-336 (D9): with both timeout variables absent, the gateway's own 35s write
+// fallback and the 30s proxy default pass every startup check. The child then
+// stops at the deliberately missing route configuration. The shared 30s
+// resolver at this call site would refuse here with the proxy upper bound.
+func TestGatewayStartupAcceptsTheDefaultTimeouts(t *testing.T) {
+	out, err := runGatewayChild(t)
+	if err == nil || !strings.Contains(out, "_URL not set") {
+		t.Fatalf("err=%v, want the missing-route error after the configuration checks; output:\n%s", err, out)
+	}
+	if strings.Contains(out, "HTTP_WRITE_TIMEOUT") || strings.Contains(out, "GATEWAY_PROXY_TIMEOUT") {
+		t.Fatalf("the default timeouts were refused; output:\n%s", out)
+	}
+}
+
+// TKT-336 (D8, D12): an explicit 30s write timeout passes the TKT-557 floor, and
+// the default 30s proxy budget is then not strictly below it. Startup refuses
+// with the proxy upper-bound message. This is the operator upgrade case: an
+// .env that pinned HTTP_WRITE_TIMEOUT=30s now stops the gateway.
+func TestGatewayStartupRefusesAProxyBudgetEqualToTheWriteTimeout(t *testing.T) {
+	out, err := runGatewayChild(t, "HTTP_WRITE_TIMEOUT=30s")
+	if err == nil || !strings.Contains(out, "GATEWAY_PROXY_TIMEOUT (30s) must be less than HTTP_WRITE_TIMEOUT (30s)") {
+		t.Fatalf("err=%v, want the proxy upper-bound refusal; output:\n%s", err, out)
+	}
+}
+
+func unsetEnv(t *testing.T, name string) {
+	t.Helper()
+	t.Setenv(name, "")
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatalf("unsetenv %s: %v", name, err)
+	}
+}
+
+// useProxyTransport replaces the shared upstream transport for one test. apiProxy
+// reads the variable when it builds a route, so call this before buildGateway.
+// Tests that use it must not run in parallel.
+func useProxyTransport(t *testing.T, rt http.RoundTripper) {
+	t.Helper()
+	saved := proxyTransport
+	proxyTransport = rt
+	t.Cleanup(func() { proxyTransport = saved })
+}
+
+type recordedUpstreamCall struct {
+	path        string
+	deadline    time.Time
+	hasDeadline bool
+}
+
+// recordingTransport answers 200 without a network and records the outbound
+// path and context deadline of each request.
+type recordingTransport struct {
+	mu    sync.Mutex
+	calls []recordedUpstreamCall
+}
+
+func (rt *recordingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	deadline, ok := r.Context().Deadline()
+	rt.mu.Lock()
+	rt.calls = append(rt.calls, recordedUpstreamCall{path: r.URL.Path, deadline: deadline, hasDeadline: ok})
+	rt.mu.Unlock()
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+}
+
+func (rt *recordingTransport) take() []recordedUpstreamCall {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	calls := rt.calls
+	rt.calls = nil
+	return calls
+}
+
+// TKT-336 (D11, A1): the budget that each production route receives comes from
+// the environment through buildGateway, the function run calls. The outbound
+// deadline is read from a recording transport, so no test waits 30s. Monotonic
+// readings around each call bound when the proxy started its timer.
+func TestProductionProxyRoutesCarryTheResolvedBudget(t *testing.T) {
+	requests := []struct {
+		prefix, method, path, upstreamPath string
+	}{
+		{"/api/access/", http.MethodPost, "/api/access/scans", "/scans"},
+		{"/api/access/", http.MethodPost, "/api/access/scans/reconciliations", "/scans/reconciliations"},
+		{"/api/access/", http.MethodGet, "/api/access/scans/voided-tickets", "/scans/voided-tickets"},
+		{"/api/catalog/", http.MethodGet, "/api/catalog/events", "/events"},
+		{"/api/inventory/", http.MethodGet, "/api/inventory/holds", "/holds"},
+		{"/api/commerce/", http.MethodPost, "/api/commerce/orders", "/orders"},
+		{"/api/payments/", http.MethodGet, "/api/payments/charges", "/charges"},
+		{"/scanner/", http.MethodGet, "/scanner/", "/scanner/"},
+		{"/admin/", http.MethodGet, "/admin/events", "/admin/events"},
+		{"/", http.MethodGet, "/events/some-show", "/events/some-show"},
+	}
+	covered := map[string]bool{}
+	for _, r := range requests {
+		covered[r.prefix] = true
+	}
+	for prefix := range routes {
+		if !covered[prefix] {
+			t.Fatalf("route %s has no request in this test", prefix)
+		}
+	}
+
+	for _, tc := range []struct {
+		name      string
+		env       map[string]string
+		wantWrite time.Duration
+		wantProxy time.Duration
+	}{
+		{name: "defaults", wantWrite: 35 * time.Second, wantProxy: 30 * time.Second},
+		{name: "overrides", env: map[string]string{"GATEWAY_PROXY_TIMEOUT": "40s", "HTTP_WRITE_TIMEOUT": "45s"},
+			wantWrite: 45 * time.Second, wantProxy: 40 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unsetEnv(t, "GATEWAY_PROXY_TIMEOUT")
+			unsetEnv(t, "HTTP_WRITE_TIMEOUT")
+			for name, value := range tc.env {
+				t.Setenv(name, value)
+			}
+			for _, envVar := range routes {
+				t.Setenv(envVar, "http://upstream.invalid")
+			}
+			rt := &recordingTransport{}
+			useProxyTransport(t, rt)
+
+			httpConfig, mux, err := buildGateway()
+			if err != nil {
+				t.Fatalf("buildGateway: %v", err)
+			}
+			if httpConfig.WriteTimeout != tc.wantWrite {
+				t.Fatalf("write timeout = %v, want %v", httpConfig.WriteTimeout, tc.wantWrite)
+			}
+			for _, r := range requests {
+				res := httptest.NewRecorder()
+				req := httptest.NewRequest(r.method, r.path, strings.NewReader(""))
+				before := time.Now()
+				mux.ServeHTTP(res, req)
+				after := time.Now()
+				calls := rt.take()
+				if res.Code != http.StatusOK || len(calls) != 1 {
+					t.Fatalf("%s %s: status %d with %d upstream calls, want 200 with 1", r.method, r.path, res.Code, len(calls))
+				}
+				call := calls[0]
+				if call.path != r.upstreamPath {
+					t.Errorf("%s %s: upstream path %q, want %q", r.method, r.path, call.path, r.upstreamPath)
+				}
+				if !call.hasDeadline {
+					t.Errorf("%s %s: the upstream request has no deadline", r.method, r.path)
+					continue
+				}
+				if call.deadline.Before(before.Add(tc.wantProxy)) || call.deadline.After(after.Add(tc.wantProxy)) {
+					t.Errorf("%s %s: deadline is %v after the call started, want %v",
+						r.method, r.path, call.deadline.Sub(before), tc.wantProxy)
+				}
+			}
+		})
+	}
+}
+
+type failingTransport struct {
+	err   error
+	calls atomic.Int32
+}
+
+func (ft *failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	ft.calls.Add(1)
+	return nil, ft.err
+}
+
+// TKT-336 (D10): the gateway answers 504 only when its own proxy timer expired.
+// A transport error that wraps context.DeadlineExceeded while the timer is
+// still live, and an error under a parent context that had already expired,
+// both take the 502 fallback. The pre-header stall test covers the 504.
+func TestGatewayProxyMapsOnlyItsOwnExpiryTo504(t *testing.T) {
+	upstreamURL, err := url.Parse("http://upstream.invalid")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("transport deadline error while the proxy timer is live", func(t *testing.T) {
+		ft := &failingTransport{err: fmt.Errorf("dial upstream: %w", context.DeadlineExceeded)}
+		useProxyTransport(t, ft)
+		proxy := apiProxy(upstreamURL, "/api/test/", true, withProxyTimeout(30*time.Second))
+		res := httptest.NewRecorder()
+		proxy.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/test/scans", strings.NewReader("{}")))
+		if ft.calls.Load() != 1 {
+			t.Fatalf("transport calls = %d, want 1", ft.calls.Load())
+		}
+		if res.Code != http.StatusBadGateway {
+			t.Fatalf("status = %d, want 502: the proxy timer did not expire", res.Code)
+		}
+	})
+
+	t.Run("parent context already expired", func(t *testing.T) {
+		ft := &failingTransport{err: errors.New("upstream connection refused")}
+		useProxyTransport(t, ft)
+		proxy := apiProxy(upstreamURL, "/api/test/", true, withProxyTimeout(30*time.Second))
+		parent, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		if !errors.Is(parent.Err(), context.DeadlineExceeded) {
+			t.Fatalf("parent context error = %v, want DeadlineExceeded", parent.Err())
+		}
+		res := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/test/scans", strings.NewReader("{}")).WithContext(parent)
+		proxy.ServeHTTP(res, req)
+		if res.Code != http.StatusBadGateway {
+			t.Fatalf("status = %d, want 502: the parent expired, not the proxy timer", res.Code)
+		}
+	})
+}
+
+// TKT-336 (D3, D10): the proxy context derives from the incoming request. When
+// the client leaves after the upstream has the request and long before the
+// proxy timer can fire, the upstream sees its request canceled.
+func TestGatewayProxyCancelsUpstreamWhenTheClientLeaves(t *testing.T) {
+	received := make(chan struct{})
+	upstreamCanceled := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		once.Do(func() { close(received) })
+		select {
+		case <-r.Context().Done():
+			close(upstreamCanceled)
+		case <-release:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer upstream.Close()
+	defer close(release)
+
+	u, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(securityHeaders(apiProxy(u, "/api/test/", true, withProxyTimeout(30*time.Second))))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/api/test/scans", strings.NewReader("client-body"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientDone := make(chan error, 1)
+	go func() {
+		resp, err := srv.Client().Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		clientDone <- err
+	}()
+
+	select {
+	case <-received:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the upstream did not receive the request")
+	}
+	cancel()
+	select {
+	case <-upstreamCanceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the upstream request was not canceled after the client left; the proxy context does not derive from the request")
+	}
+	if err := <-clientDone; err == nil {
+		t.Fatal("the canceled client request returned a response")
 	}
 }
 

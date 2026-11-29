@@ -392,8 +392,11 @@ during connection startup, and 57P03 or 53300 from a statement instead of a conn
 above on all eight Access operations. That `500` does **not** mean that nothing happened: a handler
 can panic after a store commit. A panic after the headers aborts the response and keeps the status
 that was already sent. A killed process, a shutdown deadline, a network loss or an expired write can
-still lose a response. Both servers refuse an `HTTP_WRITE_TIMEOUT` below 30 s; with equal values the
-gateway deadline can still expire first and lose a committed answer. The recovered `500` on the other
+still lose a response. Both servers refuse an `HTTP_WRITE_TIMEOUT` below 30 s. The gateway's proxy
+budget (`GATEWAY_PROXY_TIMEOUT`, default 30 s, TKT-336) starts before Access's write deadline, so at
+the boundary it can expire first and turn a committed answer into a gateway `504`; the occurrence
+stays uncertain. On a scan, that `504` arrives after the scanner's 30 s window and changes no scanner
+outcome. Equal values do not close this race. The recovered `500` on the other
 Access operations changes no eligibility: Commerce leaves a refund's ticket-voiding obligation
 outstanding on any non-`200` and retries it (`services/commerce/internal/refunds/service.go:270-275`),
 Commerce answers an exchange with `502` "access admission unavailable" on any non-`200` admission read

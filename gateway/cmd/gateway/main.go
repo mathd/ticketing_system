@@ -219,23 +219,16 @@ func port() string {
 }
 
 // minimumWriteTimeout is the smallest HTTP_WRITE_TIMEOUT the gateway accepts
-// (TKT-557, D5), the same minimum as Access behind it. The gateway's write
-// deadline starts earlier than Access's, so equal values can still lose a
-// committed response; the guard refuses the configuration that makes that
-// likely, not the race.
+// (TKT-557, D5), the same minimum as Access behind it. Since TKT-336 the proxy
+// budget is at least 30 s and strictly below the write timeout, so every value
+// this guard refuses is also refused by the proxy check. The guard stays first
+// so that the operator sees the write-timeout message for a value below 30 s.
 const minimumWriteTimeout = 30 * time.Second
 
 func run() error {
-	httpConfig, err := runtimecfg.HTTPFromEnv()
+	httpConfig, mux, err := buildGateway()
 	if err != nil {
-		return fmt.Errorf("http configuration: %w", err)
-	}
-	if err := httpConfig.RequireWriteTimeoutAtLeast(minimumWriteTimeout); err != nil {
-		return fmt.Errorf("http configuration: %w", err)
-	}
-	proxyTimeout, err := runtimecfg.GatewayProxyTimeoutFromEnv(httpConfig.WriteTimeout)
-	if err != nil {
-		return fmt.Errorf("gateway proxy timeout: %w", err)
+		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -250,28 +243,7 @@ func run() error {
 		_ = shutdown(sctx)
 	}()
 
-	mux := http.NewServeMux()
 	registerHealthRoutes(mux, log)
-
-	// Longest-prefix registration; ServeMux ordering handles it.
-	for prefix, envVar := range routes {
-		target := os.Getenv(envVar)
-		if target == "" {
-			return fmt.Errorf("route %s: %s not set", prefix, envVar)
-		}
-		u, err := url.Parse(target)
-		if err != nil {
-			return fmt.Errorf("route %s: bad url %q: %w", prefix, target, err)
-		}
-		// Only /api/* prefixes are stripped; web shells (storefront at /,
-		// scanner at /scanner/) are built to serve under their public path.
-		stripAPIPrefix := strings.HasPrefix(prefix, "/api/")
-		if stripAPIPrefix {
-			mux.Handle(prefix+"internal/", http.HandlerFunc(edgeDenied))
-		}
-		proxy := apiProxy(u, prefix, stripAPIPrefix, withProxyTimeout(proxyTimeout))
-		mux.Handle(prefix, proxy)
-	}
 
 	srv := &http.Server{
 		Addr:    ":" + port(),
@@ -291,6 +263,53 @@ func run() error {
 		defer cancel()
 		return srv.Shutdown(sctx)
 	}
+}
+
+// buildGateway resolves the gateway's HTTP and proxy configuration and
+// registers every proxied route, before run creates any resource or listener.
+// It holds the whole path from the environment to each route's budget, so a
+// test can call it and inspect what the production route table received.
+func buildGateway() (runtimecfg.HTTP, *http.ServeMux, error) {
+	httpConfig, err := runtimecfg.GatewayHTTPFromEnv()
+	if err != nil {
+		return runtimecfg.HTTP{}, nil, fmt.Errorf("http configuration: %w", err)
+	}
+	if err := httpConfig.RequireWriteTimeoutAtLeast(minimumWriteTimeout); err != nil {
+		return runtimecfg.HTTP{}, nil, fmt.Errorf("http configuration: %w", err)
+	}
+	proxyTimeout, err := runtimecfg.GatewayProxyTimeoutFromEnv(httpConfig.WriteTimeout)
+	if err != nil {
+		return runtimecfg.HTTP{}, nil, fmt.Errorf("gateway proxy timeout: %w", err)
+	}
+	mux := http.NewServeMux()
+	if err := registerProxyRoutes(mux, proxyTimeout); err != nil {
+		return runtimecfg.HTTP{}, nil, err
+	}
+	return httpConfig, mux, nil
+}
+
+// registerProxyRoutes registers one proxy per route-table entry, each with the
+// same upstream budget. A missing or unparseable upstream URL is an error.
+func registerProxyRoutes(mux *http.ServeMux, proxyTimeout time.Duration) error {
+	// Longest-prefix registration; ServeMux ordering handles it.
+	for prefix, envVar := range routes {
+		target := os.Getenv(envVar)
+		if target == "" {
+			return fmt.Errorf("route %s: %s not set", prefix, envVar)
+		}
+		u, err := url.Parse(target)
+		if err != nil {
+			return fmt.Errorf("route %s: bad url %q: %w", prefix, target, err)
+		}
+		// Only /api/* prefixes are stripped; web shells (storefront at /,
+		// scanner at /scanner/) are built to serve under their public path.
+		stripAPIPrefix := strings.HasPrefix(prefix, "/api/")
+		if stripAPIPrefix {
+			mux.Handle(prefix+"internal/", http.HandlerFunc(edgeDenied))
+		}
+		mux.Handle(prefix, apiProxy(u, prefix, stripAPIPrefix, withProxyTimeout(proxyTimeout)))
+	}
+	return nil
 }
 
 // proxyTransport is the shared upstream transport for every proxied route.
@@ -314,6 +333,12 @@ var proxyTransport = func() http.RoundTripper {
 }()
 
 const defaultProxyTimeout = runtimecfg.DefaultGatewayProxyTimeout
+
+// errProxyBudgetExpired is the cause the proxy sets on its own timer (TKT-336,
+// D10). ErrorHandler answers 504 only for this cause. A transport error that
+// wraps context.DeadlineExceeded, such as a dial timeout, and an expired or
+// canceled parent context are not the gateway's budget, and they get 502.
+var errProxyBudgetExpired = errors.New("gateway proxy budget expired")
 
 type proxyOptions struct {
 	timeout time.Duration
@@ -351,8 +376,12 @@ func apiProxy(u *url.URL, prefix string, stripAPIPrefix bool, opts ...proxyOptio
 			}
 			pr.SetXForwarded()
 		},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			if errors.Is(err, context.DeadlineExceeded) || errors.Is(r.Context().Err(), context.DeadlineExceeded) {
+		// r can be the outbound request; its context is a child of the proxy's
+		// timer context, so context.Cause still reports errProxyBudgetExpired.
+		// A body copy that fails after ReverseProxy has written the upstream
+		// headers does not come here: ReverseProxy aborts the response.
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, _ error) {
+			if errors.Is(context.Cause(r.Context()), errProxyBudgetExpired) {
 				w.WriteHeader(http.StatusGatewayTimeout)
 				return
 			}
@@ -361,7 +390,7 @@ func apiProxy(u *url.URL, prefix string, stripAPIPrefix bool, opts ...proxyOptio
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if cfg.timeout > 0 {
-			ctx, cancel := context.WithTimeout(r.Context(), cfg.timeout)
+			ctx, cancel := context.WithTimeoutCause(r.Context(), cfg.timeout, errProxyBudgetExpired)
 			defer cancel()
 			r = r.WithContext(ctx)
 		}

@@ -23,13 +23,16 @@ The validated findings R3, R4, R5, and R7 concern CLI dispatch, gateway proxy bo
 ### 2. Bounded gateway proxying (R4)
 
 - Configuration:
-  - `shared/go/runtimecfg` provides `GatewayProxyTimeoutFromEnv(writeTimeout time.Duration) (time.Duration, error)`.
-  - Default value is 25s, strictly below the server's default `HTTP_WRITE_TIMEOUT` of 30s.
-  - Rejects non-positive durations, empty strings, and values greater than or equal to `HTTP_WRITE_TIMEOUT`.
-  - Added to `compose.yaml` gateway service environment: `GATEWAY_PROXY_TIMEOUT: ${GATEWAY_PROXY_TIMEOUT:-25s}`.
+  - `shared/go/runtimecfg` provides `GatewayProxyTimeoutFromEnv(writeTimeout time.Duration) (time.Duration, error)` and `GatewayHTTPFromEnv() (HTTP, error)`.
+  - `GATEWAY_PROXY_TIMEOUT` defaults to `30s`. Accepted range: `30s ≤ GATEWAY_PROXY_TIMEOUT < HTTP_WRITE_TIMEOUT`, using the gateway's resolved write timeout.
+  - Refusals, each with its own message: a non-positive, malformed or empty value; a value below `30s`; a value greater than or equal to `HTTP_WRITE_TIMEOUT`.
+  - `GatewayHTTPFromEnv()` gives the gateway a `35s` `HTTP_WRITE_TIMEOUT` fallback. `HTTPFromEnv()` and the five services keep `30s`.
+  - The gateway keeps the TKT-557 write-timeout floor of `30s` and runs it before the proxy check. Startup refuses a configuration that fails either check before it creates a resource or a listener.
+  - `compose.yaml` sets only the gateway's defaults: `HTTP_WRITE_TIMEOUT: ${HTTP_WRITE_TIMEOUT:-35s}` and `GATEWAY_PROXY_TIMEOUT: ${GATEWAY_PROXY_TIMEOUT:-30s}`. Access keeps `30s` from the shared anchor.
+  - An explicit shared `HTTP_WRITE_TIMEOUT=30s` stops gateway startup with the proxy upper-bound message.
 - Proxy execution:
-  - Upstream request execution is bounded by a handler-level `context.WithTimeout` using the configured proxy timeout with deferred cancellation, limiting the lifetime of stalled upstream I/O. This bounds the duration a hung upstream can occupy gateway proxy goroutines and pooled connections, without making the edge server immune to socket exhaustion under high concurrency.
-  - Pre-header stalls: if upstream headers are not received before the deadline, `ReverseProxy.ErrorHandler` returns HTTP 504 Gateway Timeout.
+  - `buildGateway` resolves the configuration and registers every proxied route with the resolved budget. Each route bounds upstream execution with a handler-level `context.WithTimeoutCause`, derived from the incoming request, with deferred cancellation. This limits the lifetime of stalled upstream I/O. It bounds the duration a hung upstream can occupy gateway proxy goroutines and pooled connections, without making the edge server immune to socket exhaustion under high concurrency. It does not guarantee delivery of a 504 to a blocked or disconnected client.
+  - Pre-header stalls: if upstream headers are not received before the gateway's own proxy timer expires, `ReverseProxy.ErrorHandler` returns HTTP 504 Gateway Timeout. Any other error before headers returns HTTP 502, including a transport error that wraps `context.DeadlineExceeded` and an expired or canceled parent context.
   - Post-header stalls: once headers have been sent to the client, a body timeout aborts and truncates the response stream rather than attempting an impossible 504.
   - Connection reuse: retains standard idle connection pool ceilings (`MaxIdleConns: 500`, `MaxIdleConnsPerHost: 100`).
   - No application-level retries or request-body replays on write methods.

@@ -608,9 +608,12 @@ services:
       BACKOFFICE_URL: http://backoffice:8080
       HTTP_READ_HEADER_TIMEOUT: ${HTTP_READ_HEADER_TIMEOUT:-5s}
       HTTP_READ_TIMEOUT: ${HTTP_READ_TIMEOUT:-15s}
-      HTTP_WRITE_TIMEOUT: ${HTTP_WRITE_TIMEOUT:-30s}
+      # The gateway's defaults differ from the &go-env services (TKT-336, ADR-073):
+      # 30s <= GATEWAY_PROXY_TIMEOUT < HTTP_WRITE_TIMEOUT. A shared HTTP_WRITE_TIMEOUT
+      # override still reaches the gateway; an override of 30s or less stops it.
+      HTTP_WRITE_TIMEOUT: ${HTTP_WRITE_TIMEOUT:-35s}
       HTTP_IDLE_TIMEOUT: ${HTTP_IDLE_TIMEOUT:-60s}
-      GATEWAY_PROXY_TIMEOUT: ${GATEWAY_PROXY_TIMEOUT:-25s}
+      GATEWAY_PROXY_TIMEOUT: ${GATEWAY_PROXY_TIMEOUT:-30s}
     depends_on:
       catalog: { condition: service_healthy }
       inventory: { condition: service_healthy }

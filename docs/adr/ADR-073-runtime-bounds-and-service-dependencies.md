@@ -19,9 +19,15 @@ The validated review identified four runtime issues:
 
 ### Gateway deadline
 
-Add `GATEWAY_PROXY_TIMEOUT`, defaulting to `25s`, and require it to be positive and strictly below `HTTP_WRITE_TIMEOUT`, whose default is `30s`. Reject an explicitly empty value when reading the process environment.
+Add one gateway-wide `GATEWAY_PROXY_TIMEOUT`. It defaults to `30s`. The gateway accepts it only when `30s ≤ GATEWAY_PROXY_TIMEOUT < HTTP_WRITE_TIMEOUT`, where `HTTP_WRITE_TIMEOUT` is the gateway's resolved value. Startup checks three conditions in this order, each with its own message: a positive duration, the `30s` floor, and the strict upper bound. The binary refuses an explicitly empty value. Compose replaces an empty value with the default.
 
-Wrap `ReverseProxy.ServeHTTP` with `context.WithTimeout` and defer cancellation. The standard transport observes this context during upstream I/O. Before final response headers, a deadline error maps to 504. After headers, the proxy aborts a stalled response body. ReverseProxy also closes upgraded connections when the request context expires.
+The gateway resolves its HTTP timeouts with `runtimecfg.GatewayHTTPFromEnv()`. Its `HTTP_WRITE_TIMEOUT` fallback is `35s`. `HTTPFromEnv()` and the five services keep `30s`. Compose sets only the gateway's defaults to `HTTP_WRITE_TIMEOUT=${HTTP_WRITE_TIMEOUT:-35s}` and `GATEWAY_PROXY_TIMEOUT=${GATEWAY_PROXY_TIMEOUT:-30s}`; the shared `&go-env` anchor keeps `30s`. A shared `HTTP_WRITE_TIMEOUT` override still reaches the gateway, so an explicit `30s` or less now stops gateway startup.
+
+The `30s` floor exists for the scanner (ADR-085 §2.4b). The scanner gives each scan, reconciliation and voided-ticket refresh 30 s, and its clock starts before the gateway's proxy timer. A budget of at least 30 s therefore cannot end the scanner's window early with a gateway 504. The first draft of this ADR used `25s`, which could do that. The five-second gap between the default proxy budget and the gateway write timeout is the same gap the `25s`/`30s` pair had.
+
+The gateway keeps the TKT-557 check that `HTTP_WRITE_TIMEOUT` is at least `30s`, and runs it before the proxy check. With a `30s` proxy floor and a strict `proxy < write` rule, every write timeout that check refuses is also refused by the proxy check. The check only selects which message the operator sees.
+
+`buildGateway` resolves this configuration and registers every proxied route with the resolved budget, before `run` creates any resource. Wrap `ReverseProxy.ServeHTTP` with `context.WithTimeoutCause`, derived from the incoming request context, with a private cause, and defer cancellation. The standard transport observes this context during upstream I/O. Before final response headers, `ErrorHandler` answers 504 only when `context.Cause` is that private cause. Every other error answers 502, including a transport error that wraps `context.DeadlineExceeded`, such as a dial timeout, and a parent context that expired or was canceled. ADR-085 states that a gateway 504 comes only after the full proxy budget. That statement holds by construction because of this cause check. After headers, the proxy aborts a stalled response body. ReverseProxy also closes upgraded connections when the request context expires.
 
 Keep the existing connection pools and add no application retry. A response-header timeout alone cannot cover a stalled body. Custom body wrappers would duplicate cancellation and upgrade handling already provided by `net/http`.
 
@@ -45,8 +51,11 @@ Retain the broker's deny-all payments principal and its negative ACL tests for c
 
 ## Consequences
 
-- Stalled upstream reads are canceled at the proxy deadline. This does not guarantee delivery of a 504 to a disconnected or blocked client, or limit the number of concurrent requests.
+- Stalled upstream reads are canceled at the proxy deadline. The bound covers active upstream I/O. It does not guarantee delivery of a 504 to a disconnected or blocked client, or limit the number of concurrent requests. The server read and write limits stay in force.
+- With the defaults, a stalled upstream or an upgraded connection holds gateway resources for 30 s, five seconds more than the first draft. Explicit overrides can extend that period.
 - Streams and upgraded connections exceeding the deadline close. Longer-lived streams require coordinated proxy and server timeout settings.
+- An operator `.env` that sets `HTTP_WRITE_TIMEOUT=30s` now stops gateway startup with the proxy upper-bound message. Remove the override to use the split defaults, or set it above the selected proxy budget.
+- The gateway cannot undo an Access commit. With the defaults, the proxy timer expires before Access's 30 s write deadline, so a response Access commits at that boundary becomes a gateway 504 and its occurrence stays uncertain. ADR-085 §2.4c records this race; this decision does not remove it.
 - Gateway requests create client spans and propagate their context downstream. URL attributes pass through export-time sanitization; this is not a guarantee about arbitrary application-defined span attributes or events.
 - CLI typos fail before starting a server or running a command.
 - Payments startup and database health no longer depend on NATS. Charges still require the PSP, and the wider checkout workflow still uses NATS.
