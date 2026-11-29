@@ -2,7 +2,7 @@
 
 Process configuration uses environment variables; CLI commands also have flags. Base Compose,
 overlays, and service startup code determine what reaches each process. This page explains key
-relationships and limits. The [override register](configuration-reference.md) covers all 55 base
+relationships and limits. The [override register](configuration-reference.md) covers all 56 base
 Compose interpolations, code-only Commerce worker settings, and overlay port inputs.
 
 ## Shared settings and Access event settings
@@ -11,7 +11,7 @@ Compose interpolations, code-only Commerce worker settings, and overlay port inp
 |---|---|---|
 | `PORT` | listen port | `8080` |
 | `DATABASE_URL` | own Postgres database (ADR-007: one DB + role per service) | — (required) |
-| `NATS_URL` | JetStream bus | — (required) |
+| `NATS_URL` | JetStream bus; Payments does not read it (ADR-073) | — (required) |
 | `DB_MAX_OPEN_CONNS` | maximum open database connections per service | `25` |
 | `DB_MAX_IDLE_CONNS` | maximum idle database connections; must not exceed open | `10` |
 | `DB_CONN_MAX_LIFETIME` | maximum lifetime of a pooled connection | `30m` |

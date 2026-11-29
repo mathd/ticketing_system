@@ -164,9 +164,9 @@ func WrapTransport(base http.RoundTripper) http.RoundTripper {
 	return otelhttp.NewTransport(base, otelhttp.WithPropagators(propagator))
 }
 
-// WrapTransportWithTracerProvider wraps base with OpenTelemetry client instrumentation
-// bound to an explicit tracer provider, for isolated test environments.
-func WrapTransportWithTracerProvider(base http.RoundTripper, tp trace.TracerProvider) http.RoundTripper {
+// wrapTransportWithTracerProvider wraps base with OpenTelemetry client instrumentation
+// bound to an explicit tracer provider, for this package's tests.
+func wrapTransportWithTracerProvider(base http.RoundTripper, tp trace.TracerProvider) http.RoundTripper {
 	return otelhttp.NewTransport(base, otelhttp.WithPropagators(propagator), otelhttp.WithTracerProvider(tp))
 }
 

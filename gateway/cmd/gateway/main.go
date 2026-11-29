@@ -389,12 +389,9 @@ func apiProxy(u *url.URL, prefix string, stripAPIPrefix bool, opts ...proxyOptio
 		},
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if cfg.timeout > 0 {
-			ctx, cancel := context.WithTimeoutCause(r.Context(), cfg.timeout, errProxyBudgetExpired)
-			defer cancel()
-			r = r.WithContext(ctx)
-		}
-		rp.ServeHTTP(w, r)
+		ctx, cancel := context.WithTimeoutCause(r.Context(), cfg.timeout, errProxyBudgetExpired)
+		defer cancel()
+		rp.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 

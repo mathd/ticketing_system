@@ -55,7 +55,7 @@ Retain the broker's deny-all payments principal and its negative ACL tests for c
 - With the defaults, a stalled upstream or an upgraded connection holds gateway resources for 30 s, five seconds more than the first draft. Explicit overrides can extend that period.
 - Streams and upgraded connections exceeding the deadline close. Longer-lived streams require coordinated proxy and server timeout settings.
 - An operator `.env` that sets `HTTP_WRITE_TIMEOUT=30s` now stops gateway startup with the proxy upper-bound message. Remove the override to use the split defaults, or set it above the selected proxy budget.
-- The gateway cannot undo an Access commit. With the defaults, the proxy timer expires before Access's 30 s write deadline, so a response Access commits at that boundary becomes a gateway 504 and its occurrence stays uncertain. ADR-085 §2.4c records this race; this decision does not remove it.
+- The gateway cannot undo an Access commit. With the defaults, the proxy timer expires before Access's 30 s write deadline, so a response Access commits at that boundary becomes a gateway 504 and its occurrence stays uncertain. ADR-085 §2.4b records this race; this decision does not remove it.
 - Gateway requests create client spans and propagate their context downstream. URL attributes pass through export-time sanitization; this is not a guarantee about arbitrary application-defined span attributes or events.
 - CLI typos fail before starting a server or running a command.
 - Payments startup and database health no longer depend on NATS. Charges still require the PSP, and the wider checkout workflow still uses NATS.

@@ -18,7 +18,7 @@ The validated findings R3, R4, R5, and R7 concern CLI dispatch, gateway proxy bo
 - Gateway adoption:
   - `gateway/cmd/gateway/main.go` registers `healthcheck` via `cmdline.Registry` and dispatches CLI arguments through `cmdline.Dispatch`.
 - Service tests:
-  - All five service CLI dispatch test suites (`access`, `catalog`, `commerce`, `inventory`, `payments`) pass tails only to `WithArgs` commands and verify that `WithArgs` forwarding occurs without regressions.
+  - All five service CLI dispatch test suites (`access`, `catalog`, `commerce`, `inventory`, `payments`) refuse unknown commands and trailing arguments. The four services that have `WithArgs` commands (all but `payments`) also verify that each one receives its tail unchanged.
 
 ### 2. Bounded gateway proxying (R4)
 
@@ -42,7 +42,6 @@ The validated findings R3, R4, R5, and R7 concern CLI dispatch, gateway proxy bo
 
 - Transport observability:
   - `shared/go/obs` exposes `WrapTransport(base http.RoundTripper) http.RoundTripper` using package-level W3C propagators.
-  - `shared/go/obs` exposes `WrapTransportWithTracerProvider(base http.RoundTripper, tp trace.TracerProvider) http.RoundTripper` for isolated test environments.
   - `obs.Middleware` and `obs.MiddlewareWithTracerProvider` use explicit propagators.
   - Gateway's pooled upstream transport is wrapped with `obs.WrapTransport`.
 - Export-time URL sanitization:

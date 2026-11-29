@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"ticketing/services/payments/internal/psp"
-	"ticketing/shared/cmdline"
 	"ticketing/shared/obs"
 	"ticketing/shared/runtimecfg"
 )
@@ -51,26 +50,6 @@ func TestCommandRegistryInvokesEveryPaymentsCallback(t *testing.T) {
 				t.Fatalf("invoked %q, want %q", invoked, name)
 			}
 		})
-	}
-}
-
-func TestPaymentsExecuteWithArgsForwardsTail(t *testing.T) {
-	var captured []string
-	reg := cmdline.Registry{
-		"custom": cmdline.WithArgs(func(args []string) error {
-			captured = append([]string(nil), args...)
-			return nil
-		}),
-	}
-	got := cmdline.Dispatch([]string{"custom", "tail1", "tail2"}, reg, func() error {
-		t.Fatal("server ran after command was selected")
-		return nil
-	})
-	if got.ExitCode != 0 || got.Err != nil {
-		t.Fatalf("result = %+v", got)
-	}
-	if len(captured) != 2 || captured[0] != "tail1" || captured[1] != "tail2" {
-		t.Fatalf("captured = %v, want [tail1 tail2]", captured)
 	}
 }
 

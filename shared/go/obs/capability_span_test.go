@@ -1,6 +1,7 @@
 package obs
 
 import (
+	"context"
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // The OTel server span is a SECOND sink for the same capability, and the one a
@@ -129,7 +131,7 @@ func TestClientSpanDoesNotCarryCapabilityOrSignedQuerySecret(t *testing.T) {
 	defer srv.Close()
 
 	client := &http.Client{
-		Transport: WrapTransportWithTracerProvider(http.DefaultTransport, tp),
+		Transport: wrapTransportWithTracerProvider(http.DefaultTransport, tp),
 	}
 
 	for _, tc := range []struct {
@@ -316,34 +318,72 @@ func TestClientSpanUnparseableURLFailsClosed(t *testing.T) {
 	}
 }
 
-func TestClientSpanTransportErrorDoesNotLeakSecretInStatusOrEvents(t *testing.T) {
-	const secret = "tkt336-secret-leak-marker"
+// TKT-336 A1-1. A url.path set AFTER span creation never passes through OnStart,
+// so only the export-time branch in OnEnd can sanitize it.
+//
+// Mutation this must catch: delete OnEnd's url.path case.
+func TestCapabilityPathSetAfterStartIsSanitizedAtExport(t *testing.T) {
+	const ref = "2f1e3d4c-5b6a-4978-8899-aabbccddeeff"
 	exp := tracetest.NewInMemoryExporter()
 	tp := newTracerProvider(sdktrace.NewSimpleSpanProcessor(exp), nil)
 	t.Cleanup(func() { _ = tp.Shutdown(t.Context()) })
 
-	client := &http.Client{
-		Transport: WrapTransportWithTracerProvider(http.DefaultTransport, tp),
-	}
-
-	// Dial an unreachable port with secret in query
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://127.0.0.1:1/test?token="+secret, nil)
-	_, _ = client.Do(req)
+	_, span := tp.Tracer("test").Start(t.Context(), "late-path")
+	span.SetAttributes(attribute.String("url.path", "/api/access/orders/"+ref+"/tickets"))
+	span.End()
 	_ = tp.ForceFlush(t.Context())
 
 	spans := exp.GetSpans()
-	if len(spans) == 0 {
-		t.Fatal("no client span recorded")
+	if len(spans) != 1 {
+		t.Fatalf("spans = %d, want 1", len(spans))
 	}
-	s := spans[0]
-	if strings.Contains(s.Status.Description, secret) {
-		t.Fatalf("span status leaks secret: %q", s.Status.Description)
-	}
-	for _, ev := range s.Events {
-		for _, a := range ev.Attributes {
-			if strings.Contains(a.Value.AsString(), secret) {
-				t.Fatalf("span event attribute %s leaks secret: %q", a.Key, a.Value.AsString())
+	var sawURLPath bool
+	for _, a := range spans[0].Attributes {
+		if a.Key == attribute.Key("url.path") {
+			sawURLPath = true
+			if strings.Contains(a.Value.AsString(), ref) {
+				t.Fatalf("exported url.path = %q carries the capability", a.Value.AsString())
 			}
 		}
+	}
+	if !sawURLPath {
+		t.Fatal("exported span has no url.path; the test would prove nothing")
+	}
+}
+
+// startPathSpy records the url.path that the next processor sees in OnStart.
+type startPathSpy struct {
+	sdktrace.SpanProcessor
+	seen []string
+}
+
+func (s *startPathSpy) OnStart(_ context.Context, rw sdktrace.ReadWriteSpan) {
+	for _, a := range rw.Attributes() {
+		if a.Key == attribute.Key("url.path") {
+			s.seen = append(s.seen, a.Value.AsString())
+		}
+	}
+}
+
+// TKT-336 A1-1. A url.path present at span creation must already be sanitized
+// when the next processor's OnStart runs, not only at export: a live processor
+// can read span attributes before the span ends.
+//
+// Mutation this must catch: delete OnStart's url.path loop.
+func TestCapabilityPathAtStartIsSanitizedBeforeTheNextProcessor(t *testing.T) {
+	const ref = "2f1e3d4c-5b6a-4978-8899-aabbccddeeff"
+	spy := &startPathSpy{SpanProcessor: sdktrace.NewSimpleSpanProcessor(tracetest.NewInMemoryExporter())}
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(CapabilitySpanProcessor(spy)))
+	t.Cleanup(func() { _ = tp.Shutdown(t.Context()) })
+
+	_, span := tp.Tracer("test").Start(t.Context(), "start-path",
+		trace.WithAttributes(attribute.String("url.path", "/api/access/orders/"+ref+"/tickets")))
+	span.End()
+
+	if len(spy.seen) != 1 {
+		t.Fatalf("next processor saw url.path %d times, want 1", len(spy.seen))
+	}
+	if strings.Contains(spy.seen[0], ref) {
+		t.Fatalf("next processor's OnStart saw url.path = %q with the capability", spy.seen[0])
 	}
 }

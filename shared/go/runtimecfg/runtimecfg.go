@@ -334,15 +334,15 @@ func ResponseValidationFromEnv() (bool, error) {
 // GATEWAY_PROXY_TIMEOUT is absent (TKT-336, D8).
 const DefaultGatewayProxyTimeout = 30 * time.Second
 
-// MinimumGatewayProxyTimeout is the smallest GATEWAY_PROXY_TIMEOUT the gateway
+// minimumGatewayProxyTimeout is the smallest GATEWAY_PROXY_TIMEOUT the gateway
 // accepts (TKT-336, D8). The scanner gives a scan 30 s, and its clock starts
 // before the gateway's proxy timer. A budget of at least 30 s therefore cannot
 // end the scanner's window early with a gateway 504 (ADR-085 §2.4b).
-const MinimumGatewayProxyTimeout = 30 * time.Second
+const minimumGatewayProxyTimeout = 30 * time.Second
 
 // GatewayProxyTimeoutFromEnv reads GATEWAY_PROXY_TIMEOUT and returns the
 // per-request upstream budget. It checks, in this order: a positive duration,
-// at least MinimumGatewayProxyTimeout, and strictly less than writeTimeout,
+// at least minimumGatewayProxyTimeout, and strictly less than writeTimeout,
 // the gateway's resolved HTTP_WRITE_TIMEOUT. Each check has its own
 // diagnostic. A zero writeTimeout refuses every value.
 func GatewayProxyTimeoutFromEnv(writeTimeout time.Duration) (time.Duration, error) {
@@ -350,8 +350,8 @@ func GatewayProxyTimeoutFromEnv(writeTimeout time.Duration) (time.Duration, erro
 	if err != nil {
 		return 0, err
 	}
-	if timeout < MinimumGatewayProxyTimeout {
-		return 0, fmt.Errorf("GATEWAY_PROXY_TIMEOUT must be at least %s, got %s", MinimumGatewayProxyTimeout, timeout)
+	if timeout < minimumGatewayProxyTimeout {
+		return 0, fmt.Errorf("GATEWAY_PROXY_TIMEOUT must be at least %s, got %s", minimumGatewayProxyTimeout, timeout)
 	}
 	if timeout >= writeTimeout {
 		return 0, fmt.Errorf("GATEWAY_PROXY_TIMEOUT (%v) must be less than HTTP_WRITE_TIMEOUT (%v)", timeout, writeTimeout)
