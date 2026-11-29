@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -56,6 +57,43 @@ func (f *fakeDevices) AuthenticateScannerDevice(_ context.Context, token string)
 }
 
 func (f *fakeDevices) TouchScannerDevice(context.Context, uuid.UUID) { f.touched++ }
+
+// countingAdmissions is the admission port with call counts (TKT-557, D7).
+// Outer recovery now turns a store panic into a 500, so a recovered 500 can no
+// longer prove that a request reached the store: these counters do. Each call
+// answers a valid result, so a positive control proves the intended call ran
+// and was mapped, not only that something was reached.
+type countingAdmissions struct {
+	mu                         sync.Mutex
+	scans, reconciles, refusal int
+}
+
+func (c *countingAdmissions) Scan(_ context.Context, _ store.ScanInput) (store.RedeemResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.scans++
+	return store.RedeemResult{Accepted: true, Decision: store.DecisionAccepted, OccurredAt: time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)}, nil
+}
+
+func (c *countingAdmissions) ReconcileAdmission(_ context.Context, in store.ReconcileOccurrence) (store.ReconcileResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reconciles++
+	return store.ReconcileResult{OccurrenceID: in.OccurrenceID, Outcome: store.ReconcileRecorded, OccurredAt: in.OccurredAt}, nil
+}
+
+func (c *countingAdmissions) RecordRevocationRefusal(_ context.Context, _, _, _, _, occurrenceID uuid.UUID, occurredAt time.Time, _ string) (store.ReconcileResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.refusal++
+	return store.ReconcileResult{OccurrenceID: occurrenceID, Outcome: store.ReconcileRecorded, OccurredAt: occurredAt}, nil
+}
+
+func (c *countingAdmissions) counts() (scans, reconciles, refusals int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.scans, c.reconciles, c.refusal
+}
 
 // enrolled builds a server whose scan routes accept testDeviceToken, for the
 // organizer the device is paired to.
@@ -304,6 +342,86 @@ func TestReconcileContractAcceptsEventTypePerOccurrence(t *testing.T) {
 	}
 }
 
+// An unknown event_type on a VALID, in-scope credential is refused for that item
+// only: "only its item" means HTTP 200 with a per-item rejected result, not a 422
+// for the whole batch. The request holds one row, so it does not prove that
+// another row succeeds. The test above cannot see the event_type check, because
+// its credential is invalid and the credential check refuses that row too. The
+// store is nil on purpose: without the check the row would be recorded as an
+// entry admission, and here it panics in (*Postgres).ReconcileAdmission instead.
+//
+// The plan adds a positive control (TKT-553 D8): a second, separate single-row
+// request with event_type "exit" must reach admission recording. It proves that
+// occurrence parsing, the credential and the scope check let this fixture
+// through, so the refusal of the "sideways" row comes from the event_type check.
+// It is a separate request and not a second row, because an exit row in the same
+// batch would reach the store and panic before the sideways row is handled.
+// D8 also adds eight unmutated runs to the mutation check of this test, so the
+// control must reach recording on every run, not only once.
+func TestReconcileUnknownEventTypeRejectsOnlyItsItem(t *testing.T) {
+	organizer := uuid.New()
+	verifier, payload := signedFor(t, organizer)
+	// A setup check only: a broken credential fails here, and does not read as a
+	// refusal by the event_type check.
+	claims, err := verifier.Verify(payload)
+	if err != nil {
+		t.Fatalf("fixture credential does not verify: %v", err)
+	}
+	if claims.OrganizerID != organizer {
+		t.Fatalf("fixture credential organizer = %s, want %s", claims.OrganizerID, organizer)
+	}
+	admissions := &countingAdmissions{}
+	router := enrolled(newTestServer(nil, verifier), organizer).WithAdmissions(admissions).Router(nil, true)
+	reconcile := func(occurrenceID, eventType string) *http.Request {
+		body, err := json.Marshal(map[string]any{"occurrences": []map[string]string{{
+			"qr_payload": payload, "occurrence_id": occurrenceID, "occurred_at": "2026-07-17T09:00:00Z",
+			"local_decision": "", "event_type": eventType,
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := scanRequest(http.MethodPost, "/scans/reconciliations", bytes.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		return request
+	}
+
+	// The positive control reaches admission recording ONCE and is mapped to
+	// its valid per-item result (TKT-557 D7: a port call count, not a panic).
+	controlID := uuid.NewString()
+	controlRecorder := httptest.NewRecorder()
+	router.ServeHTTP(controlRecorder, reconcile(controlID, "exit"))
+	if _, reconciles, _ := admissions.counts(); reconciles != 1 || controlRecorder.Code != http.StatusOK ||
+		!strings.Contains(controlRecorder.Body.String(), `"result":"recorded"`) || !strings.Contains(controlRecorder.Body.String(), controlID) {
+		t.Fatalf("valid exit control: reconciles=%d status=%d body=%s, want one recorded call", reconciles, controlRecorder.Code, controlRecorder.Body.String())
+	}
+
+	occurrenceID := uuid.NewString()
+	sideways := reconcile(occurrenceID, "sideways")
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, sideways)
+	if scans, reconciles, refusals := admissions.counts(); scans != 0 || reconciles != 1 || refusals != 0 {
+		t.Fatalf("unknown event_type reached the admission port: scans=%d reconciles=%d refusals=%d", scans, reconciles, refusals)
+	}
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("reconcile with unknown event_type = %d, want 200 with a per-item result; body=%s", recorder.Code, recorder.Body.String())
+	}
+	var response struct {
+		Results []map[string]any `json:"results"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v; body=%s", err, recorder.Body.String())
+	}
+	if len(response.Results) != 1 {
+		t.Fatalf("results = %+v, want exactly one", response.Results)
+	}
+	if response.Results[0]["occurrence_id"] != occurrenceID {
+		t.Errorf("occurrence_id = %v, want %s echoed unchanged", response.Results[0]["occurrence_id"], occurrenceID)
+	}
+	if response.Results[0]["result"] != "rejected" {
+		t.Errorf("result = %v, want rejected", response.Results[0]["result"])
+	}
+}
+
 // An unknown local_decision on a VALID, in-scope credential is refused for that
 // item only. The credential must verify, or the credential check refuses the item
 // first and the test cannot see the decision check at all. The store is nil on
@@ -347,8 +465,11 @@ func TestReconcileUnknownLocalDecisionRejectsOnlyItsItem(t *testing.T) {
 //
 // The assertion is on the status *being declared*, not merely on it being 400: the point
 // is that the route can no longer answer outside its own contract.
+//
+// TKT-557 (D13/D25): exactly 400. The store is nil, and outer recovery now
+// turns a store panic into a declared 500, so a set of declared statuses could
+// no longer fail. Exact 400 can.
 func TestInternalRoutesRejectMalformedRequestsWithADeclaredStatus(t *testing.T) {
-	declared := map[int]bool{400: true, 404: true, 409: true, 500: true, 503: true}
 	router := enrolled(newTestServer(nil, nil, "internal-token")).Router(nil, true)
 
 	for name, body := range map[string]string{
@@ -365,8 +486,8 @@ func TestInternalRoutesRejectMalformedRequestsWithADeclaredStatus(t *testing.T) 
 			request.Header.Set("X-Internal-Token", "internal-token")
 			recorder := httptest.NewRecorder()
 			router.ServeHTTP(recorder, request)
-			if !declared[recorder.Code] {
-				t.Fatalf("status %d is not declared by refundTickets; body=%s", recorder.Code, recorder.Body.String())
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("status %d, want exactly 400 from refundTickets; body=%s", recorder.Code, recorder.Body.String())
 			}
 			if strings.Contains(recorder.Body.String(), "invalid_credential") {
 				t.Fatalf("internal route answered with the gate's scan-shaped rejection: %s", recorder.Body.String())
@@ -379,8 +500,8 @@ func TestInternalRoutesRejectMalformedRequestsWithADeclaredStatus(t *testing.T) 
 	request.Header.Set("X-Internal-Token", "internal-token")
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
-	if !declared[recorder.Code] {
-		t.Fatalf("orderAdmission returned undeclared status %d for malformed organizer_id: %s",
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("orderAdmission returned %d for malformed organizer_id, want exactly 400: %s",
 			recorder.Code, recorder.Body.String())
 	}
 }
@@ -550,7 +671,8 @@ func TestScanRoutesRefuseAnotherOrganizersTicket(t *testing.T) {
 	}
 
 	// A device enrolled for somebody else gets nowhere on either route.
-	router := enrolled(newTestServer(nil, verifier), uuid.New()).Router(nil, true)
+	foreign := &countingAdmissions{}
+	router := enrolled(newTestServer(nil, verifier), uuid.New()).WithAdmissions(foreign).Router(nil, true)
 
 	recorder := httptest.NewRecorder()
 	request := scanRequest(http.MethodPost, "/scans", bytes.NewReader(body))
@@ -586,20 +708,28 @@ func TestScanRoutesRefuseAnotherOrganizersTicket(t *testing.T) {
 	if len(batchResponse.Results) != 1 || batchResponse.Results[0].Result != "rejected" {
 		t.Errorf("reconcile results = %+v, want one rejected entry", batchResponse.Results)
 	}
+	if scans, reconciles, refusals := foreign.counts(); scans+reconciles+refusals != 0 {
+		t.Fatalf("a foreign organizer's ticket reached the admission port: scans=%d reconciles=%d refusals=%d", scans, reconciles, refusals)
+	}
 
-	// ...and the device enrolled for THIS organizer is let through to the store.
-	// Delete the scope check and the case above joins this one; invert it and
-	// this one joins the case above.
-	reached := func() (reached bool) {
-		defer func() { reached = recover() != nil }()
-		scanned := httptest.NewRecorder()
-		scan := scanRequest(http.MethodPost, "/scans", bytes.NewReader(body))
-		scan.Header.Set("Content-Type", "application/json")
-		enrolled(newTestServer(nil, verifier), organizer).Router(nil, true).ServeHTTP(scanned, scan)
-		return false
-	}()
-	if !reached {
-		t.Error("a device enrolled for the ticket's own organizer was refused before the store")
+	// ...and the device enrolled for THIS organizer reaches the admission port
+	// on both routes and gets the valid results back. Delete the scope check
+	// and the cases above join these; invert it and these join the cases above.
+	own := &countingAdmissions{}
+	ownRouter := enrolled(newTestServer(nil, verifier), organizer).WithAdmissions(own).Router(nil, true)
+	scanned := httptest.NewRecorder()
+	scan := scanRequest(http.MethodPost, "/scans", bytes.NewReader(body))
+	scan.Header.Set("Content-Type", "application/json")
+	ownRouter.ServeHTTP(scanned, scan)
+	if scans, _, _ := own.counts(); scans != 1 || scanned.Code != http.StatusOK || !strings.Contains(scanned.Body.String(), `"decision":"accepted"`) {
+		t.Fatalf("own organizer /scans: scans=%d status=%d body=%s, want one accepted call", scans, scanned.Code, scanned.Body.String())
+	}
+	synced := httptest.NewRecorder()
+	syncRequest := scanRequest(http.MethodPost, "/scans/reconciliations", bytes.NewReader(batch))
+	syncRequest.Header.Set("Content-Type", "application/json")
+	ownRouter.ServeHTTP(synced, syncRequest)
+	if _, reconciles, _ := own.counts(); reconciles != 1 || synced.Code != http.StatusOK || !strings.Contains(synced.Body.String(), `"result":"recorded"`) {
+		t.Fatalf("own organizer reconcile: reconciles=%d status=%d body=%s, want one recorded call", reconciles, synced.Code, synced.Body.String())
 	}
 }
 

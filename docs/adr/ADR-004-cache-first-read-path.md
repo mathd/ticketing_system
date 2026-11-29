@@ -25,6 +25,11 @@ Catalog's five public reads move from a free-form `CacheControl` component to si
 components, so a drifted or missing tier header is a 500 with the payload withheld rather than a wrong
 header served. No tier assignment changes. See § Amendment (TKT-209).
 
+Current implementation references: [ADR-044](ADR-044-inventory-availability-cache.md),
+[ADR-045](ADR-045-catalog-public-read-cache.md), and the superseded image-cache direction in
+[ADR-079](ADR-079-persisted-image-cache-without-stale-if-error.md). ADR-079's status points to
+the actual accepted risk and guard.
+
 ## Context
 
 High-contention on-sales are a core v1 requirement (brief). Correct atomic claims (ADR-002's inventory hot path) solve oversell, but an on-sale's load is overwhelmingly **reads** — event lists, event pages, price displays, remaining-capacity checks — and an uncached read path melts the database long before the write path is stressed. The owner directed (2026-07-12): endpoints should be cacheable wherever possible with TTLs matched to data volatility, hot events should be served from in-memory structures to shed database reads, and the web frontends should minimize API calls and refresh on TTL-appropriate cadences.
@@ -123,7 +128,7 @@ the page response and one stops at the data layer. Ownership of the minutes tier
 
 **What honors nothing.** The gateway is a bare `httputil.ReverseProxy` per route
 (`gateway/cmd/gateway/main.go`, `apiProxy`) — it forwards responses and caches none of them. The back
-office reads through plain `fetch` (`web/backoffice/src/lib/api.ts`) and discards the hours-tier
+office reads through plain `fetch` (`web/backoffice/src/lib/catalog.ts`) and discards the hours-tier
 `Cache-Control` its venue and seat-map reads receive; that is the clearest instance of a declared tier
 with no consumer. Service-to-service HTTP clients neither cache nor read TTLs. The Compose topology
 (`compose.yaml`) contains no CDN, reverse-proxy cache, or shared cache of any kind. **The scanner is
@@ -192,7 +197,7 @@ table and records why.
 **`no-store` chosen over a short private tier.** These responses carry no validator — the handlers set
 `Cache-Control` and nothing else, no `ETag` or `Last-Modified` — so `private, max-age=0` costs the same
 full round trip and buys nothing, and any positive `public` TTL keeps the exact defect. The only
-consumer today reads through plain uncached `fetch` (`web/backoffice/src/lib/api.ts`), so nothing loses
+consumer today reads through plain uncached `fetch` (`web/backoffice/src/lib/catalog.ts`), so nothing loses
 a cache it was using.
 
 **Declared, not just emitted.** The TKT-128 amendment established that an emitted-but-undeclared header
@@ -266,18 +271,32 @@ this amendment, on any of these five reads:
 
 Before this amendment all three were served as 200 with the wrong header, or with none.
 
-**What this does NOT close, stated so the claim cannot be read wider than it is.** The enforcement
-binds the header's **first field value**. A response that emits the declared tier and then *appends*
-a second `Cache-Control` value passes validation and both values reach the client, because
-kin-openapi decodes a primitive header from `raw[0]` and the response wrapper forwards the rest. This
-is **not introduced here and not specific to these five reads**: it is a property of the shared
-response validator (`shared/go/contract`) and applies to every enum-declared response header in every
-service, `SeatMapCacheControl`, `PriceResolutionCacheControl`, `NeverCacheControl` and inventory's
-included — all of which predate this amendment. Closing it means rejecting a multi-valued declared
-header in the shared validator, which changes behaviour for all five services and is its own decision.
-The gap is pinned open by `TestPublicReadCacheTierDuplicateHeaderIsNotCaught`, which asserts it is
-still present; if that test ever fails the validator has been fixed and this paragraph should be
-updated rather than the test repaired (the ADR-021 convention).
+**Primitive response-header cardinality is enforced by TKT-279, within a defined boundary.** When
+response validation is enabled, the shared validator refuses more than one field value for a
+declared response header whose resolved schema type is `string`, `integer`, `number` or `boolean`.
+This applies with or without `required` or `enum`, and counts values across header-map keys without
+case sensitivity. A comma inside one field value still counts as one. The validator selects the
+response declaration for the matched operation and status, including an exact status, a status range
+or `default`. It uses ADR-028's existing generic 500 and structured log, and withholds the handler's
+headers and body.
+
+This does not add a cardinality rule for arrays, objects, schemas without an explicit primitive type,
+or content-based headers. A composed schema receives the rule when it declares one of the primitive
+types above. Array headers use kin-openapi's decoder. Up to v0.149.0 it read only the first field
+value. From v0.153.0 (dependency update, 2026-11-09) it decodes every field value, so an invalid later
+field fails closed through the same 500 and log; the shared contract test pins both array cases.
+No current service contract declares array, object or content-based response headers. Do not read this
+as a guarantee for every declared response header.
+
+Request validation is unchanged. kin-openapi also reads the first field value for primitive request
+headers. Inventory's `Idempotency-Key` consumer uses `Header.Get`, which reads the first value; that is
+one verified path, not an audit or security claim about every request-header consumer.
+
+The old catalog gap pin, `TestPublicReadCacheTierDuplicateHeaderIsNotCaught`, was removed after it
+failed against the new rule. Shared contract tests cover every primitive type, references, optional
+and enum schemas, exact/range/default selection, HEAD and 304 responses, case-variant map keys and
+array compatibility. Inventory tests cover both availability responses with duplicate `Cache-Control`
+and `Age`; catalog tests include two individually permitted seat-map enum values.
 
 **This is a real availability cost, and it is ADR-028's accepted trade-off, not a new decision.** A
 handler and its declaration can now only move together: change one without the other and that read is
@@ -369,7 +388,7 @@ TKT-128 amendment argued, a tier is cheap to correct before a cache honors it an
   [ADR-009](./ADR-009-contract-first-apis.md) (the TTLs as contract);
   `web/storefront/src/lib/cache.ts` (`PageDataCache`), `web/storefront/src/lib/api.ts` (`pageRead`),
   `web/storefront/src/middleware.ts` (`EVENT_PAGE`), `gateway/cmd/gateway/main.go` (`apiProxy`),
-  `web/backoffice/src/lib/api.ts` (`getVenues`, `listVenueSeatMaps`), `compose.yaml`;
+  `web/backoffice/src/lib/catalog.ts` (`getVenues`, `listVenueSeatMaps`), `compose.yaml`;
   `services/catalog/api/openapi.yaml` (the declared tiers) vs
   `services/inventory/internal/api/server.go` (`availability`) and `services/inventory/api/openapi.yaml`
   (`getAvailability`) — the emitted-but-undeclared seconds tier

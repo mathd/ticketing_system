@@ -1,6 +1,17 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  type Answer,
+  clearClientUrls,
+  type Hit,
+  jsonAnswer,
+  pointClientsAt,
+  type RedirectPair,
+  redirectAnswer,
+  startRedirectPair,
+} from './redirect-fixture';
+
 const STAFF = '60000000-0000-4000-8000-000000000001';
 const ORGANIZER = '00000000-0000-4000-8000-000000000001';
 const VENUE = '10000000-0000-4000-8000-000000000001';
@@ -31,6 +42,7 @@ async function renderPage(
   path: string,
   request: Request,
   params: Record<string, string> = {},
+  staff: typeof principal = principal,
 ): Promise<Response> {
   const { experimental_AstroContainer } = await import('astro/container');
   const container = await experimental_AstroContainer.create({ astroConfig: { base: '/admin' } });
@@ -38,7 +50,7 @@ async function renderPage(
   return container.renderToResponse(mod.default, {
     request,
     params,
-    locals: { staff: principal },
+    locals: { staff },
     routeType: 'page',
     partial: false,
   });
@@ -187,6 +199,328 @@ describe('the order page gates unresolved refunds before dispatch', () => {
     expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toMatchObject({
       idempotencyKey: REFUND_KEY,
     });
+  }, 30_000);
+});
+
+// TKT-525 S2 (D12). The saved retry's refund was recorded abandoned by an
+// operator. Submitting the retry gets commerce's 409 `refund_abandoned`; the page
+// retires THAT saved key and renders a blank refund form with a fresh key. A
+// generic 409 keeps the saved retry, exactly as before.
+describe('the order page retires a saved retry only when commerce says it was abandoned', () => {
+  async function submitSavedRetry(answer: Response) {
+    const { unresolvedRefunds } = await import('../src/lib/unresolved-refunds');
+    unresolvedRefunds.note(ORGANIZER, {
+      orderId: ORDER,
+      quantity: 2,
+      reason: 'original request',
+      idempotencyKey: REFUND_KEY,
+    });
+    const writes: { url: string; key: string | null }[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        writes.push({ url, key: new Headers(init.headers).get('Idempotency-Key') });
+        return answer;
+      }
+      if (url.includes(`/api/commerce/orders/${ORDER}`)) {
+        return json({ order_id: ORDER, status: 'completed' });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    }));
+    const response = await renderPage(
+      '../src/pages/orders.astro',
+      post('/admin/orders', {
+        _action: 'refund',
+        order_id: ORDER,
+        quantity: '2',
+        reason: 'original request',
+        idempotency_key: REFUND_KEY,
+      }),
+    );
+    return { html: await response.text(), writes, unresolvedRefunds };
+  }
+
+  it('renders a fresh blank form after refund_abandoned', async () => {
+    const { html, writes, unresolvedRefunds } = await submitSavedRetry(
+      json({ error: 'refund abandoned', code: 'refund_abandoned' }, 409),
+    );
+    expect(writes).toEqual([{ url: expect.stringContaining(`/internal/orders/${ORDER}/refunds`), key: REFUND_KEY }]);
+    expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toBeUndefined();
+    expect(html).not.toContain('Retry the same refund');
+    expect(html).not.toContain(`value="${REFUND_KEY}"`);
+    const keys = [...html.matchAll(/name="idempotency_key" value="([0-9a-f-]{36})"/g)].map((m) => m[1]);
+    expect(keys.length).toBeGreaterThan(0);
+    expect(keys).not.toContain(REFUND_KEY);
+    expect(html).not.toContain('name="quantity" value="2"');
+    expect(html).not.toContain('original request');
+    expect(html).toContain('abandoned');
+  }, 30_000);
+
+  it('keeps the saved retry after a generic 409', async () => {
+    const { html, unresolvedRefunds } = await submitSavedRetry(json({ error: 'refund unresolved' }, 409));
+    expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toMatchObject({ idempotencyKey: REFUND_KEY });
+    expect(html).toContain('Retry the same refund');
+    expect(html).toContain(`name="idempotency_key" value="${REFUND_KEY}"`);
+  }, 30_000);
+});
+
+// TKT-525 R2-1. Staff A's refund was ambiguous, so the process saved A's retry.
+// An operator then recorded that refund as abandoned. Staff B of the same
+// organizer submits the saved retry: commerce compares the actor-bound
+// fingerprint and answers a generic 409, never `refund_abandoned`. The page asks
+// commerce's staff order detail, retires the saved retry only when it confirms
+// the abandonment of this exact organizer, order and key, and offers B a blank
+// form with a fresh key. The retry it sent kept A's original terms.
+describe('another staff member retires a saved retry that an operator abandoned', () => {
+  const STAFF_B = '60000000-0000-4000-8000-000000000002';
+  const staffB = {
+    ...principal,
+    staffId: STAFF_B,
+    organizerAssertion: `v2.catalog-org/test.${STAFF_B}.${ORGANIZER}.99999999999.${'B'.repeat(86)}`,
+  };
+
+  function staffDetail(abandoned: boolean, organizer = ORGANIZER, orderId = ORDER) {
+    return json({
+      order_id: orderId,
+      organizer_id: organizer,
+      status: 'completed',
+      refunds: [{ refund_id: 'b0000000-0000-4000-8000-000000000001', idempotency_key: REFUND_KEY, abandoned }],
+    });
+  }
+
+  async function asStaffB(fields: Record<string, string>, detail: () => Response, savedOrderId = ORDER) {
+    const { unresolvedRefunds } = await import('../src/lib/unresolved-refunds');
+    unresolvedRefunds.note(ORGANIZER, {
+      orderId: savedOrderId,
+      quantity: 2,
+      reason: 'original request',
+      idempotencyKey: REFUND_KEY,
+    });
+    const writes: { key: string | null; body: unknown; assertion: string | null }[] = [];
+    const reads: (string | null)[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      if (init?.method === 'POST') {
+        writes.push({
+          key: headers.get('Idempotency-Key'),
+          body: JSON.parse(String(init.body)),
+          assertion: headers.get('X-Catalog-Organizer-Assertion'),
+        });
+        return json({ error: 'refund idempotency key reused with a different request' }, 409);
+      }
+      const order = savedOrderId.toLowerCase();
+      if (url.toLowerCase().endsWith(`/internal/orders/${order}`)) {
+        reads.push(headers.get('X-Catalog-Organizer-Assertion'));
+        return detail();
+      }
+      if (url.toLowerCase().includes(`/api/commerce/orders/${order}`)) {
+        return json({ order_id: order, status: 'completed' });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    }));
+    const response = await renderPage('../src/pages/orders.astro', post('/admin/orders', fields), {}, staffB);
+    return { html: await response.text(), writes, reads, unresolvedRefunds };
+  }
+
+  const savedRetry = {
+    _action: 'refund',
+    order_id: ORDER,
+    quantity: '2',
+    reason: 'original request',
+    idempotency_key: REFUND_KEY,
+  };
+
+  function freshKeys(html: string) {
+    return [...html.matchAll(/name="idempotency_key" value="([0-9a-f-]{36})"/g)].map((m) => m[1]);
+  }
+
+  it('retires it after the retry is refused and offers a blank form with a fresh key', async () => {
+    const { html, writes, reads, unresolvedRefunds } = await asStaffB(savedRetry, () => staffDetail(true));
+    // The retry carried A's original terms and B's session identity.
+    expect(writes).toEqual([{
+      key: REFUND_KEY,
+      body: { quantity: 2, actor: STAFF_B, reason: 'original request' },
+      assertion: staffB.organizerAssertion,
+    }]);
+    expect(reads).toEqual([staffB.organizerAssertion]);
+    expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toBeUndefined();
+    expect(html).not.toContain('Retry the same refund');
+    expect(html).toContain('An operator recorded this refund as abandoned. If the buyer is still owed, submit a new refund below.');
+    expect(html).not.toContain('Nothing was sent');
+    const keys = freshKeys(html);
+    expect(keys.length).toBeGreaterThan(0);
+    expect(keys).not.toContain(REFUND_KEY);
+    expect(html).not.toContain('name="quantity" value="2"');
+    expect(html).not.toContain('value="original request"');
+  }, 30_000);
+
+  it('retires it on a plain lookup, before any write', async () => {
+    const { html, writes, unresolvedRefunds } = await asStaffB(
+      { _action: 'lookup', order_id: ORDER, ticket_ref: '' },
+      () => staffDetail(true),
+    );
+    expect(writes).toEqual([]);
+    expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toBeUndefined();
+    expect(html).not.toContain('Retry the same refund');
+    expect(freshKeys(html)).not.toContain(REFUND_KEY);
+  }, 30_000);
+
+  // R3-2. Staff A looked the order up by its uppercase UUID, so the saved retry
+  // and its form carry that spelling. Commerce's staff read answers the same
+  // order in canonical lowercase. The order is the same, so the retry retires.
+  it('retires it when the saved order id is uppercase and commerce answers lowercase', async () => {
+    const lower = '9abcdef0-0000-4000-8000-0000000000ab';
+    const upper = lower.toUpperCase();
+    const { html, writes, reads, unresolvedRefunds } = await asStaffB(
+      { ...savedRetry, order_id: upper },
+      () => staffDetail(true, ORGANIZER, lower),
+      upper,
+    );
+    expect(writes).toHaveLength(1);
+    expect(reads).toEqual([staffB.organizerAssertion]);
+    expect(unresolvedRefunds.find(ORGANIZER, upper)).toBeUndefined();
+    expect(html).not.toContain('Retry the same refund');
+    expect(html).toContain('An operator recorded this refund as abandoned. If the buyer is still owed, submit a new refund below.');
+    expect(html).not.toContain('Nothing was sent');
+    const keys = freshKeys(html);
+    expect(keys.length).toBeGreaterThan(0);
+    expect(keys).not.toContain(REFUND_KEY);
+  }, 30_000);
+
+  it.each([
+    ['the refund is not abandoned', () => staffDetail(false)],
+    ['the read names another organizer', () => staffDetail(true, '00000000-0000-4000-8000-000000000009')],
+    // D35: a commerce build older than the `abandoned` flag answers without it.
+    ['the read has no abandoned flag', () => json({
+      order_id: ORDER,
+      organizer_id: ORGANIZER,
+      status: 'completed',
+      refunds: [{ refund_id: 'b0000000-0000-4000-8000-000000000001', idempotency_key: REFUND_KEY }],
+    })],
+    ['the read is unavailable', () => json({ error: 'down' }, 500)],
+  ])('keeps it when %s', async (_name, detail) => {
+    const { html, unresolvedRefunds } = await asStaffB(savedRetry, detail);
+    expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toMatchObject({ idempotencyKey: REFUND_KEY, reason: 'original request' });
+    expect(html).toContain('Retry the same refund');
+    expect(html).toContain(`name="idempotency_key" value="${REFUND_KEY}"`);
+  }, 30_000);
+});
+
+// TKT-602 (COS2, ADR-088). A redirect from Commerce is not an answer from
+// Commerce. Native fetch and the shared loopback fixture: the first hop stands in
+// for COMMERCE_URL and GATEWAY_URL, and the target is another origin whose answer
+// would settle the saved key if fetch followed the redirect. The page must keep
+// the original key K, its terms and the retry form, and must not offer a fresh
+// refund form.
+describe('a redirected Commerce answer keeps the saved refund retry', () => {
+  let pair: RedirectPair | undefined;
+
+  afterEach(async () => {
+    await pair?.close();
+    pair = undefined;
+    clearClientUrls();
+  });
+
+  const orderPath = `/api/commerce/orders/${ORDER}`;
+  const refundPath = `/internal/orders/${ORDER}/refunds`;
+  const staffDetailPath = `/internal/orders/${ORDER}`;
+
+  function staffDetail(abandoned: boolean) {
+    return jsonAnswer({
+      order_id: ORDER,
+      organizer_id: ORGANIZER,
+      status: 'completed',
+      refunds: [{ refund_id: 'b0000000-0000-4000-8000-000000000001', idempotency_key: REFUND_KEY, abandoned }],
+    });
+  }
+
+  async function withSavedRetry(
+    firstHop: (hit: Hit, targetOrigin: string) => Answer,
+    target: (hit: Hit) => Answer,
+    fields: Record<string, string>,
+  ) {
+    pair = await startRedirectPair({ firstHop, target });
+    // Before the page imports its clients: they read their base URLs at import.
+    pointClientsAt(pair.firstHop.origin);
+    const { unresolvedRefunds } = await import('../src/lib/unresolved-refunds');
+    unresolvedRefunds.note(ORGANIZER, {
+      orderId: ORDER,
+      quantity: 2,
+      reason: 'original request',
+      idempotencyKey: REFUND_KEY,
+    });
+    const response = await renderPage('../src/pages/orders.astro', post('/admin/orders', fields));
+    return { html: await response.text(), unresolvedRefunds, p: pair };
+  }
+
+  const ABANDONED_TEXT = 'An operator recorded this refund as abandoned.';
+
+  function expectSavedRetryKept(html: string, saved: unknown) {
+    expect(saved).toMatchObject({ idempotencyKey: REFUND_KEY, quantity: 2, reason: 'original request' });
+    // The order loaded, so the retry is not kept only because nothing rendered.
+    expect(html).toMatch(/Commerce reports this order as <strong[^>]*>completed<\/strong>/);
+    expect(html).toContain('Retry the same refund');
+    expect(html).toContain(`name="idempotency_key" value="${REFUND_KEY}"`);
+    expect(html).toContain('name="quantity" value="2"');
+    expect(html).not.toContain('Refund this order');
+    expect(html).not.toContain(ABANDONED_TEXT);
+  }
+
+  it('keeps K after the saved retry POST is redirected to a coded refund_abandoned', async () => {
+    const { html, unresolvedRefunds, p } = await withSavedRetry(
+      (hit, targetOrigin) => {
+        if (hit.method === 'GET' && hit.path === orderPath) return jsonAnswer({ order_id: ORDER, status: 'completed' });
+        if (hit.method === 'POST' && hit.path === refundPath) return redirectAnswer(targetOrigin, refundPath);
+        // The independent staff read answers directly, without a confirmation.
+        if (hit.method === 'GET' && hit.path === staffDetailPath) return staffDetail(false);
+        return jsonAnswer({ error: 'unexpected' }, 404);
+      },
+      (hit) =>
+        hit.method === 'POST' && hit.path === refundPath
+          ? jsonAnswer({ error: 'refund abandoned', code: 'refund_abandoned' }, 409)
+          : { status: 418 },
+      {
+        _action: 'refund',
+        order_id: ORDER,
+        quantity: '2',
+        reason: 'original request',
+        idempotency_key: REFUND_KEY,
+      },
+    );
+
+    expectSavedRetryKept(html, unresolvedRefunds.find(ORGANIZER, ORDER));
+    // The ambiguous outcome, not a decided refusal: a decided refusal also keeps K,
+    // but it tells the operator that Commerce answered (R1-4).
+    expect(html).toContain('Commerce could not be reached.');
+    expect(html).toContain('This refund may or may not have been applied.');
+    expect(p.target.hits).toEqual([]);
+    const refundWrites = p.firstHop.hits.filter((hit) => hit.method === 'POST');
+    expect(refundWrites.map((hit) => hit.headers['idempotency-key'])).toEqual([REFUND_KEY]);
+    expect(p.firstHop.hits.filter((hit) => hit.path === staffDetailPath)).toHaveLength(1);
+  }, 30_000);
+
+  it('keeps K after a plain lookup whose staff detail read is redirected to a matching abandonment', async () => {
+    const { html, unresolvedRefunds, p } = await withSavedRetry(
+      (hit, targetOrigin) => {
+        if (hit.method === 'GET' && hit.path === orderPath) return jsonAnswer({ order_id: ORDER, status: 'completed' });
+        if (hit.method === 'GET' && hit.path === staffDetailPath) return redirectAnswer(targetOrigin, staffDetailPath);
+        return jsonAnswer({ error: 'unexpected' }, 404);
+      },
+      // An exact committed abandonment for this organizer, order and key.
+      (hit) => (hit.method === 'GET' && hit.path === staffDetailPath ? staffDetail(true) : { status: 418 }),
+      { _action: 'lookup', order_id: ORDER, ticket_ref: '' },
+    );
+
+    expectSavedRetryKept(html, unresolvedRefunds.find(ORGANIZER, ORDER));
+    expect(p.target.hits).toEqual([]);
+    expect(p.firstHop.hits.filter((hit) => hit.method === 'POST')).toEqual([]);
+    // The redirecting first hop received the staff-detail read, so K was kept
+    // because the redirect was refused, not because no lookup was made (R1-4).
+    const detailReads = p.firstHop.hits.filter((hit) => hit.method === 'GET' && hit.path === staffDetailPath);
+    expect(detailReads).toHaveLength(1);
+    expect(detailReads[0].headers['x-commerce-staff-write-token']).toBe('commerce-test-token');
+    expect(detailReads[0].headers['x-catalog-organizer-assertion']).toBe(ASSERTION);
   }, 30_000);
 });
 
@@ -394,6 +728,7 @@ describe('mutation pages classify unreadable success responses', () => {
           public_available: 100,
           offering_status: 'open',
           channels: [],
+          inventory_kind: 'ga',
           allocation_revision: 2,
         });
       }
@@ -414,4 +749,552 @@ describe('mutation pages classify unreadable success responses', () => {
     expect(html).toContain('Reload and reconcile the current allocations before retrying');
     expect(html).not.toContain('Nothing was saved — try again');
   }, 30_000);
+});
+
+// ---------------------------------------------------------------------------------------
+// TKT-286. The slot page for a SEATED pool: allocations read-only, plus one separate
+// "Clear allocations" operation. Everything below drives the real page through the real
+// Astro container and a stubbed inventory, and observes the only things a request can
+// leave behind: the response and the PUTs inventory received.
+// ---------------------------------------------------------------------------------------
+
+const SELLER = 'c0000000-0000-4000-8000-000000000001';
+const OTHER_ORGANIZER = '00000000-0000-4000-8000-0000000000ff';
+
+/** A POST that can carry the same field twice, which `post()` (a Record) cannot. */
+function postEntries(path: string, entries: Array<[string, string]>): Request {
+  return new Request(`http://backoffice.test${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(entries),
+  });
+}
+
+// Non-default on purpose, so a row rendered from defaults cannot pass: a code-gated
+// reseller allocation with every optional boundary set (seconds and microseconds), and a
+// plain one that is already released.
+const legacyChannels = [
+  {
+    channel: 'reseller-acme',
+    cap: 40,
+    release_at: '2026-10-01T09:30:15.123456Z',
+    released: false,
+    opens_at: '2026-09-20T08:00:00Z',
+    closes_at: '2026-09-30T22:15:30Z',
+    window_open: false,
+    requires_code: true,
+    sold_by: SELLER,
+    held: 3,
+    confirmed: 4,
+    available: 33,
+  },
+  {
+    channel: 'pos',
+    cap: 12,
+    released: true,
+    window_open: true,
+    held: 1,
+    confirmed: 0,
+    available: 11,
+  },
+];
+
+function availabilityBody(
+  kind: 'ga' | 'seated',
+  channels: unknown[] = legacyChannels,
+  revision: number | null = 2,
+) {
+  return {
+    slot_id: SLOT,
+    capacity: 100,
+    buyer_held: 0,
+    operational_held: 0,
+    reservation_held: 0,
+    confirmed: 0,
+    available: 100,
+    public_available: 100,
+    offering_status: 'open',
+    channels,
+    inventory_kind: kind,
+    ...(revision === null ? {} : { allocation_revision: revision }),
+  };
+}
+
+type Put = { url: string; body: Record<string, unknown> };
+
+/** Stub inventory. `read` is the availability body, or 'fail' for a failed read. */
+function stubInventory(
+  read: unknown,
+  put: (body: Record<string, unknown>) => Response = () => json({ slot_id: SLOT, allocations: [] }),
+): Put[] {
+  const puts: Put[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (init?.method === 'PUT') {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      puts.push({ url, body });
+      return put(body);
+    }
+    if (url.includes('/availability')) {
+      return read === 'fail' ? json({ error: 'inventory is down' }, 500) : json(read);
+    }
+    if (url.includes('/internal/channels')) return json({ channels: [] });
+    throw new Error(`unexpected request: ${url}`);
+  }));
+  return puts;
+}
+
+const SLOT_PAGE = '../src/pages/slots/[id].astro';
+const slotPath = `/admin/slots/${SLOT}`;
+const clearEntries = (revision = '2'): Array<[string, string]> => [
+  ['allocationRevision', revision],
+  ['_action', 'clear-allocations'],
+];
+
+/** The text of one named cell of one row, so an assertion names WHICH value it checks. */
+function cell(html: string, channel: string, field: string): string | undefined {
+  const row = new RegExp(`<tr[^>]*data-channel="${channel}"[^>]*>([\\s\\S]*?)</tr>`).exec(html)?.[1];
+  const td = row && new RegExp(`<td[^>]*data-field="${field}"[^>]*>([\\s\\S]*?)</td>`).exec(row)?.[1];
+  return td?.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * The whole document without the layout's UI-language form. The layout header has this
+ * form on every signed-in page (TKT-368), so a form check on the whole page also counts
+ * it. This removes only that form and keeps all other HTML, inside or outside <main>.
+ * When there is not exactly one such form, this throws, so a change to the header makes
+ * the test fail and does not silently change what the test checks.
+ */
+function withoutUiLanguageForm(html: string): string {
+  // `\s` before `action`, not `\b`: `\b` also matches inside `data-action=`.
+  const languageForm = /<form\b[^>]*\saction="\/admin\/ui-language"[^>]*>[\s\S]*?<\/form>/g;
+  const found = html.match(languageForm)?.length ?? 0;
+  if (found !== 1) throw new Error(`expected exactly one UI-language form, found ${found}`);
+  return html.replace(languageForm, '');
+}
+
+/** Every `name="…"` inside every <form>, as one list per form. */
+function formControlNames(html: string): string[][] {
+  return [...html.matchAll(/<form\b[\s\S]*?<\/form>/g)].map((f) =>
+    [...f[0].matchAll(/\bname="([^"]*)"/g)].map((m) => m[1]),
+  );
+}
+
+describe('the slot page for a seated pool', () => {
+  it('labels seated availability as pool capacity and omits GA allocation guidance', async () => {
+    const body = { ...availabilityBody('seated'), available: 100, public_available: 74 };
+    stubInventory(body);
+    const response = await renderPage(SLOT_PAGE, new Request(`http://backoffice.test${slotPath}`), { id: SLOT });
+    const html = await response.text();
+
+    expect(html).toMatch(/Available pool capacity:\s*<strong data-available="100">\s*100<\/strong>/);
+    expect(html).not.toContain('stays available to the public channel');
+    expect(html).not.toContain('74</strong> is currently available to the public');
+  }, 30_000);
+
+  it('renders the stored allocations as text, with no editable control (COS1)', async () => {
+    const puts = stubInventory(availabilityBody('seated'));
+    const response = await renderPage(SLOT_PAGE, new Request(`http://backoffice.test${slotPath}`), { id: SLOT });
+    const html = await response.text();
+
+    expect(response.status).toBe(200);
+    // Exact values, asserted per field, so dropping or defaulting one is visible.
+    expect(cell(html, 'reseller-acme', 'cap')).toBe('40');
+    expect(cell(html, 'reseller-acme', 'consumption')).toBe('7');
+    expect(cell(html, 'reseller-acme', 'release')).toContain('2026-10-01T09:30:15.123456Z');
+    expect(cell(html, 'reseller-acme', 'opens')).toBe('2026-09-20T08:00:00Z');
+    expect(cell(html, 'reseller-acme', 'closes')).toBe('2026-09-30T22:15:30Z');
+    expect(cell(html, 'reseller-acme', 'window')).toBe('closed');
+    expect(cell(html, 'reseller-acme', 'requires-code')).toBe('yes');
+    expect(cell(html, 'reseller-acme', 'sold-by')).toBe(SELLER);
+    expect(cell(html, 'pos', 'cap')).toBe('12');
+    expect(cell(html, 'pos', 'consumption')).toBe('1');
+    expect(cell(html, 'pos', 'requires-code')).toBe('no');
+    expect(cell(html, 'pos', 'sold-by')).toBe('—');
+
+    // No editable control, and not a disabled copy of the editor either.
+    expect(html).not.toMatch(/name="(cap|channel|releaseAt|clearRelease)\./);
+    expect(html).not.toContain('data-action="save-allocations"');
+    expect(html).not.toContain('Save allocations');
+    expect(html).not.toMatch(/<input[^>]*type="(number|text|checkbox)"/);
+    expect(puts).toHaveLength(0);
+  }, 30_000);
+
+  it('offers one separate clear form whose only named controls are the revision and the operation (COS1, D8)', async () => {
+    stubInventory(availabilityBody('seated'));
+    const html = await (await renderPage(SLOT_PAGE, new Request(`http://backoffice.test${slotPath}`), { id: SLOT })).text();
+
+    const forms = formControlNames(withoutUiLanguageForm(html));
+    expect(forms).toHaveLength(1);
+    expect([...forms[0]].sort()).toEqual(['_action', 'allocationRevision']);
+    expect(html).toMatch(/name="_action"[^>]*value="clear-allocations"|value="clear-allocations"[^>]*name="_action"/);
+    expect(html).toMatch(/data-allocation-revision/);
+    expect(html).toMatch(/name="allocationRevision"[^>]*value="2"|value="2"[^>]*name="allocationRevision"/);
+    const button = /<button[^>]*data-action="clear-allocations"[^>]*>/.exec(html)?.[0] ?? '';
+    expect(button).not.toBe('');
+    expect(button).not.toContain('disabled');
+    expect(button).not.toContain('name=');
+    // The empty action retains a bookmarked query in the POST target; dispatch reads the
+    // body `_action`. This asserts only the empty action; the browser test observes the
+    // bookmarked submit (D3).
+    expect(html).toMatch(/<form[^>]*action=""/);
+  }, 30_000);
+
+  it.each([
+    ['no allocation rows', availabilityBody('seated', [], 2)],
+    ['no usable rendered revision', availabilityBody('seated', legacyChannels, null)],
+  ])('disables the clear button with %s (D7, a UI aid only)', async (_name, body) => {
+    stubInventory(body);
+    const html = await (await renderPage(SLOT_PAGE, new Request(`http://backoffice.test${slotPath}`), { id: SLOT })).text();
+    const button = /<button[^>]*data-action="clear-allocations"[^>]*>/.exec(html)?.[0] ?? '';
+    expect(button).toContain('disabled');
+    expect(html).not.toContain('data-action="save-allocations"');
+  }, 30_000);
+
+  it('does not render the GA editor-empty claim that the whole slot sells publicly', async () => {
+    stubInventory(availabilityBody('seated', []));
+    const html = await (await renderPage(SLOT_PAGE, new Request(`http://backoffice.test${slotPath}`), { id: SLOT })).text();
+    expect(html).not.toContain('the whole slot sells publicly');
+  }, 30_000);
+
+  it('clears the set with exactly an empty replace carrying the SUBMITTED revision (COS2)', async () => {
+    // The fresh read says revision 5; the form carried 2. The write must say 2.
+    const puts = stubInventory(availabilityBody('seated', legacyChannels, 5));
+    const response = await renderPage(SLOT_PAGE, postEntries(slotPath, clearEntries('2')), { id: SLOT });
+
+    expect(response.status).toBe(303);
+    // The canonical slot URL: no query. (BASE_URL is not set under vitest, so the
+    // `/admin` prefix is not asserted here; the browser spec asserts the real one.)
+    expect(response.headers.get('location')).toMatch(new RegExp(`/slots/${SLOT}$`));
+    expect(puts).toEqual([
+      {
+        url: `http://localhost:8081/internal/slots/${SLOT}/channel-allocations`,
+        body: { organizer_id: ORGANIZER, allocation_revision: 2, allocations: [] },
+      },
+    ]);
+  }, 30_000);
+
+  it('ignores every other submitted field when clearing', async () => {
+    const puts = stubInventory(availabilityBody('seated'));
+    const response = await renderPage(
+      SLOT_PAGE,
+      postEntries(slotPath, [
+        ...clearEntries('2'),
+        ['organizer_id', OTHER_ORGANIZER],
+        ['channel.0', 'reseller-acme'],
+        ['cap.0', '1'],
+        ['allocations', '[{"channel":"x","cap":1}]'],
+        ['allocation_revision', '99'],
+      ]),
+      { id: SLOT },
+    );
+
+    expect(response.status).toBe(303);
+    expect(puts.map((p) => p.body)).toEqual([
+      { organizer_id: ORGANIZER, allocation_revision: 2, allocations: [] },
+    ]);
+  }, 30_000);
+
+  it('refuses a stale clear, shows the reload instruction and re-renders the SUBMITTED revision (COS4)', async () => {
+    // Inventory is now at revision 3; the page the operator loaded carried 2.
+    const puts = stubInventory(availabilityBody('seated', legacyChannels, 3), () =>
+      json({ error: 'conflict: allocation set revision mismatch', code: 'allocation_revision_mismatch' }, 409),
+    );
+    const response = await renderPage(SLOT_PAGE, postEntries(slotPath, clearEntries('2')), { id: SLOT });
+    const html = await response.text();
+
+    expect(response.status).not.toBe(303);
+    expect(puts).toHaveLength(1);
+    expect(puts[0].body.allocation_revision).toBe(2);
+    expect(html).toContain('Someone else changed this slot’s allocations');
+    expect(html).toContain('nothing was cleared');
+    expect(html).toMatch(/name="allocationRevision"[^>]*value="2"|value="2"[^>]*name="allocationRevision"/);
+    expect(html).not.toMatch(/name="allocationRevision"[^>]*value="3"|value="3"[^>]*name="allocationRevision"/);
+    // The stored rows stay on screen and the clear form stays offered.
+    expect(cell(html, 'reseller-acme', 'cap')).toBe('40');
+    expect(html).toContain('data-action="clear-allocations"');
+  }, 30_000);
+
+  it('does not claim an unreadable clear saved nothing', async () => {
+    stubInventory(availabilityBody('seated'), () => json({}, 200));
+    const response = await renderPage(SLOT_PAGE, postEntries(slotPath, clearEntries()), { id: SLOT });
+    const html = await response.text();
+    expect(response.status).toBe(200);
+    expect(html).toContain('may have saved this allocation set');
+    expect(html).not.toContain('Nothing was saved — try again');
+  }, 30_000);
+
+  it.each([
+    ['with no rows', [['allocationRevision', '2']]],
+    ['with valid legacy rows', [
+      ['allocationRevision', '2'],
+      ['channel.0', 'reseller-acme'], ['cap.0', '40'], ['releaseAt.0', '2026-10-01T09:30:15.123456Z'],
+      ['channel.1', 'pos'], ['cap.1', '12'], ['releaseAt.1', ''],
+    ]],
+    ['with an invalid cap', [
+      ['allocationRevision', '2'], ['channel.0', 'reseller-acme'], ['cap.0', 'not-a-cap'],
+    ]],
+  ] as Array<[string, Array<[string, string]>]>)('refuses an editor POST to a seated pool %s at form level (COS3)', async (_name, entries) => {
+    const puts = stubInventory(availabilityBody('seated', _name === 'with no rows' ? [] : legacyChannels));
+    const response = await renderPage(SLOT_PAGE, postEntries(slotPath, entries), { id: SLOT });
+    const html = await response.text();
+
+    expect(puts).toHaveLength(0);
+    expect(response.status).toBe(400);
+    expect(html).toContain('data-form-error');
+    expect(html).toContain('Use the Clear allocations action');
+    expect(html).not.toContain('data-row-error');
+    expect(html).not.toContain('data-action="save-allocations"');
+    expect(html).not.toMatch(/<input[^>]*type="(number|text|checkbox)"/);
+    const errorPosition = html.indexOf('data-form-error');
+    const tablePosition = html.indexOf('<table');
+    expect(errorPosition).toBeGreaterThanOrEqual(0);
+    expect(tablePosition === -1 || errorPosition < tablePosition).toBe(true);
+    if (_name !== 'with no rows') {
+      expect(cell(html, 'reseller-acme', 'cap')).toBe('40');
+      expect(cell(html, 'pos', 'cap')).toBe('12');
+    }
+  }, 30_000);
+
+  it.each([
+    ['an unknown operation', [['allocationRevision', '2'], ['_action', 'delete-everything']]],
+    ['an empty operation', [['allocationRevision', '2'], ['_action', '']]],
+    ['a repeated clear', [['allocationRevision', '2'], ['_action', 'clear-allocations'], ['_action', 'clear-allocations']]],
+    ['clear then another operation', [['allocationRevision', '2'], ['_action', 'clear-allocations'], ['_action', 'save']]],
+    ['another operation then clear', [['allocationRevision', '2'], ['_action', 'save'], ['_action', 'clear-allocations']]],
+  ] as Array<[string, Array<[string, string]>]>)('refuses %s with a 400 and no write (D8)', async (_name, entries) => {
+    const puts = stubInventory(availabilityBody('seated'));
+    const response = await renderPage(SLOT_PAGE, postEntries(slotPath, entries), { id: SLOT });
+    expect(response.status).toBe(400);
+    expect(puts).toHaveLength(0);
+  }, 30_000);
+
+  it.each([
+    ['a missing revision', [['_action', 'clear-allocations']]],
+    ['an empty revision', [['allocationRevision', ''], ['_action', 'clear-allocations']]],
+    ['a malformed revision', [['allocationRevision', 'two'], ['_action', 'clear-allocations']]],
+    ['a negative revision', [['allocationRevision', '-1'], ['_action', 'clear-allocations']]],
+  ] as Array<[string, Array<[string, string]>]>)('refuses a clear with %s with a 400 and no write', async (_name, entries) => {
+    const puts = stubInventory(availabilityBody('seated'));
+    const response = await renderPage(SLOT_PAGE, postEntries(slotPath, entries), { id: SLOT });
+    expect(response.status).toBe(400);
+    expect(puts).toHaveLength(0);
+  }, 30_000);
+
+  it('refuses a clear of an already empty seated set with a 400 and no write (D4)', async () => {
+    // Inventory would accept it and burn a revision; the page is the only guard.
+    const puts = stubInventory(availabilityBody('seated', []));
+    const response = await renderPage(SLOT_PAGE, postEntries(slotPath, clearEntries()), { id: SLOT });
+    expect(response.status).toBe(400);
+    expect(puts).toHaveLength(0);
+  }, 30_000);
+
+  it('refuses a clear when its own fresh read failed, with a 400 and no write (D4)', async () => {
+    const puts = stubInventory('fail');
+    const response = await renderPage(SLOT_PAGE, postEntries(slotPath, clearEntries()), { id: SLOT });
+    expect(response.status).toBe(400);
+    expect(puts).toHaveLength(0);
+  }, 30_000);
+});
+
+describe('the slot page for a GA pool', () => {
+  it('shows the public-channel guidance for unallocated GA capacity', async () => {
+    stubInventory(availabilityBody('ga'));
+    const html = await (await renderPage(SLOT_PAGE, new Request(`http://backoffice.test${slotPath}`), { id: SLOT })).text();
+
+    expect(html).toContain('stays available to the public channel');
+  }, 30_000);
+
+  it('omits the public-channel guidance when the availability read fails', async () => {
+    stubInventory('fail');
+    const html = await (await renderPage(SLOT_PAGE, new Request(`http://backoffice.test${slotPath}`), { id: SLOT })).text();
+
+    expect(html).toContain('Inventory is unavailable');
+    expect(html).not.toContain('stays available to the public channel');
+  }, 30_000);
+
+  it('refuses the clear operation with a 400 and no write, because inventory would accept an empty GA replace (D4)', async () => {
+    const puts = stubInventory(availabilityBody('ga'));
+    const response = await renderPage(SLOT_PAGE, postEntries(slotPath, clearEntries()), { id: SLOT });
+    expect(response.status).toBe(400);
+    expect(puts).toHaveLength(0);
+  }, 30_000);
+
+  it('still renders the editor, with no clear form and no operation selector (COS5)', async () => {
+    stubInventory(availabilityBody('ga'));
+    const html = await (await renderPage(SLOT_PAGE, new Request(`http://backoffice.test${slotPath}`), { id: SLOT })).text();
+
+    expect(html).toContain('data-action="save-allocations"');
+    expect(html).toContain('name="cap.0"');
+    expect(html).not.toContain('clear-allocations');
+    expect(html).not.toContain('name="_action"');
+    expect(formControlNames(withoutUiLanguageForm(html))).toHaveLength(1);
+  }, 30_000);
+
+  it('runs a POST with no `_action` as the editor, exactly as before (COS5)', async () => {
+    const puts = stubInventory(availabilityBody('ga'));
+    const response = await renderPage(
+      SLOT_PAGE,
+      post(slotPath, {
+        allocationRevision: '2',
+        'channel.0': 'reseller-acme',
+        'cap.0': '55',
+        'releaseAt.0': '2026-10-01T09:30:15.123456Z',
+        'channel.1': 'pos',
+        'cap.1': '12',
+        'releaseAt.1': '',
+      }),
+      { id: SLOT },
+    );
+
+    expect(response.status).toBe(303);
+    // Written out by hand, not derived from toAllocationRequest: the stored window, code
+    // gate and seller binding come from inventory's current set, only the cap changed.
+    expect(puts).toHaveLength(1);
+    expect(puts[0].body).toEqual({
+      organizer_id: ORGANIZER,
+      allocation_revision: 2,
+      allocations: [
+        {
+          channel: 'reseller-acme',
+          cap: 55,
+          release_at: '2026-10-01T09:30:15.123456Z',
+          opens_at: '2026-09-20T08:00:00Z',
+          closes_at: '2026-09-30T22:15:30Z',
+          requires_code: true,
+          sold_by: SELLER,
+        },
+        { channel: 'pos', cap: 12, requires_code: false },
+      ],
+    });
+  }, 30_000);
+
+  it('refuses an editor POST that carries an operation selector it does not know (D8)', async () => {
+    const puts = stubInventory(availabilityBody('ga'));
+    const response = await renderPage(
+      SLOT_PAGE,
+      postEntries(slotPath, [['allocationRevision', '2'], ['_action', 'save'], ['channel.0', 'pos'], ['cap.0', '12']]),
+      { id: SLOT },
+    );
+    expect(response.status).toBe(400);
+    expect(puts).toHaveLength(0);
+  }, 30_000);
+});
+
+describe('the slot page when the pool kind is unknown', () => {
+  it.each([
+    ['omitted (version skew)', (() => { const b: Record<string, unknown> = availabilityBody('seated'); delete b.inventory_kind; return b; })()],
+    ['unknown', { ...availabilityBody('seated'), inventory_kind: 'hybrid' }],
+  ])('shows the inventory-unavailable state, no editor and no clear form, when the kind is %s (D5)', async (_name, body) => {
+    const puts = stubInventory(body);
+    const html = await (await renderPage(SLOT_PAGE, new Request(`http://backoffice.test${slotPath}`), { id: SLOT })).text();
+
+    expect(html).toContain('Inventory is unavailable');
+    expect(html).not.toContain('stays available to the public channel');
+    expect(html).not.toContain('data-action="save-allocations"');
+    expect(html).not.toContain('data-action="clear-allocations"');
+    expect(withoutUiLanguageForm(html)).not.toContain('<form');
+    expect(puts).toHaveLength(0);
+  }, 30_000);
+
+  it('refuses a clear POST when the kind is unreadable (D5)', async () => {
+    const body: Record<string, unknown> = availabilityBody('seated');
+    delete body.inventory_kind;
+    const puts = stubInventory(body);
+    const response = await renderPage(SLOT_PAGE, postEntries(slotPath, clearEntries()), { id: SLOT });
+    expect(response.status).toBe(400);
+    expect(puts).toHaveLength(0);
+  }, 30_000);
+});
+
+// TKT-602 (R1-1, ADR-088). A failed channel-registry read is not an empty registry.
+// Inventory answers directly with two allocations. The Catalog operator read is
+// redirected, so it fails. The page must keep every row (and the GA editor) and
+// show one notice. It must not mark each row as missing from the registry: that
+// claim is only true after a successful read. The control case reads the
+// registry successfully and marks only the code that the registry does not hold.
+describe('the slot page when the channel registry cannot be read', () => {
+  let pair: RedirectPair | undefined;
+
+  afterEach(async () => {
+    await pair?.close();
+    pair = undefined;
+    clearClientUrls();
+  });
+
+  const availabilityPath = `/internal/slots/${SLOT}/availability?organizer_id=${ORGANIZER}`;
+  const channelsPath = '/internal/channels';
+  const REGISTRY_NOTICE = 'The channel registry could not be read';
+  const registryRow = {
+    id: '70000000-0000-4000-8000-000000000001',
+    organizer_id: ORGANIZER,
+    code: 'reseller-acme',
+    display_name: 'Acme',
+    kind: 'reseller',
+    enabled: true,
+    revision: 1,
+    created_at: '2026-09-01T10:00:00Z',
+    updated_at: '2026-09-01T10:00:00Z',
+  };
+
+  async function renderSlot(kind: 'ga' | 'seated', registry: 'redirect' | 'read') {
+    pair = await startRedirectPair({
+      firstHop: (hit, targetOrigin) => {
+        if (hit.method === 'GET' && hit.path === availabilityPath) return jsonAnswer(availabilityBody(kind));
+        if (hit.method === 'GET' && hit.path === channelsPath) {
+          return registry === 'redirect'
+            ? redirectAnswer(targetOrigin, channelsPath)
+            : jsonAnswer({ channels: [registryRow] });
+        }
+        return jsonAnswer({ error: 'unexpected' }, 404);
+      },
+      target: () => jsonAnswer({ channels: [registryRow] }),
+    });
+    // Before the page imports its clients: they read their base URLs at import.
+    pointClientsAt(pair.firstHop.origin);
+    const response = await renderPage(SLOT_PAGE, new Request(`http://backoffice.test${slotPath}`), { id: SLOT });
+    return { status: response.status, html: await response.text(), p: pair };
+  }
+
+  it.each(['ga', 'seated'] as const)(
+    'keeps every %s row, marks none as unregistered and shows one notice when the read is redirected',
+    async (kind) => {
+      const { status, html, p } = await renderSlot(kind, 'redirect');
+
+      expect(status).toBe(200);
+      expect(p.target.hits).toEqual([]);
+      expect(p.firstHop.hits.filter((hit) => hit.path === channelsPath)).toHaveLength(1);
+      expect(html).not.toContain('Inventory is unavailable');
+      expect(html).toMatch(/<tr[^>]*data-channel="reseller-acme"/);
+      expect(html).toMatch(/<tr[^>]*data-channel="pos"/);
+      expect(html).not.toContain('data-unregistered');
+      expect(html).not.toContain('not in the channel registry');
+      expect(html.split(REGISTRY_NOTICE)).toHaveLength(2);
+      if (kind === 'ga') {
+        // Still editable: the registry is a lookup, not a constraint.
+        expect(html).toContain('data-action="save-allocations"');
+        expect(html).toContain('name="cap.0"');
+        expect(html).toContain('name="cap.1"');
+      } else {
+        expect(html).toContain('data-action="clear-allocations"');
+      }
+    },
+    30_000,
+  );
+
+  it.each(['ga', 'seated'] as const)(
+    'marks only the unregistered %s row after a successful read, with no notice',
+    async (kind) => {
+      const { html } = await renderSlot(kind, 'read');
+
+      const acme = /<tr[^>]*data-channel="reseller-acme"[^>]*>([\s\S]*?)<\/tr>/.exec(html)?.[1] ?? '';
+      const pos = /<tr[^>]*data-channel="pos"[^>]*>([\s\S]*?)<\/tr>/.exec(html)?.[1] ?? '';
+      expect(acme).not.toBe('');
+      expect(pos).not.toBe('');
+      expect(acme).not.toContain('data-unregistered');
+      expect(pos).toContain('data-unregistered');
+      expect(html).not.toContain(REGISTRY_NOTICE);
+    },
+    30_000,
+  );
 });

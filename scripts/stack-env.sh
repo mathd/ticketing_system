@@ -53,9 +53,14 @@ stack_identity "$ROOT" "$STACK" "${SMOKE_COMPOSE_PROJECT:-}"
 export GATEWAY_PORT=$((18080 + SLOT)) POSTGRES_PORT=$((15432 + SLOT)) NATS_PORT=$((14222 + SLOT)) \
        GRAFANA_PORT=$((13000 + SLOT)) PROM_PORT=$((19090 + SLOT)) OTLP_PORT=$((14318 + SLOT)) \
        CATALOG_PORT=$((15080 + SLOT)) INVENTORY_PORT=$((16080 + SLOT)) COMMERCE_PORT=$((17080 + SLOT)) PAYMENTS_PORT=$((17580 + SLOT)) \
-       ACCESS_PORT=$((18580 + SLOT)) \
+       ACCESS_PORT=$((18580 + SLOT)) RECOVERY_PORT=$((15532 + SLOT)) \
        ACCESS_EVENT_RETRY_BACKOFF=100ms,200ms,400ms,800ms,1s,1s \
+       NATS_ACCESS_TICKET_ISSUER_CONFIG=access-ticket-issuer.smoke.json \
        ACCESS_LIFECYCLE_CHECKPOINT_INTERVAL=1s
+# TKT-327: ACCESS_EVENT_RETRY_BACKOFF and NATS_ACCESS_TICKET_ISSUER_CONFIG above are ONE setting.
+# nats-init pre-provisions access-ticket-issuer from
+# deploy/nats/consumers/$NATS_ACCESS_TICKET_ISSUER_CONFIG, and access refuses to start when the
+# durable's BackOff differs from ACCESS_EVENT_RETRY_BACKOFF. Change both or neither.
 echo "$STACK: project=$PROJECT gateway=$GATEWAY_PORT postgres=$POSTGRES_PORT nats=$NATS_PORT (slot $SLOT from $ROOT)"
 
 # One credential per invocation (TKT-83): generated here so the isolated
@@ -141,10 +146,11 @@ for role in CATALOG INVENTORY COMMERCE PAYMENTS ACCESS; do
 done
 unset password
 
-# TKT-170 / ADR-072: NATS per-principal credentials. Seven independent draws.
+# TKT-170 / ADR-072: NATS per-principal credentials. Six independent draws (TKT-326 removed
+# the operator principal: reprocess-quarantine no longer uses NATS).
 # Exported for compose (NATS_<PRINCIPAL>_PASSWORD) and the smoke test process (SMOKE_NATS_<PRINCIPAL>_PASSWORD).
 # Never print credential values.
-for role in ADMIN CATALOG INVENTORY INVENTORY_REPROCESS COMMERCE PAYMENTS ACCESS; do
+for role in ADMIN CATALOG INVENTORY COMMERCE PAYMENTS ACCESS; do
 	nats_pass=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
 	export "NATS_${role}_PASSWORD=$nats_pass"
 	export "SMOKE_NATS_${role}_PASSWORD=$nats_pass"

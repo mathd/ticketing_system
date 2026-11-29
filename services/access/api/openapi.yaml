@@ -66,10 +66,13 @@ paths:
     post:
       operationId: refundTickets
       summary: Void a refund's share of an order's tickets (internal; commerce only)
-      # TKT-157 / ADR-038. Selection is the lowest unrefunded ticket ids ascending,
-      # made stable across a replay by the refund-derived lifecycle event id.
+      # TKT-157 / ADR-038. Selection is the lowest ticket ids ascending among tickets
+      # with neither a refunded nor an exchanged event (TKT-527), made stable across a
+      # replay by the refund-derived lifecycle event id.
       # 503 means "not yet": issuance is asynchronous, so a refund can outrun it, and
       # the caller must keep the obligation rather than read it as "nothing to void".
+      # 409 is also a definite refusal when exchanged tickets leave too few eligible
+      # tickets (TKT-527), with a different error text from refund-id reuse.
       parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TicketRefundCreate'}}}}
       responses:
@@ -135,6 +138,11 @@ paths:
         '200': {description: Tickets re-sent (or replay of an earlier request), content: {application/json: {schema: {$ref: '#/components/schemas/TicketRedelivery'}}}}
         '400': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
+        # Two decided refusals; nothing is sent in this call. The idempotency key is
+        # bound to a different order. Or no ticket is eligible (TKT-526): every issued
+        # ticket of the order in the organizer's scope is refunded or exchanged, or a
+        # replay's key holds attempts only on such tickets. That body is exactly
+        # {"error":"no eligible tickets for this resend"}.
         '409': {$ref: '#/components/responses/Error'}
         # The order has reached its per-order redelivery bound (ADR-068). Declared
         # because ADR-028's response validation is fail-closed: an undeclared status is
@@ -190,9 +198,10 @@ paths:
             the same answer, and the same reasoning, as the scan routes.
           content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
         '500': {$ref: '#/components/responses/Error'}
-        # Deliberately no 503: this handler has no service-unavailable branch,
-        # and declaring a status it cannot answer is drift in the other
-        # direction (ADR-028).
+        # The device lookup could not answer before any feed read (TKT-557,
+        # ADR-085 §8 ticket 0). The request hook answers it, outside the
+        # ordinary response validator, so a test validates the capture.
+        '503': {$ref: '#/components/responses/Error'}
   /orders/{ref}/tickets:
     get:
       operationId: getTickets
@@ -276,6 +285,11 @@ components:
         # A count, not the tickets. The caller already renders the order's ticket
         # bundle from its own read; what it must never receive from this operation is
         # the buyer's address or a capability link, so neither is representable here.
+        #
+        # The number of tickets this call's claim returned (TKT-526): the valid
+        # tickets of a fresh claim, or on a replay the still-valid subset of the key's
+        # original attempts, accepted ones included. A replay can report fewer than
+        # the first call did. The count stored with the first claim stays historical.
         ticket_count: {type: integer, minimum: 1, maximum: 50}
         replay: {type: boolean}
     TicketRefundCreate:
@@ -417,13 +431,64 @@ components:
     Ticket:
       type: object
       additionalProperties: false
-      required: [ticket_id, qr_payload, issued_at, history, qr_url]
+      required: [ticket_id, qr_payload, issued_at, history, qr_url, validity, performance_timezone]
       properties:
         ticket_id: {type: string, format: uuid}
+        performance_timezone:
+          type: string
+          minLength: 1
+          nullable: true
+          description: >
+            The IANA time zone of this ticket's performance (TKT-365, ADR-083). A
+            ticket view shows history times in this zone. Access reads it from
+            Catalog each time it serves the bundle. It is null when Catalog cannot
+            answer in time or does not know the performance; a client then shows
+            times in labelled UTC. Per ticket, because an exchange can put tickets
+            for different performances under one reference. Required and nullable:
+            "the zone is unknown" is a different fact from "the field is absent".
         qr_payload: {type: string}
         issued_at: {type: string, format: date-time, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-5][0-9]([.][0-9]+)?([Zz]|[+-][0-9]{2}:[0-9]{2})$'}
         history: {type: array, items: {$ref: '#/components/schemas/LifecycleEvent'}}
         qr_url: {type: string}
+        validity: {$ref: '#/components/schemas/TicketValidity'}
+    TicketValidity:
+      description: >
+        The presentation verdict for one ticket (TKT-355, ADR-012 § TKT-355
+        amendment). Access derives it from the ticket's lifecycle history each
+        time it serves the bundle; it is not stored. A refund makes the ticket
+        voided with reason refunded; otherwise an exchange makes it voided with
+        reason exchanged; otherwise it is valid. "valid" means "no recorded
+        refund or exchange". It does not promise admission: the gate decides
+        admission from Access state, and this verdict controls only what a
+        ticket view shows.
+      # oneOf, although commerce's ReservationCreate and catalog's PriceResolution
+      # avoid it. Their reason does not apply here. The generated Go model becomes
+      # an opaque union, but no Go code uses it: the bundle handler writes its own
+      # value. And unlike PriceResolution, a consumer branches on this pair: the
+      # generated TypeScript type is a true union, so a reason exists only on a
+      # voided verdict and the storefront's exhaustive switch fails the build when
+      # a status or reason is added.
+      oneOf:
+        - $ref: '#/components/schemas/TicketValid'
+        - $ref: '#/components/schemas/TicketVoided'
+      discriminator:
+        propertyName: status
+        mapping:
+          valid: '#/components/schemas/TicketValid'
+          voided: '#/components/schemas/TicketVoided'
+    TicketValid:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: {type: string, enum: [valid]}
+    TicketVoided:
+      type: object
+      additionalProperties: false
+      required: [status, reason]
+      properties:
+        status: {type: string, enum: [voided]}
+        reason: {type: string, enum: [refunded, exchanged]}
     TicketBundle:
       type: object
       additionalProperties: false
