@@ -2,7 +2,7 @@
 
 Process configuration uses environment variables; CLI commands also have flags. Base Compose,
 overlays, and service startup code determine what reaches each process. This page explains key
-relationships and limits. The [override register](configuration-reference.md) covers all 55 base
+relationships and limits. The [override register](configuration-reference.md) covers all 56 base
 Compose interpolations, code-only Commerce worker settings, and overlay port inputs.
 
 ## Shared settings and Access event settings
@@ -11,7 +11,7 @@ Compose interpolations, code-only Commerce worker settings, and overlay port inp
 |---|---|---|
 | `PORT` | listen port | `8080` |
 | `DATABASE_URL` | own Postgres database (ADR-007: one DB + role per service) | — (required) |
-| `NATS_URL` | JetStream bus | — (required) |
+| `NATS_URL` | JetStream bus; Payments does not read it (ADR-073) | — (required) |
 | `DB_MAX_OPEN_CONNS` | maximum open database connections per service | `25` |
 | `DB_MAX_IDLE_CONNS` | maximum idle database connections; must not exceed open | `10` |
 | `DB_CONN_MAX_LIFETIME` | maximum lifetime of a pooled connection | `30m` |
@@ -28,7 +28,7 @@ Compose interpolations, code-only Commerce worker settings, and overlay port inp
 |---|---|---|
 | `HTTP_READ_HEADER_TIMEOUT` | deadline for reading request headers | `5s` |
 | `HTTP_READ_TIMEOUT` | deadline for reading the complete request | `15s` |
-| `HTTP_WRITE_TIMEOUT` | deadline for writing the response | `30s` |
+| `HTTP_WRITE_TIMEOUT` | deadline for writing the response | `30s`; gateway `35s` |
 | `HTTP_IDLE_TIMEOUT` | keep-alive idle timeout | `60s` |
 
 Durations use Go duration syntax and must be positive. Database counts must be positive. A process
@@ -39,20 +39,45 @@ contract. Compose forwards these variables to every applicable process.
 Both processes refuse to start when the resolved value is below `30s`. The error names the variable
 and the minimum. The check runs before the process opens any resource or listener. The scanner can
 show a result up to 30 s after a scan, so a shorter write deadline would lose more committed answers.
-Compose forwards one value to both processes, and Compose itself accepts `29s`: the processes refuse
-it. The other services keep their current policy.
+The other services keep their current policy.
 
-Equality is allowed, and it does not close the race. The gateway starts its write deadline before
-the forwarded Access request starts its own, so with equal values the gateway deadline can expire
-first and lose a response that Access committed. `HTTP_READ_TIMEOUT` is a request-read deadline, not
-a handler deadline: nothing guarantees a total handler time.
+**The gateway's write default is `35s`; every other process keeps `30s`** (TKT-336,
+[ADR-073](adr/ADR-073-runtime-bounds-and-service-dependencies.md)). The binary and Compose both use
+these defaults. The gateway also needs `HTTP_WRITE_TIMEOUT` to be strictly greater than
+`GATEWAY_PROXY_TIMEOUT` (see [Gateway](#gateway)), so with the default `30s` proxy budget it refuses a
+write timeout of `30s` or less. A shell or `.env` value of `HTTP_WRITE_TIMEOUT` reaches Access and the
+gateway alike. Compose itself accepts `29s`: both processes refuse it. Compose also accepts an
+explicit `30s`: Access accepts it, and the gateway refuses it with the proxy upper-bound message.
+
+To upgrade an `.env` that sets `HTTP_WRITE_TIMEOUT=30s`, remove that line to use the split defaults,
+or set a value above the gateway's proxy budget, for example `45s` with `GATEWAY_PROXY_TIMEOUT=40s`.
+
+The proxy budget does not close the boundary race with Access. The gateway starts its proxy timer
+before the forwarded Access request starts Access's write deadline. With the defaults, the gateway's
+30 s proxy timer expires first, so a response that Access commits at that boundary becomes a gateway
+`504` and its outcome stays uncertain. A proxy budget equal to Access's write timeout is allowed and
+does not close this race. `HTTP_READ_TIMEOUT` is a request-read deadline, not a handler deadline:
+nothing guarantees a total handler time.
 
 ## Gateway
 
-The HTTP variables above, `PORT`, `OTEL_EXPORTER_OTLP_ENDPOINT`, plus one URL per registered route:
-`CATALOG_URL`, `INVENTORY_URL`, `COMMERCE_URL`, `PAYMENTS_URL`, `ACCESS_URL`,
-`STOREFRONT_URL`, `SCANNER_URL`, `BACKOFFICE_URL`. The gateway refuses to start if a registered
-route's env var is missing. The route table is explicit by design.
+The HTTP variables above, `PORT`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `GATEWAY_PROXY_TIMEOUT`, plus one
+URL per registered route: `CATALOG_URL`, `INVENTORY_URL`, `COMMERCE_URL`, `PAYMENTS_URL`,
+`ACCESS_URL`, `STOREFRONT_URL`, `SCANNER_URL`, `BACKOFFICE_URL`. The gateway refuses to start if a
+registered route's env var is missing. The route table is explicit by design.
+
+`GATEWAY_PROXY_TIMEOUT` (default `30s`) is the upstream budget of every proxied request (TKT-336,
+[ADR-073](adr/ADR-073-runtime-bounds-and-service-dependencies.md)). The accepted range is
+`30s ≤ GATEWAY_PROXY_TIMEOUT < HTTP_WRITE_TIMEOUT`, using the gateway's resolved write timeout
+(default `35s`). The gateway checks, in this order, the TKT-557 write floor, a positive duration, the
+`30s` floor, and the strict upper bound, and refuses to start with a separate message for each. The
+`30s` floor keeps a gateway `504` from ending the scanner's 30 s window early. The binary refuses an
+explicitly empty value; Compose replaces an empty value with the default.
+
+The budget covers active upstream I/O: headers, the response body, and upgraded connections. It does
+not guarantee that a `504` reaches a blocked or disconnected client. Before upstream headers, the
+gateway answers `504` only when its own budget expired, and `502` for every other proxy error. After
+upstream headers, it aborts a stalled body. Upgraded connections close when the budget ends.
 
 ## Commerce: ACCESS_URL and the refund reversal runner
 

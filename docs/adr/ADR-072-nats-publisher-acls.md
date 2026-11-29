@@ -71,7 +71,7 @@ variables (seven until TKT-326 removed the operator identity of §4).
 | `commerce` | `platform.commerce.order.completed`, `platform.commerce.order.exchanged` | — | `_INBOX.>` | — | Order completions and exchanges |
 | `access` | `platform.access.ticket-issuance.failed`, `platform.access.{lifecycle-integrity,admission-conflict,admission-policy-conflict}.alarm`, `$JS.API.STREAM.INFO.PLATFORM`, and consumer APIs scoped to its OWN durables for every MUTATING or CONSUMING call (`MSG.NEXT`/`ACK` on both; `CREATE` only for `access-slot-policy`, pinned to its one filter; none for `access-ticket-issuer`, which `nats-init` pre-provisions — TKT-327), with read-only `CONSUMER.INFO.PLATFORM.*` | — | `platform.commerce.order.completed`, `platform.commerce.order.exchanged`, `platform.catalog.performance.published`, the three `platform.access.*.alarm` subjects, `_INBOX.>` | — | Ticket issuance, policy projection, and alarms |
 | `inventory` | `$JS.API.STREAM.INFO.PLATFORM`, `CONSUMER.INFO`/`MSG.NEXT`/`ACK` scoped to `inventory-catalog-offering` (no `CREATE`: `nats-init` pre-provisions it — TKT-327), plus `CONSUMER.DELETE` for the single legacy durable `inventory-performance-provisioner` | All `platform.*` | `platform.catalog.performance.{published,archived,closed,reopened}`, `_INBOX.>` | — | Long-running inventory server. Cannot publish domain events |
-| `payments` | — | `>` | — | `>` | Healthcheck connection only (`IsConnected`) |
+| `payments` | — | `>` | — | `>` | Historical compatibility and negative broker ACL testing (no live runtime connection per ADR-073) |
 
 ### 2. The Adversary Model (ADR-021 discipline)
 

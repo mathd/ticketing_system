@@ -21,7 +21,21 @@ type HTTP struct {
 	IdleTimeout       time.Duration
 }
 
+// HTTPFromEnv resolves the server timeouts for the five services. The write
+// fallback is 30 s.
 func HTTPFromEnv() (HTTP, error) {
+	return httpFromEnv(30 * time.Second)
+}
+
+// GatewayHTTPFromEnv resolves the gateway's server timeouts (TKT-336, D9). It
+// reads the same variables as HTTPFromEnv. Only the write fallback differs:
+// 35 s, so that the default 30 s GATEWAY_PROXY_TIMEOUT stays strictly below
+// it. An explicit HTTP_WRITE_TIMEOUT applies to the gateway as given.
+func GatewayHTTPFromEnv() (HTTP, error) {
+	return httpFromEnv(35 * time.Second)
+}
+
+func httpFromEnv(writeFallback time.Duration) (HTTP, error) {
 	readHeader, err := duration("HTTP_READ_HEADER_TIMEOUT", 5*time.Second)
 	if err != nil {
 		return HTTP{}, err
@@ -30,7 +44,7 @@ func HTTPFromEnv() (HTTP, error) {
 	if err != nil {
 		return HTTP{}, err
 	}
-	write, err := duration("HTTP_WRITE_TIMEOUT", 30*time.Second)
+	write, err := duration("HTTP_WRITE_TIMEOUT", writeFallback)
 	if err != nil {
 		return HTTP{}, err
 	}
@@ -43,9 +57,9 @@ func HTTPFromEnv() (HTTP, error) {
 
 // RequireWriteTimeoutAtLeast refuses resolved settings whose write timeout is
 // below minimum (TKT-557). A process whose own contract needs a minimum calls
-// it right after HTTPFromEnv, before it creates any resource: Access and the
-// gateway need 30 s. The global defaults do not change, and other services
-// keep their current policy. The error names the variable and the minimum and
+// it right after HTTPFromEnv or GatewayHTTPFromEnv, before it creates any
+// resource: Access and the gateway need 30 s. Other services keep their
+// current policy. The error names the variable and the minimum and
 // echoes nothing secret.
 func (c HTTP) RequireWriteTimeoutAtLeast(minimum time.Duration) error {
 	if c.WriteTimeout < minimum {
@@ -314,6 +328,35 @@ func InternalTokenFromEnv() (string, error) {
 // reads it while running no OpenAPI validation at all (TKT-125).
 func ResponseValidationFromEnv() (bool, error) {
 	return boolean("OPENAPI_RESPONSE_VALIDATION_ENABLED", true)
+}
+
+// DefaultGatewayProxyTimeout is the upstream proxy budget when
+// GATEWAY_PROXY_TIMEOUT is absent (TKT-336, D8).
+const DefaultGatewayProxyTimeout = 30 * time.Second
+
+// minimumGatewayProxyTimeout is the smallest GATEWAY_PROXY_TIMEOUT the gateway
+// accepts (TKT-336, D8). The scanner gives a scan 30 s, and its clock starts
+// before the gateway's proxy timer. A budget of at least 30 s therefore cannot
+// end the scanner's window early with a gateway 504 (ADR-085 §2.4b).
+const minimumGatewayProxyTimeout = 30 * time.Second
+
+// GatewayProxyTimeoutFromEnv reads GATEWAY_PROXY_TIMEOUT and returns the
+// per-request upstream budget. It checks, in this order: a positive duration,
+// at least minimumGatewayProxyTimeout, and strictly less than writeTimeout,
+// the gateway's resolved HTTP_WRITE_TIMEOUT. Each check has its own
+// diagnostic. A zero writeTimeout refuses every value.
+func GatewayProxyTimeoutFromEnv(writeTimeout time.Duration) (time.Duration, error) {
+	timeout, err := duration("GATEWAY_PROXY_TIMEOUT", DefaultGatewayProxyTimeout)
+	if err != nil {
+		return 0, err
+	}
+	if timeout < minimumGatewayProxyTimeout {
+		return 0, fmt.Errorf("GATEWAY_PROXY_TIMEOUT must be at least %s, got %s", minimumGatewayProxyTimeout, timeout)
+	}
+	if timeout >= writeTimeout {
+		return 0, fmt.Errorf("GATEWAY_PROXY_TIMEOUT (%v) must be less than HTTP_WRITE_TIMEOUT (%v)", timeout, writeTimeout)
+	}
+	return timeout, nil
 }
 
 func duration(name string, fallback time.Duration) (time.Duration, error) {

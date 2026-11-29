@@ -47,7 +47,9 @@ type renderedService struct {
 	Environment map[string]*string `json:"environment"`
 }
 
-func renderCompose(t *testing.T, root string, files []string, writeTimeout string) map[string]renderedService {
+// renderCompose renders files with an empty env file. shellEnv holds the only
+// operator values the render sees, as if exported in the shell.
+func renderCompose(t *testing.T, root string, files []string, shellEnv map[string]string) map[string]renderedService {
 	t.Helper()
 	required := map[string]bool{}
 	for _, f := range files {
@@ -84,8 +86,8 @@ func renderCompose(t *testing.T, root string, files []string, writeTimeout strin
 	for _, name := range names {
 		cmd.Env = append(cmd.Env, name+"=dummy-"+strings.ToLower(name))
 	}
-	if writeTimeout != "" {
-		cmd.Env = append(cmd.Env, "HTTP_WRITE_TIMEOUT="+writeTimeout)
+	for name, value := range shellEnv {
+		cmd.Env = append(cmd.Env, name+"="+value)
 	}
 	out, err := cmd.Output()
 	if err != nil {
@@ -117,36 +119,79 @@ func envValue(t *testing.T, services map[string]renderedService, service, name s
 	return *v
 }
 
-// Both processes receive the same forwarded value, by default and with each
-// override, and the same check the processes run refuses 29s.
-func TestComposeForwardsTheWriteTimeoutToAccessAndGateway(t *testing.T) {
+// gatewayStartupCheck runs the gateway's startup configuration checks in the
+// order buildGateway runs them (TKT-336, A2): its own HTTP resolver, the
+// TKT-557 write floor, then the proxy budget.
+func gatewayStartupCheck(t *testing.T, writeTimeout, proxyTimeout string) error {
+	t.Helper()
+	t.Setenv("HTTP_WRITE_TIMEOUT", writeTimeout)
+	t.Setenv("GATEWAY_PROXY_TIMEOUT", proxyTimeout)
+	config, err := runtimecfg.GatewayHTTPFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.RequireWriteTimeoutAtLeast(30 * time.Second); err != nil {
+		return err
+	}
+	_, err = runtimecfg.GatewayProxyTimeoutFromEnv(config.WriteTimeout)
+	return err
+}
+
+// TKT-557 and TKT-336 (D9, A2): Access keeps the shared 30s write default and
+// the gateway gets 35s write and a 30s proxy budget. A shared override reaches
+// both processes. Each rendered value goes through the checks the process
+// runs at startup: 29s is refused by both, and 30s is accepted by Access and
+// refused by the gateway because its default proxy budget is not below it.
+func TestComposeGivesAccessAndTheGatewayTheirTimeouts(t *testing.T) {
 	root := repoRoot(t)
 	for setName, files := range composeFileSets {
 		for _, tc := range []struct {
-			override, want string
-			refused        bool
+			name                       string
+			shellEnv                   map[string]string
+			accessWrite                string
+			accessRefused              bool
+			gatewayWrite, gatewayProxy string
+			gatewayRefusal             string
 		}{
-			{override: "", want: "30s"},
-			{override: "29s", want: "29s", refused: true},
-			{override: "30s", want: "30s"},
-			{override: "45s", want: "45s"},
+			{name: "defaults", accessWrite: "30s", gatewayWrite: "35s", gatewayProxy: "30s"},
+			{name: "shared write 29s", shellEnv: map[string]string{"HTTP_WRITE_TIMEOUT": "29s"},
+				accessWrite: "29s", accessRefused: true, gatewayWrite: "29s", gatewayProxy: "30s",
+				gatewayRefusal: "HTTP_WRITE_TIMEOUT must be at least 30s"},
+			{name: "shared write 30s", shellEnv: map[string]string{"HTTP_WRITE_TIMEOUT": "30s"},
+				accessWrite: "30s", gatewayWrite: "30s", gatewayProxy: "30s",
+				gatewayRefusal: "GATEWAY_PROXY_TIMEOUT (30s) must be less than HTTP_WRITE_TIMEOUT (30s)"},
+			{name: "write 45s proxy 40s", shellEnv: map[string]string{"HTTP_WRITE_TIMEOUT": "45s", "GATEWAY_PROXY_TIMEOUT": "40s"},
+				accessWrite: "45s", gatewayWrite: "45s", gatewayProxy: "40s"},
 		} {
-			t.Run(setName+" override="+tc.override, func(t *testing.T) {
-				services := renderCompose(t, root, files, tc.override)
-				for _, service := range []string{"access", "gateway"} {
-					got := envValue(t, services, service, "HTTP_WRITE_TIMEOUT")
-					if got != tc.want {
-						t.Fatalf("%s HTTP_WRITE_TIMEOUT = %q, want %q", service, got, tc.want)
-					}
-					t.Setenv("HTTP_WRITE_TIMEOUT", got)
-					config, err := runtimecfg.HTTPFromEnv()
-					if err != nil {
-						t.Fatal(err)
-					}
-					err = config.RequireWriteTimeoutAtLeast(30 * time.Second)
-					if tc.refused != (err != nil) {
-						t.Fatalf("%s %s: refused=%v, want %v (%v)", service, got, err != nil, tc.refused, err)
-					}
+			t.Run(setName+" "+tc.name, func(t *testing.T) {
+				services := renderCompose(t, root, files, tc.shellEnv)
+
+				accessWrite := envValue(t, services, "access", "HTTP_WRITE_TIMEOUT")
+				if accessWrite != tc.accessWrite {
+					t.Fatalf("access HTTP_WRITE_TIMEOUT = %q, want %q", accessWrite, tc.accessWrite)
+				}
+				t.Setenv("HTTP_WRITE_TIMEOUT", accessWrite)
+				config, err := runtimecfg.HTTPFromEnv()
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = config.RequireWriteTimeoutAtLeast(30 * time.Second)
+				if tc.accessRefused != (err != nil) {
+					t.Fatalf("access %s: refused=%v, want %v (%v)", accessWrite, err != nil, tc.accessRefused, err)
+				}
+
+				gatewayWrite := envValue(t, services, "gateway", "HTTP_WRITE_TIMEOUT")
+				gatewayProxy := envValue(t, services, "gateway", "GATEWAY_PROXY_TIMEOUT")
+				if gatewayWrite != tc.gatewayWrite || gatewayProxy != tc.gatewayProxy {
+					t.Fatalf("gateway HTTP_WRITE_TIMEOUT=%q GATEWAY_PROXY_TIMEOUT=%q, want %q and %q",
+						gatewayWrite, gatewayProxy, tc.gatewayWrite, tc.gatewayProxy)
+				}
+				err = gatewayStartupCheck(t, gatewayWrite, gatewayProxy)
+				switch {
+				case tc.gatewayRefusal == "" && err != nil:
+					t.Fatalf("gateway write %s proxy %s refused: %v", gatewayWrite, gatewayProxy, err)
+				case tc.gatewayRefusal != "" && (err == nil || !strings.Contains(err.Error(), tc.gatewayRefusal)):
+					t.Fatalf("gateway write %s proxy %s: err = %v, want %q", gatewayWrite, gatewayProxy, err, tc.gatewayRefusal)
 				}
 			})
 		}
@@ -160,7 +205,7 @@ func TestComposeAccessDatabaseURLsAreExplicitDisable(t *testing.T) {
 	root := repoRoot(t)
 	for setName, files := range composeFileSets {
 		t.Run(setName, func(t *testing.T) {
-			services := renderCompose(t, root, files, "")
+			services := renderCompose(t, root, files, nil)
 			want := "postgres://access:dummy-access_db_password@postgres:5432/access?sslmode=disable"
 			for _, service := range []string{"access-migrate", "access-lifecycle-backfill", "access"} {
 				dsn := envValue(t, services, service, "DATABASE_URL")

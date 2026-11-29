@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -439,6 +440,139 @@ func TestOptionalCredentialAppliesNoLengthFloor(t *testing.T) {
 	if _, err := OptionalCredential("TEST_OPTIONAL_CREDENTIAL", "fake"); err != nil {
 		t.Fatalf("OptionalCredential must apply no length floor: %v", err)
 	}
+}
+
+// unsetEnv removes name for the duration of the test. t.Setenv registers the
+// restore; the explicit unset then makes the variable absent, not empty.
+func unsetEnv(t *testing.T, name string) {
+	t.Helper()
+	t.Setenv(name, "")
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatalf("unsetenv %s: %v", name, err)
+	}
+}
+
+// TKT-336 (D8, D9): the gateway gets its own 35s write fallback, and every
+// other process keeps 30s. The expected values are literals from the plan, not
+// production constants, so a changed default goes red here.
+func TestGatewayHTTPDefaultsAndOverrides(t *testing.T) {
+	for _, name := range []string{"HTTP_READ_HEADER_TIMEOUT", "HTTP_READ_TIMEOUT", "HTTP_WRITE_TIMEOUT", "HTTP_IDLE_TIMEOUT"} {
+		unsetEnv(t, name)
+	}
+	shared, err := HTTPFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shared.WriteTimeout != 30*time.Second {
+		t.Fatalf("shared write default = %v, want 30s", shared.WriteTimeout)
+	}
+	gateway, err := GatewayHTTPFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gateway != (HTTP{5 * time.Second, 15 * time.Second, 35 * time.Second, time.Minute}) {
+		t.Fatalf("gateway defaults = %#v, want write 35s and the shared read, header and idle defaults", gateway)
+	}
+
+	t.Setenv("HTTP_WRITE_TIMEOUT", "45s")
+	t.Setenv("HTTP_READ_TIMEOUT", "20s")
+	override, err := GatewayHTTPFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if override.WriteTimeout != 45*time.Second || override.ReadTimeout != 20*time.Second {
+		t.Fatalf("gateway overrides = %#v, want write 45s and read 20s", override)
+	}
+
+	t.Setenv("HTTP_WRITE_TIMEOUT", "0s")
+	if _, err := GatewayHTTPFromEnv(); err == nil {
+		t.Fatal("GatewayHTTPFromEnv accepted HTTP_WRITE_TIMEOUT=0s")
+	}
+}
+
+const (
+	proxyDurationDiagnostic = "GATEWAY_PROXY_TIMEOUT must be a positive duration"
+	proxyFloorDiagnostic    = "GATEWAY_PROXY_TIMEOUT must be at least 30s"
+	proxyUpperDiagnostic    = "must be less than HTTP_WRITE_TIMEOUT"
+)
+
+// TKT-336 (D8): 30s <= GATEWAY_PROXY_TIMEOUT < the gateway's resolved write
+// timeout. Each guard has its own case with the earlier guards satisfied, and
+// each refusal asserts its own diagnostic and not the others.
+func TestGatewayProxyTimeoutFromEnv(t *testing.T) {
+	t.Run("default is 30s when unset", func(t *testing.T) {
+		unsetEnv(t, "GATEWAY_PROXY_TIMEOUT")
+		unsetEnv(t, "HTTP_WRITE_TIMEOUT")
+		config, err := GatewayHTTPFromEnv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		timeout, err := GatewayProxyTimeoutFromEnv(config.WriteTimeout)
+		if err != nil {
+			t.Fatalf("defaults refused: %v", err)
+		}
+		if timeout != 30*time.Second {
+			t.Fatalf("timeout = %v, want 30s", timeout)
+		}
+	})
+
+	t.Run("accepts the 30s floor itself", func(t *testing.T) {
+		t.Setenv("GATEWAY_PROXY_TIMEOUT", "30s")
+		timeout, err := GatewayProxyTimeoutFromEnv(35 * time.Second)
+		if err != nil {
+			t.Fatalf("30s with a 35s write timeout refused: %v", err)
+		}
+		if timeout != 30*time.Second {
+			t.Fatalf("timeout = %v, want 30s", timeout)
+		}
+	})
+
+	t.Run("forwards both overrides", func(t *testing.T) {
+		t.Setenv("GATEWAY_PROXY_TIMEOUT", "40s")
+		t.Setenv("HTTP_WRITE_TIMEOUT", "45s")
+		config, err := GatewayHTTPFromEnv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		timeout, err := GatewayProxyTimeoutFromEnv(config.WriteTimeout)
+		if err != nil {
+			t.Fatalf("40s with a 45s write timeout refused: %v", err)
+		}
+		if timeout != 40*time.Second {
+			t.Fatalf("timeout = %v, want 40s", timeout)
+		}
+	})
+
+	for _, tc := range []struct{ name, value string }{
+		{"empty", ""},
+		{"malformed", "not-a-duration"},
+		{"zero", "0s"},
+		{"negative", "-5s"},
+	} {
+		t.Run("refuses "+tc.name+" as a duration", func(t *testing.T) {
+			t.Setenv("GATEWAY_PROXY_TIMEOUT", tc.value)
+			_, err := GatewayProxyTimeoutFromEnv(35 * time.Second)
+			if err == nil || !strings.Contains(err.Error(), proxyDurationDiagnostic) {
+				t.Fatalf("err = %v, want %q", err, proxyDurationDiagnostic)
+			}
+		})
+	}
+
+	t.Run("refuses 29.999s with the floor diagnostic", func(t *testing.T) {
+		t.Setenv("GATEWAY_PROXY_TIMEOUT", "29.999s")
+		_, err := GatewayProxyTimeoutFromEnv(35 * time.Second)
+		if err == nil || !strings.Contains(err.Error(), proxyFloorDiagnostic) || strings.Contains(err.Error(), proxyUpperDiagnostic) {
+			t.Fatalf("err = %v, want only %q", err, proxyFloorDiagnostic)
+		}
+	})
+
+	t.Run("refuses a value equal to the write timeout with the upper-bound diagnostic", func(t *testing.T) {
+		t.Setenv("GATEWAY_PROXY_TIMEOUT", "35s")
+		_, err := GatewayProxyTimeoutFromEnv(35 * time.Second)
+		if err == nil || !strings.Contains(err.Error(), proxyUpperDiagnostic) || strings.Contains(err.Error(), proxyFloorDiagnostic) {
+			t.Fatalf("err = %v, want only %q", err, proxyUpperDiagnostic)
+		}
+	})
 }
 
 // TKT-557: Access and the gateway refuse a resolved write timeout below 30 s.
