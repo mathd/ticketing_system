@@ -63,7 +63,14 @@ export function createUnresolvedRedeliveryTracker(
   clock: () => number = Date.now,
 ): UnresolvedRedeliveryTracker {
   const outstanding = new Map<string, Entry>();
-  const key = (organizerId: string, orderId: string) => `${organizerId} ${orderId}`;
+  // Organizer and order ids are UUIDs, which compare without case, and the order parser
+  // accepts either case. Staff A can submit an order in upper case and staff B look it
+  // up in lower case; both must find the one saved request (TKT-615). The refund tracker
+  // in unresolved-refunds.ts folds its key the same way (TKT-525). Only the map key is
+  // folded: the saved request, its order id and its opaque idempotency key come back
+  // exactly as noted.
+  const key = (organizerId: string, orderId: string) =>
+    `${organizerId.toLowerCase()} ${orderId.toLowerCase()}`;
 
   return {
     note(organizerId, request) {
