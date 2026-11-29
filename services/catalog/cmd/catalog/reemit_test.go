@@ -36,7 +36,7 @@ func TestCommandRegistryInvokesEveryCatalogCallback(t *testing.T) {
 		"provision-staff", "validate-rules",
 	}
 	withArgsCommands := map[string]bool{
-		"reemit-policies": true, "reemit-orphan-prevention": true,
+		"reemit-policies": true, "reemit-orphan-prevention": true, "reemit-best-available-ordering": true,
 		"provision-staff": true, "validate-rules": true,
 	}
 	if len(registry) != len(names) {

@@ -328,7 +328,8 @@ func TestCommandRegistryInvokesEveryCommerceCallback(t *testing.T) {
 	withArgsCommands := map[string]bool{
 		"enrol-reseller": true, "revoke-reseller": true, "list-resellers": true,
 		"list-parked": true, "unpark-order": true, "list-wedged-exchanges": true,
-		"unwind-exchange": true,
+		"unwind-exchange": true, "record-refund-outcome": true,
+		"list-settled-unswitched-exchanges": true, "abandon-exchange": true,
 	}
 	if len(registry) != len(names) {
 		t.Fatalf("registry has %d commands, test names %d", len(registry), len(names))
