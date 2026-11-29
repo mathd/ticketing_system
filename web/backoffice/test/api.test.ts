@@ -44,7 +44,7 @@ const PERFORMANCE_ID = '70000000-0000-4000-8000-000000000001';
 const TICKET_TYPE_ID = '80000000-0000-4000-8000-000000000001';
 const CHANNEL_ID = '90000000-0000-4000-8000-000000000001';
 const REFUND_ID = 'a0000000-0000-4000-8000-000000000001';
-import { confirmsAbandonedRefund, getOrderState, refundOrder } from '../src/lib/commerce';
+import { confirmedAbandonedRefundKeys, confirmsAbandonedRefund, getOrderState, refundOrder } from '../src/lib/commerce';
 import {
   getStaffAvailability,
   InventoryApiError,
@@ -889,6 +889,66 @@ describe('the committed-abandonment read (TKT-525)', () => {
       throw new TypeError('fetch failed');
     }));
     expect(await confirmsAbandonedRefund(ask)).toBe(false);
+  });
+});
+
+// TKT-616. The page asks commerce once and tests the key it tracks AFTER the wait,
+// so the read returns every abandoned key of the scoped order, with exact bytes.
+// Only a readable 200 for this order and organizer supplies keys; only rows with a
+// string key and `abandoned === true` count.
+describe('the abandoned refund key set (TKT-616)', () => {
+  const ORDER = 'abcdef01-2345-4678-89ab-cdef01234567';
+  // Two abandoned keys with letters, so a case-folding client changes them.
+  const ABANDONED_1 = 'AbCdEf01-0000-4000-8000-000000000001';
+  const ABANDONED_2 = 'a0000000-0000-4000-8000-00000000000b';
+  const ACTIVE = 'a0000000-0000-4000-8000-00000000000c';
+  const ask = { orderId: ORDER, organizerId: TEST_ORGANIZER_ID, assertion: 'session-assertion' };
+  function detail(overrides: Record<string, unknown> = {}) {
+    return {
+      order_id: ORDER,
+      organizer_id: TEST_ORGANIZER_ID,
+      status: 'completed',
+      refunds: [
+        { refund_id: 'r-1', idempotency_key: ABANDONED_1, abandoned: true },
+        { refund_id: 'r-2', idempotency_key: ACTIVE, abandoned: false },
+        null,
+        'not a row',
+        { refund_id: 'r-3', idempotency_key: 42, abandoned: true },
+        { refund_id: 'r-4', idempotency_key: 'a0000000-0000-4000-8000-00000000000d', abandoned: 'true' },
+        { refund_id: 'r-5', idempotency_key: 'a0000000-0000-4000-8000-00000000000e' },
+        { refund_id: 'r-6', abandoned: true },
+        { refund_id: 'r-7', idempotency_key: ABANDONED_2, abandoned: true },
+      ],
+      ...overrides,
+    };
+  }
+
+  it('returns exactly the abandoned keys of the scoped order, through the staff read', async () => {
+    const calls = spyFetch(detail(), 200);
+    const keys = await confirmedAbandonedRefundKeys(ask);
+    expect([...keys].sort()).toEqual([ABANDONED_1, ABANDONED_2].sort());
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe(`http://localhost:8082/internal/orders/${ORDER}`);
+    expect(calls[0].method).toBe('GET');
+    expect(calls[0].headers['X-Commerce-Staff-Write-Token']).toBe('commerce-test-credential');
+    expect(calls[0].headers['X-Catalog-Organizer-Assertion']).toBe('session-assertion');
+  });
+
+  it.each([
+    ['commerce answers 201 with the same positive body', detail(), 201],
+    ['commerce answers 500 with the same positive body', detail(), 500],
+    ['another order answered', detail({ order_id: 'deadbeef-1234-4567-89ab-cdef01234567' }), 200],
+    ['another organizer answered', detail({ organizer_id: '00000000-0000-0000-0000-000000000002' }), 200],
+  ])('returns the empty set when %s', async (_name, body, status) => {
+    spyFetch(body, status);
+    expect([...(await confirmedAbandonedRefundKeys(ask))]).toEqual([]);
+  });
+
+  it('fails as a configuration error when the credential is missing', async () => {
+    delete process.env.COMMERCE_STAFF_WRITE_TOKEN;
+    const calls = spyFetch(detail(), 200);
+    await expect(confirmedAbandonedRefundKeys(ask)).rejects.toThrow('COMMERCE_STAFF_WRITE_TOKEN is not set');
+    expect(calls).toEqual([]);
   });
 });
 

@@ -13,10 +13,17 @@
 // nothing public maps one to the other (see lib/order-console.ts). Both fields
 // are optional; the page renders whichever half it can answer.
 import Layout from '../layouts/Layout.astro';
-import { loadOrderConsole, parseLookup, parseRedelivery, parseRefund, type RedeliveryInput, type ConsoleView, type Lookup, type RefundInput } from '../lib/order-console';
-import { ABANDONED_REFUND_MESSAGE, confirmsAbandonedRefund, refundOrder } from '../lib/commerce';
+import { loadOrderConsole, parseLookup, parseRedelivery, parseRefund, type ConsoleView, type Lookup } from '../lib/order-console';
+import { NEW_REFUND_INSTRUCTION, confirmedAbandonedRefundKeys, refundOrder } from '../lib/commerce';
 import { redeliverOrderTickets } from '../lib/access';
-import { handleRefund, handleResend, type OrderActionResult } from '../lib/order-actions';
+import {
+  handleRefund,
+  handleResend,
+  resolveOrderForms,
+  type OrderActionResult,
+  type OrderForms,
+  type OrderPageAction,
+} from '../lib/order-actions';
 import { unresolvedRedeliveries } from '../lib/unresolved-redeliveries';
 import { unresolvedRefunds } from '../lib/unresolved-refunds';
 import { randomUUID } from 'node:crypto';
@@ -29,37 +36,18 @@ if (!staff) throw new Error('unauthenticated request reached the order console')
 // than no answer — a support agent would act on it.
 Astro.response.headers.set('Cache-Control', 'no-store');
 
-/**
- * What this request DID, and therefore what the page may say about it.
- *
- * One value rather than four flags: the four accreted one review round at a
- * time, and every combination they could express that is not one of these is a
- * state the page has no copy for. `ambiguous` lives inside the refusal it
- * qualifies because that is the only variant it means anything for. The four
- * action variants come from the handlers in lib/order-actions.ts (TKT-616).
- */
-type Action =
-  | { kind: 'none' }
-  | { kind: 'lookup-refused'; message: string }
-  | OrderActionResult['action'];
-
-let action: Action = { kind: 'none' };
+let action: OrderPageAction = { kind: 'none' };
 let view: ConsoleView | null = null;
 let lookedUp: Lookup = {};
-// Echoed back so the agent can correct what they typed. Quantity and reason are
-// cleared on a successful refund and kept otherwise.
+// Echoed back so the agent can correct what they typed. Only a refund POST carries
+// refund terms, and the resolver decides whether a fresh form may reuse them.
 let submitted = { order_id: '', ticket_ref: '', quantity: '', reason: '' };
-// The refund still hanging over this order: commerce may have moved money and
-// has not said so. While this is set the page offers only the retry, never a new
-// refund. Null when there is nothing outstanding.
-let unresolved: RefundInput | null = null;
-// The resend still hanging over this order: access may have handed some or all of its
-// tickets to the transport without telling us. While this is set the page offers the
-// ORIGINAL key, which access resumes rather than re-sends (ai-review F1).
-let unresolvedResend: RedeliveryInput | null = null;
-// Set when this request retired a saved retry because commerce confirmed that an
-// operator abandoned its refund.
-let retiredAbandoned = false;
+let clearTerms = false;
+// The order whose saved refund this page recovers, whether the page found one after
+// its lookup, and the keys commerce's staff read reported abandoned for it.
+let refundOrderId: string | undefined;
+let sawSavedRefund = false;
+let abandonedRefundKeys: ReadonlySet<string> = new Set();
 
 if (Astro.request.method === 'POST') {
   const form = await Astro.request.formData();
@@ -75,9 +63,9 @@ if (Astro.request.method === 'POST') {
     reason: refunding ? field('reason') : '',
   };
 
-  // 1. Apply the action, if there is one. Its outcome, its HTTP status and the
-  //    request left outstanding on the order belong to the action alone; step 2
-  //    reloads the order beneath it and must overwrite none of them.
+  // 1. Apply the action, if there is one. Its outcome, its HTTP status and its
+  //    term-clearing decision belong to the action alone; the lookup below must
+  //    overwrite none of them.
   const result: OrderActionResult | null = refunding
     ? await handleRefund(
         { parsed: parseRefund(field), submittedOrderId: submitted.order_id },
@@ -90,118 +78,63 @@ if (Astro.request.method === 'POST') {
       : null;
   if (result) {
     action = result.action;
-    // The resend form reads its tracker after the last upstream wait (below).
-    if (result.kind === 'refund') unresolved = result.outstanding;
     if (result.status !== undefined) Astro.response.status = result.status;
-    if (result.clearTerms) submitted = { ...submitted, quantity: '', reason: '' };
+    if (result.kind === 'refund') clearTerms = result.clearTerms;
   }
 
-  // 2. Load the view, so the page shows what it is talking about either way.
+  // 2. Load the view, so the page shows what it is talking about either way. Only a
+  //    plain lookup takes its status from the view or reports a lookup refusal.
   const lookup = parseLookup(submitted.order_id, submitted.ticket_ref);
   if (lookup.ok) {
     lookedUp = lookup.value;
     view = await loadOrderConsole(lookup.value);
     if (!result) Astro.response.status = view.status;
-    // Each form must offer the request still outstanding for its own action, from
-    // the server-side tracker, even when the order read failed. A refund handler
-    // already supplied its own; read the refund tracker here on every other path.
-    // Otherwise the simplest recovery ("look it up again", or the other action's
-    // button) offers a freshly keyed form: a second refund while one may have moved
-    // money, or a second resend that sends every ticket again and uses another slot
-    // of the per-order bound (ADR-068). The resend tracker is read after step 3.
-    const orderId = lookup.value.orderId;
-    if (orderId && result?.kind !== 'refund') {
-      unresolved = unresolvedRefunds.find(staff.organizerId, orderId) ?? null;
-    }
   } else if (!result) {
     action = { kind: 'lookup-refused', message: lookup.message };
   }
 
-  // 3. A saved retry whose refund an operator abandoned (TKT-525, ADR-087). The
-  //    retry is keyed by organizer and order and keeps the original request, so
-  //    another staff member's retry is a generic 409 and never `refund_abandoned`.
-  //    Commerce's staff read, scoped by this session's organizer, settles it:
-  //    retire the saved retry only when that read confirms a committed
-  //    abandonment for this exact organizer, order and key. Any other answer
-  //    keeps it. The next form then has a fresh key and this session's identity.
-  //    It runs on a refund POST, a resend POST and a plain lookup alike, whenever
-  //    the page holds a saved refund. A resend result stays visible after the
-  //    retirement; only a refund refusal gives way to the abandonment notice.
-  if (unresolved) {
-    const saved = unresolved;
-    const abandoned = await confirmsAbandonedRefund({
-      orderId: saved.orderId,
+  // 3. The saved refund, checked after the lookup on every path. A refund POST whose
+  //    combined lookup fails still recovers its order from the order field alone:
+  //    it is the one path that offered its saved retry without a lookup. Plain
+  //    lookups and resend POSTs keep the lookup's answer (A6).
+  //    When a saved refund exists, ask commerce's staff read, scoped by this
+  //    session's organizer, which refund keys an operator abandoned (TKT-525,
+  //    ADR-087). The retry is keyed by organizer and order and keeps the original
+  //    request, so another staff member's retry is a generic 409 and never
+  //    `refund_abandoned`. The read can settle it; the write cannot.
+  refundOrderId = lookedUp.orderId;
+  if (!refundOrderId && refunding) {
+    const orderOnly = parseLookup(submitted.order_id, '');
+    if (orderOnly.ok) refundOrderId = orderOnly.value.orderId;
+  }
+  if (refundOrderId && unresolvedRefunds.find(staff.organizerId, refundOrderId)) {
+    sawSavedRefund = true;
+    abandonedRefundKeys = await confirmedAbandonedRefundKeys({
+      orderId: refundOrderId,
       organizerId: staff.organizerId,
-      idempotencyKey: saved.idempotencyKey,
       assertion: staff.organizerAssertion,
     });
-    if (abandoned) {
-      // A new refund after an abandonment is a deliberate decision, so its form
-      // starts blank, also when another response retired the key first.
-      submitted = { ...submitted, quantity: '', reason: '' };
-      // Only the response whose clear removed the key says that it retired it.
-      if (unresolvedRefunds.clear(staff.organizerId, saved.orderId, saved.idempotencyKey)) {
-        retiredAbandoned = true;
-        // The refusal of the retry says nothing more than this.
-        if (action.kind === 'refund-refused') action = { kind: 'none' };
-      }
-    }
-    // Commerce's read was an upstream wait. Meanwhile another response can have
-    // retired the saved key or claimed the order under a newer key. Choose the
-    // refund form from the tracker as it is now, not from `saved`.
-    unresolved = unresolvedRefunds.find(staff.organizerId, saved.orderId) ?? null;
-  }
-
-  // 4. The resend form, from its tracker after the last upstream wait. Every action
-  //    and read above can wait, and a concurrent resend can become ambiguous during
-  //    the wait. A snapshot taken earlier would offer a fresh key for an order that
-  //    has an unsettled resend.
-  if (lookedUp.orderId) {
-    unresolvedResend = unresolvedRedeliveries.find(staff.organizerId, lookedUp.orderId) ?? null;
   }
 }
 
-/**
- * The one place that decides whether a NEW refund may be offered, and with what.
- *
- * There is a completed order to refund and nothing outstanding on it — while
- * something is outstanding the page offers the retry and only the retry. The
- * key is minted HERE, which is what "per rendered form" means: two concurrent
- * submits of this form carry the same key and commerce replays the second,
- * while a deliberate second refund gets a new form and a new key.
- */
-const refundForm =
-  view?.order?.ok === true && view.order.value.status === 'completed' && !unresolved
-    ? { idempotencyKey: randomUUID(), quantity: submitted.quantity, reason: submitted.reason }
-    : null;
-
-/**
- * Whether a resend may be offered, and with what key.
- *
- * Gated on the same "there is a completed order here" condition as the refund
- * form, and for the same reason: an order the console could not load is one this
- * page cannot describe, and offering an action against it would be offering to
- * act on a guess.
- *
- * Deliberately NOT gated on `unresolved`, unlike the refund. That flag exists
- * because commerce may have MOVED MONEY without telling us; a resend has no such
- * hazard — its worst ambiguous case is one extra mail to the address already on
- * file. Blocking it while a refund is outstanding would withhold the recovery
- * action during exactly the incident where an agent most needs it.
- *
- * The key is minted HERE, per rendered form. Two concurrent submits of one form
- * carry the same key and access replays the second, while a deliberate second
- * resend gets a new form and a new key — which the per-order bound then counts.
- */
-const resendForm =
-  view?.order?.ok === true && view.order.value.status === 'completed'
-    ? // An outstanding key is REUSED, not replaced. Access treats a repeat of the same
-      // key as a resume: it finishes whatever it did not send and re-sends nothing it
-      // already did. A fresh key here would be a second request — it would send every
-      // ticket again and burn another slot of the per-order bound, while the page's own
-      // copy told the operator it was replaying (ai-review F1).
-      { idempotencyKey: unresolvedResend?.idempotencyKey ?? randomUUID(), resuming: unresolvedResend !== null }
-    : null;
+// 4. Every form and every retry instruction, from both trackers as they are after the
+//    last upstream wait. Nothing below waits or reads a tracker again.
+const resolved: OrderForms = resolveOrderForms({
+  organizerId: staff.organizerId,
+  action,
+  view,
+  lookupOrderId: lookedUp.orderId,
+  refundOrderId,
+  clearTerms,
+  submittedTerms: { quantity: submitted.quantity, reason: submitted.reason },
+  sawSavedRefund,
+  abandonedRefundKeys,
+  refunds: unresolvedRefunds,
+  resends: unresolvedRedeliveries,
+  mintKey: randomUUID,
+});
+const { refundRetry, refundForm, resendForm, retiredRefund, guidance } = resolved;
+action = resolved.action;
 ---
 
 <Layout title="Look up an order — Back-office">
@@ -335,39 +268,58 @@ const resendForm =
       </>
       )}
       {action.kind === 'refund-refused' && (
+        /* The page's one alert. Each sentence after the message is about THIS action,
+           and a retry instruction appears only when the form it names is rendered. */
         <p class="error" role="alert">
           {action.message}
-          {action.ambiguous && (
-            /* Never "no refund happened": commerce may have applied it. The key
-               below is preserved, so resubmitting is a replay. */
-            <> This refund may or may not have been applied. Submit the same request again — it
-            will replay rather than refund twice.</>
+          {action.reason === 'ambiguous' && (
+            /* Never "no refund happened": commerce may have applied it. */
+            <> This refund may or may not have been applied.</>
           )}
+          {guidance.replay && (
+            /* The retry form below carries this exact key, so resubmitting is a replay. */
+            <> Submit the same request again — it will replay rather than refund twice.</>
+          )}
+          {guidance.retrySavedRefund && <> Use the saved request below to retry that refund.</>}
+          {guidance.reconcile && (
+            /* The key that may have moved money is on no form here: a new submission
+               would be a second request, not a replay. */
+            <> No form on this page carries its key, so a new submission would not replay it.
+            Reconcile this refund before you start another one.</>
+          )}
+          {guidance.newRefundAfterAbandonment && <> {NEW_REFUND_INSTRUCTION}</>}
         </p>
       )}
     </section>
   )}
 
-  {retiredAbandoned && (
+  {retiredRefund && (
+    /* Separate from the action result: it names the saved request this response
+       retired, which can differ from the request just attempted (A4). */
     <section class="refund-result">
       <h2>Refund</h2>
-      <p role="status">{ABANDONED_REFUND_MESSAGE}</p>
+      <p role="status">
+        An operator recorded the saved refund as abandoned: {retiredRefund.quantity} ticket(s),
+        reason “{retiredRefund.reason}”.
+        {guidance.newRefundAfterRetirement && <> {NEW_REFUND_INSTRUCTION}</>}
+      </p>
     </section>
   )}
 
-  {unresolved && (
+  {refundRetry && (
     /* Rendered from the REQUEST, not from a reloaded order: the outage that lost
        the response may also have taken the read. Same key, same quantity, same
        reason — so submitting this is a replay commerce recognises, never a
        second refund. */
     <form method="post" action="" class="refund">
       <input type="hidden" name="_action" value="refund" />
-      <input type="hidden" name="order_id" value={unresolved.orderId} />
-      <input type="hidden" name="ticket_ref" value={submitted.ticket_ref} />
-      <input type="hidden" name="idempotency_key" value={unresolved.idempotencyKey} />
-      <input type="hidden" name="quantity" value={String(unresolved.quantity)} />
-      <input type="hidden" name="reason" value={unresolved.reason} />
+      <input type="hidden" name="order_id" value={refundRetry.orderId} />
+      <input type="hidden" name="ticket_ref" value={lookedUp.ref ?? ''} />
+      <input type="hidden" name="idempotency_key" value={refundRetry.idempotencyKey} />
+      <input type="hidden" name="quantity" value={String(refundRetry.quantity)} />
+      <input type="hidden" name="reason" value={refundRetry.reason} />
       <h2>Retry this refund</h2>
+      <p>Saved request: {refundRetry.quantity} ticket(s), reason “{refundRetry.reason}”.</p>
       <p>
         Submitting this again replays the same request — commerce will return the original
         refund rather than making a second one. Do not start a new refund for this order until
@@ -410,8 +362,15 @@ const resendForm =
           {action.ambiguous && (
             <p>
               Access did not confirm the outcome, so the mail <strong>may</strong> have gone out.
-              Submitting the same form again replays the same request rather than sending a second
-              time.
+              {guidance.replay && (
+                /* The resend form below carries this exact key. */
+                <> Submitting the same form again replays the same request rather than sending a
+                second time.</>
+              )}
+              {guidance.reconcile && (
+                <> No form on this page carries its key, so a new submission would not replay it.
+                Check whether the mail arrived before you send it again.</>
+              )}
             </p>
           )}
         </>
