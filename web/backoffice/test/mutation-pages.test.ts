@@ -679,6 +679,303 @@ describe('a saved resend survives a lookup in the other UUID case', () => {
   }, 30_000);
 });
 
+// TKT-616. Each action owns its result: the action to show, its outstanding request,
+// its HTTP status and whether the refund terms are cleared. The lookup reloads the order
+// beneath it and must change none of these. A POST for one action also reads the other
+// action's tracker, so a saved resend key or a saved refund is offered again rather than
+// replaced by a fresh key. The upstream answers differ between the action and the lookup,
+// so a lookup status written over an action POST changes the response.
+describe('the order page applies each action result before the lookup', () => {
+  const RESEND_KEY = 'c0000000-0000-4000-8000-000000000001';
+  const OTHER_RESEND_KEY = 'c0000000-0000-4000-8000-000000000002';
+  const REFUND_ID = 'b0000000-0000-4000-8000-000000000616';
+  const ACCESS_STAFF_TOKEN = 'access-test-token-616';
+  const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  let savedAccessToken: string | undefined;
+
+  beforeEach(() => {
+    savedAccessToken = process.env.ACCESS_STAFF_WRITE_TOKEN;
+    process.env.ACCESS_STAFF_WRITE_TOKEN = ACCESS_STAFF_TOKEN;
+  });
+
+  afterEach(() => {
+    if (savedAccessToken === undefined) delete process.env.ACCESS_STAFF_WRITE_TOKEN;
+    else process.env.ACCESS_STAFF_WRITE_TOKEN = savedAccessToken;
+  });
+
+  type Call = { method: string; path: string; key: string | null; assertion: string | null; body: unknown };
+  type Answers = {
+    refund?: Response[];
+    resend?: Response[];
+    order?: Response[];
+    detail?: Response[];
+  };
+
+  const refundPath = `/internal/orders/${ORDER}/refunds`;
+  const resendPath = `/internal/orders/${ORDER}/redeliveries`;
+  const orderPath = `/api/commerce/orders/${ORDER}`;
+  const detailPath = `/internal/orders/${ORDER}`;
+
+  /** One queued answer per upstream call, so a call the case did not plan for fails. */
+  function stubUpstreams(answers: Answers): Call[] {
+    const calls: Call[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? 'GET';
+      const headers = new Headers(init?.headers);
+      calls.push({
+        method,
+        path: url.pathname,
+        key: headers.get('Idempotency-Key'),
+        assertion: headers.get('X-Catalog-Organizer-Assertion'),
+        body: typeof init?.body === 'string' ? JSON.parse(init.body) : null,
+      });
+      const queue =
+        method === 'POST' && url.pathname === refundPath ? answers.refund
+          : method === 'POST' && url.pathname === resendPath ? answers.resend
+            : method === 'GET' && url.pathname === orderPath ? answers.order
+              : method === 'GET' && url.pathname === detailPath ? answers.detail
+                : undefined;
+      const answer = queue?.shift();
+      if (!answer) throw new Error(`unexpected request: ${method} ${url}`);
+      return answer;
+    }));
+    return calls;
+  }
+
+  const completed = () => json({ order_id: ORDER, status: 'completed' });
+  const refunded = () => json({
+    refund_id: REFUND_ID,
+    order_id: ORDER,
+    quantity: 2,
+    amount: 2500,
+    currency: 'EUR',
+    refund_status: 'partial',
+    refunded_quantity: 2,
+    refunded_amount: 2500,
+    replay: false,
+    tickets_voided: true,
+    capacity_returned: true,
+  });
+  const resent = () => json({ order_id: ORDER, ticket_count: 2, replay: false });
+  const staffDetail = (abandoned: boolean) => json({
+    order_id: ORDER,
+    organizer_id: ORGANIZER,
+    status: 'completed',
+    refunds: [{ refund_id: REFUND_ID, idempotency_key: REFUND_KEY, abandoned }],
+  });
+
+  const savedRefund = {
+    orderId: ORDER,
+    quantity: 2,
+    reason: 'original request',
+    idempotencyKey: REFUND_KEY,
+  };
+
+  /** Every form for one action: its key, its terms and its button text. */
+  function forms(html: string, action: 'refund' | 'resend') {
+    return html
+      .split('<form')
+      .filter((f) => f.includes(`name="_action" value="${action}"`))
+      .map((f) => {
+        const form = f.slice(0, f.indexOf('</form>'));
+        // Astro renders an empty value as a bare `value` attribute.
+        const value = (name: string) => {
+          const m = form.match(new RegExp(`name="${name}"[^>]*?\\svalue(?:="([^"]*)")?(?=[\\s>/])`));
+          return m ? (m[1] ?? '') : undefined;
+        };
+        return {
+          key: value('idempotency_key'),
+          quantity: value('quantity'),
+          reason: value('reason'),
+          button: form.match(/<button[^>]*>([\s\S]*?)<\/button>/)?.[1].trim(),
+        };
+      });
+  }
+
+  async function submit(fields: Record<string, string>) {
+    const response = await renderPage('../src/pages/orders.astro', post('/admin/orders', fields));
+    return { status: response.status, html: await response.text() };
+  }
+
+  const validRefund = {
+    _action: 'refund',
+    order_id: ORDER,
+    ticket_ref: '',
+    quantity: '2',
+    reason: 'original request',
+    idempotency_key: REFUND_KEY,
+  };
+  const validResend = { _action: 'resend', order_id: ORDER, ticket_ref: '', idempotency_key: RESEND_KEY };
+
+  it('shows a successful refund and a blank, freshly keyed refund form', async () => {
+    const calls = stubUpstreams({ refund: [refunded()], order: [completed()] });
+    const { status, html } = await submit(validRefund);
+    const { unresolvedRefunds } = await import('../src/lib/unresolved-refunds');
+
+    expect(status).toBe(200);
+    expect(html).toMatch(/Commerce refunded <strong[^>]*>2<\/strong>/);
+    expect(html).toContain(`Refund ${REFUND_ID}`);
+    const refundForms = forms(html, 'refund');
+    expect(refundForms).toHaveLength(1);
+    expect(refundForms[0].button).toBe('Refund');
+    expect(refundForms[0].key).toMatch(UUID_SHAPE);
+    expect(refundForms[0].key).not.toBe(REFUND_KEY);
+    expect(refundForms[0].quantity).toBe('');
+    expect(refundForms[0].reason).toBe('');
+    expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toBeUndefined();
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([`POST ${refundPath}`, `GET ${orderPath}`]);
+  }, 30_000);
+
+  it('keeps a successful refund and HTTP 200 when the lookup is unavailable', async () => {
+    stubUpstreams({ refund: [refunded()], order: [json({ error: 'down' }, 500)] });
+    const { status, html } = await submit(validRefund);
+
+    expect(status).toBe(200);
+    expect(html).toContain('Commerce could not answer just now');
+    expect(html).toMatch(/Commerce refunded <strong[^>]*>2<\/strong>/);
+    expect(html).toContain(`Refund ${REFUND_ID}`);
+    expect(forms(html, 'refund')).toEqual([]);
+  }, 30_000);
+
+  it.each<[string, Record<string, string>, Answers, string]>([
+    ['refund', validRefund, { refund: [json({ error: 'refund order not found' }, 404)] }, 'refund order not found'],
+    ['resend', validResend, { resend: [json({ error: 'resend order not found' }, 404)] }, 'resend order not found'],
+  ])('answers 404 for a %s that the upstream does not find', async (_name, fields, answer, message) => {
+    const calls = stubUpstreams({ ...answer, order: [completed()] });
+    const { status, html } = await submit(fields);
+
+    expect(status).toBe(404);
+    expect(html).toContain(message);
+    // The lookup loaded a completed order, so its own status is 200.
+    expect(html).toMatch(/Commerce reports this order as <strong[^>]*>completed<\/strong>/);
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+  }, 30_000);
+
+  it('offers the exact first ambiguous refund again, after the action and on a plain lookup', async () => {
+    const calls = stubUpstreams({
+      refund: [json({ error: 'response lost after commit' }, 502)],
+      order: [json({ error: 'down' }, 500), completed()],
+      detail: [staffDetail(false), staffDetail(false)],
+    });
+
+    const first = await submit(validRefund);
+    expect(first.status).toBe(200);
+    expect(first.html).toContain('This refund may or may not have been applied.');
+    expect(forms(first.html, 'refund')).toEqual([
+      { key: REFUND_KEY, quantity: '2', reason: 'original request', button: 'Retry the same refund' },
+    ]);
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      `POST ${refundPath}`,
+      `GET ${orderPath}`,
+      `GET ${detailPath}`,
+    ]);
+
+    const lookup = await submit({ _action: 'lookup', order_id: ORDER, ticket_ref: '' });
+    expect(lookup.status).toBe(200);
+    expect(lookup.html).toMatch(/Commerce reports this order as <strong[^>]*>completed<\/strong>/);
+    expect(forms(lookup.html, 'refund')).toEqual([
+      { key: REFUND_KEY, quantity: '2', reason: 'original request', button: 'Retry the same refund' },
+    ]);
+    expect(calls.slice(3).map((c) => `${c.method} ${c.path}`)).toEqual([`GET ${orderPath}`, `GET ${detailPath}`]);
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+  }, 30_000);
+
+  it('offers the saved retry, not a fresh form, when an invalid refund names its order', async () => {
+    const { unresolvedRefunds } = await import('../src/lib/unresolved-refunds');
+    unresolvedRefunds.note(ORGANIZER, savedRefund);
+    const calls = stubUpstreams({ order: [completed()], detail: [staffDetail(false)] });
+
+    const { status, html } = await submit({
+      ...validRefund,
+      quantity: '0',
+      reason: 'typed again',
+      idempotency_key: OTHER_REFUND_KEY,
+    });
+
+    expect(status).toBe(200);
+    expect(html).toContain('Quantity must be a whole number between 1 and 50.');
+    expect(calls.filter((c) => c.method === 'POST')).toEqual([]);
+    expect(forms(html, 'refund')).toEqual([
+      { key: REFUND_KEY, quantity: '2', reason: 'original request', button: 'Retry the same refund' },
+    ]);
+  }, 30_000);
+
+  it('offers a saved resend key again after a refund POST', async () => {
+    const { unresolvedRedeliveries } = await import('../src/lib/unresolved-redeliveries');
+    unresolvedRedeliveries.note(ORGANIZER, { orderId: ORDER, idempotencyKey: RESEND_KEY });
+    stubUpstreams({ refund: [refunded()], order: [completed()] });
+
+    const { status, html } = await submit({ ...validRefund, idempotency_key: OTHER_REFUND_KEY });
+
+    expect(status).toBe(200);
+    expect(html).toContain(`Refund ${REFUND_ID}`);
+    expect(forms(html, 'resend')).toEqual([
+      { key: RESEND_KEY, quantity: undefined, reason: undefined, button: 'Retry the same resend' },
+    ]);
+  }, 30_000);
+
+  it('offers a saved refund again after a resend POST, once Commerce says it is not abandoned', async () => {
+    const { unresolvedRefunds } = await import('../src/lib/unresolved-refunds');
+    unresolvedRefunds.note(ORGANIZER, savedRefund);
+    const calls = stubUpstreams({ resend: [resent()], order: [completed()], detail: [staffDetail(false)] });
+
+    const { status, html } = await submit(validResend);
+
+    expect(status).toBe(200);
+    expect(html).toContain('Handed to the mail transport.');
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      `POST ${resendPath}`,
+      `GET ${orderPath}`,
+      `GET ${detailPath}`,
+    ]);
+    expect(calls[2].assertion).toBe(ASSERTION);
+    expect(forms(html, 'refund')).toEqual([
+      { key: REFUND_KEY, quantity: '2', reason: 'original request', button: 'Retry the same refund' },
+    ]);
+    expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toEqual(savedRefund);
+  }, 30_000);
+
+  it('retires an abandoned saved refund after a resend POST and keeps the resend result', async () => {
+    const { ABANDONED_REFUND_MESSAGE } = await import('../src/lib/commerce');
+    const { unresolvedRefunds } = await import('../src/lib/unresolved-refunds');
+    unresolvedRefunds.note(ORGANIZER, savedRefund);
+    const calls = stubUpstreams({ resend: [resent()], order: [completed()], detail: [staffDetail(true)] });
+
+    const { status, html } = await submit(validResend);
+
+    expect(status).toBe(200);
+    expect(html).toContain('Handed to the mail transport.');
+    expect(html).toMatch(/<strong[^>]*>2<\/strong> ticket\(s\), to the address already on/);
+    expect(html).toContain(ABANDONED_REFUND_MESSAGE);
+    expect(calls[2]).toMatchObject({ method: 'GET', path: detailPath, assertion: ASSERTION });
+    expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toBeUndefined();
+    const refundForms = forms(html, 'refund');
+    expect(refundForms).toHaveLength(1);
+    expect(refundForms[0].button).toBe('Refund');
+    expect(refundForms[0].key).toMatch(UUID_SHAPE);
+    expect(refundForms[0].key).not.toBe(REFUND_KEY);
+    expect(refundForms[0].quantity).toBe('');
+    expect(refundForms[0].reason).toBe('');
+  }, 30_000);
+
+  it('keeps the saved resend key when another key succeeds', async () => {
+    const { unresolvedRedeliveries } = await import('../src/lib/unresolved-redeliveries');
+    unresolvedRedeliveries.note(ORGANIZER, { orderId: ORDER, idempotencyKey: RESEND_KEY });
+    const calls = stubUpstreams({ resend: [resent()], order: [completed()] });
+
+    const { status, html } = await submit({ ...validResend, idempotency_key: OTHER_RESEND_KEY });
+
+    expect(status).toBe(200);
+    expect(calls[0]).toMatchObject({ method: 'POST', path: resendPath, key: OTHER_RESEND_KEY });
+    expect(html).toContain('Handed to the mail transport.');
+    expect(unresolvedRedeliveries.find(ORGANIZER, ORDER)).toEqual({ orderId: ORDER, idempotencyKey: RESEND_KEY });
+    expect(forms(html, 'resend')).toEqual([
+      { key: RESEND_KEY, quantity: undefined, reason: undefined, button: 'Retry the same resend' },
+    ]);
+  }, 30_000);
+});
+
 describe('mutation pages classify unreadable success responses', () => {
   it('keeps the event key and tells the operator to reconcile before retrying', async () => {
     const key = '00000000-0000-4000-8000-000000000099';

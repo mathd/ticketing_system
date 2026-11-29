@@ -349,6 +349,72 @@ try {
       );
     });
   }
+
+  // TKT-616: a decided refusal. Access holds no tickets for this second completed
+  // order, so it answers 503 "tickets not issued yet" before it saves anything, and
+  // the client reads that as `not-yet`. Nothing is left to resume under the refused
+  // key, so the page answers 200, shows Access's message, and offers a FRESH key.
+  const bareReservationId = randomUUID();
+  const bareOrderId = randomUUID();
+  sql(
+    PG,
+    'commerce',
+    `INSERT INTO reservations
+       (id, organizer_id, hold_id, slot_id, ticket_type_id, buyer_id, quantity,
+        unit_amount, total_amount, face_value_amount, currency, status)
+     VALUES
+       ('${bareReservationId}', '${ORGANIZER}', '${randomUUID()}', '${slotId}',
+        '${ticketTypeId}', '${buyerId}', 1, 1250, 1250, 1250, 'EUR', 'completed');
+     INSERT INTO orders
+       (id, reservation_id, status, idempotency_key, request_fingerprint, guest_order_ref)
+     VALUES
+       ('${bareOrderId}', '${bareReservationId}', 'completed', 'browser-resend-bare-${stamp}',
+        'browser-resend-bare-${stamp}', '${randomUUID()}');`,
+  );
+  await page.goto(PATH, { waitUntil: 'domcontentloaded' });
+  await page.fill('#order_id', bareOrderId);
+  await submitForm(page, page.getByRole('button', { name: 'Look it up' }));
+  const bareForm = page.locator('form.refund:has(input[name="_action"][value="resend"])');
+  check('the order without tickets renders one resend form', (await bareForm.count()) === 1);
+  const refusedKey = await bareForm.locator('input[name="idempotency_key"]').inputValue();
+
+  const refusedPost = await submitForm(
+    page,
+    bareForm.getByRole('button', { name: 'Re-send to the address on file' }),
+  );
+  const refusedFields = new URLSearchParams(refusedPost.postData() ?? '');
+  check(
+    'the refused resend posts its order and key to the order console',
+    new URL(refusedPost.url()).pathname === PATH &&
+      refusedFields.get('_action') === 'resend' &&
+      refusedFields.get('order_id') === bareOrderId &&
+      refusedFields.get('idempotency_key') === refusedKey,
+    `${refusedPost.url()} ${refusedPost.postData() ?? ''}`,
+  );
+  const refusedStatus = (await refusedPost.response())?.status();
+  check('the Back Office answers 200 for the decided refusal', refusedStatus === 200, String(refusedStatus));
+  const refusal = page.locator('.refund-result p.error');
+  const refusalText = (await refusal.count()) === 1 ? (await refusal.innerText()).trim() : '';
+  check('the page shows the Access refusal exactly', refusalText === 'tickets not issued yet', refusalText);
+  const afterRefusal = page.locator('form.refund:has(input[name="_action"][value="resend"])');
+  const afterKey = (await afterRefusal.count()) === 1
+    ? await afterRefusal.locator('input[name="idempotency_key"]').inputValue()
+    : '';
+  check(
+    'the page then offers a fresh resend key',
+    /^[0-9a-f-]{36}$/i.test(afterKey) &&
+      afterKey !== refusedKey &&
+      (await afterRefusal.getByRole('button', { name: 'Re-send to the address on file' }).isVisible()),
+    `${refusedKey} -> ${afterKey}`,
+  );
+  check(
+    'the page does not say the refused mail may have gone out',
+    !(await page.locator('.refund-result').innerText()).includes('may have gone out'),
+  );
+  check(
+    'Access saved no resend request for the order without tickets',
+    countAccess(`redelivery_requests WHERE order_id='${bareOrderId}'`) === 0,
+  );
 } finally {
   await browser.close();
 }
