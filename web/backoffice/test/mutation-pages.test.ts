@@ -524,6 +524,161 @@ describe('a redirected Commerce answer keeps the saved refund retry', () => {
   }, 30_000);
 });
 
+// TKT-615. An ambiguous resend saves its key under the order. A later lookup of the
+// same order in the other UUID case must offer that key again, byte for byte. At
+// 61512fbf the tracker keyed on the raw spelling, so the lookup missed and rendered a
+// fresh key: a second request that claims the tickets again and consumes another slot
+// in the per-order bound (ADR-068).
+describe('a saved resend survives a lookup in the other UUID case', () => {
+  // Hex letters in every group, so the two spellings differ.
+  const ORDER_LOWER = 'abcdef12-3456-4789-8abc-def012345678';
+  const ORDER_UPPER = ORDER_LOWER.toUpperCase();
+  // A valid UUID in mixed case. The key is opaque: folding it would change it.
+  const RESEND_KEY = 'AbCdEf01-2345-4678-9aBc-dEf012345678';
+  const ACCESS_STAFF_TOKEN = 'access-test-token-615';
+  let savedAccessToken: string | undefined;
+
+  beforeEach(() => {
+    savedAccessToken = process.env.ACCESS_STAFF_WRITE_TOKEN;
+    process.env.ACCESS_STAFF_WRITE_TOKEN = ACCESS_STAFF_TOKEN;
+  });
+
+  afterEach(() => {
+    if (savedAccessToken === undefined) delete process.env.ACCESS_STAFF_WRITE_TOKEN;
+    else process.env.ACCESS_STAFF_WRITE_TOKEN = savedAccessToken;
+  });
+
+  type Call = { method: string; path: string; key: string | null; body: unknown };
+
+  /** The resend form of a rendered page: its key, its order and its button text. */
+  function resendForm(html: string) {
+    const forms = html.split('<form').filter((f) => f.includes('name="_action" value="resend"'));
+    expect(forms).toHaveLength(1);
+    const form = forms[0].slice(0, forms[0].indexOf('</form>'));
+    return {
+      key: form.match(/name="idempotency_key" value="([^"]*)"/)?.[1],
+      orderId: form.match(/name="order_id" value="([^"]*)"/)?.[1],
+      button: form.match(/<button[^>]*>([\s\S]*?)<\/button>/)?.[1].trim(),
+    };
+  }
+
+  it('offers the original key after an ambiguous resend, and settles only that key', async () => {
+    const { unresolvedRedeliveries } = await import('../src/lib/unresolved-redeliveries');
+    const calls: Call[] = [];
+    // One answer per Access resend, in order. The first is ambiguous: a 500 may have
+    // sent mail. A 503 would be `not-yet`, a decided refusal.
+    const accessAnswers = [
+      () => json({ error: 'redeliver tickets' }, 500),
+      () => json({ error: 'no eligible tickets for this resend' }, 409),
+      () => json({ error: 'no eligible tickets for this resend' }, 409),
+    ];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? 'GET';
+      calls.push({
+        method,
+        path: url.pathname,
+        key: new Headers(init?.headers).get('Idempotency-Key'),
+        body: typeof init?.body === 'string' ? JSON.parse(init.body) : null,
+      });
+      if (method === 'POST' && /^\/internal\/orders\/[^/]+\/redeliveries$/.test(url.pathname)) {
+        const answer = accessAnswers.shift();
+        if (!answer) throw new Error(`unexpected resend: ${url}`);
+        return answer();
+      }
+      if (method === 'GET' && /^\/api\/commerce\/orders\/[^/]+$/.test(url.pathname)) {
+        // Commerce answers with its canonical lower-case id, whatever the spelling asked.
+        return json({ order_id: ORDER_LOWER, status: 'completed' });
+      }
+      throw new Error(`unexpected request: ${method} ${url}`);
+    }));
+    const submit = async (fields: Record<string, string>) => {
+      calls.length = 0;
+      const response = await renderPage('../src/pages/orders.astro', post('/admin/orders', fields));
+      return response.text();
+    };
+
+    // 1. The ambiguous resend, submitted in upper case.
+    const first = await submit({
+      _action: 'resend',
+      order_id: ORDER_UPPER,
+      ticket_ref: '',
+      idempotency_key: RESEND_KEY,
+    });
+    expect(calls).toEqual([
+      {
+        method: 'POST',
+        path: `/internal/orders/${ORDER_UPPER}/redeliveries`,
+        key: RESEND_KEY,
+        body: { organizer_id: ORGANIZER },
+      },
+      { method: 'GET', path: `/api/commerce/orders/${ORDER_UPPER}`, key: null, body: null },
+    ]);
+    expect(resendForm(first)).toEqual({
+      key: RESEND_KEY,
+      orderId: ORDER_UPPER,
+      button: 'Retry the same resend',
+    });
+
+    // 2. The same order looked up in lower case: the original key, not a fresh one.
+    const lookup = await submit({ _action: 'lookup', order_id: ORDER_LOWER, ticket_ref: '' });
+    expect(calls).toEqual([
+      { method: 'GET', path: `/api/commerce/orders/${ORDER_LOWER}`, key: null, body: null },
+    ]);
+    expect(resendForm(lookup)).toEqual({
+      key: RESEND_KEY,
+      orderId: ORDER_LOWER,
+      button: 'Retry the same resend',
+    });
+
+    // 3. A decided refusal of a key that differs from the saved one only in case. It is
+    //    a different opaque key, so its refusal says nothing about the saved request.
+    const staleKey = RESEND_KEY.toLowerCase();
+    const stale = await submit({
+      _action: 'resend',
+      order_id: ORDER_LOWER,
+      ticket_ref: '',
+      idempotency_key: staleKey,
+    });
+    expect(calls[0]).toEqual({
+      method: 'POST',
+      path: `/internal/orders/${ORDER_LOWER}/redeliveries`,
+      key: staleKey,
+      body: { organizer_id: ORGANIZER },
+    });
+    expect(resendForm(stale)).toEqual({
+      key: RESEND_KEY,
+      orderId: ORDER_LOWER,
+      button: 'Retry the same resend',
+    });
+    expect(unresolvedRedeliveries.find(ORGANIZER, ORDER_LOWER)).toEqual({
+      orderId: ORDER_UPPER,
+      idempotencyKey: RESEND_KEY,
+    });
+
+    // 4. A decided refusal of the exact saved key settles it. The next form is fresh.
+    const settled = await submit({
+      _action: 'resend',
+      order_id: ORDER_LOWER,
+      ticket_ref: '',
+      idempotency_key: RESEND_KEY,
+    });
+    expect(calls[0]).toEqual({
+      method: 'POST',
+      path: `/internal/orders/${ORDER_LOWER}/redeliveries`,
+      key: RESEND_KEY,
+      body: { organizer_id: ORGANIZER },
+    });
+    expect(unresolvedRedeliveries.find(ORGANIZER, ORDER_LOWER)).toBeUndefined();
+    expect(unresolvedRedeliveries.find(ORGANIZER, ORDER_UPPER)).toBeUndefined();
+    const fresh = resendForm(settled);
+    expect(fresh.button).toBe('Re-send to the address on file');
+    expect(fresh.key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(fresh.key?.toLowerCase()).not.toBe(RESEND_KEY.toLowerCase());
+    expect(accessAnswers).toHaveLength(0);
+  }, 30_000);
+});
+
 describe('mutation pages classify unreadable success responses', () => {
   it('keeps the event key and tells the operator to reconcile before retrying', async () => {
     const key = '00000000-0000-4000-8000-000000000099';
