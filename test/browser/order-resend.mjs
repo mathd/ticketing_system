@@ -238,6 +238,11 @@ try {
     /^[0-9a-f-]{36}$/i.test(ambiguousKey) && ambiguousKey !== key && ambiguousKey !== freshKey,
     ambiguousKey,
   );
+  // The key comes from the rendered page and is interpolated into the SQL below, which
+  // runs as the postgres role. Stop here unless it is exactly a UUID.
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ambiguousKey)) {
+    throw new Error(`the rendered resend key is not a UUID: ${JSON.stringify(ambiguousKey)}`);
+  }
 
   sql(PG, 'commerce', `UPDATE buyer_pii SET email = '' WHERE buyer_id = '${buyerId}'`);
   try {
@@ -297,6 +302,9 @@ try {
 
   if (canResume) {
     const requestsBefore = countAccess(`redelivery_requests WHERE order_id='${orderId}'`);
+    const redeliveredEvents = (ticketId) =>
+      countAccess(`lifecycle_events WHERE event_type='redelivered' AND ticket_id='${ticketId}'`);
+    const eventsBefore = ticketIds.map(redeliveredEvents);
     const retry = await submitForm(page, resumeButton);
     const posted = new URLSearchParams(retry.postData() ?? '');
     check('the retry posts to the order console', new URL(retry.url()).pathname === PATH, retry.url());
@@ -332,12 +340,12 @@ try {
         `redelivery_attempts WHERE ${ambiguousRequest} AND accepted_at IS NOT NULL AND ticket_id IN (${ticketList})`,
       ) === ticketIds.length,
     );
-    check(
-      'the retry appended one redelivered event per ticket',
-      countAccess(
-        `lifecycle_events WHERE event_type='redelivered' AND ticket_id IN (${ticketList})`,
-      ) === 2 * ticketIds.length,
-    );
+    ticketIds.forEach((ticketId, i) => {
+      check(
+        `the retry appended one redelivered event for ticket ${i + 1}`,
+        redeliveredEvents(ticketId) === eventsBefore[i] + 1,
+      );
+    });
   }
 } finally {
   await browser.close();
