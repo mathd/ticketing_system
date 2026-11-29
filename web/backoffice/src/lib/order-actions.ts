@@ -112,15 +112,17 @@ export async function handleRefund(
   // hidden `retry_of` field, which is not evidence of anything: a forged or stale
   // value could name a key other than the one that actually became ambiguous,
   // discarding the only replay-safe key there was (ai-review pass 4).
-  let outstanding = unresolvedRefund(outcome, request, outstandingBeforeDispatch?.idempotencyKey ?? null);
-  if (outstanding) {
-    tracker.note(staff.organizerId, outstanding);
+  const unsettled = unresolvedRefund(outcome, request, outstandingBeforeDispatch?.idempotencyKey ?? null);
+  if (unsettled) {
+    tracker.note(staff.organizerId, unsettled);
   } else {
     // A long request can outlive the tracker's TTL. If another request has
     // claimed the order since, this response must not clear that newer key.
     tracker.clear(staff.organizerId, request.orderId, request.idempotencyKey);
-    outstanding = tracker.find(staff.organizerId, request.orderId) ?? null;
   }
+  // Return the request the tracker kept, not this call's candidate. After an expiry,
+  // a newer key can hold the order, and `note` keeps that first claim.
+  const outstanding = tracker.find(staff.organizerId, request.orderId) ?? null;
 
   if (outcome.ok) {
     return {
@@ -147,9 +149,10 @@ export async function handleRefund(
 /**
  * Apply one resend form.
  *
- * A parse refusal sends nothing and returns no outstanding request. The page then
- * offers a fresh key even when the tracker holds one for this order; recovery from
- * that malformed submission is TKT-624.
+ * A parse refusal sends nothing and returns no outstanding request. The page does
+ * not use this result's outstanding request for its form: it reads the tracker after
+ * its last upstream wait, so a refusal that names a valid order still offers the
+ * saved key.
  */
 export async function handleResend(
   form: ReturnType<typeof parseRedelivery>,

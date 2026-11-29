@@ -704,11 +704,12 @@ describe('the order page applies each action result before the lookup', () => {
   });
 
   type Call = { method: string; path: string; key: string | null; assertion: string | null; body: unknown };
+  /** A promise is an answer the case holds and releases itself. */
   type Answers = {
-    refund?: Response[];
-    resend?: Response[];
-    order?: Response[];
-    detail?: Response[];
+    refund?: (Response | Promise<Response>)[];
+    resend?: (Response | Promise<Response>)[];
+    order?: (Response | Promise<Response>)[];
+    detail?: (Response | Promise<Response>)[];
   };
 
   const refundPath = `/internal/orders/${ORDER}/refunds`;
@@ -973,6 +974,129 @@ describe('the order page applies each action result before the lookup', () => {
     expect(forms(html, 'resend')).toEqual([
       { key: RESEND_KEY, quantity: undefined, reason: undefined, button: 'Retry the same resend' },
     ]);
+  }, 30_000);
+
+  // D8 (and the TKT-624 case). A resend POST that fails parsing dispatches nothing, but its
+  // order ID still resolves the lookup, so the resend form is chosen from the tracker
+  // like on any other path: the saved key, never a fresh one.
+  it('offers the saved resend key after a resend POST that fails parsing', async () => {
+    const { unresolvedRedeliveries } = await import('../src/lib/unresolved-redeliveries');
+    unresolvedRedeliveries.note(ORGANIZER, { orderId: ORDER, idempotencyKey: RESEND_KEY });
+    const calls = stubUpstreams({ order: [completed()] });
+
+    const { html } = await submit({ ...validResend, idempotency_key: 'not-a-key' });
+
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([`GET ${orderPath}`]);
+    expect(forms(html, 'resend')).toEqual([
+      { key: RESEND_KEY, quantity: undefined, reason: undefined, button: 'Retry the same resend' },
+    ]);
+  }, 30_000);
+
+  // D8. A resend POST with a saved refund waits for Commerce's staff detail read. The
+  // forms come from the trackers as they are after that wait, not from the handler's
+  // earlier snapshot.
+  it('offers a resend key that became ambiguous during the staff detail read', async () => {
+    const { unresolvedRefunds } = await import('../src/lib/unresolved-refunds');
+    const { unresolvedRedeliveries } = await import('../src/lib/unresolved-redeliveries');
+    unresolvedRefunds.note(ORGANIZER, savedRefund);
+    const heldDetail = deferred<Response>();
+    const calls = stubUpstreams({
+      resend: [resent(), json({ error: 'response lost after send' }, 502)],
+      order: [completed(), completed()],
+      detail: [heldDetail.promise, staffDetail(false)],
+    });
+
+    const first = submit(validResend);
+    await vi.waitFor(() => expect(calls.map((c) => `${c.method} ${c.path}`)).toContain(`GET ${detailPath}`));
+
+    const second = await submit({ ...validResend, idempotency_key: OTHER_RESEND_KEY });
+    expect(second.html).toContain('Access did not confirm the outcome');
+    expect(unresolvedRedeliveries.find(ORGANIZER, ORDER)).toEqual({ orderId: ORDER, idempotencyKey: OTHER_RESEND_KEY });
+
+    heldDetail.resolve(staffDetail(false));
+    const { status, html } = await first;
+    expect(status).toBe(200);
+    expect(html).toContain('Handed to the mail transport.');
+    expect(forms(html, 'resend')).toEqual([
+      { key: OTHER_RESEND_KEY, quantity: undefined, reason: undefined, button: 'Retry the same resend' },
+    ]);
+    expect(calls.filter((c) => c.method === 'POST' && c.path === resendPath).map((c) => c.key)).toEqual([
+      RESEND_KEY,
+      OTHER_RESEND_KEY,
+    ]);
+  }, 30_000);
+
+  it('offers the newer refund, without the retirement notice, when another response retired the confirmed key', async () => {
+    const { ABANDONED_REFUND_MESSAGE } = await import('../src/lib/commerce');
+    const { unresolvedRefunds } = await import('../src/lib/unresolved-refunds');
+    unresolvedRefunds.note(ORGANIZER, savedRefund);
+    const heldDetail = deferred<Response>();
+    const calls = stubUpstreams({
+      resend: [resent()],
+      refund: [json({ error: 'response lost after commit' }, 502)],
+      order: [completed(), completed(), completed()],
+      // The held read for the resend POST, then the lookup's, then the refund POST's.
+      // Each names only the saved key as abandoned, so none confirms the newer key.
+      detail: [heldDetail.promise, staffDetail(true), staffDetail(true)],
+    });
+
+    const first = submit(validResend);
+    await vi.waitFor(() => expect(calls.map((c) => `${c.method} ${c.path}`)).toContain(`GET ${detailPath}`));
+
+    // Meanwhile a lookup retires the saved key, and the fresh form it renders submits
+    // different terms that become ambiguous.
+    const lookup = await submit({ _action: 'lookup', order_id: ORDER, ticket_ref: '' });
+    expect(lookup.html).toContain(ABANDONED_REFUND_MESSAGE);
+    const freshKey = forms(lookup.html, 'refund')[0]?.key;
+    expect(freshKey).toMatch(UUID_SHAPE);
+    expect(freshKey).not.toBe(REFUND_KEY);
+    const newer = { orderId: ORDER, quantity: 1, reason: 'second form', idempotencyKey: freshKey as string };
+    const refund = await submit({ ...validRefund, quantity: '1', reason: 'second form', idempotency_key: newer.idempotencyKey });
+    expect(refund.html).toContain('This refund may or may not have been applied.');
+    expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toEqual(newer);
+
+    heldDetail.resolve(staffDetail(true));
+    const { status, html } = await first;
+    expect(status).toBe(200);
+    expect(html).toContain('Handed to the mail transport.');
+    expect(html).toMatch(/<strong[^>]*>2<\/strong> ticket\(s\), to the address already on/);
+    expect(forms(html, 'refund')).toEqual([
+      { key: newer.idempotencyKey, quantity: '1', reason: 'second form', button: 'Retry the same refund' },
+    ]);
+    expect(html).not.toContain(ABANDONED_REFUND_MESSAGE);
+    expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toEqual(newer);
+  }, 30_000);
+
+  it('offers a blank fresh refund form when another response retired the abandoned retry first', async () => {
+    const { ABANDONED_REFUND_MESSAGE } = await import('../src/lib/commerce');
+    const { unresolvedRefunds } = await import('../src/lib/unresolved-refunds');
+    unresolvedRefunds.note(ORGANIZER, savedRefund);
+    const heldDetail = deferred<Response>();
+    const calls = stubUpstreams({
+      refund: [json({ error: 'refund idempotency key reused with a different request' }, 409)],
+      order: [completed(), completed()],
+      detail: [heldDetail.promise, staffDetail(true)],
+    });
+
+    const first = submit(validRefund);
+    await vi.waitFor(() => expect(calls.map((c) => `${c.method} ${c.path}`)).toContain(`GET ${detailPath}`));
+    const lookup = await submit({ _action: 'lookup', order_id: ORDER, ticket_ref: '' });
+    expect(lookup.html).toContain(ABANDONED_REFUND_MESSAGE);
+    expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toBeUndefined();
+
+    heldDetail.resolve(staffDetail(true));
+    const { status, html } = await first;
+    expect(status).toBe(200);
+    // This response did not retire the key, so its refusal stays and no notice shows.
+    expect(html).toContain('refund idempotency key reused with a different request');
+    expect(html).not.toContain(ABANDONED_REFUND_MESSAGE);
+    const refundForms = forms(html, 'refund');
+    expect(refundForms).toHaveLength(1);
+    expect(refundForms[0].button).toBe('Refund');
+    expect(refundForms[0].key).toMatch(UUID_SHAPE);
+    expect(refundForms[0].key).not.toBe(REFUND_KEY);
+    expect(refundForms[0].quantity).toBe('');
+    expect(refundForms[0].reason).toBe('');
   }, 30_000);
 });
 

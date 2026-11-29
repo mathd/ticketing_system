@@ -90,8 +90,8 @@ if (Astro.request.method === 'POST') {
       : null;
   if (result) {
     action = result.action;
+    // The resend form reads its tracker after the last upstream wait (below).
     if (result.kind === 'refund') unresolved = result.outstanding;
-    else unresolvedResend = result.outstanding;
     if (result.status !== undefined) Astro.response.status = result.status;
     if (result.clearTerms) submitted = { ...submitted, quantity: '', reason: '' };
   }
@@ -103,20 +103,15 @@ if (Astro.request.method === 'POST') {
     view = await loadOrderConsole(lookup.value);
     if (!result) Astro.response.status = view.status;
     // Each form must offer the request still outstanding for its own action, from
-    // the server-side tracker, even when the order read failed. The submitted
-    // action's handler already supplied its own; read the other one here, and
-    // both on a plain lookup. Otherwise the simplest recovery ("look it up again",
-    // or the other action's button) offers a freshly keyed form: a second refund
-    // while one may have moved money, or a second resend that sends every ticket
-    // again and uses another slot of the per-order bound (ADR-068).
+    // the server-side tracker, even when the order read failed. A refund handler
+    // already supplied its own; read the refund tracker here on every other path.
+    // Otherwise the simplest recovery ("look it up again", or the other action's
+    // button) offers a freshly keyed form: a second refund while one may have moved
+    // money, or a second resend that sends every ticket again and uses another slot
+    // of the per-order bound (ADR-068). The resend tracker is read after step 3.
     const orderId = lookup.value.orderId;
-    if (orderId) {
-      if (result?.kind !== 'refund') {
-        unresolved = unresolvedRefunds.find(staff.organizerId, orderId) ?? null;
-      }
-      if (result?.kind !== 'resend') {
-        unresolvedResend = unresolvedRedeliveries.find(staff.organizerId, orderId) ?? null;
-      }
+    if (orderId && result?.kind !== 'refund') {
+      unresolved = unresolvedRefunds.find(staff.organizerId, orderId) ?? null;
     }
   } else if (!result) {
     action = { kind: 'lookup-refused', message: lookup.message };
@@ -140,14 +135,29 @@ if (Astro.request.method === 'POST') {
       idempotencyKey: saved.idempotencyKey,
       assertion: staff.organizerAssertion,
     });
-    if (abandoned && unresolvedRefunds.clear(staff.organizerId, saved.orderId, saved.idempotencyKey)) {
-      unresolved = unresolvedRefunds.find(staff.organizerId, saved.orderId) ?? null;
-      retiredAbandoned = true;
-      // The refusal of the retry says nothing more than this; a new refund after
-      // an abandonment is a deliberate decision, so its form starts blank.
-      if (action.kind === 'refund-refused') action = { kind: 'none' };
+    if (abandoned) {
+      // A new refund after an abandonment is a deliberate decision, so its form
+      // starts blank, also when another response retired the key first.
       submitted = { ...submitted, quantity: '', reason: '' };
+      // Only the response whose clear removed the key says that it retired it.
+      if (unresolvedRefunds.clear(staff.organizerId, saved.orderId, saved.idempotencyKey)) {
+        retiredAbandoned = true;
+        // The refusal of the retry says nothing more than this.
+        if (action.kind === 'refund-refused') action = { kind: 'none' };
+      }
     }
+    // Commerce's read was an upstream wait. Meanwhile another response can have
+    // retired the saved key or claimed the order under a newer key. Choose the
+    // refund form from the tracker as it is now, not from `saved`.
+    unresolved = unresolvedRefunds.find(staff.organizerId, saved.orderId) ?? null;
+  }
+
+  // 4. The resend form, from its tracker after the last upstream wait. Every action
+  //    and read above can wait, and a concurrent resend can become ambiguous during
+  //    the wait. A snapshot taken earlier would offer a fresh key for an order that
+  //    has an unsettled resend.
+  if (lookedUp.orderId) {
+    unresolvedResend = unresolvedRedeliveries.find(staff.organizerId, lookedUp.orderId) ?? null;
   }
 }
 

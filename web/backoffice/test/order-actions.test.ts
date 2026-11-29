@@ -68,8 +68,11 @@ describe('handleRefund', () => {
     // No await yet: the lookup, the claim and the call already happened.
     expect(writes).toEqual([{ key: KEY_A, claimed: requestA }]);
 
-    const second = await handleRefund(form(requestB), staff, tracker, dispatch);
-    expect(second).toEqual({
+    // Not awaited: if the second key reached Commerce, the count below fails at once
+    // instead of waiting on the held response.
+    const second = handleRefund(form(requestB), staff, tracker, dispatch);
+    expect(writes).toHaveLength(1);
+    expect(await second).toEqual({
       kind: 'refund',
       action: {
         kind: 'refund-refused',
@@ -79,7 +82,6 @@ describe('handleRefund', () => {
       outstanding: requestA,
       clearTerms: false,
     });
-    expect(writes).toHaveLength(1);
 
     held.resolve({ ok: false, kind: 'ambiguous', message: 'Commerce could not be reached.' });
     expect((await first).outstanding).toEqual(requestA);
@@ -108,6 +110,32 @@ describe('handleRefund', () => {
     expect(settled.clearTerms).toBe(true);
     expect(settled.outstanding).toEqual(requestB);
     expect(tracker.find(ORGANIZER, ORDER)).toEqual(requestB);
+
+    held.get(KEY_B)?.resolve({ ok: false, kind: 'ambiguous', message: 'Commerce could not be reached.' });
+    expect((await b).outstanding).toEqual(requestB);
+  });
+
+  it('returns the newer claim when an expired saved retry answers ambiguous late', async () => {
+    let now = 1_000;
+    const tracker = createUnresolvedRefundTracker(() => now);
+    tracker.note(ORGANIZER, requestA);
+    const held = new Map<string, ReturnType<typeof deferred<RefundOutcome>>>();
+    const dispatch = (req: RefundRequest) => {
+      const answer = deferred<RefundOutcome>();
+      held.set(req.idempotencyKey, answer);
+      return answer.promise;
+    };
+
+    const retry = handleRefund(form(requestA), staff, tracker, dispatch);
+    now += UNRESOLVED_TTL_MS + 1;
+    const b = handleRefund(form(requestB), staff, tracker, dispatch);
+    expect([...held.keys()]).toEqual([KEY_A, KEY_B]);
+
+    held.get(KEY_A)?.resolve({ ok: false, kind: 'ambiguous', message: 'Commerce could not be reached.' });
+    const late = await retry;
+    expect(late.action).toEqual({ kind: 'refund-refused', message: 'Commerce could not be reached.', ambiguous: true });
+    expect(tracker.find(ORGANIZER, ORDER)).toEqual(requestB);
+    expect(late.outstanding).toEqual(requestB);
 
     held.get(KEY_B)?.resolve({ ok: false, kind: 'ambiguous', message: 'Commerce could not be reached.' });
     expect((await b).outstanding).toEqual(requestB);
