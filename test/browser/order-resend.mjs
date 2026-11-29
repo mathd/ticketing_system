@@ -319,7 +319,9 @@ try {
 
     const retryResult = page.locator('.refund-result');
     const retryText = (await retryResult.count()) === 1 ? await retryResult.innerText() : '';
-    check('the page reports the resend for 2 tickets', retryText.includes('2 ticket(s)'), retryText);
+    // Access's count is the one <strong> in the result line; compare it exactly, so 12 or 22 fail.
+    const retryCount = (await retryResult.count()) === 1 ? (await retryResult.locator('strong').innerText()).trim() : '';
+    check('the page reports the resend for exactly 2 tickets', retryCount === String(ticketIds.length), retryText);
     const nextForm = page.locator("form.refund:has(h2:text(\"Re-send this order's tickets\"))");
     check(
       'the page then offers a fresh resend',
