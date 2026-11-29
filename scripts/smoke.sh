@@ -472,11 +472,15 @@ if [ -z "$SMOKE_THROWAWAY_CRED_ID" ]; then
 fi
 # The listing must never carry token material. It selects no token column, so this
 # asserts that property at the boundary the value would actually cross on its way out.
-if printf '%s\n' "$SMOKE_RESELLER_LISTING" | grep -qF "$SMOKE_THROWAWAY_TOKEN"; then
+# Here-strings, not pipes, into every `grep -q` below. Under pipefail, grep -q exits on
+# the first match and the writer gets SIGPIPE, so the pipeline reports 141 although the
+# line matched: a positive check then fails at random and a negative one (this token
+# check) passes while the token is present (TKT-584).
+if grep -qF "$SMOKE_THROWAWAY_TOKEN" <<<"$SMOKE_RESELLER_LISTING"; then
   echo "smoke: list-resellers printed the credential token" >&2
   exit 1
 fi
-if ! printf '%s\n' "$SMOKE_RESELLER_LISTING" | grep -q "^id=$SMOKE_THROWAWAY_CRED_ID .*revoked_at=<none>"; then
+if ! grep -q "^id=$SMOKE_THROWAWAY_CRED_ID .*revoked_at=<none>" <<<"$SMOKE_RESELLER_LISTING"; then
   echo "smoke: a live credential must list revoked_at=<none> before it is revoked" >&2
   exit 1
 fi
@@ -488,8 +492,9 @@ compose exec -T commerce /app revoke-reseller "$SMOKE_THROWAWAY_CRED_ID" >/dev/n
 # second row; and `grep -v` over several lines succeeds when ANY line lacks the pattern,
 # so a neighbouring revoked row would satisfy it. Match the one row, require a real
 # timestamp in revoked_at.
-if ! compose exec -T commerce /app list-resellers 00000000-0000-0000-0000-000000000001 2>/dev/null \
-  | tr -d '\r' | grep -Eq "^id=$SMOKE_THROWAWAY_CRED_ID .*revoked_at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"; then
+SMOKE_REVOKED_LISTING=$(compose exec -T commerce /app list-resellers \
+  00000000-0000-0000-0000-000000000001 2>/dev/null | tr -d '\r')
+if ! grep -Eq "^id=$SMOKE_THROWAWAY_CRED_ID .*revoked_at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" <<<"$SMOKE_REVOKED_LISTING"; then
   echo "smoke: the revoked credential still lists revoked_at=<none>, so an operator cannot see the revocation" >&2
   exit 1
 fi
