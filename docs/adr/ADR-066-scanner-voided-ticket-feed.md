@@ -180,6 +180,49 @@ The relation order is `tickets → lifecycle_events`. The tempting alternative �
 voided stream and would walk other organizers' voided rows before discarding them: right answer,
 wrong scan.
 
+### 8. A scanner merges revocations and uses them only to deny
+
+TKT-271 adds a scanner-side revocation set in IndexedDB. The scanner pulls every page from the
+first page through `next_cursor: null`. A later pull merges ticket IDs into the set; it never
+replaces IDs from an earlier completed pull. The completion time is committed only after the whole
+walk succeeds. A failed or malformed page does not advance it.
+
+The set is a union of voided ticket IDs and is never cleared when pairing changes. A voided ID is
+a correct denial under any pairing. The scanner records completion by token fingerprint, so it
+knows whether its current token has completed a pull. A late `401` for a token this tab no longer
+uses is ignored.
+
+Before every scan, whether online or offline, the scanner may decode the credential's `tid` and
+look it up in the set. That ID is unverified. The scanner may use it to refuse entry, but never to
+admit. A listed ticket creates a queued `revocation_refused` occurrence and does not call the scan
+route or actuate the gate. If the credential cannot be decoded, the scanner follows its existing
+scan path. Access verifies the signed credential and organizer scope when it records a refusal in
+`scanner_local_decisions`. That record does not create a lifecycle event, quarantine row or alarm.
+
+TKT-271 ships this revocation refusal only. A device with no completed pull keeps the existing
+offline policy. Its screen says that it holds no revocation list yet. The 24-hour ceiling, refusal
+before the first pull, unreadable-time refusal and operator override belong to TKT-500.
+
+**Amended by ADR-085 (TKT-556).** [ADR-085](./ADR-085-scanner-local-outcome-model.md) §3.8
+supersedes the sentence "A listed ticket creates a queued `revocation_refused` occurrence". The rest
+of this section stays. The amended rules:
+
+- A local refusal is Entry-only. It is never an admission.
+- The scanner mints the refusal as an owned PENDING record, then queues it only after its post-mint
+  time check (TKT-399 D30).
+- A refusal that is late, or that the scanner could not mint, is never synced while the page lives.
+  The screen still refuses entry.
+- Page-loss recovery keeps the refusal type. It never turns a refusal into an admission.
+- An Exit scan of a listed ticket writes no record and sends no request. The screen says that the
+  exit was not recorded, that the ticket is no longer valid for entry, and that the holder may leave.
+  An absent exit can cause `exit_required` at the next Entry (owner decision TKT-556 D14-2).
+
+**Partial delivery.** TKT-558 mints Entry refusals as owned PENDING records, keeps the refusal tag
+through queueing and recovery, and protects the live page across connection replacement. TKT-559
+adds both Entry mint-time checks. A known listed ticket stays refused when time or clock checks fail,
+with an audit-not-saved instruction and no live-page sync. A stopped lookup that has not yet returned
+a list hit cannot later change its published result. TKT-399 implements the Exit no-row/no-request rule of ticket 4, ADR-085 §8.
+
 ## Consequences
 
 - **A walk is not a consistent read, and the feed's completeness is across pulls

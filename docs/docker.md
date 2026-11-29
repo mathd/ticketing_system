@@ -1,19 +1,32 @@
-# Docker & Compose
+# Docker and Compose
 
-One stack file at the repo root (`compose.yaml`, project `ticketing`):
+Base stack: [compose.yaml](../compose.yaml), project `ticketing`. It publishes only the gateway.
+`make up` bootstraps local credentials and adds the direct-port overlay.
+
+| Overlay | Role |
+|---|---|
+| `compose.direct-ports.yaml` | Loopback infrastructure and service diagnostics, added by make up and test harnesses |
+| `compose.smoke.yaml` | Package host-built artifacts for fast smoke/browser checks |
+| `compose.onsale-load.yaml` | Real load-proof database instrumentation |
+| `compose.smoke-cadence.yaml` | Accelerated isolated-stack worker cadence |
+
+The harness determines its exact overlay list; see `scripts/smoke.sh` and `scripts/browser.sh`.
+
+## Containers
+
 
 | Service | Image / build | Notes |
 |---|---|---|
-| postgres | `postgres:18.4-bookworm` (digest-pinned) | init script creates 5 DBs + roles, CONNECT revoked cross-service (ADR-007) |
-| nats | `nats:2.14.4-alpine3.22` (digest-pinned), `-js -sd /data` | file-backed JetStream on a named volume; monitoring on 8222 |
-| nats-init | `natsio/nats-box:0.19.7` (digest-pinned, one-shot) | provisions the `PLATFORM` stream at stack init (ADR-007) |
-| lgtm | `grafana/otel-lgtm:0.30.0` (digest-pinned) | collector + Tempo + Loki + Prometheus + Grafana (:3000) |
+| postgres | `postgres:18.7-trixie` (digest-pinned) | init script creates 5 DBs + roles, CONNECT revoked cross-service (ADR-007) |
+| nats | `nats:2.15.3-alpine3.22` (digest-pinned), `-js -sd /data` | file-backed JetStream on a named volume; monitoring on 8222 |
+| nats-init | `natsio/nats-box:0.20.2` (digest-pinned, one-shot) | provisions the `PLATFORM` stream at stack init (ADR-007) |
+| lgtm | `grafana/otel-lgtm:0.41.1` (digest-pinned) | collector + Tempo + Loki + Prometheus + Grafana (:3000) |
 | `<svc>`-migrate | `build/go.Dockerfile`, `command: ["migrate"]` | one per Go service, from the `x-migrate-job` anchor; each service waits on its own with `service_completed_successfully` (ADR-022) |
 | access-lifecycle-backfill | `build/go.Dockerfile` (one-shot) | runs after `access-migrate`; backfills the lifecycle trail |
 | catalog…access | `build/go.Dockerfile` (arg `PKG`) | distroless static; healthcheck = `/app healthcheck` subcommand (no shell in image) |
 | gateway | `build/go.Dockerfile` | only published app port (:8080) |
 | storefront | `web/storefront/Dockerfile` | Astro 7 SSR standalone build on Node, `/healthz` |
-| backoffice | `web/backoffice/Dockerfile` | Astro 7 SSR back-office shell behind `/admin/` (ADR-006); root build context for the pnpm lockfile |
+| backoffice | `web/backoffice/Dockerfile` | Astro 7 SSR back-office shell behind `/admin/` (ADR-042); root build context for the pnpm lockfile |
 | scanner | `web/scanner/Dockerfile` | pnpm build stage → nginx under `/scanner/`, `/healthz` |
 
 Published host ports are env-overridable (`GATEWAY_PORT`, `POSTGRES_PORT`, `NATS_PORT`,

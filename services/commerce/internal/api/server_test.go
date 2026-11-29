@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"ticketing/services/commerce/internal/refunds"
 	commercestore "ticketing/services/commerce/internal/store"
 )
 
@@ -440,7 +442,7 @@ func TestClassifyRecoveredCoversTheStatusVocabulary(t *testing.T) {
 // fail-closed response validator (ADR-028), so the mapping must only produce statuses the
 // contract declares.
 func TestRefundProblemMapsEveryStoreError(t *testing.T) {
-	declared := map[int]bool{400: true, 404: true, 409: true, 500: true, 502: true, 503: true}
+	declared := map[int]bool{400: true, 404: true, 409: true, 422: true, 500: true, 502: true, 503: true}
 	cases := []struct {
 		name string
 		err  error
@@ -450,6 +452,7 @@ func TestRefundProblemMapsEveryStoreError(t *testing.T) {
 		{"over refund", commercestore.ErrRefundExceedsOrder, http.StatusConflict},
 		{"no money", commercestore.ErrRefundNoMoney, http.StatusConflict},
 		{"key reused", commercestore.ErrRefundConflict, http.StatusConflict},
+		{"provider terminal refusal", refunds.ErrProviderRefundFailed, http.StatusUnprocessableEntity},
 		{"unknown order", sql.ErrNoRows, http.StatusNotFound},
 		{"anything else", errors.New("connection reset"), http.StatusInternalServerError},
 	}
@@ -471,15 +474,17 @@ func TestRefundProblemMapsEveryStoreError(t *testing.T) {
 
 // The refund is internal-only: the gateway denies /internal/* at the edge, and commerce
 // fails closed to 404 (not 401) exactly as staffSale and deliveryEmail do. An unconfigured
-// token must not open the endpoint.
-func TestRefundOrderRequiresInternalToken(t *testing.T) {
+// server must not open the endpoint. (Since TKT-287 the internal token does not open it at
+// all; staff_credential_test.go has one case per predicate.)
+func TestRefundOrderFailsClosedOnAnUnconfiguredServer(t *testing.T) {
 	for name, token := range map[string]string{"no token configured": "", "wrong token": "expected"} {
 		t.Run(name, func(t *testing.T) {
 			s := newTestServer(nil, http.DefaultClient, "", "", "", token)
 			req := httptest.NewRequest(http.MethodPost, "/internal/orders/"+uuid.Nil.String()+"/refunds",
-				bytes.NewBufferString(`{"organizer_id":"00000000-0000-0000-0000-000000000001","quantity":1,"actor":"a","reason":"r"}`))
+				bytes.NewBufferString(`{"quantity":1,"actor":"a","reason":"r"}`))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Idempotency-Key", "refund-auth")
+			req.Header.Set("X-Internal-Token", token)
 			res := httptest.NewRecorder()
 			s.Router(nil, true).ServeHTTP(res, req)
 			if res.Code != http.StatusNotFound {
@@ -493,16 +498,17 @@ func TestRefundOrderRequiresInternalToken(t *testing.T) {
 // this mapping, and every status it can produce must be one the contract declares (an
 // undeclared status becomes a 500 under the fail-closed validator, ADR-028).
 func TestExchangeProblemMapsEveryStoreError(t *testing.T) {
-	declared := map[int]bool{400: true, 404: true, 409: true, 500: true, 502: true, 503: true}
+	declared := map[int]bool{400: true, 404: true, 409: true, 422: true, 500: true, 502: true, 503: true}
 	for name, tc := range map[string]struct {
 		err  error
 		code int
 	}{
-		"not exchangeable":  {commercestore.ErrOrderNotExchangeable, http.StatusConflict},
-		"key reused":        {commercestore.ErrExchangeConflict, http.StatusConflict},
-		"currency mismatch": {commercestore.ErrExchangeCurrencyMismatch, http.StatusConflict},
-		"unknown order":     {sql.ErrNoRows, http.StatusNotFound},
-		"anything else":     {errors.New("connection reset"), http.StatusInternalServerError},
+		"not exchangeable":          {commercestore.ErrOrderNotExchangeable, http.StatusConflict},
+		"key reused":                {commercestore.ErrExchangeConflict, http.StatusConflict},
+		"currency mismatch":         {commercestore.ErrExchangeCurrencyMismatch, http.StatusConflict},
+		"provider terminal refusal": {fmt.Errorf("%w: re_terminal", refunds.ErrProviderRefundFailed), http.StatusUnprocessableEntity},
+		"unknown order":             {sql.ErrNoRows, http.StatusNotFound},
+		"anything else":             {errors.New("connection reset"), http.StatusInternalServerError},
 	} {
 		t.Run(name, func(t *testing.T) {
 			code, message := exchangeProblem(tc.err)
@@ -514,6 +520,31 @@ func TestExchangeProblemMapsEveryStoreError(t *testing.T) {
 			}
 			if strings.Contains(message, "connection reset") {
 				t.Fatalf("message leaks the underlying error: %q", message)
+			}
+		})
+	}
+}
+
+func TestExchangeProviderRefundFailureRequiresValidTerminalBody(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{"valid", http.StatusUnprocessableEntity, `{"code":"provider_refund_failed","provider_ref":"re_terminal"}`, true},
+		{"wrong code", http.StatusUnprocessableEntity, `{"code":"other","provider_ref":"re_terminal"}`, false},
+		{"missing reference", http.StatusUnprocessableEntity, `{"code":"provider_refund_failed"}`, false},
+		{"malformed", http.StatusUnprocessableEntity, `{`, false},
+		{"wrong status", http.StatusBadGateway, `{"code":"provider_refund_failed","provider_ref":"re_terminal"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := providerRefundFailure(tc.status, []byte(tc.body))
+			if tc.want != errors.Is(err, refunds.ErrProviderRefundFailed) {
+				t.Fatalf("providerRefundFailure = %v, want terminal=%t", err, tc.want)
+			}
+			if tc.want && !strings.Contains(err.Error(), "re_terminal") {
+				t.Fatalf("terminal error lost provider reference: %v", err)
 			}
 		})
 	}
@@ -696,5 +727,18 @@ func TestReserveRequiresExactlyOneOfQuantityOrSeats(t *testing.T) {
 				t.Fatalf("status=%d want 400 — body %s got %s", res.Code, body, res.Body.String())
 			}
 		})
+	}
+}
+
+// TKT-287: an order that is not under the verified organizer — absent, or another
+// tenant's — is a 404 for the void, as it already was for the refund. It used to
+// fall through to 500, which both misreported the outcome and distinguished a
+// cross-tenant id from a well-formed request that failed.
+func TestVoidProblemMapsANoRowsMissTo404(t *testing.T) {
+	if code, _ := voidProblem(fmt.Errorf("bind: %w", sql.ErrNoRows)); code != http.StatusNotFound {
+		t.Fatalf("voidProblem(no rows) = %d, want 404", code)
+	}
+	if code, _ := refundProblem(fmt.Errorf("bind: %w", sql.ErrNoRows)); code != http.StatusNotFound {
+		t.Fatalf("refundProblem(no rows) = %d, want 404", code)
 	}
 }

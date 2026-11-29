@@ -53,6 +53,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/internal/orders/{id}/admission": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read whether any issued order ticket has been admitted (internal; commerce only) */
+        get: operations["getOrderAdmission"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/internal/orders/{id}/redeliveries": {
         parameters: {
             query?: never;
@@ -154,6 +171,10 @@ export interface components {
             ticket_ids: string[];
             replay: boolean;
         };
+        OrderAdmission: {
+            admitted: boolean;
+            issued_count: number;
+        };
         ScanRequest: {
             qr_payload: string;
             occurrence_id?: string;
@@ -176,6 +197,7 @@ export interface components {
             occurrence_id: string;
             occurred_at: string;
             event_type?: string;
+            local_decision?: string;
         };
         ReconcileResponse: {
             results: components["schemas"]["ReconcileResult"][];
@@ -211,11 +233,32 @@ export interface components {
         Ticket: {
             /** Format: uuid */
             ticket_id: string;
+            /** @description The IANA time zone of this ticket's performance (TKT-365, ADR-083). A ticket view shows history times in this zone. Access reads it from Catalog each time it serves the bundle. It is null when Catalog cannot answer in time or does not know the performance; a client then shows times in labelled UTC. Per ticket, because an exchange can put tickets for different performances under one reference. Required and nullable: "the zone is unknown" is a different fact from "the field is absent". */
+            performance_timezone: string | null;
             qr_payload: string;
             /** Format: date-time */
             issued_at: string;
             history: components["schemas"]["LifecycleEvent"][];
             qr_url: string;
+            validity: components["schemas"]["TicketValidity"];
+        };
+        /** @description The presentation verdict for one ticket (TKT-355, ADR-012 § TKT-355 amendment). Access derives it from the ticket's lifecycle history each time it serves the bundle; it is not stored. A refund makes the ticket voided with reason refunded; otherwise an exchange makes it voided with reason exchanged; otherwise it is valid. "valid" means "no recorded refund or exchange". It does not promise admission: the gate decides admission from Access state, and this verdict controls only what a ticket view shows. */
+        TicketValidity: components["schemas"]["TicketValid"] | components["schemas"]["TicketVoided"];
+        TicketValid: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "valid";
+        };
+        TicketVoided: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "voided";
+            /** @enum {string} */
+            reason: "refunded" | "exchanged";
         };
         TicketBundle: {
             /** Format: uuid */
@@ -379,6 +422,33 @@ export interface operations {
             503: components["responses"]["Error"];
         };
     };
+    getOrderAdmission: {
+        parameters: {
+            query: {
+                organizer_id: string;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Admission state for the complete issued ticket set */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrderAdmission"];
+                };
+            };
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
     redeliverOrderTickets: {
         parameters: {
             query?: never;
@@ -446,6 +516,7 @@ export interface operations {
                 };
             };
             500: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
     getTickets: {

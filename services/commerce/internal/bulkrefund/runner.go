@@ -36,13 +36,16 @@ type Store interface {
 	LookupRefund(ctx context.Context, org, refundID uuid.UUID) (store.Refund, bool, error)
 	FixQuantity(ctx context.Context, w store.CancellationWork, quantity int32, priorRun bool) error
 	ClearQuantity(ctx context.Context, w store.CancellationWork) error
-	// `charge` says whether this verdict ended a RETRYABLE attempt. A definite refusal
-	// is terminal on the first attempt and never consumes the budget
-	// (0012_cancellation_refunds.sql:95-99).
+	// `charge` says whether this verdict costs an attempt; the store applies it. The
+	// runner passes true for every verdict, so a definite refusal is terminal with one
+	// recorded attempt (0012_cancellation_refunds.sql:95-99,
+	// TestDefiniteRefusalIsTerminalOnTheFirstAttempt).
 	Finalize(ctx context.Context, w store.CancellationWork, out store.CancellationOutcome, charge bool) error
 	Abandon(ctx context.Context, w store.CancellationWork, charge bool) error
-	// ChargeAttempt records one driven attempt WITHOUT releasing the lease, which is what
-	// a retryable failure needs: the lease is the backoff and must stay.
+	// ChargeAttempt records one attempt for a retryable failed pass WITHOUT releasing the
+	// lease, which is what a retryable failure needs: the lease is the backoff and must
+	// stay. The pass may have failed before the refund unit ran; it is charged all the
+	// same (TKT-521).
 	ChargeAttempt(ctx context.Context, w store.CancellationWork) error
 	CompleteRuns(ctx context.Context) (int, error)
 }
@@ -59,9 +62,11 @@ type Refunder interface {
 	Void(ctx context.Context, in store.VoidRequest) (refunds.VoidResult, error)
 }
 
-// MaxCallsPerOrder covers the longest refund path: payments, the refund fact,
-// ticket voiding, and the capacity return. Comped-order voids use only the last two.
-const MaxCallsPerOrder = 4
+// MaxCallsPerOrder covers the longest refund path: the Access admission read of an exchange
+// replacement whose switch Commerce has not recorded (TKT-498, D22), payments, the refund fact,
+// ticket voiding, and the capacity return. Other orders skip the admission read; comped-order
+// voids use only the last two. ADR-040 "Amended by TKT-498" records the resulting lease.
+const MaxCallsPerOrder = 5
 
 // LeaseFor sizes a sequential batch from the refund service client's timeout.
 func LeaseFor(batch int, callTimeout time.Duration) (time.Duration, error) {
@@ -125,22 +130,73 @@ func (r *Runner) Run(ctx context.Context) {
 	}
 }
 
-// RunOnce enumerates every unfinished run's next pages, then drains the claimable work in
-// bounded batches, then completes whatever finished. Returns the number of orders resolved.
 // runListLimit bounds how many unfinished runs one pass enumerates. Deliberately NOT the
 // order batch: the order batch is sized for how many refunds fit in one lease, and reusing
 // it here means N concurrent cancellations starve the N+1th out of enumeration entirely —
 // its book never materializes, so its rows are never even claimable.
 const runListLimit = 64
 
-// maxAttempts bounds retries of AMBIGUOUS failures only — a provider timeout, an
-// unavailable journal, a completion that did not persist. Those must not be terminal on the
-// first try: the money may already have moved, and a terminal verdict leaves it moved with
-// the tickets still valid and nothing driving the reversal. They must not retry forever
-// either, or the run never completes and its report is never readable. A DEFINITE refusal
-// is terminal immediately and never consumes an attempt.
+// maxAttempts caps the failed passes of a row whose failures are RETRYABLE — a provider
+// timeout, an unavailable journal, a completion that did not persist, or a commerce database
+// error before the drive (TKT-521). The ambiguous ones must not be terminal on the first
+// try: the money may already have moved, and a terminal verdict leaves it moved with the
+// tickets still valid and nothing driving the reversal. They must not retry forever either,
+// or the run never completes and its report is never readable. A DEFINITE refusal records
+// one terminal attempt and gets no retry.
 const maxAttempts = 5
 
+// MaxBatchesPerPass bounds one pass's claim loop (TKT-331), as it bounds the two draining
+// runners (reversal, exchangesweep). Without it a book that refills at or above the
+// processing rate keeps one RunOnce running for ever: the ticker never fires again and the
+// per-pass `driven` set grows for the life of the process. What the bound leaves is not lost:
+// it stays claimable, and the NEXT PASS starts at the next tick. That does not mean a given
+// row is reached at the next tick: each pass takes at most MaxBatchesPerPass batches, so under
+// a large book a row late in claim order waits several ticks (1,025 rows at a batch of 8 is
+// three passes, so the last row waits two ticks). It bounds claims, not elapsed time, and not
+// the enumeration prelude.
+const MaxBatchesPerPass = 64
+
+// ledgerRow is a cancellation ledger row's identity: the primary key of
+// cancellation_refund_orders. NOT the claim id, which changes on every reclaim, and NOT the
+// order id alone: two runs over one slot each own a row for the same order, and each needs
+// its own verdict or that run never completes.
+type ledgerRow struct{ organizer, run, order uuid.UUID }
+
+// RunOnce enumerates every unfinished run's next pages, then drains the claimable work in
+// batches, then completes whatever finished. Returns the number of orders resolved.
+//
+// The drain drives each ledger row AT MOST ONCE per pass (TKT-331). A retryable failure keeps
+// its lease, and that lease is its backoff; but the lease is sized for one batch
+// (`LeaseFor`) and expires at a fixed time while the pass keeps claiming. A slow pass could
+// therefore reclaim an earlier failed row and drive it again before its backoff was meant to
+// elapse, spending the attempt budget of an AMBIGUOUS failure (the money may already have
+// moved) inside one pass. So the loop records every row it submits to `process`, and a row
+// that comes back in a later batch of the same pass is skipped:
+//
+//   - The identity check runs right after the claim and BEFORE the cancellation branch. A
+//     duplicate at shutdown is skipped too, not handed back: handing it back would clear its
+//     lease, and a successor would re-drive it at once.
+//   - A skipped duplicate gets NO store call. Its claim has already renewed its lease, so the
+//     skip keeps a full lease of backoff from that claim. This is where it differs from
+//     worklease.Drain, which ABANDONS a duplicate so that it is due again at once; that is
+//     right for rows whose backoff is a timestamp the claim does not move, and wrong here,
+//     where the lease is the backoff.
+//   - There is no "nothing fresh in this batch" exit (Drain has one). MaxBatchesPerPass
+//     already guarantees that the pass ends, so the exit would be a second stopping rule that
+//     is not necessary. Without it, a pass whose leases expire between claims can claim only
+//     duplicates until the bound; the bound makes that safe, and a skipped duplicate costs no
+//     drive and no attempt. The exit does not change retry cadence: the claim renews a
+//     reclaimed duplicate's lease whether the pass then stops or continues.
+//
+// What this changes in retry behaviour, on purpose: a second drive inside one pass is
+// suppressed. Across passes the retry is still lease-based, with the same lease, ticker and
+// maxAttempts, except that a skipped duplicate's renewed lease can make the next drive LATER,
+// never sooner. So a runner process never drives a row more often than before. The set is
+// per process and per pass: replicas behave as before, each fenced by the lease.
+//
+// The cost is throughput under a large book: a pass now stops after MaxBatchesPerPass
+// batches, the next pass starts at the next tick, and a row late in claim order can wait
+// several ticks (see MaxBatchesPerPass).
 func (r *Runner) RunOnce(ctx context.Context) int {
 	runs, err := r.store.Runs(ctx, runListLimit)
 	if err != nil {
@@ -164,7 +220,14 @@ func (r *Runner) RunOnce(ctx context.Context) int {
 	}
 
 	resolved := 0
-	for ctx.Err() == nil {
+	driven := make(map[ledgerRow]struct{})
+	for batch := 0; ctx.Err() == nil; batch++ {
+		if batch == MaxBatchesPerPass {
+			slog.Default().InfoContext(ctx,
+				"cancellation drain hit its per-pass bound; remaining work, if any, waits for the next tick",
+				"batches", MaxBatchesPerPass, "driven", len(driven))
+			break
+		}
 		claimed, err := r.store.Claim(ctx, r.batch, r.lease)
 		if err != nil {
 			slog.Default().ErrorContext(ctx, "claim cancellation orders", "err", err)
@@ -174,14 +237,26 @@ func (r *Runner) RunOnce(ctx context.Context) int {
 			break
 		}
 		for _, w := range claimed {
+			// Already driven in this pass: skip it, with no store call, so the lease its
+			// claim just renewed stays as its backoff. Checked BEFORE the cancellation
+			// branch below, which would hand it back and clear that lease. See RunOnce.
+			k := ledgerRow{w.OrganizerID, w.RunID, w.OrderID}
+			if _, seen := driven[k]; seen {
+				continue
+			}
 			// The context is checked per ORDER, not per batch: an interrupted runner must
 			// leave the rest of its claim reclaimable rather than half-driving it.
 			if ctx.Err() != nil {
-				// Never driven, so it costs no attempt (TKT-300: the charge follows a
-				// drive rather than the claim, so this is an omission, not a refund).
+				// Never driven, so the hand-back costs no attempt. The interruption
+				// belongs to the worker, not to the row (TKT-300 moved the charge off
+				// the claim; TKT-521). A failed pass of the row's own costs one, driven
+				// or not: see `record`.
 				r.abandon(w, false)
 				continue
 			}
+			// Recorded BEFORE the drive: a retryable failure returns false, and it is
+			// exactly the row that must not be driven again in this pass.
+			driven[k] = struct{}{}
 			if r.process(ctx, w) {
 				resolved++
 			}
@@ -198,23 +273,10 @@ func (r *Runner) RunOnce(ctx context.Context) int {
 // owns the detached context this needs: the whole point is to record the release, and the
 // caller's context is already cancelled.
 //
-// Like recovery, and unlike the draining runners, this one does NOT use worklease.Drain.
-// The enumeration prelude and the CompleteRuns postlude are its own, and the retained
-// lease on a retryable failure is its backoff rather than a thing the loop manages.
-//
-// It does NOT follow that a row cannot be revisited inside one pass, and an earlier
-// version of this comment claimed exactly that (ai-review pass 1 [medium] refuted it).
-// `RunOnce` claims until the book is drained, while a retained lease expires at a fixed
-// time: if later batches take longer than that lease, an earlier failed row becomes
-// claimable again in the SAME pass and can spend more of its budget than the backoff
-// intends. That gap predates this ticket and is untouched by it -- the loop is unchanged
-// -- but it is a real one, and TKT-331 carries it rather than leaving it implied by a
-// comment that says the opposite.
-//
-// What is true, and is why Drain is not simply dropped in here: Drain's duplicate map is
-// per-pass and would suppress the SECOND drive of such a row, which changes this runner's
-// retry behaviour rather than merely sharing its lifecycle. That is a decision with its
-// own evidence, and it belongs in TKT-331 with a test, not in a refactor.
+// It is called only for a row this pass did NOT drive in an earlier batch: RunOnce skips
+// such a duplicate before reaching the cancellation branch, because a hand-back would
+// clear the lease that is its backoff (TKT-331; RunOnce has the reasons, including why the
+// loop is local rather than worklease.Drain).
 func (r *Runner) abandon(w store.CancellationWork, charge bool) {
 	worklease.HandBackUndriven([]store.CancellationWork{w},
 		func(ctx context.Context, w store.CancellationWork) error {
@@ -222,7 +284,11 @@ func (r *Runner) abandon(w store.CancellationWork, charge bool) {
 		}, slog.Default(), "cancellation")
 }
 
-// chargeDriven records one driven attempt on a detached, bounded context, retrying once.
+// chargeDriven records one attempt for a retryable failed pass below the cap, on a
+// detached, bounded context, retrying once.
+//
+// The name is historical (TKT-300). The helper charges ANY retryable failed pass below the
+// cap, including one that failed before the refund unit ran (TKT-521; see `record`).
 //
 // Both halves matter and each closes a loss the other cannot:
 //
@@ -240,13 +306,24 @@ func (r *Runner) abandon(w store.CancellationWork, charge bool) {
 // fence made it safe — it did not, and the fix for that was first to drop the retry, which
 // traded a double charge for an unbounded loss. The guard is what lets both go.
 //
-// COST, since the context is detached and so cannot be cancelled: up to 10s per row, and
-// at the default batch of 8 up to 80s added to a shutdown. That is only reachable while
-// the database is refusing THIS write and the refund unit is still healthy, since a row
-// reaches here only after a drive returned a retryable failure. It can also push a pass
-// past its lease, whose margin is 60s — harmless in itself, because every write in this
-// file is claim-id fenced, so a pass that outlives its lease writes nothing rather than
-// racing its successor.
+// COST, since the context is detached and so cannot be cancelled: up to 10s of charge time
+// per row (two tries of 5s). That is only reachable while the database is refusing THIS
+// write. `record` reaches here for ANY retryable outcome below the budget, driven or not:
+// a pre-drive error that returns a retryable `internal` outcome is charged too, by the rule
+// `record` states. Those are the OrderState, FixQuantity and ClearQuantity errors, and a
+// LookupRefund error on a row with no fixed quantity; on a row with a fixed quantity a
+// lookup error is ignored and the pass continues. After a
+// cancellation only the row in flight keeps charging: RunOnce checks the context before
+// each new drive. Of the rows remaining in the batch, it hands back only those NOT already
+// driven in this pass, each hand-back on its own 5s context; a row already driven in this
+// pass is skipped as a duplicate BEFORE the cancellation check (TKT-331) and keeps its
+// renewed lease. The worker's 5s stop grace (cmd/commerce `start`) is a wait limit, not a
+// cutoff: it stops waiting but does not stop the runner, and the cutoff is the process
+// exit after the other workers stop. Work still running then is cut off, and cut-off work
+// behaves like a crash: a lost charge costs one extra attempt after the lease expires.
+// The claim-id fence on every write blocks a stale writer only after a successor has
+// reclaimed the row; it protects the successor's claim and does not make a shutdown
+// prompt. ADR-040's TKT-332 amendment records the bound and why it was kept.
 func (r *Runner) chargeDriven(ctx context.Context, w store.CancellationWork) error {
 	var err error
 	for try := 0; try < 2; try++ {
@@ -298,6 +375,28 @@ func (r *Runner) process(ctx context.Context, w store.CancellationWork) bool {
 			// fix cleared the quantity and then finalized anyway, which stranded exactly the
 			// refundable tickets it was meant to rescue.
 			return r.record(ctx, w, failure("ceiling_moved", err.Error()), true)
+		}
+		// An abandonment of this row's own refund committed after resolveQuantity read it, or
+		// the order has an abandoned refund of any key and this is a fresh bind. The shared
+		// refund unit refused before any payments call; classify exactly as the skip does.
+		abandoned := errors.Is(err, refunds.ErrRefundAbandoned) || errors.Is(err, store.ErrOrderHasAbandonedRefund)
+		// Payments refuses an abandoned leg with its generic 409. When the abandonment
+		// committed after the bind, that refusal is the same verdict and gets the same
+		// classification: re-read this row's own refund, scoped to the organizer, and apply
+		// abandonedPlan with no further payments call. Any other refusal keeps its handling.
+		if !abandoned && errors.Is(err, refunds.ErrPaymentsRefused) {
+			existing, bound, lookupErr := r.store.LookupRefund(ctx, w.OrganizerID, store.RefundID(w.OrganizerID, key))
+			if lookupErr != nil {
+				return r.record(ctx, w, failure("internal", "read refund after a payments refusal"), true)
+			}
+			abandoned = bound && existing.Abandoned
+		}
+		if abandoned {
+			decided := r.abandonedPlan(ctx, w, store.RefundID(w.OrganizerID, key))
+			if decided.terminal {
+				return r.finalize(ctx, w, decided.outcome)
+			}
+			return r.record(ctx, w, decided.outcome, true)
 		}
 		return r.record(ctx, w, failure(refundFailureCode(err), err.Error()), true)
 	}
@@ -376,37 +475,55 @@ func voidFailureCode(err error) string {
 // valid and nothing driving the reversal.
 func (r *Runner) record(ctx context.Context, w store.CancellationWork, out store.CancellationOutcome, drove bool) bool {
 	// An interruption releases the claim immediately: a successor should pick the row up
-	// now, not after a lease it never used. It costs an attempt only if the refund unit was
-	// actually called — an undriven claim must cost nothing, or a rolling restart spends a
-	// row's budget on work that never happened, and a driven one must cost its attempt, or
-	// a cancellation window recurring at exactly that point holds the row below the cap
-	// forever and its run never completes.
+	// now, not after a lease it never used. This hand-back costs an attempt only if the
+	// refund unit was actually called — an undriven hand-back here must cost nothing, or a
+	// rolling restart spends a row's budget on work that never happened, and a driven one
+	// must cost its attempt, or a cancellation window recurring at exactly that point holds
+	// the row below the cap forever and its run never completes. This zero-cost rule
+	// applies only to the cancellation checks in RunOnce and here. `finalize` charges its
+	// hand-back of a failed outcome whether or not the refund unit ran, and a failed pass
+	// that is not interrupted is the row's own failure and is charged below, driven or not
+	// (TKT-521).
 	if ctx.Err() != nil {
 		r.abandon(w, drove)
 		return false
 	}
 	// A retryable failure deliberately does NOT release the claim. Leaving the lease in
-	// place IS the backoff — releasing it would let the very next claim in the same pass
+	// place IS the backoff between passes — releasing it would let the very next claim
 	// re-drive an unavailable downstream, burning the whole attempt budget in a tight loop
 	// instead of spreading it over lease-length intervals.
 	//
+	// The lease alone does not stop a re-drive INSIDE the pass: it is sized for one batch
+	// and can lapse while later batches run. RunOnce's per-pass set does that (TKT-331), so
+	// a row is driven at most once per pass and the lease spaces the passes.
+	//
 	// The attempt is charged here, without releasing the lease (TKT-300). The charge and
-	// the lease are separate things: the charge records that a drive happened, the lease
-	// is the backoff. Releasing here to get the charge written would undo the paragraph
-	// above.
+	// the lease are separate things: the charge records a failed pass, the lease is the
+	// backoff. Releasing here to get the charge written would undo the paragraph above.
 	//
 	// The comparison is against w.Attempts+1 and not w.Attempts. w.Attempts is the count
-	// as observed at claim, and since the charge moved after the drive it no longer
-	// includes this one — so comparing the bare value would allow a SIXTH drive of an
-	// ambiguous failure, one where the money may already have moved. That is the off-by-one
-	// the accounting move creates, and it is the whole reason this line changed.
+	// as observed at claim, and since the charge moved off the claim it does not include
+	// this pass — so comparing the bare value would allow a SIXTH failed pass, and for an
+	// ambiguous failure a sixth drive, one where the money may already have moved. That is
+	// the off-by-one the accounting move creates, and it is the whole reason this line
+	// changed.
 	if attempts := w.Attempts + 1; retryable(out) && attempts < maxAttempts {
-		// The drive already happened, so this attempt is OWED, and losing it is not a
-		// cosmetic miscount: the row comes back after its lease with its old count, which
-		// is one more drive of an ambiguous failure than the budget allows. Under the old
-		// claim-time accounting the charge was banked before the drive and could not be
-		// lost this way, so this window belongs to the accounting move and is closed here
-		// rather than left as a known gap.
+		// This pass failed, so this attempt is OWED, whether or not the refund unit ran.
+		// The budget counts failed passes, not drives (TKT-521, owner decision (b)): the
+		// claim query has no attempts predicate, so a persistent commerce database failure
+		// before the drive would otherwise recur after every lease and never reach a
+		// verdict. A lookup, order-state or quantity-write failure is charged here exactly
+		// as a driven failure is.
+		//
+		// Losing the charge is not a cosmetic miscount: the row comes back after its lease
+		// with its old count, which permits another pass. For a driven ambiguous failure
+		// that is one more drive than the budget allows. Under the old claim-time
+		// accounting the charge was banked before the drive and could not be lost this
+		// way, so this window belongs to the accounting move. It is NOT closed: the
+		// detached retry recovers a transient write failure, but if neither write commits
+		// the charge is not recorded, and the row gets another pass after its lease
+		// expires. While the charge write keeps failing, the cap does not bound the number
+		// of passes.
 		//
 		// Charged on a detached context and retried once; chargeDriven carries the
 		// reasoning, and ChargeCancellationAttempt's compare-and-set on the claim-time
@@ -453,7 +570,10 @@ func (r *Runner) resolveQuantity(ctx context.Context, w store.CancellationWork, 
 		// a lookup here cannot tell "a previous run refunded this" from "this run did,
 		// before it was interrupted".
 		p := plan{quantity: w.RequestedQuantity.Int32, priorRun: w.PriorRun}
-		if _, bound, err := r.store.LookupRefund(ctx, w.OrganizerID, refundID); err == nil && bound {
+		if existing, bound, err := r.store.LookupRefund(ctx, w.OrganizerID, refundID); err == nil && bound {
+			if existing.Abandoned {
+				return r.abandonedPlan(ctx, w, refundID)
+			}
 			// A bound refund vouches for the number: it is already in that refund's
 			// request fingerprint, so it must not be second-guessed.
 			return p
@@ -485,6 +605,9 @@ func (r *Runner) resolveQuantity(ctx context.Context, w store.CancellationWork, 
 	// `already_refunded` means — the replay flag cannot tell a second run apart from this
 	// run resuming after a crash, and would mis-attribute both.
 	priorRun := found
+	if found && existing.Abandoned {
+		return r.abandonedPlan(ctx, w, refundID)
+	}
 	if found {
 		// Persist it here too, not just on the branch that computes it. A later run finds
 		// this refund and takes THIS branch, and a row that reaches a `refunded` outcome
@@ -506,25 +629,7 @@ func (r *Runner) resolveQuantity(ctx context.Context, w store.CancellationWork, 
 	}
 	remaining := state.SoldQuantity - state.RefundedQuantity
 	if remaining <= 0 {
-		// Already fully refunded by someone else. It is only DONE if that refund's
-		// obligations were discharged too — money back with the tickets still valid is
-		// not a success (ADR-039).
-		if state.Outstanding() {
-			out := failure("reversal_outstanding", "the order is fully refunded but a reversal obligation is outstanding")
-			out.MoneyRefunded = true
-			out.TicketsVoided = state.VoidingOutstanding == 0
-			out.CapacityReturned = state.CapacityOutstanding == 0
-			out.RefundedQuantity, out.RefundedAmount = state.RefundedQuantity, state.RefundedAmount
-			// Terminal: the outstanding obligation belongs to a refund this run did not
-			// create, and repairing it would need that refund's own idempotency key, which
-			// the row does not carry. Retrying would re-read the same state five times and
-			// then fail anyway.
-			return terminalPlan(out)
-		}
-		return decidedPlan(store.CancellationOutcome{
-			Outcome: "already_refunded", MoneyRefunded: true, TicketsVoided: true, CapacityReturned: true,
-			RefundedQuantity: state.RefundedQuantity, RefundedAmount: state.RefundedAmount,
-		})
+		return fullyRefundedPlan(state)
 	}
 	if state.UnitAmount == 0 && state.TotalAmount == 0 {
 		// A comped order. It has no money leg, so it cannot be refunded — but it
@@ -561,6 +666,48 @@ func (r *Runner) resolveQuantity(ctx context.Context, w store.CancellationWork, 
 		return decidedPlan(failure("internal", "persist refund quantity"))
 	}
 	return plan{quantity: remaining}
+}
+
+// fullyRefundedPlan decides an order with nothing left to refund. It is only DONE if every
+// refund's obligations were discharged too: money back with the tickets still valid is not a
+// success (ADR-039).
+func fullyRefundedPlan(state store.OrderCancellationState) plan {
+	if state.Outstanding() {
+		out := failure("reversal_outstanding", "the order is fully refunded but a reversal obligation is outstanding")
+		out.MoneyRefunded = true
+		out.TicketsVoided = state.VoidingOutstanding == 0
+		out.CapacityReturned = state.CapacityOutstanding == 0
+		out.RefundedQuantity, out.RefundedAmount = state.RefundedQuantity, state.RefundedAmount
+		// Terminal: the outstanding obligation belongs to a refund this run did not
+		// create, and repairing it would need that refund's own idempotency key, which
+		// the row does not carry. Retrying would re-read the same state five times and
+		// then fail anyway.
+		return terminalPlan(out)
+	}
+	return decidedPlan(store.CancellationOutcome{
+		Outcome: "already_refunded", MoneyRefunded: true, TicketsVoided: true, CapacityReturned: true,
+		RefundedQuantity: state.RefundedQuantity, RefundedAmount: state.RefundedAmount,
+	})
+}
+
+// abandonedPlan decides a row whose cancellation refund an operator recorded as `abandoned`
+// (TKT-525 S2, ADR-087, owner decision 2026-10-12). The run never drives that refund again
+// and makes no payments call: the platform never re-submits a failed refund, and a new refund
+// for the released units is a staff decision under a new key.
+//
+// The verdict comes from the order projection and the reversal state, which the abandonment
+// did not change. Remaining quantity is `refund_refused`: this run will not return it. At
+// zero, the fully-refunded precedence applies, so an outstanding reversal stays
+// `reversal_outstanding` (0012's success CHECK) and a discharged one is `already_refunded`.
+func (r *Runner) abandonedPlan(ctx context.Context, w store.CancellationWork, refundID uuid.UUID) plan {
+	state, err := r.store.OrderState(ctx, w.OrganizerID, w.OrderID, refundID)
+	if err != nil {
+		return decidedPlan(failure("internal", "read order state"))
+	}
+	if state.SoldQuantity-state.RefundedQuantity <= 0 {
+		return fullyRefundedPlan(state)
+	}
+	return terminalPlan(failure("refund_refused", "an operator recorded this order's cancellation refund as abandoned; a new refund needs a staff decision"))
 }
 
 func decidedPlan(out store.CancellationOutcome) plan {
@@ -635,8 +782,12 @@ func (r *Runner) finalize(ctx context.Context, w store.CancellationWork, out sto
 	// as a context error and is handled in `process` before ever reaching here, so a failure
 	// that survives both checks is a genuine one, and committing it is correct.
 	if ctx.Err() != nil && out.Outcome == "failed" {
-		// Driven: the refund unit already ran, so this attempt is charged even though no
-		// verdict is being recorded.
+		// Charged whether or not the refund unit ran: this path does not know `drove`, and
+		// the failed outcome is charged like any failed pass even though no verdict is
+		// recorded. That includes a pre-drive failure that reaches here at the cap. The
+		// zero-cost rule for undriven hand-backs applies only to the cancellation checks in
+		// RunOnce and `record`; this late hand-back costs one attempt (ADR-040 §5,
+		// TKT-521).
 		r.abandon(w, true)
 		return false
 	}
@@ -669,7 +820,7 @@ func failure(code, reason string) store.CancellationOutcome {
 // provider payload in it is both unreadable and a disclosure risk.
 func refundFailureCode(err error) string {
 	switch {
-	case errors.Is(err, refunds.ErrPaymentsRefused),
+	case errors.Is(err, refunds.ErrPaymentsRefused), errors.Is(err, refunds.ErrProviderRefundFailed),
 		errors.Is(err, store.ErrRefundExceedsOrder),
 		errors.Is(err, store.ErrRefundConflict):
 		return "refund_refused"

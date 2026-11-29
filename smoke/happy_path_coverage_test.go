@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -192,8 +193,8 @@ func TestDocumentedOperationHappyPathDrivers(t *testing.T) {
 	// the tickets exist (the outbox/JetStream path is asynchronous). Refunding earlier
 	// would make tickets_voided a race.
 	refundKey := "cov-refund-" + slot
-	if code, body = internalJSON(t, http.MethodPost, fmt.Sprintf("%s/internal/orders/%s/refunds", commerceURL, order.OrderID), refundKey,
-		map[string]any{"organizer_id": organizerID, "quantity": 1, "actor": "coverage@example.test", "reason": "coverage drive"}); code != http.StatusOK {
+	if code, body = commerceStaffCall(t, http.MethodPost, fmt.Sprintf("%s/internal/orders/%s/refunds", commerceURL, order.OrderID), refundKey,
+		staffHeaders(t, organizerID), map[string]any{"quantity": 1, "actor": "coverage@example.test", "reason": "coverage drive"}); code != http.StatusOK {
 		t.Fatalf("refund order: %d %s", code, body)
 	}
 	var refunded struct {
@@ -236,6 +237,22 @@ func TestDocumentedOperationHappyPathDrivers(t *testing.T) {
 	}
 	if !voided.Replay || len(voided.TicketIDs) != 1 {
 		t.Fatalf("replay must return the same single ticket without re-voiding: %+v", voided)
+	}
+
+	// TKT-355: the buyer's page after a PARTIAL refund. The refunded ticket's id comes from
+	// access's own answer above, not from the bundle, so the check below cannot agree with
+	// itself: that ticket must carry voided/refunded and have no QR on the page, and the
+	// other ticket of the order must stay valid with its QR.
+	refundedTicket := voided.TicketIDs[0]
+	if err := poll(20*time.Second, 250*time.Millisecond, func() error {
+		return checkTicketPageVerdicts(t, order.GuestOrderRef, func(id string) map[string]any {
+			if id == refundedTicket {
+				return map[string]any{"status": "voided", "reason": "refunded"}
+			}
+			return map[string]any{"status": "valid"}
+		}, 2, "Refunded")
+	}); err != nil {
+		t.Fatalf("buyer ticket page after a partial refund: %v", err)
 	}
 
 	// inventory: replay the capacity return directly. Same reason as the access replay —
@@ -295,6 +312,13 @@ func TestDocumentedOperationHappyPathDrivers(t *testing.T) {
 	}
 	if err := json.Unmarshal(body, &exchangeSource); err != nil {
 		t.Fatal(err)
+	}
+	waitForExchangeTickets(t, exchangeSource.OrderID, 1)
+	// TKT-355: the source ticket ids, read BEFORE the exchange, so the page check after it
+	// knows which tickets must be dead without reading that from the same bundle.
+	exchangeSourceTickets := bundleTicketIDs(t, exchangeSource.GuestOrderRef)
+	if len(exchangeSourceTickets) != 1 {
+		t.Fatalf("exchange source has %d tickets before the exchange, want 1", len(exchangeSourceTickets))
 	}
 	// A dearer and a cheaper ticket type on the same performance, so all three money
 	// directions are exercised. The first version of this test used the SAME type and
@@ -386,9 +410,9 @@ func TestDocumentedOperationHappyPathDrivers(t *testing.T) {
 		code, body := internalJSON(t, http.MethodPost, fmt.Sprintf("%s/internal/orders/%s/exchanges", commerceURL, exchangeSource.OrderID), "cov-exchange-up-"+slot,
 			map[string]any{"organizer_id": organizerID, "target_ticket_type_id": dearer,
 				"actor": "coverage@example.test", "reason": "upgrade",
-			// An upgrade is the one exchange the buyer owes money on, so it carries an
-			// instrument (TKT-301, ADR-069). Opaque to commerce; the fake judges it.
-			"payment_token": "fake-ok"})
+				// An upgrade is the one exchange the buyer owes money on, so it carries an
+				// instrument (TKT-301, ADR-069). Opaque to commerce; the fake judges it.
+				"payment_token": "fake-ok"})
 		if code != http.StatusOK {
 			return fmt.Errorf("exchange state: %d %s", code, body)
 		}
@@ -436,51 +460,19 @@ func TestDocumentedOperationHappyPathDrivers(t *testing.T) {
 	// every one of them as an identically numbered QR is how a buyer ends up at the gate
 	// finding out which two work. The page must suppress the dead ones — and it must still
 	// render, because the code path that decides this only runs for buyers who exchanged.
+	//
+	// TKT-355: checked against the WIRE verdict and keyed by ticket id. The source ticket
+	// was read before the exchange, so it must be voided/exchanged with no QR on the page;
+	// every other ticket under the reference is a replacement and must be valid with its
+	// QR. The check once classified tickets from their history, the same rule the page
+	// used, so it could not see a page that disagreed with access.
 	if err := poll(20*time.Second, 250*time.Millisecond, func() error {
-		code, body, _ := getWithHeaders(t, gatewayURL+"/api/access/orders/"+exchangeSource.GuestOrderRef+"/tickets")
-		if code != http.StatusOK {
-			return fmt.Errorf("ticket bundle %d %s", code, body)
-		}
-		var bundle struct {
-			Tickets []struct {
-				History []struct {
-					Type string `json:"type"`
-				} `json:"history"`
-			} `json:"tickets"`
-		}
-		if err := json.Unmarshal(body, &bundle); err != nil {
-			return err
-		}
-		var voided, live int
-		for _, tk := range bundle.Tickets {
-			isVoid := false
-			for _, e := range tk.History {
-				if e.Type == "exchanged" {
-					isVoid = true
-				}
+		return checkTicketPageVerdicts(t, exchangeSource.GuestOrderRef, func(id string) map[string]any {
+			if exchangeSourceTickets[id] {
+				return map[string]any{"status": "voided", "reason": "exchanged"}
 			}
-			if isVoid {
-				voided++
-			} else {
-				live++
-			}
-		}
-		if voided == 0 || live == 0 {
-			return fmt.Errorf("bundle has %d voided and %d live tickets, want both under one reference", voided, live)
-		}
-		// The page itself, server-rendered: it must come back 200 and it must show one QR
-		// per LIVE ticket, not one per ticket.
-		pageCode, page := get(t, gatewayURL+"/en/tickets/"+exchangeSource.GuestOrderRef, nil)
-		if pageCode != http.StatusOK {
-			return fmt.Errorf("ticket page %d", pageCode)
-		}
-		if qrs := strings.Count(string(page), "<img"); qrs != live {
-			return fmt.Errorf("ticket page renders %d QR images for %d live and %d voided tickets", qrs, live, voided)
-		}
-		if !strings.Contains(string(page), "No longer valid") {
-			return fmt.Errorf("ticket page does not tell the buyer the exchanged tickets are dead")
-		}
-		return nil
+			return map[string]any{"status": "valid"}
+		}, 2, "No longer valid")
 	}); err != nil {
 		t.Fatalf("buyer ticket page after an exchange: %v", err)
 	}
@@ -513,6 +505,7 @@ func TestDocumentedOperationHappyPathDrivers(t *testing.T) {
 	if err := json.Unmarshal(body, &downSource); err != nil {
 		t.Fatal(err)
 	}
+	waitForExchangeTickets(t, downSource.OrderID, 1)
 	if code, body = internalJSON(t, http.MethodPost, fmt.Sprintf("%s/internal/orders/%s/exchanges", commerceURL, downSource.OrderID), "cov-exchange-down-"+slot,
 		map[string]any{"organizer_id": organizerID, "target_ticket_type_id": tt,
 			"actor": "coverage@example.test", "reason": "downgrade"}); code != http.StatusOK {
@@ -563,6 +556,7 @@ func TestDocumentedOperationHappyPathDrivers(t *testing.T) {
 	if err := json.Unmarshal(body, &eqSource); err != nil {
 		t.Fatal(err)
 	}
+	waitForExchangeTickets(t, eqSource.OrderID, 1)
 	if code, body = internalJSON(t, http.MethodPost, fmt.Sprintf("%s/internal/orders/%s/exchanges", commerceURL, eqSource.OrderID), "cov-exchange-eq-"+slot,
 		map[string]any{"organizer_id": organizerID, "target_ticket_type_id": tt,
 			"actor": "coverage@example.test", "reason": "coverage drive"}); code != http.StatusOK {
@@ -585,6 +579,30 @@ func TestDocumentedOperationHappyPathDrivers(t *testing.T) {
 	if exchanged.Status != "switch_pending" || exchanged.TicketsExchanged || exchanged.Replay {
 		t.Fatalf("exchange state = %+v, want switch_pending on a first call", exchanged)
 	}
+}
+
+// waitForExchangeTickets polls access's real admission read until issuance has
+// projected the complete source ticket set. It also gives the new GET operation
+// direct smoke coverage; commerce's server-side call is invisible to this client.
+func waitForExchangeTickets(t *testing.T, orderID string, quantity int) {
+	t.Helper()
+	target := fmt.Sprintf("%s/internal/orders/%s/admission?organizer_id=%s", accessURL, orderID, organizerID)
+	retry(t, 30*time.Second, func() error {
+		code, body := internalJSON(t, http.MethodGet, target, "", nil)
+		if code != http.StatusOK {
+			return fmt.Errorf("access admission read %d %s", code, body)
+		}
+		var result struct {
+			IssuedCount int `json:"issued_count"`
+		}
+		if err := json.Unmarshal(body, &result); err != nil {
+			return err
+		}
+		if result.IssuedCount != quantity {
+			return fmt.Errorf("issued_count=%d, want %d", result.IssuedCount, quantity)
+		}
+		return nil
+	})
 }
 
 // assertExchangeCharge proves the UPGRADE leg reached payments: an operation bound under
@@ -674,4 +692,85 @@ func assertNoExchangeCharge(t *testing.T, organizerID, exchangeID string) {
 	if code != http.StatusNotFound {
 		t.Fatalf("a downgrade created a charge operation: %d %s", code, body)
 	}
+}
+
+// bundleTicketIDs reads the ticket ids under one guest reference through the gateway.
+func bundleTicketIDs(t *testing.T, guestRef string) map[string]bool {
+	t.Helper()
+	code, body, _ := getWithHeaders(t, gatewayURL+"/api/access/orders/"+guestRef+"/tickets")
+	if code != http.StatusOK {
+		t.Fatalf("ticket bundle %d %s", code, body)
+	}
+	var bundle struct {
+		Tickets []struct {
+			TicketID string `json:"ticket_id"`
+		} `json:"tickets"`
+	}
+	if err := json.Unmarshal(body, &bundle); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	for _, tk := range bundle.Tickets {
+		ids[tk.TicketID] = true
+	}
+	return ids
+}
+
+// checkTicketPageVerdicts compares one guest reference's wire verdicts and its English
+// SSR page with what the caller expects for each ticket id (TKT-355). want gives the
+// expected verdict for an id; a valid ticket must have its own QR path on the page, and a
+// voided one must not. tickets is the exact number of tickets the bundle must hold, and
+// notice is a text the page must show.
+func checkTicketPageVerdicts(t *testing.T, guestRef string, want func(id string) map[string]any, tickets int, notice string) error {
+	t.Helper()
+	code, body, _ := getWithHeaders(t, gatewayURL+"/api/access/orders/"+guestRef+"/tickets")
+	if code != http.StatusOK {
+		return fmt.Errorf("ticket bundle %d %s", code, body)
+	}
+	var bundle struct {
+		Tickets []struct {
+			TicketID string         `json:"ticket_id"`
+			Validity map[string]any `json:"validity"`
+		} `json:"tickets"`
+	}
+	if err := json.Unmarshal(body, &bundle); err != nil {
+		return err
+	}
+	if len(bundle.Tickets) != tickets {
+		return fmt.Errorf("bundle has %d tickets, want %d", len(bundle.Tickets), tickets)
+	}
+	pageCode, page := get(t, gatewayURL+"/en/tickets/"+guestRef, nil)
+	if pageCode != http.StatusOK {
+		return fmt.Errorf("ticket page %d", pageCode)
+	}
+	html := string(page)
+	valid := 0
+	for _, tk := range bundle.Tickets {
+		w := want(tk.TicketID)
+		if !reflect.DeepEqual(tk.Validity, w) {
+			return fmt.Errorf("ticket %s wire validity = %v, want %v", tk.TicketID, tk.Validity, w)
+		}
+		qrPath := "/tickets/" + tk.TicketID + "/qr.png"
+		switch w["status"] {
+		case "valid":
+			valid++
+			if !strings.Contains(html, qrPath) {
+				return fmt.Errorf("ticket page has no QR for valid ticket %s", tk.TicketID)
+			}
+		default:
+			if strings.Contains(html, qrPath) {
+				return fmt.Errorf("ticket page renders a QR for voided ticket %s", tk.TicketID)
+			}
+		}
+	}
+	if valid == 0 || valid == len(bundle.Tickets) {
+		return fmt.Errorf("bundle has %d valid of %d tickets, want a mixed bundle", valid, len(bundle.Tickets))
+	}
+	if images := strings.Count(html, "<img"); images != valid {
+		return fmt.Errorf("ticket page renders %d QR images for %d valid tickets", images, valid)
+	}
+	if !strings.Contains(html, notice) {
+		return fmt.Errorf("ticket page does not show %q", notice)
+	}
+	return nil
 }

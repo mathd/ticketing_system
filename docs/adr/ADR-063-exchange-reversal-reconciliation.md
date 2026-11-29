@@ -6,6 +6,7 @@ Date: 2026-08-18
 
 Accepted (TKT-259; decision taken under `config.gates: autonomous`, so gates 2–4 were the agent's —
 the plan-review critique, the self-made decisions and any overridden objections are on the ticket).
+**Amended by TKT-498** (§6: a terminal abandonment leaves the backlog).
 
 Closes the gap [ADR-062](./ADR-062-refund-reversal-reconciliation.md) named in its own
 *"What this does not cover, deliberately"*. Inherits [ADR-038](./ADR-038-refund-reversal-ticket-voiding.md) §1's
@@ -64,15 +65,12 @@ touching either.
 > what keeps §3's awaiting-switch rule where it belongs rather than in a caller's boolean.
 >
 > Two runners deliberately do not use `Drain`, for different reasons. Recovery claims one batch per
-> tick, so a duplicate map and a pass bound could never fire there. Bulk refund keeps its own loop
-> because its enumeration prelude and completion postlude are its own and its retained lease is its
-> backoff — **not** because a row cannot be revisited inside a pass. An earlier draft of this
-> paragraph claimed that, and it is false: `RunOnce` drains until the book is empty while a retained
-> lease expires at a fixed time, so a slow later batch can make an earlier failed row claimable again
-> in the same pass. That gap predates TKT-300 and is carried by **TKT-331**; adopting `Drain`'s
-> duplicate map there would change bulk refund's retry behaviour rather than merely share its
-> lifecycle, which is a decision that needs its own evidence. Both runners share the hand-back and
-> the charging discipline.
+> tick, so a duplicate map and a pass bound could never fire there. Bulk refund keeps its own loop;
+> since **TKT-331** that loop drives each ledger row at most once per pass and is bounded at 64
+> batches, but it keeps a skipped duplicate's lease instead of abandoning it as `Drain` does. The
+> rule, the change in retry behaviour and the reasons are in the TKT-331 amendment of
+> [ADR-040](./ADR-040-event-cancellation-bulk-refund-runs.md).
+> Both runners share the hand-back and the charging discipline.
 
 ### 2. The sweep NEVER writes `tickets_exchanged_at` — and that is a safety property, not a scope note
 
@@ -194,6 +192,15 @@ reading it thinks it means.
 
 As on the refund side: observability, not a gate. A failure to register a gauge is logged and commerce
 still exchanges.
+
+**Amended by TKT-498: a terminal abandonment leaves the backlog.** An operator can abandon a settled
+exchange whose switch Access refused because a source ticket was admitted
+([ADR-039 §2](./ADR-039-exchange-settles-the-difference.md), amended by TKT-498). A terminal
+abandonment (`abandoned_at` set) owes nothing: its target capacity came back and the switch will
+never happen. The backlog read therefore filters `abandoned_at IS NULL`, and such a row leaves all
+four gauges. A started abandonment, and one stopped by the provider's refusal of the upgrade refund,
+are unresolved: they stay in `outstanding` and `awaiting_switch`, and their settlement still counts
+for the oldest age. The claim query needs no change, because it already excludes unswitched rows.
 
 ### 7. No readiness change, and the tuning variables are plain defaults
 

@@ -207,6 +207,44 @@ conflicts. Together every physical admission that Access learns about is represe
    without session storage, or a second tab left open after the first crashes, a bounded recovery
    path. Actuation still requires `PENDING`, `actuated:false`, and the current owner id in one
    IndexedDB transaction. Recovery can therefore make a request retryable, never gate-opening.
+
+   **Amended by ADR-085 (TKT-556).** [ADR-085](./ADR-085-scanner-local-outcome-model.md) holds
+   the scanner local outcome model that amends this section. This section's occurrence identity,
+   distinguishable replay result, pending-before-send, own-row actuation and mark-before-open stay
+   binding. ADR-085 supersedes these parts of this section:
+
+   - **Ownership and recovery.** One page-owner lock lasts for the page's life. A connection close,
+     store replacement or version change does not release it. A lease expiry alone never permits
+     recovery while that lock is held. Only actual page loss permits recovery of a new-format
+     PENDING row, and every compatible page then shows a recovery notice. Legacy PENDING rows are
+     held for operator export and acknowledgement, not recovered. ADR-085 §2.1, §2.3 and §7.4.
+   - **What may reach reconciliation.** The page decides each occurrence once, before its final
+     outcome write. Only an in-time queue decision from a verified producer makes a new row
+     reconcilable. A live 401, a 409/422 (readable or not), a 500, an unreadable 200 and a local
+     exception are terminal. While the page lives they are never synced, even when the terminal write
+     fails; page loss before that write commits stays the TKT-399 D30 residual. ADR-085 §2.4, §3
+     and §4 (I1).
+   - **Time.** The owner's time rule TKT-399 D30 applies at the scan boundary: 3 s to mint and send,
+     30 s to decide an admission, and no sync for a scan that the limit stopped. ADR-085 §3.1 and
+     §3.7.
+   - **Storage.** The occurrence database moves to version 3 with an explicit legacy format, so an
+     old tab cannot read new rows. ADR-085 §7.
+
+   **Premise of the offline fallback: Compose-only topology.** The scanner selects the offline
+   result for exactly HTTP 502, 503 and 504 when the scan is in time and its session is current,
+   with residual U (owner decision TKT-556 D40). This
+   assumes the Docker Compose topology, where the gateway is the only HTTP hop in front of Access.
+   The fixed client cannot tell an intermediary's 502/503/504 from the gateway's. Any intermediary
+   before the gateway therefore needs a new ADR and qualification before deployment. ADR-085 §2.4a.
+
+   **Partial delivery.** TKT-557 implements the Access response contract. TKT-558 implements
+   Entry terminal classification, page ownership, version 3 isolation, held-row disposal and
+   recovery notices. TKT-559 implements the Entry dual-clock limits, bounded waits and synchronous
+   in-time offline publication before persistence. Late mark completion retains ACT without opening.
+   New stopped rows warn and stay out of sync in old TKT-558 tabs; refresh those tabs. TKT-399 implements ticket 4 Exit capture, controls, results and sync/recovery direction. Host strict-commit measurements are in docs/sprints/S-2/evidence/
+   TKT-559-strict-commits.json; venue qualification remains TKT-560. The accepted text above
+   is historical where ADR-085 supersedes it.
+
 4. **Idempotency stays outside the append path.** Event-id replay is resolved *before*
    `appendLifecycle`, under the ticket lock — the append module is never invoked for an
    already-recorded occurrence (its documented contract at
@@ -243,50 +281,48 @@ conflicts. Together every physical admission that Access learns about is represe
    unchanged (see Context) — no gate identity or conflict reason enters the canonical form;
    reasons live in the alarm payload. Structured, signed gate provenance would be a
    canonical-version design and is out of scope.
-9. **PII.** *Amended (TKT-119):* Occurrence ids and alarm payloads carry bounded identifiers,
-   enums drawn from fixed vocabularies, operational scalars that are not themselves direct person
-   identifiers (timestamps, counters, booleans, version numbers), and — on the integrity class
-   only — a **service-produced diagnostic reason string**. They carry **no device- or user-supplied
-   free text and no nested objects**, no buyer, no guest reference and no raw scanner-operator
-   identity (ADR-003 §D3).
+9. **PII.** *Amended (TKT-119, TKT-147):* Occurrence ids and alarm payloads carry bounded
+   identifiers, enums drawn from fixed vocabularies, and operational scalars that are not
+   themselves direct person identifiers (timestamps, counters, booleans, version numbers). The
+   integrity alarm carries a fixed reason code. Payloads carry **no device- or user-supplied free
+   text and no nested objects**, no buyer, no guest reference and no raw scanner-operator identity
+   (ADR-003 §D3).
+
+   Schema 2 of `platform.access.lifecycle-integrity.alarm` uses this reason vocabulary:
+   `missing_integrity_row`, `unsupported_canonical_version`, `sequence_gap`, `broken_chain_link`,
+   `entry_hash_mismatch`, `orphan_integrity_row`, `missing_head`, `head_without_events`,
+   `head_mismatch`, `missing_keyring`, `unknown_key`, `invalid_head_signature`,
+   `verification_unavailable`, `verification_unclassified`, and `legacy_quarantine`. The Access
+   database CHECK on `lifecycle_integrity_quarantine.reason_code` lists the same values. A NULL
+   code on a pre-TKT-147 quarantine row maps to `legacy_quarantine` when Access raises an alarm;
+   the migration does not update append-only rows. The internal `reason` column and Access logs
+   retain the detailed verifier error for quarantined rows. Operator-controlled denials and
+   unverified exits write no quarantine row, so their logs retain the detail. Schema-1 alarms
+   already in the outbox or on JetStream remain unchanged and may still contain diagnostic prose.
+   The schema-2 guarantee applies to alarms produced by the updated application.
 
    This is a producer-schema constraint on honest application changes; it is **not** a privacy or
    non-linkability guarantee, and **not** containment against an adversary with write access to the
-   Access database (ADR-021 §The trust boundary). Two specifics, because both have already caught
-   this clause out:
+   Access database (ADR-021 §The trust boundary). ADR-017 §3 requires schema 2 because the meaning
+   of the existing `reason` field changed. The vocabulary limits honest application output and
+   quarantine `reason_code` values. A database writer can still edit outbox bytes.
 
    - `device_occurred_at` is device-*claimed* and correlates with a physical gate event. Bounded is
      not anonymous.
-   - `reason` (`alarmData`) is the **one unbounded field** in any alarm payload: it is an internal
-     error string (`cause.Error()`). Nothing enforces its content, so this clause is a **discipline
-     on the producer** — a diagnostic reason must be built from this service's own errors and never
-     from scanner, device or buyer input. Replacing it with a fixed reason-code vocabulary is the
-     stronger fix and is a payload change (ADR-017 §3 / ADR-033), tracked separately.
+   - For quarantined rows, the detailed integrity error stays in the internal `reason` column and
+     logs. Operator-controlled denials and unverified exits write no quarantine row, so only their
+     logs retain the detail. The payload carries only its fixed code.
 
-   *Why this changed, stated as a delta rather than as a tidy-up.* The original wording —
-   "bounded identifiers and enums **only**" — was never satisfied by any shipped payload. Six
-   fields across all three classes fall outside "identifiers and enums": `alarmData.occurred_at`
-   and `alarmData.reason`; `conflictAlarmData.device_occurred_at` and
-   `conflictAlarmData.skew_flagged`; `policyConflictAlarmData.version` and
-   `policyConflictAlarmData.revisable`. §D5 *requires* the device-claimed time, so the clause
-   contradicted its own ADR.
+   TKT-119 relaxed the original wording, "bounded identifiers and enums only," because shipped
+   alarms already carried timestamps and a diagnostic reason, and §D5 requires device-claimed
+   time. It also made the exclusions explicit: no buyer, no guest reference, no scanner-operator
+   identity, no device- or user-supplied free text, and no nested objects. TKT-147 narrows the
+   integrity alarm reason to a fixed code. It does not rewrite historical schema-1 envelopes.
 
-   So this amendment is **not purely a correction — it is also a deliberate relaxation**, and
-   recording it otherwise would let a future reviewer treat the reason exception and the scalar
-   expansion as pre-existing policy instead of an accepted risk. Precisely:
-
-   - **Preserved** — all three original identity exclusions: no buyer, no guest reference, no raw
-     scanner-operator identity.
-   - **Relaxed** — the word "only". Operational scalars (timestamps, counters, booleans, version
-     numbers) and one free-text diagnostic `reason` were prohibited by it and are now admitted,
-     because they already ship and §D5 mandates one of them.
-   - **Preserved and made explicit** — no device- or user-supplied free text, and no nested
-     objects. These are *not* new: "identifiers and enums only" already entailed them, since
-     anything that is neither an identifier nor an enum was excluded. The original never
-     enumerated them, so the amendment spells them out — they are the surviving boundary of the
-     original rule, retained in full except for the single service-produced `reason` carve-out
-     above, and they are what stop "operational scalars" from becoming a licence for arbitrary
-     payload growth.
+   TKT-147 applies only to Access integrity alarms. Commerce migration
+   `services/commerce/internal/store/migrations/0019_order_attribution_detachments.sql` keeps its
+   operator-entered free-text explanation. Its comment that points to TKT-147 as the open ticket
+   is stale; the applied migration is unchanged.
 
 10. **Contracts.** The verified inventory at HEAD, NATS side: redemption emits **no**
     cross-service domain event; the lifecycle alarm outbox carries exactly one subject

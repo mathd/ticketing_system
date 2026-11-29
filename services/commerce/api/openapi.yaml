@@ -4,6 +4,12 @@ paths:
   /reservations:
     post:
       operationId: createReservation
+      description: >
+        A 409 with `code: sold_out` means that inventory found zero public headroom for
+        this GA request at its locked decision (TKT-341, ADR-082). It is point-in-time
+        and retryable. A partial shortage, a closed slot and every other inventory
+        refusal keep the code-less 409, except `seated_pool_unsupported` for a
+        quantity request on a seated pool. A seated request keeps its own codes.
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ReservationCreate'}}}}
       responses:
@@ -339,6 +345,8 @@ paths:
         "not your allocation" and "no allocation configured". A distinguishing code
         would tell a caller which channels exist and who owns them — the enumeration
         oracle `presale_code_invalid` was made uniform to prevent.
+        This route therefore never sends `sold_out` (TKT-341, ADR-082), although the
+        shared Error schema lists it.
       security: [{PartnerCredential: []}]
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody:
@@ -436,7 +444,11 @@ paths:
         '200': {description: Refunded (or replay of a completed refund), content: {application/json: {schema: {$ref: '#/components/schemas/Refund'}}}}
         '400': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
+        # 409 with `code: refund_abandoned` (TKT-525 S2) when this key's refund has a finalized
+        # `abandoned` outcome; nothing reaches payments. A refund whose abandonment is only
+        # reserved still reaches payments. Other 409s carry no code.
         '409': {$ref: '#/components/responses/Error'}
+        '422': {description: Payments definitively refused the provider refund, content: {application/json: {schema: {$ref: '#/components/schemas/ProviderRefundFailed'}}}}
         '500': {$ref: '#/components/responses/Error'}
         '502': {$ref: '#/components/responses/Error'}
         '503': {$ref: '#/components/responses/Error'}
@@ -479,10 +491,12 @@ paths:
       # TKT-158 / ADR-039. Settles exactly the DIFFERENCE — one net provider movement, not
       # a refund of the old gross plus a charge of the new — and journals both gross legs.
       # Ends in `switch_pending`: the replacement is confirmed and the buyer still holds
-      # VALID OLD TICKETS. Switching the entitlement is TKT-166.
+      # VALID OLD TICKETS. Switching the entitlement is TKT-166. A replay after an operator
+      # abandoned the settled exchange (TKT-498) answers 200 with status `abandoned`.
       #
-      # Every refusal (seated source, currency mismatch, unavailable target) happens
-      # BEFORE any money moves, because an exchange has no safe partial state.
+      # Seated sources, admitted source tickets, currency mismatches and unavailable
+      # targets are refused before any money moves. Access retains a row-locked check
+      # for a scan that lands after the admission read (ADR-039 §2).
       parameters: [{$ref: '#/components/parameters/Id'}, {$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ExchangeCreate'}}}}
       responses:
@@ -497,12 +511,14 @@ paths:
         # recoverable by retrying. The handler has written it since TKT-158; only the
         # contract was missing, so nothing but the declaration changes here.
         '202': {description: 'Charged; confirmation pending — replay the same key to resume', content: {application/json: {schema: {$ref: '#/components/schemas/ExchangePending'}}}}
+        '422': {description: Payments definitively refused the provider refund, content: {application/json: {schema: {$ref: '#/components/schemas/ProviderRefundFailed'}}}}
         '400': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
-        '409': {$ref: '#/components/responses/Error'}
+        '409': {description: Source tickets have already been admitted, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        # Issuance gaps are retryable; unusable access responses are dependency failures.
         '500': {$ref: '#/components/responses/Error'}
-        '502': {$ref: '#/components/responses/Error'}
-        '503': {$ref: '#/components/responses/Error'}
+        '502': {description: Access admission could not be read or validated, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '503': {description: Source ticket issuance is not confirmed; retry the exchange, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   /internal/orders/{id}/unclaim:
     post:
       operationId: unclaimOrder
@@ -635,18 +651,34 @@ paths:
       # question a staff member asks before deciding what to do next. It also carries
       # money and refund idempotency keys, which must not sit in a shared cache.
       #
-      # organizer_id is a required query parameter and is the SCOPE, not the authority:
-      # the credential proves the caller is the back office, and the organizer narrows
-      # what it may see. The back office supplies it from its authenticated session, never
-      # from browser input. Commerce cannot verify the organizer itself — the signed
-      # organizer assertion (ADR-058) is minted with a catalog-only key — so a holder of
-      # COMMERCE_STAFF_WRITE_TOKEN could name another organizer. That residual is real,
-      # is unchanged by this operation, and is recorded on ADR-042.
+      # The organizer is the SCOPE, and since TKT-287 it is VERIFIED: it is read from the
+      # X-Catalog-Organizer-Assertion catalog minted at staff sign-in (ADR-058, Ed25519),
+      # which commerce checks with catalog's public key. The request carries no
+      # organizer_id. The guard is the staff credential AND that assertion, inline (ADR-043):
+      # every refusal, including a valid assertion for another organizer's order, is the
+      # same 404.
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+      responses:
+        '200': {description: Staff order detail, content: {application/json: {schema: {$ref: '#/components/schemas/StaffOrderDetail'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '500': {$ref: '#/components/responses/Error'}
+  /internal/orders/{id}/seats:
+    get:
+      operationId: getInternalOrderSeats
+      summary: Read the seat identities assigned to an order
+      description: >
+        Internal access-service read used during ticket issuance. The order ID
+        comes from order.completed. A missing order and an order owned by another
+        organizer both answer 404. An existing unseated order answers 200 with
+        seated false and an empty seat_identities array. A non-NULL empty seat
+        set is invalid stored data and answers 500.
       parameters:
         - {$ref: '#/components/parameters/Id'}
         - {$ref: '#/components/parameters/OrganizerIdQuery'}
       responses:
-        '200': {description: Staff order detail, content: {application/json: {schema: {$ref: '#/components/schemas/StaffOrderDetail'}}}}
+        '200': {description: Order line and seat identities, content: {application/json: {schema: {$ref: '#/components/schemas/InternalOrderSeats'}}}}
         '400': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
         '500': {$ref: '#/components/responses/Error'}
@@ -715,13 +747,20 @@ components:
         Retry-After: {description: Seconds to wait before retrying, schema: {type: string}}
       content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
   schemas:
+    ProviderRefundFailed:
+      type: object
+      additionalProperties: false
+      required: [error, code]
+      properties:
+        error: {type: string, enum: [provider refund failed]}
+        code: {type: string, enum: [provider_refund_failed]}
     Error:
       type: object
       additionalProperties: false
       required: [error]
       properties:
         error: {type: string}
-        code: {type: string, enum: [seat_taken, orphaned_seats, seated_pool_unsupported], description: 'Machine-readable refusal reason. `seat_taken`: a seated reservation lost seats to a competing claimant (TKT-173). `orphaned_seats`: the selection would strand free seats with no free neighbour (ADR-041, TKT-182). `seated_pool_unsupported`: a quantity claim was made against a SEATED pool, which sells seat by seat and can never satisfy it (TKT-240). Distinguished from a generic conflict because a caller retrying it would wait forever; TKT-176 owns the seated channel seam.'}
+        code: {type: string, enum: [seat_taken, orphaned_seats, seated_pool_unsupported, source_tickets_already_admitted, sold_out, refund_abandoned], description: 'Machine-readable refusal reason. `seat_taken`: a seated reservation lost seats to a competing claimant (TKT-173). `orphaned_seats`: the selection would strand free seats with no free neighbour (ADR-041, TKT-182). `seated_pool_unsupported`: a quantity claim was made against a SEATED pool, which sells seat by seat and can never satisfy it (TKT-240). `source_tickets_already_admitted`: an exchange source ticket has a recorded admission (TKT-169). `sold_out` (TKT-341, ADR-082): a public GA reservation found zero public headroom at inventory''s locked decision. It is point-in-time and retryable, not permanent: holds expire and channel reservations release. Only `POST /reservations` sends it, for a GA request. Partner routes never send it, and an exchange target refusal does not carry it. `refund_abandoned` (TKT-525, ADR-087): a staff refund replay whose refund an operator recorded as abandoned. Only `POST /internal/orders/{id}/refunds` sends it, with 409. Nothing was sent to payments; a new refund needs a new key. Every other 409 of that route has no code.'}
         seat_identities:
           type: array
           description: >
@@ -994,6 +1033,24 @@ components:
       additionalProperties: false
       properties:
         email: {type: string, minLength: 1, maxLength: 320}
+        locale:
+          description: >
+            The language of the message and of the link's page (TKT-366). The
+            storefront sends the locale of the route the form was submitted on.
+            It selects fixed copy and the fixed path /{locale}/account/reset-password
+            and nothing else: the link's origin stays server-configured and the
+            recipient stays the registered address.
+
+            OPTIONAL, and absent means en. A caller built before this field (the
+            storefront still on its old build during a rolling deploy) must keep
+            getting its English message, not a refusal. A present value outside
+            the set is refused with 400 before the address is looked up, so the
+            refusal is the same for every address. Deploy commerce before the
+            storefront: an older commerce refuses this field (ADR-050 § TKT-366
+            amendment).
+          type: string
+          enum: [en, fr]
+          x-enum-varnames: [PasswordResetLocaleEn, PasswordResetLocaleFr]
     PasswordResetCompletion:
       description: >
         A redemption (TKT-226). The token is 32 random bytes in base64url, so 43
@@ -1258,10 +1315,20 @@ components:
     StaffOrderRefund:
       type: object
       additionalProperties: false
-      required: [refund_id, status, quantity, amount, currency, idempotency_key, actor, created_at]
+      required: [refund_id, status, quantity, amount, currency, idempotency_key, actor, created_at, abandoned]
       properties:
         refund_id: {type: string, format: uuid}
         status: {type: string, enum: [pending, completed]}
+        abandoned:
+          type: boolean
+          description: >
+            True when an operator recorded this refund as abandoned (TKT-525, ADR-087)
+            and the abandonment committed. The platform will not submit or record a
+            refund under its idempotency key again, so a saved retry of that key can be
+            retired; the refund itself stays pending. A provider request already admitted
+            before the abandonment is deduplicated by the provider only within its key
+            retention, so this is not a promise that no money moves (ADR-087 §13).
+            A pending abandonment reservation reads false.
         quantity: {type: integer}
         amount: {type: integer, description: Minor units.}
         currency: {type: string}
@@ -1312,9 +1379,12 @@ components:
       # (TKT-171). The quantity is whole-order and comes from the reservation under
       # the order row lock; a client that cannot state one cannot forge one.
       additionalProperties: false
-      required: [organizer_id, actor, reason]
+      # No organizer_id (TKT-287). The organizer is read from the verified
+      # X-Catalog-Organizer-Assertion and nowhere else, so with
+      # additionalProperties: false a body that names one is a 400. It is
+      # unsubmittable, not validated against the assertion.
+      required: [actor, reason]
       properties:
-        organizer_id: {type: string, format: uuid}
         # Staff attribution, as on RefundCreate: an operation that stops a ticket
         # admitting cannot be less attributable than one that moves money.
         actor: {type: string, minLength: 1, maxLength: 200}
@@ -1338,9 +1408,10 @@ components:
     RefundCreate:
       type: object
       additionalProperties: false
-      required: [organizer_id, quantity, actor, reason]
+      # No organizer_id (TKT-287): see VoidCreate. The tenant comes from the
+      # verified organizer assertion, never from the body.
+      required: [quantity, actor, reason]
       properties:
-        organizer_id: {type: string, format: uuid}
         quantity: {type: integer, minimum: 1, maximum: 50}
         # Staff attribution, mirroring OperationalConversionCreate: an operation that
         # moves money cannot be less attributable than one that moves a seat.
@@ -1447,7 +1518,12 @@ components:
         # capacity_pending is switched-but-under-selling: the old tickets have stopped
         # admitting and the old capacity has not come back yet. It is a real, retryable
         # substate, and reporting it as `completed` hid an under-selling exchange (TKT-166).
-        status: {type: string, enum: [switch_pending, capacity_pending, completed]}
+        # abandoned is terminal and appears only on a replay (TKT-498, ADR-039 §2): an operator
+        # abandoned the settled exchange because Access refused its switch, refunded an upgrade
+        # delta or wrote off a downgrade delta, and returned the target capacity. The switch will
+        # never happen. The other fields keep the original exchange and money values as history.
+        # A started abandonment that is not terminal still answers switch_pending.
+        status: {type: string, enum: [switch_pending, capacity_pending, completed, abandoned]}
         tickets_exchanged: {type: boolean}
         capacity_returned: {type: boolean}
         replay: {type: boolean}
@@ -1482,6 +1558,24 @@ components:
       additionalProperties: false
       required: [email]
       properties: {email: {type: string}}
+    InternalOrderSeats:
+      type: object
+      additionalProperties: false
+      required: [order_id, organizer_id, slot_id, ticket_type_id, quantity, seated, seat_identities]
+      properties:
+        order_id: {type: string, format: uuid}
+        organizer_id: {type: string, format: uuid}
+        slot_id: {type: string, format: uuid}
+        ticket_type_id: {type: string, format: uuid}
+        quantity: {type: integer, minimum: 1, maximum: 50}
+        seated: {type: boolean}
+        seat_identities:
+          type: array
+          items: {type: string, minLength: 1, maxLength: 200}
+      description: >
+        The reservation row is the source of seatedness: NULL seat_identities
+        means unseated, while a non-NULL array means seated. The response echoes
+        the order line so access can reject a seat set for a different event line.
     CancellationRefundCreate:
       type: object
       additionalProperties: false

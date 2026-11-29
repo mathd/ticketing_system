@@ -7,6 +7,17 @@ Date: 2026-08-23
 Accepted (TKT-255; decision taken under `config.gates: autonomous`, so gates 2–4 were the agent's —
 the plan-review critique, the self-made decisions and any overridden objections are on the ticket).
 
+**Amended by TKT-595 (2026-11-22)** — *the Operational paragraph only.* `unwind-exchange` requires
+the dedicated Payments credential, validated as Payments validates it, before it opens the
+database. The fallback to `INTERNAL_SERVICE_TOKEN` is removed.
+
+**Amended by TKT-602 (2026-11-22)** — *§3, the testing note and the operational section only.* §3
+limits the 404 rule to an exchange with a recorded nonzero delta. The testing note describes what
+the unwind fixture proves. The operational section states when the command calls Payments.
+
+**Amended by TKT-607 (2026-11-23)** — *§3 and the operational routing check only.* §3 records
+the shipped client's evidence checks and their limits.
+
 Closes the gap [ADR-039](./ADR-039-exchange-settles-the-difference.md) leaves open and that
 TKT-167's adversarial review found and pinned. Inherits ADR-039's exchange lifecycle,
 [ADR-021](./ADR-021-ticket-lifecycle-trail-integrity.md)'s adversary language,
@@ -87,12 +98,26 @@ is what makes them safe for this use. The port the unwind holds exposes exactly 
 it is structurally incapable of moving money, the same guarantee ADR-063 §2 builds for
 `DriveExchange`.
 
-### 3. 404 is the ONLY proof of absence
+<a name="3-404-is-the-only-proof-of-absence"></a>
 
-Every other answer refuses. A 200 with no capture evidence, a 200 that is resolved-but-declined, a
-bound-but-uncompleted refund leg, a 5xx, a transport failure, a body with trailing content — all
-**indeterminate**, all refusing, and all reported distinguishably from *"the buyer was charged"*,
-because the two send an operator to different places.
+### 3. Only a Payments 404 proves absence for a recorded nonzero delta
+
+For a recorded nonzero delta, the rule requires a 404 from the correct Payments evidence endpoint
+to establish absence. Every other result refuses the unwind. Commerce reports confirmed money
+movement and inconclusive evidence separately. If the basis is missing or the delta is zero,
+Commerce uses local evidence after the configuration checks.
+
+At `1f3dd231`, the client uses Go's default redirect policy. A followed redirect can pass
+`X-Internal-Token` to the next address. This follows from Go's header policy. TKT-589 tracks the
+client fix. The client accepts any final 404 by status on both lookups. It decodes the body only
+on 200 and checks that it contains one JSON value. Malformed JSON or trailing content on a 200
+makes the result inconclusive. A charge response without capture evidence and a bound refund leg
+also leave the result inconclusive.
+
+`unwind-exchange` checks only that `PAYMENTS_URL` is set. A wrong base path can return 404 for
+every lookup. The client treats each of those answers as absence. Use the
+[routing check in the runbook](../runbooks/order-recovery.md#wedged-exchange-operator-unwind)
+before an unwind that calls Payments.
 
 The `MoneyEvidence` zero value is `Indeterminate` deliberately: a caller that forgets to decide, or
 a future branch that falls through, refuses rather than permits. The guard fails closed by
@@ -122,6 +147,12 @@ the buyer's idempotency key and the actor — because the row it describes is ab
 Its Down fails closed once evidence exists, and that guard is stronger than 0023's for a reason: an
 unpark row describes an order that still exists, while an unwind row is the **only** account of an
 exchange that does not.
+
+**Cross-reference (TKT-498).** `unwind-exchange` still refuses a settled exchange. A settled exchange
+whose switch Access refused because a source ticket was already admitted has a separate path,
+`commerce abandon-exchange` ([ADR-039 §2](./ADR-039-exchange-settles-the-difference.md), amended by
+TKT-498). That path keeps the row and sets `abandoned_at` instead of deleting it, because the
+abandoned exchange must go on blocking a second reversal of its used source (ADR-039 §6).
 
 ### 5. The lock is the SOURCE ORDER's, and the residual is stated rather than claimed away
 
@@ -231,7 +262,7 @@ delete rows in `order_exchange_unwinds`. The signed, append-only payments journa
 evidence that money moved — which is exactly why §2 decides the refusal on payments' answer and
 never on a commerce flag.
 
-### Testing note — what the api-tier proof is and is not
+### Testing note for the terminal-target unwind fixture
 
 COS 1 asks for a proof against *"a real terminal claim, not a stubbed conflict"*. The previous
 fixture used a boolean that made `finalize` refuse unconditionally, which could not distinguish *"the
@@ -240,18 +271,31 @@ perfectly healthy claim. The stub now carries inventory's **transition table, tr
 `Postgres.Transition`** including its three already-satisfied cases, and the tests drive a claim
 terminal by releasing it, as the threat model's service-token holder would.
 
-That is a **reproduction** of inventory's rule, not inventory itself: commerce's api smoke package
-gets a database and stubs, and no exchange test exists at the `smoke/` gateway tier where the real
-service runs. Building the first is a candidate follow-up, recorded here rather than glossed —
-the distinction between *"the rule is reproduced"* and *"the rule is used"* is one this repo has been
-burned by before.
+The wedged-unwind API fixture runs Commerce with PostgreSQL and uses a transcribed Inventory
+transition table. It checks the unwind's Payments evidence request against an HTTP stub, which must
+receive exactly one operations read. The proof uses no real Inventory service and no real Payments
+service. Gateway smoke tests separately cover exchange admission and abandonment with the running
+services.
 
 ### Operational
 
 Migration `0024` runs out-of-band via commerce's `migrate` subcommand (ADR-022). `unwind-exchange`
-needs `DATABASE_URL`, `PAYMENTS_URL` and `PAYMENTS_INTERNAL_TOKEN` (falling back to
-`INTERNAL_SERVICE_TOKEN`, as `internalTokenFor` does); it refuses up front when payments is not
-configured, because a command that cannot ask payments cannot do its job. No index was added for the
+needs `DATABASE_URL`, `PAYMENTS_URL` and the dedicated `PAYMENTS_INTERNAL_TOKEN`. It reads the token
+with `runtimecfg.PaymentsTokenFromEnv`, the validator payments uses: at least 32 bytes, different
+from `INTERNAL_SERVICE_TOKEN`, and no fallback to the shared token. Payments refuses the shared
+token, so the fallback could only send a credential that payments rejects. The command checks that
+`PAYMENTS_URL` is present and validates the token at startup, before it opens the database, because
+its no-basis and zero-delta branches change Commerce without a payments request. The command calls
+Payments only for an exchange with a recorded nonzero delta. For a missing basis or a zero delta, it
+uses local evidence (`Service.Evidence` in `services/commerce/internal/exchangeunwind/service.go`),
+so a Payments outage does not block those two cases.
+
+> **Amended by TKT-595.** The original text was: "`unwind-exchange` needs `DATABASE_URL`,
+> `PAYMENTS_URL` and `PAYMENTS_INTERNAL_TOKEN` (falling back to `INTERNAL_SERVICE_TOKEN`, as
+> `internalTokenFor` does); it refuses up front when payments is not configured, because a command
+> that cannot ask payments cannot do its job."
+
+No index was added for the
 listing — 0023 declined the same thing for the same ADR-019 reason, and that decision is recorded in
 the migration rather than left implicit. Operator surface and the meaning of each state:
 `docs/development.md` § Wedged exchange operator unwind.

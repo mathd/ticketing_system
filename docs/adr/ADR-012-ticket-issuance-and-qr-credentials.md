@@ -6,6 +6,11 @@ Date: 2026-07-13
 
 Accepted
 
+**Amended by TKT-527 (2026-11-20)** — *the refund-precedence paragraph and the follow-ups only.* A
+history with both a refund and an exchange is now historical: Access excludes exchanged tickets from
+new refunds ([ADR-038](./ADR-038-refund-reversal-ticket-voiding.md) §3). The precedence rule does not
+change. The replaced wording is kept at each changed paragraph.
+
 ## Decision
 
 Access owns ticket issuance, the append-only ticket lifecycle trace, QR credentials and delivery attempts. Commerce owns orders and buyer PII. A completed checkout creates a CSPRNG UUIDv4 `guest_order_ref`, distinct from the deterministic order ID; it is a no-store guest retrieval capability and is not logged or written to the money journal/lifecycle payload.
@@ -75,7 +80,90 @@ QR image link's `sig`/`exp` were checked and are unaffected. The `{ticket}` segm
 preserved on purpose: it is not redeemable alone (ADR-050's signed-link check gates the image), and
 keeping it is what lets an operator correlate a specific fetch with a report.
 
+---
+
+## TKT-355 amendment: one ticket-validity verdict in the bundle (2026-10-12)
+
+The decision above is unchanged. This amendment adds one field to the guest bundle and records the
+rule that sets it.
+
+**The field.** Each `Ticket` in the bundle has a required `validity`. It is `{status: valid}` or
+`{status: voided, reason: refunded | exchanged}`. The contract is a `oneOf` with the discriminator
+`status`, so a reason exists only on a voided verdict. The spec comment on `TicketValidity` says why
+`oneOf` is correct here, although Commerce and Catalog schemas avoid it.
+
+**The rule.** Access derives the verdict each time it serves the bundle, from the same history slice
+that the response carries. It does not store the verdict, and there is no migration.
+
+1. If the history has a `refunded` event, the verdict is voided with reason `refunded`.
+2. If not, and the history has an `exchanged` event, the verdict is voided with reason `exchanged`.
+3. If not, the verdict is valid.
+
+The order of the events has no effect. A later event does not restore validity. Access can record a
+first `delivered` event and admission events after a void. A history can also hold a historical
+`redelivered` event after a void. Each of them is a fact about a dead ticket and has no effect on
+validity. A staff resend uses the same commercial verdict: it skips a refunded or exchanged ticket
+([ADR-068 § Amended by TKT-526](./ADR-068-staff-ticket-redelivery.md#amended-by-tkt-526-resend-only-commercially-valid-tickets-2026-11-20)).
+
+> **Amended by TKT-526.** The original text was: "Access can record `delivered`, `redelivered` and
+> admission events after a void, and each of them is a fact about a dead ticket."
+
+**Refund precedence.** Rule 1 comes before rule 2 because the live gate checks in the same order. The
+single-entry scan and the pass scan check for a refund first and for an exchange second (`postgres.go`
+and `scan.go` in the Access store). Offline reconciliation does not choose a reason: it raises one
+alarm for `refunded || exchanged` (`reconcile.go`).
+[ADR-038](./ADR-038-refund-reversal-ticket-voiding.md) records the refund decision. Thus the page and
+the gate give the same reason. Commerce refuses to refund an exchanged order and to exchange a
+refunded order. A history with both events is historical: older Access writers could append a refund
+after an exchange through a direct internal call. Access now excludes exchanged tickets from new
+refunds (TKT-527). For a history that contains both events, the page and the gate still report
+"refunded". This changes the page for that one case. Before, the page showed the first void event in
+the history, so exchange then refund showed "exchanged". Now it shows "refunded".
+
+> **Amended by TKT-527.** The original text was: "Today Commerce refuses to refund an exchanged order
+> and to exchange a refunded order, so a history with both events comes only from the Access writers."
+
+**Every type is classified.** A table in the Access store gives the effect of each of the nine
+lifecycle types. A store smoke test (`TestEveryLifecycleTypeHasAValidityEffect`) reads the
+`event_type` CHECK from a migrated database. It fails when the CHECK is not a plain `IN` list of text
+literals (the shape this test supports, for which the literals are the admitted set), and when the table and the
+CHECK differ in either direction. Thus a migration that adds a type, or rewrites the CHECK in another
+shape, cannot pass the gate until the test and the table are updated. Because of this test, the derivation keeps the verdict for an unknown type, as the gate does.
+It does not refuse the bundle. A refusal would return 500 for the whole page, valid tickets included,
+and it would be stricter than the gate.
+
+**Presentation only.** The verdict controls what a ticket view shows. The storefront shows a QR only
+for a valid ticket and shows the reason for a voided ticket. It does not read event types to decide.
+The verdict is not admission: the gate decides admission from Access state on its own path. The
+verdict is not revocation: the bundle still carries the voided ticket's credential, and the QR image
+endpoint still serves it to a holder of a live link. Later PDF and email views must use this verdict
+and must not make their own rule.
+
+**No integrity claim.** The verdict reads the history rows as they are. It adds no guarantee to the
+lifecycle trail. [ADR-021](./ADR-021-ticket-lifecycle-trail-integrity.md) says what the trail proves
+and what it does not.
+
+**Deploy order.** Deploy Access before the storefront. The storefront refuses a bundle without a
+verdict and shows "Service unavailable" (503). It does not fall back to history. An old storefront
+ignores the new field and continues to work.
+
+**Follow-ups, not fixed here.** None remain from this amendment. The staff resend follow-up is
+closed by [ADR-068 § Amended by TKT-526](./ADR-068-staff-ticket-redelivery.md#amended-by-tkt-526-resend-only-commercially-valid-tickets-2026-11-20).
+
+> **Amended by TKT-526.** This paragraph said: "A staff resend selects every ticket of the order,
+> voided tickets included, and records `redelivered` on them." TKT-526 fixed that.
+
+> **Amended by TKT-527.** This paragraph also said: "The refund writer counts an exchanged ticket as
+> refundable. Commerce blocks this path today." TKT-527 fixed that. The refund writer no longer
+> selects an exchanged ticket for a new refund.
+
 ## References
 
 - [ADR-003](./ADR-003-append-only-audit-trail.md) · [ADR-009](./ADR-009-contract-first-apis.md) · TKT-29 · TKT-43
 - TKT-202 · [ADR-021](./ADR-021-ticket-lifecycle-trail-integrity.md) · [ADR-049](./ADR-049-customer-identity-and-storefront-sessions.md)
+- TKT-355 · [ADR-038](./ADR-038-refund-reversal-ticket-voiding.md)
+
+
+## TKT-360 delivery-retry digest allowance, 2026-10-10
+
+[ADR-078](ADR-078-optional-resend-and-bounded-delivery-retries.md) accepts a future keyed content digest in Access for bounded real-mail retries. It is pseudonymous personal data, not anonymous data, and TKT-465 must include it in the data map. Access still resolves raw recipient email from Commerce at each attempt and must not persist or log that email or the message body. The adapter and digest storage are not implemented by this decision pass.

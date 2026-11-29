@@ -156,6 +156,13 @@ func TestRedeemedLifecycleMigrationPreservesHistory(t *testing.T) {
 	if _, err = provider.Up(ctx); err != nil {
 		t.Fatalf("apply migrations 0002 through 0004: %v", err)
 	}
+	var historicalSeatIdentity *string
+	if err = db.QueryRowContext(ctx, `SELECT seat_identity FROM tickets WHERE id=$1`, ticketID).Scan(&historicalSeatIdentity); err != nil {
+		t.Fatalf("read historical ticket seat identity: %v", err)
+	}
+	if historicalSeatIdentity != nil {
+		t.Fatalf("historical ticket seat identity = %q; want NULL because no ticket-to-seat mapping was recorded", *historicalSeatIdentity)
+	}
 	after, err := st.History(ctx, ticketID)
 	if err != nil {
 		t.Fatal(err)
@@ -296,17 +303,14 @@ func TestRedeemedLifecycleMigrationPreservesHistory(t *testing.T) {
 		t.Fatal("upgraded lifecycle history is no longer immutable")
 	}
 	current, target, err := provider.GetVersions(ctx)
-	// 0011 added staff-triggered redelivery (TKT-203). Pinned rather than
-	// derived: this assertion exists so that adding a migration is a decision
-	// someone states here, not a number that drifts. Stating it — 0011 widens the
-	// event_type CHECK to admit `redelivered` and adds redelivery_requests /
-	// redelivery_attempts. It deliberately leaves the singleton partial index
-	// alone, so `delivered` stays once-per-ticket and this test's assertions about
-	// the upgraded history are untouched; it adds no column to lifecycle_events and
-	// changes no canonical bytes (ADR-021), so nothing above this line changes
-	// meaning. (0010 before it created tickets_organizer_feed_idx for the
-	// voided-ticket feed's tenant filter, ADR-019.)
-	if err != nil || current != 11 || target != 11 {
+	// 0014 added scanner_local_decisions (TKT-271): a scanner's recorded refusal
+	// is kept beside, never inside, the lifecycle history, so history and
+	// canonical bytes are unchanged. Pinned rather than derived so adding a
+	// migration is a decision someone states here. (0013 added nullable ticket
+	// seat identities; 0012 added integrity-alarm reason codes;
+	// 0011 added redelivery_requests and redelivery_attempts; 0010 created
+	// tickets_organizer_feed_idx.)
+	if err != nil || current != 14 || target != 14 {
 		t.Fatalf("migration versions current=%d target=%d err=%v", current, target, err)
 	}
 
@@ -470,7 +474,7 @@ func TestRepeatableAdmissionMigrationEnforcesPartialSingletonUniqueness(t *testi
 	// CHECK on event_type.
 	var predicate string
 	if err := db.QueryRowContext(ctx, `SELECT pg_get_expr(ix.indpred, ix.indrelid) FROM pg_index ix
-		JOIN pg_class c ON c.oid=ix.indexrelid WHERE c.relname='lifecycle_events_singleton_type_uidx'`).
+		JOIN pg_class c ON c.oid=ix.indexrelid WHERE c.relname='lifecycle_events_singleton_type_uidx' AND c.relnamespace=current_schema()::regnamespace`).
 		Scan(&predicate); err != nil {
 		t.Fatalf("partial unique index missing: %v", err)
 	}
@@ -480,13 +484,13 @@ func TestRepeatableAdmissionMigrationEnforcesPartialSingletonUniqueness(t *testi
 		}
 	}
 	var n int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_class WHERE relname='lifecycle_events_ticket_idx'`).Scan(&n); err != nil || n != 1 {
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_class WHERE relname='lifecycle_events_ticket_idx' AND relnamespace=current_schema()::regnamespace`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("lifecycle_events_ticket_idx missing (n=%d err=%v): repeatable-row reads would seq-scan", n, err)
 	}
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_constraint WHERE conrelid='lifecycle_events'::regclass AND contype='c' AND pg_get_constraintdef(oid) LIKE '%event_type%'`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("want exactly one event_type CHECK after 0004, got %d (err=%v)", n, err)
 	}
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_constraint WHERE conname='lifecycle_events_ticket_id_event_type_key'`).Scan(&n); err != nil || n != 0 {
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_constraint WHERE conname='lifecycle_events_ticket_id_event_type_key' AND connamespace=current_schema()::regnamespace`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("table-wide UNIQUE still present after 0004 (n=%d err=%v)", n, err)
 	}
 }
@@ -503,7 +507,8 @@ func TestRepeatableAdmissionMigrationPreservesSignedHistory(t *testing.T) {
 
 	cfg := testConfig(t)
 	st := New(db, cfg)
-	s := issueTicket(t, ctx, st, uuid.New())
+	// Migration 0003 predates seat_identity, so seed the pre-0013 ticket shape.
+	s := issueLegacyTicket(t, ctx, st, uuid.New())
 	messageID, err := st.DeliveryID(ctx, s.ticketID)
 	if err != nil {
 		t.Fatal(err)
@@ -511,8 +516,8 @@ func TestRepeatableAdmissionMigrationPreservesSignedHistory(t *testing.T) {
 	if err = st.MarkDelivered(ctx, s.ticketID, messageID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = st.Redeem(ctx, s.redeemInput()); err != nil {
-		t.Fatal(err)
+	if _, err = st.appendLifecycleForTest(ctx, s.ticketID, s.id.OrderID, s.id.OrganizerID, "redeemed"); err != nil {
+		t.Fatalf("append historical redemption before migration 0004: %v", err)
 	}
 
 	snapshot := func(query string) string {
@@ -562,7 +567,7 @@ func TestRepeatableAdmissionMigrationIsIrreversible(t *testing.T) {
 		t.Fatal("migration 0004 rolled back; immutable ticket history is not protected")
 	}
 	var n int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_class WHERE relname='lifecycle_events_singleton_type_uidx'`).Scan(&n); err != nil || n != 1 {
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_class WHERE relname='lifecycle_events_singleton_type_uidx' AND relnamespace=current_schema()::regnamespace`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("failed down attempt altered the schema (n=%d err=%v)", n, err)
 	}
 }
@@ -767,7 +772,7 @@ func TestPassPolicyMigrationSchema(t *testing.T) {
 	// The union read (trace ∪ quarantine) is indexed by ticket or every pass
 	// scan seq-scans quarantine (ADR-019's lesson, generalized by 0004).
 	var n int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_class WHERE relname='lifecycle_integrity_quarantine_ticket_idx'`).Scan(&n); err != nil || n != 1 {
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_class WHERE relname='lifecycle_integrity_quarantine_ticket_idx' AND relnamespace=current_schema()::regnamespace`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("lifecycle_integrity_quarantine_ticket_idx missing (n=%d err=%v)", n, err)
 	}
 }

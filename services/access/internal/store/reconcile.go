@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -62,6 +63,78 @@ type ReconcileResult struct {
 	// SkewFlagged marks a device time outside AdmissionSkewBound. Recorded and
 	// flagged, never rejected (§D5).
 	SkewFlagged bool
+}
+
+// RecordRevocationRefusal records a local scanner denial without writing an
+// admission, quarantine, or alarm row.
+func (p *Postgres) RecordRevocationRefusal(ctx context.Context, ticketID, orderID, organizerID, slotID, occurrenceID uuid.UUID, occurredAt time.Time, decision string) (ReconcileResult, error) {
+	if decision != "revocation_refused" || occurrenceID == uuid.Nil || occurrenceID.Version() != 4 || occurrenceID.Variant() != uuid.RFC4122 || occurredAt.IsZero() {
+		return ReconcileResult{}, ErrOccurrenceCollision
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ReconcileResult{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var identity TicketIdentity
+	err = tx.QueryRowContext(ctx, `SELECT order_id,organizer_id,slot_id FROM tickets WHERE id=$1 FOR UPDATE`, ticketID).
+		Scan(&identity.OrderID, &identity.OrganizerID, &identity.SlotID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (identity.OrderID != orderID || identity.OrganizerID != organizerID || identity.SlotID != slotID)) {
+		return ReconcileResult{}, ErrTicketCredential
+	}
+	if err != nil {
+		return ReconcileResult{}, err
+	}
+	var storedTicket, storedOwner uuid.UUID
+	var storedAt time.Time
+	var storedDecision string
+	err = tx.QueryRowContext(ctx, `SELECT ticket_id,organizer_id,occurred_at,decision FROM scanner_local_decisions WHERE occurrence_id=$1`, occurrenceID).
+		Scan(&storedTicket, &storedOwner, &storedAt, &storedDecision)
+	if err == nil {
+		if storedTicket != ticketID || storedOwner != organizerID || !storedAt.Equal(occurredAt) || storedDecision != decision {
+			return ReconcileResult{}, ErrOccurrenceCollision
+		}
+		if err = tx.Commit(); err != nil {
+			return ReconcileResult{}, err
+		}
+		return ReconcileResult{OccurrenceID: occurrenceID, Outcome: ReconcileSynced, OccurredAt: storedAt}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return ReconcileResult{}, err
+	}
+	var used bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM lifecycle_events WHERE id=$1) OR EXISTS(SELECT 1 FROM lifecycle_integrity_quarantine WHERE occurrence_id=$1)`, occurrenceID).Scan(&used); err != nil {
+		return ReconcileResult{}, err
+	}
+	if used {
+		return ReconcileResult{}, ErrOccurrenceCollision
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO scanner_local_decisions(occurrence_id,ticket_id,organizer_id,occurred_at,decision) VALUES($1,$2,$3,$4,$5)`, occurrenceID, ticketID, organizerID, occurredAt, decision)
+	if err != nil {
+		return ReconcileResult{}, revocationRefusalInsertError(err, occurrenceID)
+	}
+	if err = tx.Commit(); err != nil {
+		return ReconcileResult{}, err
+	}
+	return ReconcileResult{OccurrenceID: occurrenceID, Outcome: ReconcileRecorded, OccurredAt: occurredAt}, nil
+}
+
+func revocationRefusalInsertError(err error, occurrenceID uuid.UUID) error {
+	if isUniqueViolation(err) {
+		return fmt.Errorf("occurrence %s: %w", occurrenceID, ErrOccurrenceCollision)
+	}
+	return err
+}
+
+func refusedOccurrence(ctx context.Context, tx *sql.Tx, occurrenceID uuid.UUID) error {
+	var refused bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scanner_local_decisions WHERE occurrence_id=$1)`, occurrenceID).Scan(&refused); err != nil {
+		return err
+	}
+	if refused {
+		return fmt.Errorf("occurrence %s: %w", occurrenceID, ErrOccurrenceCollision)
+	}
+	return nil
 }
 
 // ReconcileAdmission records one offline occurrence (ADR-025 §D2/§D6).
@@ -133,6 +206,8 @@ func (p *Postgres) ReconcileAdmission(ctx context.Context, in ReconcileOccurrenc
 	}
 
 	if chainErr := p.verifyTicketChain(ctx, tx, in.TicketID, id); chainErr != nil {
+		reasonCode := alarmReasonFor(chainErr)
+		slog.Default().Error("lifecycle integrity verification failed during reconciliation", "ticket_id", in.TicketID, "reason_code", reasonCode, "error", chainErr)
 		// Appending onto an unverified predecessor would poison the chain
 		// (ADR-021 §D6), so the occurrence lands as a quarantine-side record:
 		// repeatable per ticket, keyed by occurrence, device time preserved,
@@ -142,8 +217,8 @@ func (p *Postgres) ReconcileAdmission(ctx context.Context, in ReconcileOccurrenc
 		// could never re-evaluate them. No conflict alarm: the integrity
 		// alarm class owns broken chains, and every live scan of this ticket
 		// already raises it.
-		if _, err = tx.ExecContext(ctx, `INSERT INTO lifecycle_integrity_quarantine(ticket_id,organizer_id,reason,occurrence_id,occurred_at,event_type) VALUES($1,$2,$3,$4,$5,$6)`,
-			in.TicketID, id.OrganizerID, chainErr.Error(), in.OccurrenceID, in.OccurredAt, quarantineEventType(policy, direction)); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO lifecycle_integrity_quarantine(ticket_id,organizer_id,reason,reason_code,occurrence_id,occurred_at,event_type) VALUES($1,$2,$3,$4,$5,$6,$7)`,
+			in.TicketID, id.OrganizerID, chainErr.Error(), string(reasonCode), in.OccurrenceID, in.OccurredAt, quarantineEventType(policy, direction)); err != nil {
 			return ReconcileResult{}, err
 		}
 		// Quarantine-side pass facts still feed the derived projection
@@ -225,8 +300,9 @@ func (p *Postgres) ReconcileAdmission(ctx context.Context, in ReconcileOccurrenc
 		// Two facts, ONE alarm, and that is a requirement rather than a
 		// convenience: one physical offline admission owes exactly one
 		// admission-conflict alarm, however many voiding facts apply. A ticket can
-		// be both (exchange the order, then refund it — the refund path selects on
-		// refundThatVoided alone and does not exclude an exchanged ticket), and two
+		// have both in its history: older Access writers could append a refund after
+		// an exchange through a direct internal call. Access now excludes exchanged
+		// tickets from new refunds (TKT-527), but those histories remain. Two
 		// independent alarm-owning branches would owe two alarms for one person
 		// walking through one door. Hence one disjunction over two lookups, not two
 		// blocks. Pinned by TestReconcileRefundedAndExchangedTicketOwesExactlyOneAlarm.
@@ -360,6 +436,9 @@ func (p *Postgres) reconcileReplay(ctx context.Context, tx *sql.Tx, ticketID, oc
 		return true, occurredAt.Time, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
+		return false, time.Time{}, err
+	}
+	if err = refusedOccurrence(ctx, tx, occ); err != nil {
 		return false, time.Time{}, err
 	}
 	return false, time.Time{}, nil

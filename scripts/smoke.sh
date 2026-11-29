@@ -9,6 +9,50 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
+# ---- Parts (ADR-086) ----
+# The stage has four parts. SMOKE_PARTS selects them; the default `all` runs every
+# part on ONE stack, which is what the local `make check` does. CI runs each part in
+# its own job, on its own stack, so the parts run at the same time (check.yaml).
+#   services-inventory  inventory's DB-backed service tests
+#   services-rest       the DB-backed service tests of commerce, access, catalog and
+#                       payments, and the payments_store_smoke journal checks
+#   e2e                 the smoke/ module, without the tests in SMOKE_SLOW_TESTS, then
+#                       the post-suite integrity checks (journal, lifecycle trail,
+#                       pin reconciliation)
+#   e2e-slow            only the tests in SMOKE_SLOW_TESTS
+# Both e2e parts provision the stack credentials first.
+# `none` starts no stack: CI's static job runs `make check-all` with it.
+#
+# SMOKE_ALL_PARTS is the one list. scripts/check-check-workflow-trigger.sh reads it
+# and refuses a check.yaml that does not run every part in a job of its own.
+SMOKE_ALL_PARTS="services-inventory services-rest e2e e2e-slow"
+# The slow tests: they wait on Grafana evaluation intervals, Prometheus rate()
+# windows or a timed load window, and must not share a stack with other traffic.
+# They are a filter on test NAMES, so the two e2e parts are exact complements:
+# `-run R` and `-skip R` with one R select disjoint sets whose union is every test.
+# A name here that matches no test would make e2e-slow run nothing and pass, so the
+# part refuses to pass unless each name below reports `--- PASS`.
+SMOKE_SLOW_TESTS=(
+  TestCheckoutAlertFiresAndResolves
+  TestCheckoutDashboardProvisionedAndLive
+  TestOnsaleLoadProof
+  TestNATSServiceCannotWidenItsOwnPluralDurable
+)
+SMOKE_SLOW_PATTERN="^($(IFS='|'; echo "${SMOKE_SLOW_TESTS[*]}"))\$"
+
+case "${SMOKE_PARTS:=all}" in
+  all) SMOKE_PARTS=$SMOKE_ALL_PARTS ;;
+  none) echo "smoke: SMOKE_PARTS=none, no stack started"; exit 0 ;;
+esac
+for part in $SMOKE_PARTS; do
+  case " $SMOKE_ALL_PARTS " in
+    *" $part "*) ;;
+    *) echo "smoke: unknown part '$part' in SMOKE_PARTS; the parts are: $SMOKE_ALL_PARTS, all, none" >&2; exit 2 ;;
+  esac
+done
+smoke_part() { case " $SMOKE_PARTS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+echo "smoke: parts: $SMOKE_PARTS"
+
 # Project name, ports and runtime credentials, isolated per checkout.
 # Shared with scripts/browser.sh so the two stacks cannot pick the same ports —
 # the browser gate's first, per-ticket copy of these lines hardcoded 18099,
@@ -34,7 +78,19 @@ if [ "${SMOKE_HERMETIC:-0}" != "1" ]; then
 fi
 
 compose() { docker compose -p "$PROJECT" "${COMPOSE_FILES[@]}" "$@"; }
-cleanup() { compose down -v --remove-orphans >/dev/null 2>&1 || true; }
+# The recovery-held PostgreSQL for the Access suite (TKT-557). It is owned by
+# this run's exact label and captured id; see the helper for the rules.
+. "$ROOT/scripts/smoke-recovery.sh"
+# The captured recovery container goes first (its logs are kept on a failure),
+# then any container a hard-killed earlier run of THIS checkout left with the
+# exact label, then the stack. EXIT also runs on INT and TERM (the traps below
+# exit), so every path removes the container and its anonymous volume.
+cleanup() {
+  local status=$?
+  recovery_remove_owned "$status"
+  recovery_preclean || true
+  compose down -v --remove-orphans >/dev/null 2>&1 || true
+}
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -57,6 +113,9 @@ if ! compose up -d --build --wait; then
   exit 1
 fi
 
+# ---- Part services-rest (commerce, access, catalog; payments is further down) ----
+# The part blocks are not indented, so that their history stays readable.
+if smoke_part services-rest; then
 cd "$ROOT/services/commerce"
 # The commerce store tests claim and retire completion_outbox rows directly, and the
 # live commerce service runs an outbox drainer that polls the same table. Pointed at
@@ -101,6 +160,20 @@ docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
 docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE IF EXISTS commerce_api_smoke" \
   -c "CREATE DATABASE commerce_api_smoke OWNER commerce" >/dev/null
+# A FIFTH, for ./internal/refundoutcome (TKT-525): the operator-outcome coordinator drives
+# the store, the refund service, the reversal reconciler and the bulk runner together, so it
+# migrates its own database by the same rule as the four above. Its cross-service tests also
+# reach this stack's REAL payments service, through COMMERCE_REFUNDOUTCOME_PAYMENTS_URL and
+# _TOKEN below (TestCommerceSmokeReachesRealPayments fails when they are missing).
+docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
+  -c "DROP DATABASE IF EXISTS commerce_refundoutcome_smoke" \
+  -c "CREATE DATABASE commerce_refundoutcome_smoke OWNER commerce" >/dev/null
+# A SIXTH, for ./internal/exchangeabandon (TKT-498, D21): the settled-exchange abandonment
+# drives the store and its own stubbed Access, payments and inventory, and migrates its own
+# database by the same rule as the five above.
+docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
+  -c "DROP DATABASE IF EXISTS commerce_exchangeabandon_smoke" \
+  -c "CREATE DATABASE commerce_exchangeabandon_smoke OWNER commerce" >/dev/null
 # No -run filter: every smoke test in this package is part of the gate. An allowlist
 # means a newly added test silently never runs and the gate still passes green — which
 # is exactly what happened to this file's first six tests.
@@ -114,6 +187,10 @@ COMMERCE_BULKREFUND_TEST_DATABASE_URL="postgres://commerce:${COMMERCE_DB_PASSWOR
 COMMERCE_MAILER_TEST_DATABASE_URL="postgres://commerce:${COMMERCE_DB_PASSWORD}@localhost:${POSTGRES_PORT}/commerce_mailer_smoke" \
 COMMERCE_MIGRATION_TEST_DATABASE_URL="postgres://postgres:${POSTGRES_PASSWORD}@localhost:${POSTGRES_PORT}/postgres" \
 COMMERCE_API_TEST_DATABASE_URL="postgres://commerce:${COMMERCE_DB_PASSWORD}@localhost:${POSTGRES_PORT}/commerce_api_smoke" \
+COMMERCE_REFUNDOUTCOME_TEST_DATABASE_URL="postgres://commerce:${COMMERCE_DB_PASSWORD}@localhost:${POSTGRES_PORT}/commerce_refundoutcome_smoke" \
+COMMERCE_REFUNDOUTCOME_PAYMENTS_URL="http://localhost:${PAYMENTS_PORT}" \
+COMMERCE_REFUNDOUTCOME_PAYMENTS_TOKEN="$SMOKE_PAYMENTS_INTERNAL_TOKEN" \
+COMMERCE_EXCHANGEABANDON_TEST_DATABASE_URL="postgres://commerce:${COMMERCE_DB_PASSWORD}@localhost:${POSTGRES_PORT}/commerce_exchangeabandon_smoke" \
 go test -tags smoke -count=1 ./internal/...
 
 cd "$ROOT/services/access"
@@ -128,8 +205,17 @@ cd "$ROOT/services/access"
 # and not one of them has ever run here — three were failing on main when this was
 # found, invisibly, because the gate never executed the package. TKT-162 added
 # more api-tier tests, which would have been dark on arrival.
+#
+# ACCESS_RECOVERY_TEST_DATABASE_URL (TKT-557, ADR-085 §8 ticket 0, D28): the
+# availability ledger admits connect-time SQLSTATE 57P03 as a pre-decision 503,
+# and ADR-085 requires a real database for that ledger. A failed start fails
+# the run here; the tests refuse to skip or to fall back to a simulation. Only
+# this suite gets the URL, and the container is removed as soon as it is done.
+recovery_start
 ACCESS_MIGRATION_TEST_DATABASE_URL="postgres://postgres:${POSTGRES_PASSWORD}@localhost:${POSTGRES_PORT}/postgres" \
+ACCESS_RECOVERY_TEST_DATABASE_URL="$RECOVERY_DSN" \
 go test -tags smoke -count=1 ./internal/...
+recovery_remove_owned 0
 
 cd "$ROOT/services/catalog"
 # No -run filter, for the same reason as commerce above: an allowlist means a newly
@@ -154,7 +240,10 @@ cd "$ROOT/services/catalog"
 # would otherwise silently not run.
 CATALOG_MIGRATION_TEST_DATABASE_URL="postgres://postgres:${POSTGRES_PASSWORD}@localhost:${POSTGRES_PORT}/postgres" \
 go test -tags smoke -count=1 ./internal/...
+fi # part services-rest (commerce, access, catalog)
 
+# ---- Part services-inventory ----
+if smoke_part services-inventory; then
 cd "$ROOT/services/inventory"
 # No -run filter, for the same reason as commerce, catalog and access above: an allowlist
 # means a newly added test silently never runs while the gate still passes green. This
@@ -162,9 +251,14 @@ cd "$ROOT/services/inventory"
 # ./internal/... (not just ./internal/store): the seat-hold handler's DB-backed smoke
 # tests live in ./internal/api (TKT-80), and scoping to ./internal/store would silently
 # skip them — the exact allowlist defect the notes above warn about.
+# ./cmd/inventory: the check-claim-history-sequence (TKT-295) and reprocess-quarantine (TKT-326)
+# command smoke tests drive the production command registry against a real schema.
 INVENTORY_MIGRATION_TEST_DATABASE_URL="postgres://postgres:${POSTGRES_PASSWORD}@localhost:${POSTGRES_PORT}/postgres" \
-go test -tags smoke -count=1 ./internal/...
+go test -tags smoke -count=1 ./internal/... ./cmd/inventory
+fi # part services-inventory
 
+# ---- Part services-rest (payments and the payments_store_smoke journal checks) ----
+if smoke_part services-rest; then
 cd "$ROOT/services/payments"
 # The journal fault-injection matrix (TKT-56 Slice 4). Its own database, for the same
 # reason commerce has one and then some: the packaged-binary checks further down
@@ -205,10 +299,13 @@ docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE IF EXISTS payments_migration_down_smoke" \
   -c "CREATE DATABASE payments_migration_down_smoke OWNER payments" \
   -c "DROP DATABASE IF EXISTS payments_compensation_smoke" \
-  -c "CREATE DATABASE payments_compensation_smoke OWNER payments" >/dev/null
+  -c "CREATE DATABASE payments_compensation_smoke OWNER payments" \
+  -c "DROP DATABASE IF EXISTS payments_migration_0007_smoke" \
+  -c "CREATE DATABASE payments_migration_0007_smoke OWNER payments" >/dev/null
 PAYMENTS_MIGRATION_TEST_DATABASE_URL="postgres://payments:${PAYMENTS_DB_PASSWORD}@localhost:${POSTGRES_PORT}/payments_migration_smoke" \
 PAYMENTS_MIGRATION_DOWN_TEST_DATABASE_URL="postgres://payments:${PAYMENTS_DB_PASSWORD}@localhost:${POSTGRES_PORT}/payments_migration_down_smoke" \
 PAYMENTS_COMPENSATION_TEST_DATABASE_URL="postgres://payments:${PAYMENTS_DB_PASSWORD}@localhost:${POSTGRES_PORT}/payments_compensation_smoke" \
+PAYMENTS_MIGRATION_0007_TEST_DATABASE_URL="postgres://payments:${PAYMENTS_DB_PASSWORD}@localhost:${POSTGRES_PORT}/payments_migration_0007_smoke" \
 PAYMENTS_LEGACY_TEST_DATABASE_URL="postgres://payments:${PAYMENTS_DB_PASSWORD}@localhost:${POSTGRES_PORT}/payments_legacy_smoke" \
 PAYMENTS_LEGACY_MALFORMED_TEST_DATABASE_URL="postgres://payments:${PAYMENTS_DB_PASSWORD}@localhost:${POSTGRES_PORT}/payments_legacy_malformed_smoke" \
 PAYMENTS_TEST_DATABASE_URL="postgres://payments:${PAYMENTS_DB_PASSWORD}@localhost:${POSTGRES_PORT}/payments_store_smoke" \
@@ -271,6 +368,14 @@ case "$retired_out" in
   *) echo "smoke: verify-journal failed, but not because of the retired key: $retired_out" >&2
      exit 1 ;;
 esac
+fi # part services-rest (payments)
+
+# ---- Parts e2e and e2e-slow: everything from here to the end of the file ----
+if ! smoke_part e2e && ! smoke_part e2e-slow; then
+  echo "smoke: parts $SMOKE_PARTS passed (no e2e part selected)"
+  exit 0
+fi
+cd "$ROOT"
 
 # TKT-190: provision the back-office staff account the sign-in smoke tests use,
 # through the REAL CLI against the REAL migrated schema — the same path an
@@ -390,6 +495,19 @@ if ! compose exec -T commerce /app list-resellers 00000000-0000-0000-0000-000000
 fi
 
 cd "$ROOT/smoke"
+status=0
+suite_start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# Both e2e parts: no filter, so TestMain also enforces the coverage gate over the
+# whole suite. One part: an exact complement filter (see SMOKE_SLOW_TESTS). With
+# -skip, TestMain still enforces the coverage gate, over the e2e part alone; with
+# -run it does not, because a filtered run exercises a few operations by design.
+suite_filter=()
+if smoke_part e2e && ! smoke_part e2e-slow; then
+  suite_filter=(-skip "$SMOKE_SLOW_PATTERN")
+elif smoke_part e2e-slow && ! smoke_part e2e; then
+  suite_filter=(-run "$SMOKE_SLOW_PATTERN")
+fi
+suite_out=$(mktemp)
 SMOKE_STAFF_IDENTIFIER="$SMOKE_STAFF_IDENTIFIER" \
 SMOKE_STAFF_PASSWORD="$SMOKE_STAFF_PASSWORD" \
 SMOKE_BOXOFFICE_IDENTIFIER="$SMOKE_BOXOFFICE_IDENTIFIER" \
@@ -397,10 +515,12 @@ SMOKE_BOXOFFICE_PASSWORD="$SMOKE_BOXOFFICE_PASSWORD" \
 SMOKE_FINANCE_IDENTIFIER="$SMOKE_FINANCE_IDENTIFIER" \
 SMOKE_FINANCE_PASSWORD="$SMOKE_FINANCE_PASSWORD" \
 SMOKE_CATALOG_STAFF_WRITE_TOKEN="$SMOKE_CATALOG_STAFF_WRITE_TOKEN" \
-SMOKE_CATALOG_ORGANIZER_ASSERTION_KEY="$SMOKE_CATALOG_ORGANIZER_ASSERTION_KEY" \
+SMOKE_CATALOG_ORGANIZER_ASSERTION_SEED="$SMOKE_CATALOG_ORGANIZER_ASSERTION_SEED" \
+SMOKE_CATALOG_ORGANIZER_ASSERTION_KID="$SMOKE_CATALOG_ORGANIZER_ASSERTION_KID" \
 SMOKE_COMMERCE_STAFF_WRITE_TOKEN="$SMOKE_COMMERCE_STAFF_WRITE_TOKEN" \
 SMOKE_INVENTORY_STAFF_WRITE_TOKEN="$SMOKE_INVENTORY_STAFF_WRITE_TOKEN" \
 SMOKE_COMMERCE_CUSTOMER_ASSERTION_KEY="$SMOKE_COMMERCE_CUSTOMER_ASSERTION_KEY" \
+SMOKE_COMMERCE_ORGANIZER_ASSERTION_PUBLIC_KEYS="$COMMERCE_ORGANIZER_ASSERTION_PUBLIC_KEYS" \
 SMOKE_ACCESS_QR_SEED="$SMOKE_ACCESS_QR_SEED" \
 SMOKE_SCANNER_TOKEN="$SMOKE_SCANNER_TOKEN" \
 SMOKE_PARTNER_TOKEN="$SMOKE_PARTNER_TOKEN" \
@@ -410,14 +530,12 @@ SMOKE_PAYMENTS_INTERNAL_TOKEN="$SMOKE_PAYMENTS_INTERNAL_TOKEN" \
 NATS_ADMIN_PASSWORD="$NATS_ADMIN_PASSWORD" \
 NATS_CATALOG_PASSWORD="$NATS_CATALOG_PASSWORD" \
 NATS_INVENTORY_PASSWORD="$NATS_INVENTORY_PASSWORD" \
-NATS_INVENTORY_REPROCESS_PASSWORD="$NATS_INVENTORY_REPROCESS_PASSWORD" \
 NATS_COMMERCE_PASSWORD="$NATS_COMMERCE_PASSWORD" \
 NATS_PAYMENTS_PASSWORD="$NATS_PAYMENTS_PASSWORD" \
 NATS_ACCESS_PASSWORD="$NATS_ACCESS_PASSWORD" \
 SMOKE_NATS_ADMIN_PASSWORD="$NATS_ADMIN_PASSWORD" \
 SMOKE_NATS_CATALOG_PASSWORD="$NATS_CATALOG_PASSWORD" \
 SMOKE_NATS_INVENTORY_PASSWORD="$NATS_INVENTORY_PASSWORD" \
-SMOKE_NATS_INVENTORY_REPROCESS_PASSWORD="$NATS_INVENTORY_REPROCESS_PASSWORD" \
 SMOKE_NATS_COMMERCE_PASSWORD="$NATS_COMMERCE_PASSWORD" \
 SMOKE_NATS_PAYMENTS_PASSWORD="$NATS_PAYMENTS_PASSWORD" \
 SMOKE_NATS_ACCESS_PASSWORD="$NATS_ACCESS_PASSWORD" \
@@ -425,13 +543,61 @@ SMOKE_GATEWAY_URL=http://localhost:${GATEWAY_PORT} \
 SMOKE_NATS_URL="nats://platform-admin:${NATS_ADMIN_PASSWORD}@localhost:${NATS_PORT}" \
 SMOKE_PG=localhost:${POSTGRES_PORT} \
 SMOKE_PROM_URL=http://localhost:${PROM_PORT} \
+SMOKE_GRAFANA_URL=http://localhost:${GRAFANA_PORT} \
 SMOKE_CATALOG_URL=http://localhost:${CATALOG_PORT} \
  SMOKE_INVENTORY_URL=http://localhost:${INVENTORY_PORT} \
 SMOKE_COMMERCE_URL=http://localhost:${COMMERCE_PORT} \
 SMOKE_PAYMENTS_URL=http://localhost:${PAYMENTS_PORT} \
 SMOKE_ACCESS_URL=http://localhost:${ACCESS_PORT} \
 SMOKE_COMPOSE_PROJECT="$PROJECT" \
-go test -tags smoke -count=1 -v -timeout "${SMOKE_TEST_TIMEOUT:-10m}" ./...
+go test -tags smoke -count=1 -v -timeout "${SMOKE_TEST_TIMEOUT:-10m}" "${suite_filter[@]}" ./... 2>&1 \
+  | tee "$suite_out" || status=$?
+# `|| status=$?` reads the status of the pipeline, which pipefail makes go test's.
+# A slow test that no longer exists, or that was renamed, matches nothing: `-run`
+# then runs no test and passes. So the e2e-slow part requires each name to pass.
+if [ "$status" -eq 0 ] && smoke_part e2e-slow; then
+  for name in "${SMOKE_SLOW_TESTS[@]}"; do
+    if ! grep -q -- "--- PASS: $name (" "$suite_out"; then
+      echo "smoke: slow test $name did not report --- PASS; SMOKE_SLOW_TESTS names a test that did not run" >&2
+      status=1
+    fi
+  done
+fi
+rm -f "$suite_out"
+
+# TKT-149 captures logs when the smoke module's Go tests fail.
+# A generic 500 hides its cause in the service log. Keep the whole suite window
+# because a failing test does not stop the suite, and later requests can evict
+# its log line from a tail window. Select levelled slog records (JSON from the
+# obs logger, text from the default slog logger) at ERROR or WARN since the
+# suite started. Show the most recent 2000 and state the total. Bare unlevelled
+# lines and non-Go services are covered only by the 50-line tail below.
+# Print logs before cleanup tears down the stack and destroys them.
+if [ "$status" -ne 0 ]; then
+  echo "--- smoke go test failed (exit $status); recent service logs ---"
+  logs_file=$(mktemp)
+  if compose logs --no-color --timestamps --since "$suite_start" >"$logs_file" 2>&1; then
+    matches=$(grep -cE '"level":"(ERROR|WARN)"|[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} (ERROR|WARN) ' "$logs_file" || true)
+    echo "--- error and warning slog records since $suite_start (all services): $matches, showing the last 2000 ---"
+    grep -E '"level":"(ERROR|WARN)"|[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} (ERROR|WARN) ' "$logs_file" | tail -n 2000 || true
+  else
+    echo "--- could not read service logs since $suite_start (compose logs failed); its output: ---"
+    tail -n 50 "$logs_file" || true
+  fi
+  rm -f "$logs_file"
+  echo "--- last 50 lines per service ---"
+  compose logs --no-color --timestamps --tail 50 || true
+  exit "$status"
+fi
+
+# The post-suite integrity checks below run in part e2e, not in e2e-slow alone.
+# They need data that only the e2e tests write (reconcile-pins needs a published
+# seat map; the slow tests use GA venues). On the local and hermetic runs both e2e
+# parts share one stack, so the checks still read the data of the whole suite.
+if ! smoke_part e2e; then
+  echo "smoke: parts $SMOKE_PARTS passed (the post-suite integrity checks run in part e2e)"
+  exit 0
+fi
 
 # QUIESCE THE ONLY LIVE WRITER BEFORE ANY JOURNAL VERIFICATION (TKT-254).
 #

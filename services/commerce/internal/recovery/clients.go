@@ -81,7 +81,7 @@ func (c HTTPClients) doBody(ctx context.Context, method, url string, body, out a
 		return 0, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if out != nil && resp.StatusCode == http.StatusOK {
+	if out != nil && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusUnprocessableEntity) {
 		// Decode stops at the first complete JSON value, so `{"status":"refunded"}garbage`
 		// and two concatenated bodies both "succeed" — and the callers treat a decoded 200
 		// as proof enough to release seats and mark orders refunded. A body we cannot read
@@ -109,10 +109,11 @@ func (c HTTPClients) doBody(ctx context.Context, method, url string, body, out a
 // mint a second PaymentIntent), ErrOperationNotFound parks as inconsistent durable
 // state (an order in a PSP-recovery status must have a bound operation).
 var (
-	ErrWrongCompensation   = errors.New("compensation does not match the stored operation evidence")
-	ErrProviderUnresolved  = errors.New("provider state unresolved; compensation stays bound")
-	ErrReplayWindowExpired = errors.New("status replay window expired; manual reconciliation required")
-	ErrOperationNotFound   = errors.New("payment operation not found")
+	ErrWrongCompensation    = errors.New("compensation does not match the stored operation evidence")
+	ErrProviderUnresolved   = errors.New("provider state unresolved; compensation stays bound")
+	ErrProviderRefundFailed = errors.New("provider refund failed")
+	ErrReplayWindowExpired  = errors.New("status replay window expired; manual reconciliation required")
+	ErrOperationNotFound    = errors.New("payment operation not found")
 )
 
 // Status resolves an operation's provider state via payments' provider-neutral
@@ -187,6 +188,9 @@ func (c HTTPClients) compensate(ctx context.Context, kind string, org uuid.UUID,
 	code, err := c.doBody(ctx, http.MethodPost, c.PaymentsURL+"/internal/psp/"+kind,
 		map[string]any{"organizer_id": org, "idempotency_key": key}, &body)
 	if err != nil {
+		if code == http.StatusUnprocessableEntity {
+			return CompensationResult{}, ErrProviderUnresolved
+		}
 		return CompensationResult{}, err
 	}
 	switch code {
@@ -206,10 +210,27 @@ func (c HTTPClients) compensate(ctx context.Context, kind string, org uuid.UUID,
 		return CompensationResult{}, ErrWrongCompensation
 	case http.StatusBadGateway:
 		return CompensationResult{}, ErrProviderUnresolved
+	case http.StatusUnprocessableEntity:
+		if kind != "refund" || body.Code != "provider_refund_failed" || !usableRefundRef(body.ProviderRef) {
+			return CompensationResult{}, ErrProviderUnresolved
+		}
+		return CompensationResult{}, &ProviderRefundFailedError{ProviderRef: body.ProviderRef}
 	default:
 		return CompensationResult{}, fmt.Errorf("psp %s: unexpected status %d", kind, code)
 	}
 }
+
+type ProviderRefundFailedError struct {
+	ProviderRef string
+}
+
+func (e *ProviderRefundFailedError) Error() string {
+	return fmt.Sprintf("%s (%s); manual reconciliation required", ErrProviderRefundFailed, e.ProviderRef)
+}
+
+func (e *ProviderRefundFailedError) Unwrap() error { return ErrProviderRefundFailed }
+
+func usableRefundRef(ref string) bool { return strings.HasPrefix(ref, "re_") && len(ref) > len("re_") }
 
 // LookupOperation reads payments' recorded outcome for an idempotency key. Read-only:
 // it never binds an operation, so a recovery pass cannot fabricate one for an order
@@ -313,8 +334,8 @@ func (c StoreCompleter) Complete(ctx context.Context, s store.StuckOrder) error 
 	return err
 }
 
-// JournalFact submits the order.failed fact through payments, mirroring the checkout
-// path's fact submission.
+// JournalFact submits order facts (order.failed, and since TKT-285 order.created and
+// order.completed) through payments, mirroring the checkout path's fact submission.
 type JournalFact struct {
 	Client      *http.Client
 	PaymentsURL string
@@ -338,13 +359,33 @@ func (f StoreFactDB) RecordOrderFact(ctx context.Context, s store.StuckOrder, fa
 	return store.RecordOrderFact(ctx, f.DB, s, factType)
 }
 
+// OrderFailed journals order.failed for an order recovery released or refunded.
 func (j JournalFact) OrderFailed(ctx context.Context, s store.StuckOrder) error {
-	factID, occurred, err := j.DB.RecordOrderFact(ctx, s, "order.failed")
+	return j.submit(ctx, s, "order.failed")
+}
+
+// OrderCreated re-submits the order.created fact. The checkout wrote it before it died; the
+// derived id and the first stored timestamp make this a replay of the same fact, so it is
+// safe to repeat and it cannot mint a second one (TKT-285, ADR-011).
+func (j JournalFact) OrderCreated(ctx context.Context, s store.StuckOrder) error {
+	return j.submit(ctx, s, "order.created")
+}
+
+// OrderCompleted submits the order.completed fact for an order recovery is completing.
+// Recovery used to complete a PAID order without it; only the PSP-skipped zero-total path
+// calls this, because that path has no payment fact for the order's completion to hang from
+// and the journal otherwise never learns the order finished (TKT-285).
+func (j JournalFact) OrderCompleted(ctx context.Context, s store.StuckOrder) error {
+	return j.submit(ctx, s, "order.completed")
+}
+
+func (j JournalFact) submit(ctx context.Context, s store.StuckOrder, factType string) error {
+	factID, occurred, err := j.DB.RecordOrderFact(ctx, s, factType)
 	if err != nil {
 		return fmt.Errorf("record order fact: %w", err)
 	}
 	payload := map[string]any{
-		"fact_id": factID, "organizer_id": s.OrganizerID, "fact_type": "order.failed",
+		"fact_id": factID, "organizer_id": s.OrganizerID, "fact_type": factType,
 		"buyer_id": s.BuyerID, "amount": s.Amount, "currency": s.Currency,
 		"occurred_at": occurred, "payload": map[string]string{"order_id": s.OrderID.String()},
 	}
@@ -364,7 +405,7 @@ func (j JournalFact) OrderFailed(ctx context.Context, s store.StuckOrder) error 
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("journal order.failed: status %d", resp.StatusCode)
+		return fmt.Errorf("journal %s: status %d", factType, resp.StatusCode)
 	}
 	return nil
 }

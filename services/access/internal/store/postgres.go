@@ -33,6 +33,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 
 type Ticket struct {
 	ID, OrderID, GuestOrderRef, OrganizerID, BuyerID, SlotID, TicketTypeID uuid.UUID
+	SeatIdentity                                                           *string
 	Payload                                                                string
 	IssuedAt                                                               time.Time
 }
@@ -86,6 +87,9 @@ type RedeemResult struct {
 type Postgres struct {
 	db  *sql.DB
 	cfg Config
+	// steps is the pre-decision step clock (TKT-557). Nil is the real clock;
+	// only unit tests set it, to force timer and handoff orders.
+	steps stepScheduler
 }
 
 // New builds the store. Config carries the lifecycle signer and keyring: every
@@ -93,6 +97,12 @@ type Postgres struct {
 // configuration in which a writer has no signer. Pass a Config with a nil Signer
 // only for the verify-only paths, which hold public keys and cannot append.
 func New(db *sql.DB, cfg Config) *Postgres { return &Postgres{db: db, cfg: cfg} }
+
+func (p *Postgres) Consumed(ctx context.Context, eventID uuid.UUID) (bool, error) {
+	var exists bool
+	err := p.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM consumed_events WHERE event_id=$1)`, eventID).Scan(&exists)
+	return exists, err
+}
 
 func (p *Postgres) Issue(ctx context.Context, in IssueInput) error {
 	tx, err := p.db.BeginTx(ctx, nil)
@@ -124,7 +134,7 @@ func (p *Postgres) Issue(ctx context.Context, in IssueInput) error {
 // drift apart: two copies of "insert the row, then chain its first lifecycle event" would
 // be two places to forget the append, and the verifier would call the second one tampering.
 func (p *Postgres) insertIssuedTicket(ctx context.Context, tx *sql.Tx, t Ticket) error {
-	if _, err := tx.ExecContext(ctx, `INSERT INTO tickets(id,order_id,guest_order_ref,organizer_id,buyer_id,slot_id,ticket_type_id,qr_payload,issued_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, t.ID, t.OrderID, t.GuestOrderRef, t.OrganizerID, t.BuyerID, t.SlotID, t.TicketTypeID, t.Payload, t.IssuedAt); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO tickets(id,order_id,guest_order_ref,organizer_id,buyer_id,slot_id,ticket_type_id,seat_identity,qr_payload,issued_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, t.ID, t.OrderID, t.GuestOrderRef, t.OrganizerID, t.BuyerID, t.SlotID, t.TicketTypeID, t.SeatIdentity, t.Payload, t.IssuedAt); err != nil {
 		return err
 	}
 	// The ticket row was created in this transaction, so nothing else can see
@@ -292,11 +302,16 @@ func (p *Postgres) redeemSingle(ctx context.Context, in RedeemInput) (RedeemResu
 			return RedeemResult{}, errors.New("a gate occurrence carries its claimed admission time")
 		}
 	}
-	tx, err := p.db.BeginTx(ctx, nil)
+	// The live acquisition is a pre-decision step (TKT-557): bounded, and
+	// classified only until handoff. Later statements use the request context.
+	tx, release, err := p.beginLive(ctx, SiteSingleBegin)
 	if err != nil {
 		return RedeemResult{}, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() {
+		_ = tx.Rollback()
+		release()
+	}()
 
 	var id TicketIdentity
 	err = tx.QueryRowContext(ctx, `SELECT order_id,organizer_id,slot_id FROM tickets WHERE id=$1 FOR UPDATE`, in.TicketID).
@@ -363,12 +378,13 @@ func (p *Postgres) redeemSingle(ctx context.Context, in RedeemInput) (RedeemResu
 	}
 
 	var quarantineReason string
+	var quarantineReasonCode sql.NullString
 	var quarantinedAt time.Time
 	// Live degraded admissions only (admitted_at set): reconciliation-learned
 	// records are recordings of admissions that already happened elsewhere and
 	// never turn a verified scan into a denial.
-	err = tx.QueryRowContext(ctx, `SELECT reason,admitted_at FROM lifecycle_integrity_quarantine WHERE ticket_id=$1 AND admitted_at IS NOT NULL`, in.TicketID).
-		Scan(&quarantineReason, &quarantinedAt)
+	err = tx.QueryRowContext(ctx, `SELECT reason,reason_code,admitted_at FROM lifecycle_integrity_quarantine WHERE ticket_id=$1 AND admitted_at IS NOT NULL`, in.TicketID).
+		Scan(&quarantineReason, &quarantineReasonCode, &quarantinedAt)
 	if err == nil {
 		// Already took its one degraded admission (ADR-021 §D6), and the replay
 		// check above says this is not that occurrence's retry: deny and
@@ -377,7 +393,11 @@ func (p *Postgres) redeemSingle(ctx context.Context, in RedeemInput) (RedeemResu
 		if modeErr != nil {
 			return RedeemResult{}, modeErr
 		}
-		if alarmErr := p.oweAlarm(ctx, tx, id.OrganizerID, in.TicketID, quarantineReason, DecisionIntegrityQuarantined, mode); alarmErr != nil {
+		reasonCode := AlarmReasonLegacyQuarantine
+		if quarantineReasonCode.Valid {
+			reasonCode = AlarmReason(quarantineReasonCode.String)
+		}
+		if alarmErr := p.oweAlarm(ctx, tx, id.OrganizerID, in.TicketID, reasonCode, quarantineReason, DecisionIntegrityQuarantined, mode); alarmErr != nil {
 			return RedeemResult{}, alarmErr
 		}
 		if err = tx.Commit(); err != nil {
@@ -502,6 +522,9 @@ func (p *Postgres) replayByOccurrence(ctx context.Context, tx *sql.Tx, ticketID,
 		}
 		return true, RedeemResult{Accepted: true, Decision: DecisionAccepted, OccurredAt: row.OccurredAt.Time, Replayed: true}, nil
 	}
+	if err = refusedOccurrence(ctx, tx, occ); err != nil {
+		return false, RedeemResult{}, err
+	}
 	return false, RedeemResult{}, nil
 }
 
@@ -609,6 +632,9 @@ func (p *Postgres) RecordAdmission(ctx context.Context, in RecordAdmissionInput)
 		return RecordAdmissionResult{Event: stored, Replayed: true}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
+		return RecordAdmissionResult{}, err
+	}
+	if err = refusedOccurrence(ctx, tx, in.OccurrenceID); err != nil {
 		return RecordAdmissionResult{}, err
 	}
 

@@ -76,11 +76,17 @@ type accessFailureEvent struct {
 // durableconsumer tests own that state transition; the service Run tests own
 // the call-site wiring; this smoke test owns broker behavior and classification.
 //
-// access-slot-policy rather than access-ticket-issuer, deliberately: identical
-// CreateOrUpdateConsumer → Consume → cc.Closed() → WaitWithCause path, so nothing
-// about the library mechanism is lost, but the DeliverAll replay on recreation
-// is an idempotent projection upsert (store.UpsertSlotPolicy, keyed by envelope
-// id) instead of re-running signed lifecycle issuance.
+// access-slot-policy rather than access-ticket-issuer, deliberately, and since
+// TKT-327 for two reasons. One: access-slot-policy is the only access durable
+// access still CREATES (single FilterSubject, ADR-072 §5). access-ticket-issuer is
+// pre-provisioned by nats-init and access only binds to it, so after its deletion
+// access does NOT recreate it: the restarted container fails its bind and
+// restart-loops until nats-init runs again (ADR-034 amendment). Recovery inside
+// this test would need an admin re-provision, which tests nats-init, not access.
+// Two: the Consume → cc.Closed() → WaitWithCause path is identical, so nothing
+// about the library mechanism is lost, and the DeliverAll replay on recreation is
+// an idempotent projection upsert (store.UpsertSlotPolicy, keyed by envelope id)
+// instead of re-running signed lifecycle issuance.
 //
 // Source position is LOAD-BEARING, not a cost optimisation — an earlier draft
 // of this comment claimed the latter and was wrong (ai-review R3). This file
@@ -454,6 +460,9 @@ func TestAccessPoisonEventPolicy(t *testing.T) {
 		t.Fatalf("failed-event record is not sanitized: %s", encoded)
 	}
 
+	// The order is absent from Commerce, so the issuance seat read returns 404
+	// and exhausts issuance retries. This still drives the sanitized failure
+	// record path without relying on a delivery-stage failure.
 	transientID := uuid.New()
 	transientBody, _ := json.Marshal(map[string]any{
 		"id": transientID, "type": orderCompletedSubject, "schema": 1,
@@ -466,7 +475,7 @@ func TestAccessPoisonEventPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	exhausted := nextAccessFailure(t, failures, 10*time.Second)
-	if exhausted.Data.SourceEventID != transientID.String() || exhausted.Data.Reason != "delivery_retries_exhausted" || exhausted.Data.Stage != "delivery" || exhausted.Data.Attempts != 4 {
+	if exhausted.Data.SourceEventID != transientID.String() || exhausted.Data.Reason != "issuance_retries_exhausted" || exhausted.Data.Stage != "issuance" || exhausted.Data.Attempts != 4 {
 		t.Fatalf("exhausted failure = %+v", exhausted)
 	}
 

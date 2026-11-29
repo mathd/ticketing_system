@@ -13,7 +13,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Atomically hold dated-slot capacity */
+        /**
+         * Atomically hold dated-slot capacity
+         * @description A 409 with `code: sold_out` means that this unchannelled GA hold found zero public headroom at the locked decision (TKT-341, ADR-082). It is point-in-time and retryable. A code-less 409 is any other capacity refusal, including a partial shortage and every capacity or seller refusal of a request that names a channel. A channel request keeps its own coded refusals (`channel_window_closed`, `presale_code_invalid`).
+         */
         post: operations["createHold"];
         delete?: never;
         options?: never;
@@ -408,6 +411,18 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description The availability query outran its budget (TKT-211). Retry; this is not a sellout. */
+        AvailabilityUnavailable: {
+            error: string;
+            /** @enum {string} */
+            code: "availability_unavailable";
+        };
+        /** @description The seat-occupancy query outran its budget (TKT-211). Retry. */
+        SeatOccupancyUnavailable: {
+            error: string;
+            /** @enum {string} */
+            code: "seat_occupancy_unavailable";
+        };
         CacheControlUpdate: {
             /** @description false disables the in-memory display caches — availability and seat occupancy — on THIS process */
             enabled: boolean;
@@ -421,10 +436,10 @@ export interface components {
         Error: {
             error: string;
             /**
-             * @description Machine-readable conflict reason; present when a dead slot, a channel outside its sales window, a missing or unusable presale code, an already-held seat, an unmapped seat, a transient pin failure, or a refused allocation replacement rejected the request. `channel_window_closed` is distinct from a code-less capacity refusal on purpose (TKT-238): the caller should wait for the window rather than treat the channel as sold out. `presale_code_invalid` (TKT-239) is DELIBERATELY UNIFORM across five causes — absent, unknown, wrong-channel, exhausted and out-of-window codes are indistinguishable, because a distinguishing refusal is an enumeration oracle on presale codes. Prompt for a code; do not report a sellout. The two `allocation_*` codes (TKT-244) let the back-office editor put a refusal beside the field an operator must fix: `allocation_caps_exceed_capacity` belongs on the total and names no channel, because the sum is a property of the whole submitted set; `allocation_cap_below_consumption` carries `channel` and belongs on that row's cap input. A client cannot derive the second locally — consumption moves between the read that fills the form and the write that submits it. The two `best_available_*` codes (TKT-81) are deliberately distinct and must not be collapsed: `best_available_unavailable` means this slot cannot seat a party of that size right now — RETRYABLE, and a smaller party may well succeed, so offer fewer seats rather than reporting a sellout; `best_available_unsupported` means the slot has no seat-ordering projection at all, so best-available will NEVER succeed there for any size until the performance is re-provisioned. One is a property of the request and the other is an operational defect, and answering both the same way makes a broken pool look like a sold-out show to the very people who could fix it. Neither carries `seat_identities`: no seats were chosen. `allocation_revision_mismatch` (TKT-250) says the submitted set was built on a stale read: another writer replaced the set in between, so the save was refused rather than applied. It names no channel for the same reason `allocation_caps_exceed_capacity` does not — staleness is a property of the whole set — and the only remedy is to reload and re-apply. It is honest-writer lost-update protection, NOT authorization (ADR-021). `allocation_window_reversed` (TKT-307) is the one code here carried by a **400** rather than a 409, and the distinction is the point: every other code says the pool cannot accept a well-formed set, while this one says the set itself is malformed — a window whose close is at or before its open, which migration 0013 makes unrepresentable. The remedy is to fix a field, not to change a number. `channel` is OPTIONAL on it, and that is enforceable rather than aspirational: the refusal normally names the offending row, but the sentinel can be returned bare, in which case the field is absent and a client must fall back to the form-level `error` string. Do not index `channel` unconditionally on this code.
+             * @description Machine-readable conflict reason; present when a dead slot, a channel outside its sales window, a missing or unusable presale code, an already-held seat, an unmapped seat, a transient pin failure, or a refused allocation replacement rejected the request. `channel_window_closed` is distinct from a code-less capacity refusal on purpose (TKT-238): the caller should wait for the window rather than treat the channel as sold out. `presale_code_invalid` (TKT-239) is DELIBERATELY UNIFORM across five causes — absent, unknown, wrong-channel, exhausted and out-of-window codes are indistinguishable, because a distinguishing refusal is an enumeration oracle on presale codes. Prompt for a code; do not report a sellout. The two `allocation_*` codes (TKT-244) let the back-office editor put a refusal beside the field an operator must fix: `allocation_caps_exceed_capacity` belongs on the total and names no channel, because the sum is a property of the whole submitted set; `allocation_cap_below_consumption` carries `channel` and belongs on that row's cap input. A client cannot derive the second locally — consumption moves between the read that fills the form and the write that submits it. The two `best_available_*` codes (TKT-81) are deliberately distinct and must not be collapsed: `best_available_unavailable` means this slot cannot seat a party of that size right now — RETRYABLE, and a smaller party may well succeed, so offer fewer seats rather than reporting a sellout; `best_available_unsupported` means the slot has no seat-ordering projection at all, so best-available will NEVER succeed there for any size until the performance is re-provisioned. One is a property of the request and the other is an operational defect, and answering both the same way makes a broken pool look like a sold-out show to the very people who could fix it. Neither carries `seat_identities`: no seats were chosen. `allocation_revision_mismatch` (TKT-250) says the submitted set was built on a stale read: another writer replaced the set in between, so the save was refused rather than applied. It names no channel for the same reason `allocation_caps_exceed_capacity` does not — staleness is a property of the whole set — and the only remedy is to reload and re-apply. It is honest-writer lost-update protection, NOT authorization (ADR-021). `allocation_window_reversed` (TKT-307) is the one code here carried by a **400** rather than a 409, and the distinction is the point: every other code says the pool cannot accept a well-formed set, while this one says the set itself is malformed — a window whose close is at or before its open, which migration 0013 makes unrepresentable. The remedy is to fix a field, not to change a number. `channel` is OPTIONAL on it, and that is enforceable rather than aspirational: the refusal normally names the offending row, but the sentinel can be returned bare, in which case the field is absent and a client must fall back to the form-level `error` string. Do not index `channel` unconditionally on this code. `sold_out` (TKT-341, ADR-082) is sent only on an unchannelled GA hold that found ZERO public headroom at the locked decision: capacity (or the target of a draining cut) minus confirmed, live held and the capacity reserved for active channel allocations. It is point-in-time and RETRYABLE, not permanent: live holds expire and channel reservations release, so the same request can succeed later. A partial shortage (some headroom, less than the requested quantity) stays the code-less refusal, because the caller can ask for fewer now. Every capacity or seller refusal of a channel request (pool, cap, no allocation, seller mismatch) also stays code-less, whatever the pool looks like, for the uniformity reason `presale_code_invalid` gives; `channel_window_closed` and `presale_code_invalid` keep their codes. Seated, group and operational claims never carry it.
              * @enum {string}
              */
-            code?: "slot_archived" | "slot_closed" | "channel_window_closed" | "presale_code_invalid" | "seat_taken" | "seat_unavailable" | "pin_unavailable" | "orphaned_seats" | "best_available_unavailable" | "best_available_unsupported" | "allocation_caps_exceed_capacity" | "allocation_cap_below_consumption" | "allocation_revision_mismatch" | "allocation_window_reversed";
+            code?: "slot_archived" | "slot_closed" | "channel_window_closed" | "presale_code_invalid" | "seat_taken" | "seat_unavailable" | "pin_unavailable" | "orphaned_seats" | "best_available_unavailable" | "best_available_unsupported" | "allocation_caps_exceed_capacity" | "allocation_cap_below_consumption" | "allocation_revision_mismatch" | "allocation_window_reversed" | "sold_out";
             /**
              * @description The offending allocation's raw channel code, sent by the two per-row allocation refusals — `allocation_cap_below_consumption` (TKT-244) and `allocation_window_reversed` (TKT-307) — which name a row rather than the whole set.
              *     OPTIONAL even on those two, and a client must handle its absence: `allocation_window_reversed` can be answered from a bare sentinel that carries no channel. Required-ness is not expressible per-code here, so the guarantee is deliberately the weaker one the validator can actually enforce. Verbatim and opaque: channel codes are never normalized or case-folded (ADR-024), so this matches a submitted code byte for byte and can be used to find the row it belongs to.
@@ -812,6 +827,11 @@ export interface components {
             offering_status: "open" | "closed" | "archived";
             channels: components["schemas"]["ChannelAvailability"][];
             /**
+             * @description The pool's kind (TKT-286). The back office reads it to decide whether a slot's allocation editor may be shown: a seated pool refuses a non-empty allocation replace (TKT-176), so an editor for one only looks editable. Always emitted by inventory. NOT in the `required` list deliberately, for the reason `allocation_revision` is not: adding a required response property breaks a consumer that has not regenerated. The back office decodes it strictly, so a reply without it is an unavailable read and never a default.
+             * @enum {string}
+             */
+            inventory_kind?: "ga" | "seated";
+            /**
              * Format: int64
              * @description The allocation set's current revision (TKT-250). An editor reads it here and presents it back on ChannelAllocationSet; the replace compares it under the pool row lock and refuses a stale save. Bumped only by a successful allocation replace — a ticket sale, a refund or a capacity adjustment leaves it alone, so an open editor is not invalidated by ordinary trading. NOT in the `required` list deliberately: adding a required response property breaks any consumer that has not regenerated, and every reader takes this by name.
              */
@@ -877,21 +897,21 @@ export interface components {
     };
     requestBodies: never;
     headers: {
-        /** @description Always no-store — ADR-004's never tier. An operator control surface is never shared-cacheable: it reports the live state of one process, and a cached answer about whether a cache is on is exactly the wrong thing to hand an operator mid-incident. Single-valued and required so ADR-028's response validator turns any other value into a 500. That binds the header's first field value; an appended second value is not caught (see ADR-004's TKT-209 amendment). */
+        /** @description Always no-store. This is ADR-004's never tier. An operator control surface is never shared-cacheable: it reports the live state of one process, and a cached answer about whether a cache is on is exactly the wrong thing to hand an operator mid-incident. Single-valued and required so ADR-028's response validator turns any other value into a 500. It also refuses more than one field value for this declared primitive response header. */
         NeverCacheControl: "no-store";
         /**
          * @description Seconds this answer has already spent in inventory's in-memory availability cache (TKT-205, ADR-044), rounded up. Required, and 0 on a cache miss.
-         *     It exists so the two staleness budgets cannot stack. Cache-Control declares this response publicly cacheable for five seconds; without Age, an entry already four seconds old inside the service would grant a conformant client another full five, so a buyer could observe ten seconds of staleness against a tier that promises five. Age is the RFC 9111 mechanism for exactly that, and it is the only one available here: varying Cache-Control by remaining freshness is what the storefront middleware does for pages, but AvailabilityCacheControl is a required single-valued enum, so ADR-028's validator turns a REPLACEMENT value into a 500. (An APPENDED second field value is not caught — the validator decodes a primitive header from the first value only. TKT-209 verified this and pinned it open; see ADR-004's TKT-209 amendment.)
+         *     It exists so the two staleness budgets cannot stack. Cache-Control declares this response publicly cacheable for five seconds; without Age, an entry already four seconds old inside the service would grant a conformant client another full five, so a buyer could observe ten seconds of staleness against a tier that promises five. Age is the RFC 9111 mechanism for exactly that. Cache-Control keeps its declared five-second tier; a value outside its enum fails response validation. Separately, the response validator refuses more than one field value for this declared integer response header.
          *     Bounded by the tier itself: an entry older than max-age is not served.
          */
         AvailabilityAge: number;
-        /** @description ADR-004 rule 1's seconds tier for the public availability read, declared rather than merely emitted (TKT-110, closing the gap that ADR's TKT-128 amendment recorded). This is the tier where staleness is most load-bearing during an on-sale, so a future cache owner has to be able to find it in the contract. The single-value enum is deliberate and is enforced at runtime, not only by the gate: ADR-028's response validator fails closed, so the handler constant (CacheControlPublicAvailability) and this declaration can only move together. Required, so a handler that stops emitting the header fails the contract instead of silently degrading it to a comment. */
+        /** @description ADR-004 rule 1's seconds tier for the public availability read, declared rather than merely emitted (TKT-110, closing the gap that ADR's TKT-128 amendment recorded). This is the tier where staleness is most load-bearing during an on-sale, so a future cache owner has to be able to find it in the contract. The single-value enum is deliberate and is enforced at runtime, not only by the gate: ADR-028's response validator fails closed, so the handler constant (CacheControlPublicAvailability) and this declaration can only move together. Required, so a handler that stops emitting the header fails the contract instead of silently degrading it to a comment. The response validator also refuses more than one field value for this declared primitive response header. */
         AvailabilityCacheControl: "public, max-age=5, s-maxage=5";
-        /** @description The same ADR-004 seconds tier as AvailabilityCacheControl, declared separately on purpose (TKT-172). ADR-028's validator fails closed per declaration, so one shared header component would couple two operations' drift detection: a handler that stopped emitting the tier on one of them could be masked by the other still emitting it. Its handler constant is CacheControlPublicSeatOccupancy; the two can only move together. */
+        /** @description The same ADR-004 seconds tier as AvailabilityCacheControl, declared separately on purpose (TKT-172). ADR-028's validator fails closed per declaration, so one shared header component would couple two operations' drift detection: a handler that stopped emitting the tier on one of them could be masked by the other still emitting it. Its handler constant is CacheControlPublicSeatOccupancy; the two can only move together. The response validator also refuses more than one field value for this declared primitive response header. */
         SeatOccupancyCacheControl: "public, max-age=5, s-maxage=5";
         /**
          * @description Seconds this answer has already spent in inventory's in-memory seat-occupancy cache (TKT-177, ADR-044), rounded up. Required, and 0 on a cache miss.
-         *     It exists so the two staleness budgets cannot stack. Cache-Control declares this response publicly cacheable for five seconds; without Age, an entry already four seconds old inside the service would grant a conformant client another full five, so a buyer could observe ten seconds of staleness against a tier that promises five. Age is the RFC 9111 mechanism for exactly that, and it is the only one available here: varying Cache-Control by remaining freshness is what the storefront middleware does for pages, but SeatOccupancyCacheControl is a required single-valued enum, so ADR-028's validator turns a REPLACEMENT value into a 500.
+         *     It exists so the two staleness budgets cannot stack. Cache-Control declares this response publicly cacheable for five seconds; without Age, an entry already four seconds old inside the service would grant a conformant client another full five, so a buyer could observe ten seconds of staleness against a tier that promises five. Age is the RFC 9111 mechanism for exactly that. Cache-Control keeps its declared five-second tier; a value outside its enum fails response validation. Separately, the response validator refuses more than one field value for this declared integer response header.
          *     Bounded by the cachetier.Seconds tier restated: an entry older than max-age is not served.
          */
         SeatOccupancyAge: number;
@@ -1025,6 +1045,15 @@ export interface operations {
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
             500: components["responses"]["Error"];
+            /** @description The availability query outran its budget; retry (TKT-211). code availability_unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AvailabilityUnavailable"];
+                };
+            };
         };
     };
     getSeatOccupancy: {
@@ -1055,6 +1084,15 @@ export interface operations {
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
             500: components["responses"]["Error"];
+            /** @description The seat-occupancy query outran its budget; retry (TKT-211). code seat_occupancy_unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeatOccupancyUnavailable"];
+                };
+            };
         };
     };
     confirmHold: {

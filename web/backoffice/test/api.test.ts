@@ -32,7 +32,7 @@ import {
 const TEST_ORGANIZER_ID = '00000000-0000-0000-0000-000000000001';
 const STAFF_ID = '50000000-0000-4000-8000-000000000001';
 const TEST_ASSERTION =
-  `v1.${STAFF_ID}.${TEST_ORGANIZER_ID}.99999999999.${'A'.repeat(43)}`;
+  `v2.catalog-org/test.${STAFF_ID}.${TEST_ORGANIZER_ID}.99999999999.${'A'.repeat(86)}`;
 const VENUE_ID = '00000000-0000-0000-0000-0000000000a2';
 const MAP_ID = '10000000-0000-4000-8000-000000000001';
 const MAP_VERSION_ID = '10000000-0000-4000-8000-000000000002';
@@ -44,7 +44,7 @@ const PERFORMANCE_ID = '70000000-0000-4000-8000-000000000001';
 const TICKET_TYPE_ID = '80000000-0000-4000-8000-000000000001';
 const CHANNEL_ID = '90000000-0000-4000-8000-000000000001';
 const REFUND_ID = 'a0000000-0000-4000-8000-000000000001';
-import { getOrderState, refundOrder } from '../src/lib/commerce';
+import { confirmsAbandonedRefund, getOrderState, refundOrder } from '../src/lib/commerce';
 import {
   getStaffAvailability,
   InventoryApiError,
@@ -98,6 +98,7 @@ function validChannel(overrides: Record<string, unknown> = {}) {
     display_name: 'Box office',
     kind: 'pos',
     enabled: true,
+    revision: 0,
     created_at: '2026-07-20T12:00:00Z',
     updated_at: '2026-07-20T12:00:00Z',
     ...overrides,
@@ -271,10 +272,26 @@ describe('seat-map edit + versioning client (TKT-105)', () => {
 
   it('surfaces the server {error} body on a rejected edit (409 orphan), not just the status', async () => {
     spyFetch({ error: 'edit would orphan a seat identity pinned by a sale or hold' }, 409);
+    // A real orphan submits geometry. An empty edit is a different refusal (TKT-318).
+    const orphaning = {
+      sections: [{ name: 'Orchestra', position: 1, rows: [{ label: 'A', position: 1, seats: [{ label: '2', position: 1 }] }] }],
+    };
     // The actionable message reaches the UI — a bare "409" would be useless.
     await expect(
-      editSeatMap(MAP_ID, { sections: [] }, TEST_ORGANIZER_ID, VENUE_ID, TEST_ASSERTION),
+      editSeatMap(MAP_ID, orphaning, TEST_ORGANIZER_ID, VENUE_ID, TEST_ASSERTION),
     ).rejects.toThrow(/orphan a seat identity pinned/);
+  });
+
+  it('surfaces the seatless refusal on a publish of a map with no seats (TKT-318)', async () => {
+    spyFetch({ error: 'a seat map needs at least one seat before it can be published, saved, or seated against' }, 409);
+    await expect(publishSeatMap(MAP_ID, TEST_ASSERTION)).rejects.toThrow(/needs at least one seat before it can be published/);
+  });
+
+  it('surfaces the seatless refusal on an edit with no seats (TKT-318)', async () => {
+    spyFetch({ error: 'a seat map needs at least one seat before it can be published, saved, or seated against' }, 409);
+    await expect(
+      editSeatMap(MAP_ID, { sections: [] }, TEST_ORGANIZER_ID, VENUE_ID, TEST_ASSERTION),
+    ).rejects.toThrow(/needs at least one seat before it can be published/);
   });
 
   it('throws a typed CatalogApiError carrying the status', async () => {
@@ -665,7 +682,7 @@ describe('the order console reads (TKT-193)', () => {
     );
     const got = await refundOrder({
       orderId: ORDER, quantity: 1, reason: 'customer called',
-      actor: 'staff-42', organizerId: 'org-1', idempotencyKey: 'key-1',
+      actor: 'staff-42', assertion: 'session-assertion', idempotencyKey: 'key-1',
     });
 
     expect(got).toMatchObject({ ok: true });
@@ -683,12 +700,13 @@ describe('the order console reads (TKT-193)', () => {
   // it from the form would make a refund attributable to whatever the client
   // typed, which is not attributable at all — and it matters more now that box
   // office can refund, because attribution is the control that remains.
-  it('sends only the four contract fields, with actor and organizer from the caller', async () => {
+  // TKT-287: the organizer travels as the session's ASSERTION header, never in the
+  // body. toEqual on the exact body is what catches organizer_id coming back.
+  it('sends only the three contract fields, with actor from the caller and the assertion as a header', async () => {
     const calls = spyFetch(validRefund({ amount: 1, refunded_amount: 1 }), 200);
-    await refundOrder({ orderId: ORDER, quantity: 2, reason: 'why', actor: 'staff-42', organizerId: 'org-1', idempotencyKey: 'k' });
-    expect(calls[0].body).toEqual({
-      organizer_id: 'org-1', quantity: 2, actor: 'staff-42', reason: 'why',
-    });
+    await refundOrder({ orderId: ORDER, quantity: 2, reason: 'why', actor: 'staff-42', assertion: 'session-assertion', idempotencyKey: 'k' });
+    expect(calls[0].body).toEqual({ quantity: 2, actor: 'staff-42', reason: 'why' });
+    expect(calls[0].headers['X-Catalog-Organizer-Assertion']).toBe('session-assertion');
   });
 
   it.each([
@@ -700,8 +718,30 @@ describe('the order console reads (TKT-193)', () => {
     [503, 'ambiguous'],
   ])('maps a %i to %s without inventing a refund', async (status, kind) => {
     spyFetch({ error: 'commerce says no' }, status);
-    const got = await refundOrder({ orderId: ORDER, quantity: 1, reason: 'r', actor: 'a', organizerId: 'o', idempotencyKey: 'k' });
+    const got = await refundOrder({ orderId: ORDER, quantity: 1, reason: 'r', actor: 'a', assertion: 'a', idempotencyKey: 'k' });
     expect(got).toMatchObject({ ok: false, kind, message: 'commerce says no' });
+  });
+
+  // TKT-525 S2 (D12). An operator recorded the refund behind this key as
+  // abandoned. Commerce says so with a specific code on its 409, and only there:
+  // the same code on any other status is not that answer, and a 409 without it
+  // stays a generic refusal.
+  it('recognizes refund_abandoned only on a 409', async () => {
+    spyFetch({ error: 'refund abandoned', code: 'refund_abandoned' }, 409);
+    const got = await refundOrder({ orderId: ORDER, quantity: 1, reason: 'r', actor: 'a', assertion: 'a', idempotencyKey: 'k' });
+    expect(got).toMatchObject({ ok: false, kind: 'abandoned' });
+  });
+
+  it.each([
+    ['a 409 with another code', 409, { error: 'refund unresolved', code: 'sold_out' }, 'refused'],
+    ['a 409 with no code', 409, { error: 'refund unresolved' }, 'refused'],
+    ['a 400 with the code', 400, { error: 'invalid', code: 'refund_abandoned' }, 'refused'],
+    ['a 502 with the code', 502, { error: 'refund unresolved', code: 'refund_abandoned' }, 'ambiguous'],
+    ['a 404 with the code', 404, { error: 'not found', code: 'refund_abandoned' }, 'not-found'],
+  ])('does not read %s as abandoned', async (_name, status, body, kind) => {
+    spyFetch(body, status);
+    const got = await refundOrder({ orderId: ORDER, quantity: 1, reason: 'r', actor: 'a', assertion: 'a', idempotencyKey: 'k' });
+    expect(got).toMatchObject({ ok: false, kind });
   });
 
   // A 200 whose body is not a Refund is not a refund. Rendering a success
@@ -725,7 +765,7 @@ describe('the order console reads (TKT-193)', () => {
     ['a non-boolean tickets_voided', validRefund({ tickets_voided: 'yes' })],
   ])('treats %s as ambiguous rather than a refund', async (_name, body) => {
     spyFetch(body, 200);
-    const got = await refundOrder({ orderId: ORDER, quantity: 1, reason: 'r', actor: 'a', organizerId: 'o', idempotencyKey: 'k' });
+    const got = await refundOrder({ orderId: ORDER, quantity: 1, reason: 'r', actor: 'a', assertion: 'a', idempotencyKey: 'k' });
     expect(got).toMatchObject({ ok: false, kind: 'ambiguous' });
   });
 
@@ -775,6 +815,80 @@ describe('the order console reads (TKT-193)', () => {
     expect(serialized).not.toContain('SENTINEL-QR-URL-VALUE');
     expect(serialized).not.toContain('qr_payload');
     expect(serialized).not.toContain('qr_url');
+  });
+});
+
+// TKT-525 R2-1. The staff order detail settles a saved retry that another staff
+// member cannot replay: true ONLY for a readable 200 naming this order, this
+// organizer and an abandoned refund under exactly this key. Everything else keeps
+// the saved retry.
+describe('the committed-abandonment read (TKT-525)', () => {
+  const ORDER = 'abcdef01-2345-4678-89ab-cdef01234567';
+  const KEY = 'a0000000-0000-4000-8000-000000000001';
+  const ask = { orderId: ORDER, organizerId: TEST_ORGANIZER_ID, idempotencyKey: KEY, assertion: 'session-assertion' };
+  function detail(overrides: Record<string, unknown> = {}, refund: Record<string, unknown> = {}) {
+    return {
+      order_id: ORDER,
+      organizer_id: TEST_ORGANIZER_ID,
+      status: 'completed',
+      refunds: [
+        { refund_id: 'r-other', idempotency_key: 'another-key', abandoned: false },
+        { refund_id: 'r-1', idempotency_key: KEY, abandoned: true, ...refund },
+      ],
+      ...overrides,
+    };
+  }
+
+  it('confirms an abandoned refund under exactly this key, through the staff read', async () => {
+    const calls = spyFetch(detail(), 200);
+    expect(await confirmsAbandonedRefund(ask)).toBe(true);
+    expect(calls[0].url).toBe(`http://localhost:8082/internal/orders/${ORDER}`);
+    expect(calls[0].method).toBe('GET');
+    expect(calls[0].headers['X-Commerce-Staff-Write-Token']).toBe('commerce-test-credential');
+    expect(calls[0].headers['X-Catalog-Organizer-Assertion']).toBe('session-assertion');
+  });
+
+  // R3-2. The form accepts an uppercase UUID; commerce answers in canonical
+  // lowercase. The order and organizer compare case-insensitively.
+  it('confirms when the order and organizer were asked in uppercase and commerce answers lowercase', async () => {
+    const calls = spyFetch(detail(), 200);
+    expect(await confirmsAbandonedRefund({
+      ...ask,
+      orderId: ORDER.toUpperCase(),
+      organizerId: TEST_ORGANIZER_ID.toUpperCase(),
+    })).toBe(true);
+    expect(calls[0].url).toBe(`http://localhost:8082/internal/orders/${ORDER.toUpperCase()}`);
+  });
+
+  it('confirms when the organizer differs only in case', async () => {
+    const organizer = 'fedcba98-7654-4321-8fed-cba987654321';
+    spyFetch(detail({ organizer_id: organizer }), 200);
+    expect(await confirmsAbandonedRefund({ ...ask, organizerId: organizer.toUpperCase() })).toBe(true);
+  });
+
+  it.each([
+    ['the key is not abandoned', detail({}, { abandoned: false }), 200],
+    ['the key differs only in case', detail({}, { idempotency_key: KEY.toUpperCase() }), 200],
+    ['the order id is not a UUID', detail({ order_id: `${ORDER} ` }), 200],
+    ['the organizer id is not a UUID', detail({ organizer_id: 42 }), 200],
+    ['the abandoned flag is not a boolean', detail({}, { abandoned: 'true' }), 200],
+    ['the abandoned flag is absent', detail({}, { abandoned: undefined }), 200],
+    ['only another key is abandoned', detail({}, { idempotency_key: 'another-key-2' }), 200],
+    ['another order answered', detail({ order_id: 'deadbeef-1234-4567-89ab-cdef01234567' }), 200],
+    ['another organizer answered', detail({ organizer_id: '00000000-0000-0000-0000-000000000002' }), 200],
+    ['the refunds are missing', detail({ refunds: undefined }), 200],
+    ['commerce answers 404', { error: 'not found' }, 404],
+    ['commerce answers 500', detail(), 500],
+  ])('keeps the saved retry when %s', async (_name, body, status) => {
+    spyFetch(body, status);
+    expect(await confirmsAbandonedRefund(ask)).toBe(false);
+  });
+
+  it('keeps the saved retry when commerce cannot be reached', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new TypeError('fetch failed');
+    }));
+    expect(await confirmsAbandonedRefund(ask)).toBe(false);
   });
 });
 
@@ -844,6 +958,12 @@ describe('the channel registry client (TKT-236)', () => {
     ['display_name', { display_name: undefined }],
     ['kind', { kind: 'affiliate' }],
     ['enabled', { enabled: 'yes' }],
+    ['revision (missing)', { revision: undefined }],
+    ['revision (null)', { revision: null }],
+    ['revision (string)', { revision: '1' }],
+    ['revision (negative)', { revision: -1 }],
+    ['revision (fractional)', { revision: 1.5 }],
+    ['revision (unsafe integer)', { revision: 9007199254740992 }],
     ['created_at', { created_at: undefined }],
     ['updated_at', { updated_at: undefined }],
   ])('refuses a channel with an invalid %s', async (_field, replacement) => {
@@ -887,9 +1007,9 @@ describe('the channel registry client (TKT-236)', () => {
   // The PUT is a full replacement. An omitted field is not "unchanged" — it is
   // absent, and for `enabled` that reads as false.
   it('sends every mutable field on update, and NO organizer', async () => {
-    const calls = spyFetch(validChannel({ display_name: 'Counter', enabled: false }), 200);
+    const calls = spyFetch(validChannel({ display_name: 'Counter', enabled: false, revision: 8 }), 200);
     await updateChannel(TEST_ASSERTION, TEST_ORGANIZER_ID, CHANNEL_ID, {
-      code: 'pos', displayName: 'Counter', kind: 'pos', enabled: false,
+      code: 'pos', displayName: 'Counter', kind: 'pos', enabled: false, expectedRevision: 7,
     });
     expect(calls[0].url).toContain(`/api/catalog/channels/${CHANNEL_ID}`);
     // The write is still scoped to a tenant -- the channel id comes from a form
@@ -901,8 +1021,64 @@ describe('the channel registry client (TKT-236)', () => {
       display_name: 'Counter',
       kind: 'pos',
       enabled: false,
+      // TKT-325: the token the caller passed, unchanged — not re-read, not
+      // defaulted. 7, not 0, so a client that dropped it would fail here.
+      expected_revision: 7,
     });
     expect(calls[0].headers['X-Catalog-Organizer-Assertion']).toBe(TEST_ASSERTION);
+  });
+
+  it('sends expected_revision 0 as a number, not as an omission', async () => {
+    const calls = spyFetch(validChannel({ revision: 1 }), 200);
+    await updateChannel(TEST_ASSERTION, TEST_ORGANIZER_ID, CHANNEL_ID, {
+      code: 'pos', displayName: 'Box office', kind: 'pos', enabled: true, expectedRevision: 0,
+    });
+    expect(calls[0].body).toHaveProperty('expected_revision', 0);
+  });
+
+  it.each([
+    ['negative', -1],
+    ['fractional', 1.5],
+    ['unsafe', 9007199254740992],
+    ['NaN', Number.NaN],
+  ])('refuses a %s expected revision before any request', async (_name, expectedRevision) => {
+    const calls = spyFetch(validChannel(), 200);
+    await expect(updateChannel(TEST_ASSERTION, TEST_ORGANIZER_ID, CHANNEL_ID, {
+      code: 'pos', displayName: 'Box office', kind: 'pos', enabled: true, expectedRevision,
+    })).rejects.toThrow(/revision/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('decodes the revision the update answered', async () => {
+    spyFetch(validChannel({ revision: 8 }), 200);
+    const got = await updateChannel(TEST_ASSERTION, TEST_ORGANIZER_ID, CHANNEL_ID, {
+      code: 'pos', displayName: 'Box office', kind: 'pos', enabled: true, expectedRevision: 7,
+    });
+    expect(got.revision).toBe(8);
+  });
+
+  // The 409 has two causes, and only `code` tells them apart. A parsed error that
+  // dropped it would classify every stale refusal as a code-field error.
+  it('keeps the machine code of a coded refusal', async () => {
+    spyFetch({ error: 'channel changed since it was read; nothing was saved', code: 'channel_revision_mismatch' }, 409);
+    const error = await updateChannel(TEST_ASSERTION, TEST_ORGANIZER_ID, CHANNEL_ID, {
+      code: 'pos', displayName: 'Box office', kind: 'pos', enabled: true, expectedRevision: 0,
+    }).catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(CatalogApiError);
+    expect(error).toMatchObject({
+      status: 409,
+      code: 'channel_revision_mismatch',
+      message: 'channel changed since it was read; nothing was saved',
+    });
+  });
+
+  it('leaves code undefined on an uncoded refusal', async () => {
+    spyFetch({ error: 'channel code is immutable' }, 409);
+    const error = await updateChannel(TEST_ASSERTION, TEST_ORGANIZER_ID, CHANNEL_ID, {
+      code: 'pos', displayName: 'Box office', kind: 'pos', enabled: true, expectedRevision: 0,
+    }).catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(CatalogApiError);
+    expect((error as CatalogApiError).code).toBeUndefined();
   });
 });
 
@@ -914,7 +1090,7 @@ describe('inventory allocation client', () => {
   it('reads staff availability direct, with its own credential and never the shared one', async () => {
     const calls = spyFetch(
       { slot_id: SLOT, capacity: 100, buyer_held: 0, operational_held: 0, reservation_held: 0,
-        confirmed: 0, available: 100, public_available: 60, offering_status: 'open', channels: [] },
+        confirmed: 0, available: 100, public_available: 60, offering_status: 'open', channels: [], inventory_kind: 'ga' },
       200,
     );
     await getStaffAvailability(SLOT, 'org-1');

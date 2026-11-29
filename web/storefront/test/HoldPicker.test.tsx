@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import HoldPicker, { reservationTerms } from '../src/components/HoldPicker';
@@ -149,6 +149,23 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
+
+// Direct DOM reads. While the interval clock is fake, read the DOM directly and not
+// through findBy or waitFor (TKT-513).
+const liveText = () => document.querySelector('span[aria-live="polite"]')?.textContent ?? null;
+const checkoutForms = () => document.querySelectorAll('.checkout-form').length;
+
+async function until(predicate: () => boolean, what: string): Promise<void> {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    if (predicate()) return;
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+async function advance(ms: number): Promise<void> {
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+}
 
 describe('reservationTerms', () => {
   it('is order-independent for seats, because commerce compares the SET', () => {
@@ -451,5 +468,368 @@ describe('checkout idempotency', () => {
     // Distinct keyspaces: commerce derives the reservation id from one and the order's
     // stored key from the other, so sharing a value would collide two identities.
     expect(keysFor(stub, '/checkout')[0]).not.toBe(keysFor(stub, '/reservations')[0]);
+  });
+});
+
+// TKT-341 / ADR-082. Commerce answers a public GA reserve on a pool with zero public
+// headroom with 409 `sold_out`. The picker shows the localized sellout message for that
+// exact answer, and for nothing else: every other refusal keeps "Quantity unavailable", so
+// a closed slot or a malformed answer never reads as a sellout. No waitlist action yet.
+describe('GA sellout refusal', () => {
+  function gaRefusal(body: string, status = 409): ReturnType<typeof vi.fn> {
+    return vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/reservations')) return new Response(body, { status });
+      throw new Error(`unexpected fetch ${String(input)}`);
+    });
+  }
+
+  function mountGAIn(stub: ReturnType<typeof vi.fn>, locale: 'en' | 'fr') {
+    vi.stubGlobal('fetch', stub);
+    render(<HoldPicker organizerId={ORG} ticketTypeId={TT} locale={locale} />);
+  }
+
+  const SOLD_OUT = JSON.stringify({ error: 'sold out', code: 'sold_out' });
+
+  it.each([
+    ['en', 'Reserve', 'Sold out for now — check back later'],
+    ['fr', 'Réserver', 'Complet pour le moment — revenez plus tard'],
+  ] as const)('shows the localized sellout for an exact sold_out refusal (%s)', async (locale, reserve, soldOut) => {
+    mountGAIn(gaRefusal(SOLD_OUT), locale);
+    fireEvent.click(screen.getByRole('button', { name: reserve }));
+    await screen.findByText(soldOut);
+    expect(screen.queryByRole('button', { name: /^(Pay|Payer)/ })).toBeNull();
+    expect(screen.queryByText(/waitlist|liste d'attente/i)).toBeNull();
+  });
+
+  it.each([
+    ['a code-less refusal', JSON.stringify({ error: 'inventory unavailable' }), 409],
+    ['another code', JSON.stringify({ error: 'x', code: 'seated_pool_unsupported' }), 409],
+    ['the code in another case', JSON.stringify({ error: 'sold out', code: 'SOLD_OUT' }), 409],
+    ['the code without an error string', JSON.stringify({ code: 'sold_out' }), 409],
+    ['an error of another type', JSON.stringify({ error: 7, code: 'sold_out' }), 409],
+    ['a body that is not JSON', 'sold_out', 409],
+    ['an empty body', '', 409],
+    ['the code on another status', SOLD_OUT, 400],
+  ])('keeps the neutral refusal for %s', async (_name, body, status) => {
+    mountGAIn(gaRefusal(body, status), 'en');
+    fireEvent.click(screen.getByRole('button', { name: 'Reserve' }));
+    await screen.findByText('Quantity unavailable');
+  });
+
+  it('keeps the neutral refusal for a seated reservation answered with sold_out', async () => {
+    await selectAndReserve(seatedFetch({ error: 'sold out', code: 'sold_out' }, 409));
+    await screen.findByText('Quantity unavailable');
+  });
+});
+
+// TKT-513. A completed checkout is terminal. The hold countdown interval used to keep
+// running after the order was confirmed: its next tick put the countdown suffix and the
+// checkout form back, and at the old deadline it replaced the confirmation with "Hold
+// expired". Reserve stays disabled after confirmation until the page reloads (owner
+// decision D1).
+//
+// Only the interval and performance clocks are fake. Real setTimeout and setImmediate
+// still let the stubbed fetch responses settle, and the DOM is read directly, not
+// through findBy or waitFor.
+describe('a confirmed checkout stays confirmed', () => {
+  const HOLD_MS = 1_000;
+  const LABELS = {
+    en: { reserve: 'Reserve', pay: /^Pay /, confirmed: 'Order confirmed', tickets: 'View my tickets' },
+    fr: { reserve: 'Réserver', pay: /^Payer /, confirmed: 'Commande confirmée', tickets: 'Voir mes billets' },
+  } as const;
+  const COMPLETED = { order_id: ORDER, guest_order_ref: GUEST_ORDER_REF, status: 'completed' };
+
+  function shortHold() {
+    const serverTime = Date.parse('2026-08-03T12:00:00Z');
+    return heldReservation({ expires_at: new Date(serverTime + HOLD_MS).toISOString() });
+  }
+
+  function purchaseFetch(checkoutResponse: () => Response | Promise<Response>): ReturnType<typeof vi.fn> {
+    return vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/reservations')) return new Response(JSON.stringify(shortHold()), { status: 200 });
+      if (url.includes('/checkout')) return checkoutResponse();
+      throw new Error(`unexpected fetch ${url}`);
+    });
+  }
+
+  const realTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+  // Fake the clocks BEFORE Reserve: the component sets its deadline from performance.now().
+  async function reserveAndPay(locale: 'en' | 'fr', checkoutResponse: () => Response | Promise<Response>) {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    vi.stubGlobal('fetch', purchaseFetch(checkoutResponse));
+    render(<HoldPicker organizerId={ORG} ticketTypeId={TT} locale={locale} />);
+    const labels = LABELS[locale];
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: labels.reserve })); });
+    await until(() => screen.queryByRole('button', { name: labels.pay }) !== null, 'the Pay button');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: labels.pay })); });
+  }
+
+  async function confirmed(locale: 'en' | 'fr') {
+    const labels = LABELS[locale];
+    await reserveAndPay(locale, () => new Response(JSON.stringify(COMPLETED), { status: 200 }));
+    await until(() => screen.queryByRole('link', { name: labels.tickets }) !== null, 'the ticket link');
+    expect(liveText()).toBe(labels.confirmed);
+    expect(checkoutForms()).toBe(0);
+    return labels;
+  }
+
+  afterEach(() => {
+    // Unmount first, so no interval of the faked clock outlives the test.
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it.each(['en', 'fr'] as const)(
+    'keeps the exact confirmation and no checkout form past countdown ticks and the old deadline (%s)',
+    async (locale) => {
+      const labels = await confirmed(locale);
+      // Dropping the hold stops the countdown. The ref guard alone would hide the
+      // ticks but leave the interval running for the life of the page.
+      expect.soft(vi.getTimerCount(), 'countdown intervals after confirmation').toBe(0);
+
+      const before = performance.now();
+      await advance(300);
+      // Guards against an inert fake: the interval clock must move performance.now().
+      expect(performance.now() - before).toBe(300);
+      expect.soft(liveText(), 'after one countdown tick').toBe(labels.confirmed);
+      expect.soft(checkoutForms(), 'checkout forms after one countdown tick').toBe(0);
+
+      await advance(950);
+      expect.soft(liveText(), 'past the old hold deadline').toBe(labels.confirmed);
+      expect.soft(checkoutForms(), 'checkout forms past the old hold deadline').toBe(0);
+    },
+  );
+
+  it('keeps Reserve disabled after confirmation until the page reloads (D1)', async () => {
+    await confirmed('en');
+    const reserve = () => screen.getByRole('button', { name: 'Reserve' }) as HTMLButtonElement;
+    expect.soft(reserve().disabled, 'Reserve right after confirmation').toBe(true);
+
+    await advance(1_250);
+    expect.soft(reserve().disabled, 'Reserve past the old hold deadline').toBe(true);
+
+    cleanup();
+    render(<HoldPicker organizerId={ORG} ticketTypeId={TT} locale="en" />);
+    expect(reserve().disabled, 'Reserve on a fresh mount').toBe(false);
+  });
+
+  // D2. React commits the success setters only when the event-loop turn ends. A tick
+  // that runs between the setters and that commit must not queue a countdown value or
+  // the expiry message. One act scope holds that window open deterministically.
+  it('ignores a countdown tick that runs before the confirmation commits (D2)', async () => {
+    let answer: (response: Response) => void = () => {};
+    const pending = new Promise<Response>((resolve) => { answer = resolve; });
+    await reserveAndPay('en', () => pending);
+
+    await act(async () => {
+      answer(new Response(JSON.stringify(COMPLETED), { status: 200 }));
+      for (let turn = 0; turn < 3; turn += 1) await realTurn();
+      vi.advanceTimersByTime(250);
+    });
+
+    expect(liveText()).toBe('Order confirmed');
+    expect(checkoutForms()).toBe(0);
+  });
+});
+
+// TKT-503. Commerce answers 408 with `status: "timeout"` and the order id when it
+// released the checkout (ADR-016 `not_attempted`). Only that exact answer tells the
+// buyer that the order was not completed and that they must select their tickets again
+// (owner decision D5: the copy makes no charge claim). Any other 408, and the same body
+// on another status, keeps the hold and the ambiguous "being checked" message, so a
+// retry replays the same checkout.
+describe('a released checkout says the order was not completed', () => {
+  const NOT_COMPLETED = 'Your order was not completed. Please select your tickets again.';
+  const RELEASED = { order_id: ORDER, status: 'timeout', replay: false, error: 'payment timed out' };
+  const HOLD_MS = 1_000;
+
+  function shortHold() {
+    const serverTime = Date.parse('2026-08-03T12:00:00Z');
+    return heldReservation({ expires_at: new Date(serverTime + HOLD_MS).toISOString() });
+  }
+
+  function purchaseFetch(
+    checkout: () => Response | Promise<Response>,
+    hold: () => Record<string, unknown> = () => heldReservation(),
+  ): ReturnType<typeof vi.fn> {
+    return vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/reservations')) return new Response(JSON.stringify(hold()), { status: 201 });
+      if (url.includes('/checkout')) return checkout();
+      throw new Error(`unexpected fetch ${url}`);
+    });
+  }
+
+  /** Every request body sent to a given path, in order. */
+  function bodiesFor(stub: ReturnType<typeof vi.fn>, path: string): string[] {
+    return stub.mock.calls
+      .filter(([url]) => String(url).includes(path))
+      .map(([, init]) => String((init as RequestInit).body));
+  }
+
+  const reserveButton = () => screen.getByRole('button', { name: 'Reserve' }) as HTMLButtonElement;
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it('clears the hold, enables Reserve and keeps the exact copy past the old deadline', async () => {
+    // Fake the clocks BEFORE Reserve: the component sets its deadline from performance.now().
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    const stub = purchaseFetch(() => new Response(JSON.stringify(RELEASED), { status: 408 }), shortHold);
+    mountGA(stub);
+    await act(async () => { fireEvent.click(reserveButton()); });
+    await until(() => screen.queryByRole('button', { name: /^Pay / }) !== null, 'the Pay button');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Pay / })); });
+    await until(() => keysFor(stub, '/checkout').length === 1 && !reserveButton().disabled, 'the checkout answer');
+
+    // Exact: no countdown suffix after the copy.
+    expect.soft(liveText(), 'right after the 408').toBe(NOT_COMPLETED);
+    expect.soft(checkoutForms(), 'checkout forms right after the 408').toBe(0);
+    expect.soft(reserveButton().disabled, 'Reserve right after the 408').toBe(false);
+    // Dropping the hold stops the countdown. The ref guard alone would make the DOM
+    // assertions below pass with the interval still running for the life of the page.
+    expect.soft(vi.getTimerCount(), 'countdown intervals right after the 408').toBe(0);
+
+    await advance(HOLD_MS + 250);
+    expect.soft(liveText(), 'past the old hold deadline').toBe(NOT_COMPLETED);
+    expect.soft(checkoutForms(), 'checkout forms past the old hold deadline').toBe(0);
+    expect(reserveButton().disabled, 'Reserve past the old hold deadline').toBe(false);
+  });
+
+  it('asks for a new hold when the buyer reserves the same quantity again', async () => {
+    const stub = purchaseFetch(() => new Response(JSON.stringify(RELEASED), { status: 408 }));
+    mountGA(stub);
+    fireEvent.click(reserveButton());
+    fireEvent.click(await screen.findByRole('button', { name: /^Pay / }));
+    await waitFor(() => {
+      expect(keysFor(stub, '/checkout').length).toBe(1);
+      expect(reserveButton().disabled).toBe(false);
+    });
+
+    // Same quantity, same mount: only the released checkout can make this a new hold.
+    fireEvent.click(reserveButton());
+    await waitFor(() => expect(keysFor(stub, '/reservations').length).toBe(2));
+
+    const [firstBody, secondBody] = bodiesFor(stub, '/reservations');
+    expect(secondBody).toBe(firstBody);
+    const [first, second] = keysFor(stub, '/reservations');
+    expect(first).not.toBe('');
+    expect(second).not.toBe('');
+    expect(second, 'a replayed reserve key returns the released reservation').not.toBe(first);
+  });
+
+  it.each([
+    ['a 408 body that is not JSON', 408, () => '<html>Gateway Timeout</html>'],
+    ['a 408 with another status', 408, () => JSON.stringify({ ...RELEASED, status: 'failed' })],
+    ['a 408 with a numeric order id', 408, () => JSON.stringify({ ...RELEASED, order_id: 42 })],
+    ['the released body on HTTP 500', 500, () => JSON.stringify(RELEASED)],
+  ])('keeps the hold and replays the same checkout for %s', async (_name, status, body) => {
+    const stub = purchaseFetch(() => new Response(body(), { status }));
+    mountGA(stub);
+    fireEvent.click(reserveButton());
+    fireEvent.click(await screen.findByRole('button', { name: /^Pay / }));
+
+    await screen.findByText(/^Payment status is being checked/);
+    // The countdown suffix shows that the hold is still live.
+    expect(liveText()).toMatch(/^Payment status is being checked \d+s$/);
+    expect(screen.queryByText(NOT_COMPLETED)).toBeNull();
+    expect(checkoutForms()).toBe(1);
+    expect(reserveButton().disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Pay / }));
+    await waitFor(() => expect(keysFor(stub, '/checkout').length).toBe(2));
+
+    const [firstBody, secondBody] = bodiesFor(stub, '/checkout');
+    expect(secondBody).toBe(firstBody);
+    const [first, second] = keysFor(stub, '/checkout');
+    expect(first).not.toBe('');
+    expect(second).toBe(first);
+  });
+
+  const realTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+  // R1. React commits the release setters only when the event-loop turn ends. A tick of
+  // the old countdown that runs between the setters and that commit must not queue a
+  // countdown value or, at the deadline, the expiry message over the copy. One act scope
+  // holds that window open deterministically, as in the TKT-513 D2 test. The 402 decline
+  // shares the guard, so it gets the same window. Its body stays timeout-shaped: only the
+  // status selects the branch.
+  const DECLINED = 'Payment declined — try again';
+  it.each([
+    ['a countdown tick', 'released 408', 408, 250, NOT_COMPLETED],
+    ['the old hold deadline', 'released 408', 408, HOLD_MS + 250, NOT_COMPLETED],
+    ['a countdown tick', '402 decline', 402, 250, DECLINED],
+    ['the old hold deadline', '402 decline', 402, HOLD_MS + 250, DECLINED],
+  ])('ignores %s that runs before the %s commits', async (_name, _answer, status, ms, copy) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    let answer: (response: Response) => void = () => {};
+    const pending = new Promise<Response>((resolve) => { answer = resolve; });
+    const stub = purchaseFetch(() => pending, shortHold);
+    mountGA(stub);
+    await act(async () => { fireEvent.click(reserveButton()); });
+    await until(() => screen.queryByRole('button', { name: /^Pay / }) !== null, 'the Pay button');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Pay / })); });
+
+    await act(async () => {
+      answer(new Response(JSON.stringify(RELEASED), { status }));
+      for (let turn = 0; turn < 3; turn += 1) await realTurn();
+      vi.advanceTimersByTime(ms);
+    });
+
+    // Exact: no countdown suffix and no expiry message.
+    expect.soft(liveText(), `after the ${status} commits`).toBe(copy);
+    expect.soft(checkoutForms(), `checkout forms after the ${status} commits`).toBe(0);
+    expect.soft(reserveButton().disabled, `Reserve after the ${status} commits`).toBe(false);
+    // Dropping the hold stops the countdown. The ref guard alone would hide the ticks
+    // but leave the interval running for the life of the page.
+    expect(vi.getTimerCount(), `countdown intervals after the ${status} commits`).toBe(0);
+  });
+
+  // R1. The guard that stops the released hold's countdown must not stop the next one.
+  it('runs the countdown of the next hold after a released checkout', async () => {
+    const NEXT_HOLD_MS = 5_000;
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    let holds = 0;
+    const stub = purchaseFetch(
+      () => new Response(JSON.stringify(RELEASED), { status: 408 }),
+      () => {
+        holds += 1;
+        const serverTime = Date.parse('2026-08-03T12:00:00Z');
+        const ms = holds === 1 ? HOLD_MS : NEXT_HOLD_MS;
+        return heldReservation({ expires_at: new Date(serverTime + ms).toISOString() });
+      },
+    );
+    mountGA(stub);
+    await act(async () => { fireEvent.click(reserveButton()); });
+    await until(() => screen.queryByRole('button', { name: /^Pay / }) !== null, 'the Pay button');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Pay / })); });
+    await until(() => liveText() === NOT_COMPLETED && !reserveButton().disabled, 'the released checkout');
+
+    // Same page, same quantity.
+    await act(async () => { fireEvent.click(reserveButton()); });
+    await until(() => keysFor(stub, '/reservations').length === 2 && checkoutForms() === 1, 'the next hold');
+    expect.soft(liveText(), 'the next hold').toBe('Held for 5s');
+
+    await advance(1_250);
+    expect.soft(liveText(), 'the next hold after countdown ticks').toBe('Held for 4s');
+
+    await advance(NEXT_HOLD_MS);
+    expect.soft(liveText(), 'the next hold past its deadline').toBe('Hold expired');
+    expect(checkoutForms(), 'checkout forms past the next deadline').toBe(0);
+  });
+
+  it('keeps the decline copy for a 402 with the same body', async () => {
+    const stub = purchaseFetch(() => new Response(JSON.stringify(RELEASED), { status: 402 }));
+    mountGA(stub);
+    fireEvent.click(reserveButton());
+    fireEvent.click(await screen.findByRole('button', { name: /^Pay / }));
+
+    await waitFor(() => expect(liveText()).toBe('Payment declined — try again'));
+    expect(screen.queryByText(NOT_COMPLETED)).toBeNull();
+    expect(checkoutForms()).toBe(0);
   });
 });

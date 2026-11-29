@@ -106,7 +106,7 @@ export interface paths {
         put?: never;
         /**
          * Publish a seat map (idempotent, TKT-103)
-         * @description Flips a seat map draft to published and emits the platform.catalog.seat_map.published domain event at least once while it is owed (envelope id is deterministic per publication, so retried or raced emissions de-duplicate). A published version is immutable — further section/row/seat authoring is refused. Publishing an already-published map returns 200 without re-emitting; an archived map is a 409.
+         * @description Flips a seat map draft to published and emits the platform.catalog.seat_map.published domain event at least once while it is owed (envelope id is deterministic per publication, so retried or raced emissions de-duplicate). A published version is immutable — further section/row/seat authoring is refused. Publishing an already-published map returns 200 without re-emitting; an archived map is a 409, and so is a draft with no seats (TKT-318).
          */
         post: operations["publishSeatMap"];
         delete?: never;
@@ -126,7 +126,7 @@ export interface paths {
         put?: never;
         /**
          * Edit a published seat map, producing a new version (TKT-105)
-         * @description Surfaces the TKT-104 safe-edit contract (ADR-029) over HTTP. The body is the FULL replacement geometry (section -> row -> seat); seatMapId may be ANY version of the target family — the store resolves the current published version, takes a family-scoped advisory lock, and INSERTs a new published version (version+1). The predecessor stays immutable. An edit whose new geometry would orphan a seat identity pinned by a sale/hold is hard-rejected (409) — no new domain rule is introduced here, the contract is TKT-104's. Emits platform.catalog.seat_map.published for the new version at least once (deterministic id; de-duplicated on retry).
+         * @description Surfaces the TKT-104 safe-edit contract (ADR-029) over HTTP. The body is the FULL replacement geometry (section -> row -> seat); seatMapId may be ANY version of the target family — the store resolves the current published version, takes a family-scoped advisory lock, and INSERTs a new published version (version+1). The predecessor stays immutable. An edit whose new geometry would orphan a seat identity pinned by a sale/hold is hard-rejected (409) — no new domain rule is introduced here, the contract is TKT-104's. An edit whose geometry has no seats is refused with 409 (TKT-318); a published version with no seats can still be repaired by an edit that adds seats. Emits platform.catalog.seat_map.published for the new version at least once (deterministic id; de-duplicated on retry).
          */
         post: operations["editSeatMap"];
         delete?: never;
@@ -510,7 +510,7 @@ export interface paths {
         };
         /**
          * Resolve event display names for a set of performances, in one call (TKT-222)
-         * @description Answers "what are these performances called, in this locale" for a bounded set of ids at once. It exists for commerce's wallet read (TKT-222): a purchase carries a slot id, and the name a buyer would recognise lives here.
+         * @description Answers "what are these performances called, in this locale" for a bounded set of ids at once. It exists for commerce's wallet read (TKT-222): a purchase carries a slot id, and the name a buyer would recognise lives here. Access's ticket bundle uses the same read for each ticket's performance time zone (TKT-365, ADR-083).
          *     A GET with the ids in the query string, NOT a POST with a body — and the difference is not stylistic. Catalog's contract invariant (write_credential_test.go) reads the spec and requires every UNSAFE method to demand the staff-write credential; a read shaped as a POST fights that rule rather than fitting it. Length is not a problem (twenty uuids is under 800 characters) and neither is disclosure: the request logger records `r.URL.Path` and not the query, and a performance id is not a secret.
          *     It deliberately does NOT filter on published state. A wallet is mostly PAST purchases, so a resolver that only sees on-sale performances goes blank exactly where it is needed — the buyer looking up what they bought last year. Publication controls what may be SOLD, not what may be named.
          *     INTERNAL because it takes no organizer scope and answers for any id its caller names. Nothing here is a secret — an event name is on the public site — but an unscoped bulk read is not something to publish.
@@ -825,6 +825,7 @@ export interface paths {
          * Update a channel's display name, kind or enabled flag (TKT-235)
          * @description The code is IMMUTABLE. It is required in the body and must equal the stored code; a different value is refused with 409 rather than renaming the row. Renaming would silently orphan the code already recorded on live claims, fee rules and split schedules — none of which reference this table (ADR-024), so nothing would cascade and nothing would complain. A rename is a new channel plus disabling the old one.
          *     There is no GET beside this PUT. Catalog's contract holds an invariant (TKT-191, write_credential_test.go): every unsafe operation requires the staff-write credential and every SAFE one opts out with `security: []`. The credential is a write credential, so a staff-authenticated read cannot be expressed here — the operator read that shows disabled channels is a hand-mounted /internal/ route instead, following the same convention as catalog's other internal reads.
+         *     Optimistic revision (TKT-325, ADR-080). The body is a full replacement, so it carries `expected_revision`: the revision the caller read. Catalog compares it under the channel's row lock and refuses a stale value with 409 `channel_revision_mismatch`; a refusal writes nothing. Each successful PUT increments the revision by one, also when the values are unchanged. The order of refusals: a body that does not match ChannelUpdate (including a missing or malformed `expected_revision`) is 400 from request validation; an invalid code, display name or kind is 400; then, under the lock, a channel that is missing or belongs to another organizer is 404; a stale revision is 409 with `code`; a different code is 409 without `code`. So another organizer's channel is 404 for any well-formed body, whatever revision it carries; the earlier 400s read only the request. This is lost-update protection between honest writers, not authorization and not tamper-evidence (ADR-021): a caller can send any revision, and a writer with catalog DB access can set any value.
          */
         put: operations["updateChannel"];
         post?: never;
@@ -903,6 +904,8 @@ export interface components {
             /** Format: uuid */
             performance_id: string;
             event_name: string;
+            /** @description The performance's IANA time zone (TKT-365, ADR-083). Access reads it to show ticket history times in the zone of the performance. Every performance has one, festival days included, and no write path changes it after create. */
+            timezone: string;
             /**
              * Format: date-time
              * @description Null for a performance that has no single instant — a FESTIVAL DAY has an operating date and opening hours instead (ADR-014). Required and nullable rather than optional: "this kind of performance has no start time" is a different fact from "we did not say".
@@ -936,7 +939,7 @@ export interface components {
             organizer_id: string;
             role: components["schemas"]["StaffRole"];
             /**
-             * @description Version 1 wire form is `v1.<staff UUID>.<organizer UUID>.<Unix expiry>.<43-character base64url HMAC>`. The expiry is an unsigned decimal int64. The two UUIDs are non-nil. The holder may read those fields but cannot change them because the HMAC signs the complete prefix. Present the whole string unmodified in X-Catalog-Organizer-Assertion.
+             * @description Version 2 wire form (TKT-287) is `v2.<key id>.<staff UUID>.<organizer UUID>.<Unix expiry>.<86-character base64url Ed25519 signature>`. The key id is `catalog-org/` followed by 1-64 of [A-Za-z0-9_-]. The expiry is an unsigned decimal int64. The two UUIDs are non-nil. The holder may read those fields but cannot change them because the signature covers the complete prefix. Only catalog holds the private key; any service verifies with the public key. Present the whole string unmodified in X-Catalog-Organizer-Assertion. Version 1 (HMAC) is no longer accepted anywhere.
              *     A server without a signing key refuses authentication; a successful response always carries this non-empty value.
              */
             organizer_assertion: string;
@@ -1382,7 +1385,7 @@ export interface components {
             re_entry?: components["schemas"]["ReEntryPolicy"];
             /**
              * Format: uuid
-             * @description Published seat-map version to seat this slot against (TKT-103). Omit for a GA slot. The referenced map must be published and share the slot's organizer and venue; a festival day cannot be seated.
+             * @description Published seat-map version to seat this slot against (TKT-103). Omit for a GA slot. The referenced map must be published and share the slot's organizer and venue; a festival day cannot be seated. The version must also have at least one seat (TKT-318).
              */
             seat_map_id?: string;
         };
@@ -1638,6 +1641,20 @@ export interface components {
             display_name: string;
             kind: components["schemas"]["ChannelKind"];
             enabled: boolean;
+            /**
+             * Format: int64
+             * @description The channel revision this replacement is based on (TKT-325), as read from Channel.revision. REQUIRED, with no default and no unconditional arm: zero is a real revision (every channel starts there), not "skip the check". Compared under the row lock; a mismatch is 409 `channel_revision_mismatch` and nothing is written. The maximum is the largest integer a JavaScript client holds exactly, as for inventory's allocation_revision. Honest-writer lost-update protection, not authorization (ADR-021).
+             */
+            expected_revision: number;
+        };
+        /** @description The PUT /channels/{channelId} 409 body. `code` is present only on a stale-revision refusal; the code-immutability refusal has no `code`. */
+        ChannelUpdateConflict: {
+            error: string;
+            /**
+             * @description `channel_revision_mismatch` (TKT-325): `expected_revision` did not match the stored revision, so nothing was written. Another writer (or an earlier attempt by this caller whose response was lost) changed the channel after it was read. Read it again before a new attempt.
+             * @enum {string}
+             */
+            code?: "channel_revision_mismatch";
         };
         Channel: {
             /** Format: uuid */
@@ -1648,6 +1665,11 @@ export interface components {
             display_name: string;
             kind: components["schemas"]["ChannelKind"];
             enabled: boolean;
+            /**
+             * Format: int64
+             * @description The channel's optimistic revision (TKT-325). Zero at create; plus one on each successful PUT. Send it back as ChannelUpdate.expected_revision.
+             */
+            revision: number;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -1752,25 +1774,25 @@ export interface components {
          *     Bounded by the tier itself: an entry older than max-age is not served.
          */
         PublicReadAge: number;
-        /** @description ADR-004 volatility tier for the BY-ID seat-map geometry read, driven by the payload's status (TKT-107): the hours tier when the map is published, otherwise no-store. Draft geometry is mutable, so an hour of shared-cache lifetime would make an authoring write look lost; a published version is immutable (ADR-029), which is what makes the hours branch correct — and that immutability is why this read KEPT the hours tier when TKT-141 demoted the two list reads to SeatMapListCacheControl. The enum is enforced at runtime, not only by the gate: catalog's ADR-028 response validator checks response headers and turns a third value into a 500 with the payload withheld. That binds the header's first field value; an appended second value is not caught (see ADR-004's TKT-209 amendment). no-store closes the shared-cache vector only — it is not access control. */
+        /** @description ADR-004 volatility tier for the BY-ID seat-map geometry read, driven by the payload's status (TKT-107): the hours tier when the map is published, otherwise no-store. Draft geometry is mutable, so an hour of shared-cache lifetime would make an authoring write look lost; a published version is immutable (ADR-029), which makes the hours branch correct. That is why this read KEPT the hours tier when TKT-141 demoted the two list reads to SeatMapListCacheControl. The enum is enforced at runtime, not only by the gate: catalog's ADR-028 response validator checks response headers and turns a third value into a 500 with the payload withheld. Separately, the response validator refuses more than one field value for this declared primitive response header. no-store prevents shared caching. It does not provide access control. */
         SeatMapCacheControl: "no-store" | "public, max-age=3600, s-maxage=3600";
-        /** @description ADR-004 volatility tier for the two seat-map LIST reads (TKT-141): the minutes tier when the response is non-empty and every seat map in it is published, otherwise no-store. One response carries one header, so a list takes its least-cacheable member's tier, and an empty list fails closed. Deliberately a SHORTER tier than the by-id read's. The by-id read caches an immutable published version (ADR-029), which is an honest hour-long claim; a list caches MEMBERSHIP, and membership is not immutable — authoring a seat map, or an ADR-029 edit inserting a published successor, changes the list a second after it was cached. TKT-107 accepted that staleness and recorded it in ADR-004; this component is where it is withdrawn. The enum is enforced at runtime, not only by the gate: catalog's ADR-028 response validator checks response headers and turns a third value into a 500 with the payload withheld. That binds the header's first field value; an appended second value is not caught (see ADR-004's TKT-209 amendment). no-store closes the shared-cache vector only — it is not access control. */
+        /** @description ADR-004 volatility tier for the two seat-map LIST reads (TKT-141): the minutes tier when the response is non-empty and every seat map in it is published, otherwise no-store. One response carries one header, so a list takes its least-cacheable member's tier, and an empty list fails closed. Deliberately a SHORTER tier than the by-id read's. The by-id read caches an immutable published version (ADR-029), which supports an hour-long tier. A list caches membership, which can change when a seat map is published or an edit inserts a published successor. TKT-107 accepted that staleness and recorded it in ADR-004; this component withdraws it. The enum is enforced at runtime, not only by the gate: catalog's ADR-028 response validator checks response headers and turns a third value into a 500 with the payload withheld. Separately, the response validator refuses more than one field value for this declared primitive response header. no-store prevents shared caching. It does not provide access control. */
         SeatMapListCacheControl: "no-store" | "public, max-age=300, s-maxage=300";
-        /** @description Always no-store. A resolved price feeds a money decision (ADR-004's "never" tier), and once TKT-152 adds effective windows the response's correctness expires at a known instant — caching it past that instant would sell at a stale price. Single-valued and required so the ADR-028 response validator turns any other value into a 500. That binds the header's first field value; an appended second value is not caught (see ADR-004's TKT-209 amendment). */
+        /** @description Always no-store. A resolved price feeds a money decision (ADR-004's "never" tier), and once TKT-152 adds effective windows the response's correctness expires at a known instant. Caching past that instant would sell at a stale price. Single-valued and required so the ADR-028 response validator turns any other value into a 500. Separately, the response validator refuses more than one field value for this declared primitive response header. */
         PriceResolutionCacheControl: "no-store";
         /**
-         * @description Always the ADR-004 minutes tier. Single-valued and required, so the ADR-028 response validator turns any other value into a 500 and the cross-service tier audit (shared/go/cachetier) can check the committed value rather than take it on trust. That binds the header's first field value; an appended second value is not caught (see ADR-004's TKT-209 amendment).
+         * @description Always the ADR-004 minutes tier. Single-valued and required, so the ADR-028 response validator turns any other value into a 500 and the cross-service tier audit (shared/go/cachetier) can check the committed value rather than take it on trust. Separately, the response validator refuses more than one field value for this declared primitive response header.
          *     Since TKT-209 every catalog public read declares its tier this way. The free-form `CacheControl` component this replaced was `type: string` with no enum and committed nothing, so the validator had nothing to check and TKT-204 had to carry a named allowlist of the operations using it; a new read joins this component, or the hours one below.
          */
         MinutesCacheControl: "public, max-age=300, s-maxage=300";
         /**
          * @description Always the ADR-004 hours tier. The sibling of `MinutesCacheControl` for the one public read whose data is long-lived: `listPublicVenues`, since venue geometry changes on a scale of months (ADR-004 rule 1).
-         *     Single-valued and required for the same reasons: the ADR-028 response validator turns any other value — and a missing header — into a 500 with the payload withheld, and the cross-service tier audit (shared/go/cachetier) can check the committed value rather than take it on trust.
-         *     The enforced claim is about the header's FIRST field value. A response that emits the declared tier and then appends a second value passes validation, because the validator decodes a primitive header from raw[0]. That gap is not specific to this component — it applies to every enum-declared response header in every service — and is pinned open by TestPublicReadCacheTierDuplicateHeaderIsNotCaught rather than left to inference.
+         *     Single-valued and required for the same reasons: the ADR-028 response validator turns any other value, or a missing header, into a 500 with the payload withheld, and the cross-service tier audit (shared/go/cachetier) can check the committed value rather than take it on trust.
+         *     The response validator also refuses more than one field value for this declared primitive response header. A comma inside one field value does not add another field value.
          *     Distinct from `SeatMapCacheControl`, which also carries this tier but conditionally: a seat-map response earns the hours tier only when every map in it is published, and takes no-store otherwise (TKT-107). This component is unconditional, so the two cannot share a declaration.
          */
         HoursCacheControl: "public, max-age=3600, s-maxage=3600";
-        /** @description Always no-store — ADR-004's "never" tier. An authentication response is never shared-cacheable: it is computed from a submitted credential and says whether that credential is good. Single-valued and required so the ADR-028 response validator turns any other value into a 500. That binds the header's first field value; an appended second value is not caught (see ADR-004's TKT-209 amendment). */
+        /** @description Always no-store. This is ADR-004's "never" tier. An authentication response is never shared-cacheable: it is computed from a submitted credential and says whether that credential is good. Single-valued and required so the ADR-028 response validator turns any other value into a 500. Separately, it refuses more than one field value for this declared primitive response header. */
         NeverCacheControl: "no-store";
     };
     pathItems: never;
@@ -1975,7 +1997,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["StaffWriteUnauthorized"];
             404: components["responses"]["NotFound"];
-            /** @description An archived seat map cannot be published */
+            /** @description A draft with no seats cannot be published (TKT-318), and an archived seat map cannot be published. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2014,7 +2036,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["StaffWriteUnauthorized"];
             404: components["responses"]["NotFound"];
-            /** @description The edit would orphan a pinned seat identity, or the new geometry has a duplicate seat identity. */
+            /** @description The edit would orphan a pinned seat identity, the new geometry has a duplicate seat identity, or the new geometry has no seats (TKT-318). The body's message names which. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2126,7 +2148,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["StaffWriteUnauthorized"];
             404: components["responses"]["NotFound"];
-            /** @description Seated reference to a seat map that is not published (TKT-103), or an idempotency key reused for a different request (TKT-200). One status, two causes: the body's message names which. */
+            /** @description Seated reference to a seat map that is not published (TKT-103), to a published version with no seats (TKT-318), or an idempotency key reused for a different request (TKT-200). One status, several causes: the body's message names which. A repeat of a request that already succeeded, with the same key and the same terms, returns the original performance even when its seat-map version has no seats. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3241,13 +3263,13 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["StaffWriteUnauthorized"];
             404: components["responses"]["NotFound"];
-            /** @description The submitted code differs from the stored one — codes are immutable */
+            /** @description Two refusals share this status, and `code` tells them apart. With `code: channel_revision_mismatch` (TKT-325), `expected_revision` is stale: another writer changed the channel after the caller read it, so nothing was written. Read the channel again and re-apply the change. Without `code`, the submitted code differs from the stored one: codes are immutable. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ChannelUpdateConflict"];
                 };
             };
             500: components["responses"]["InternalError"];

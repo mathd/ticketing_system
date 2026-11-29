@@ -14,6 +14,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"ticketing/services/commerce/internal/accessadmission"
+	"ticketing/services/commerce/internal/exchangeunwind"
+	"ticketing/services/commerce/internal/refunds"
 	commercestore "ticketing/services/commerce/internal/store"
 
 	"ticketing/shared/httpx"
@@ -63,6 +66,8 @@ type exchangeRequest struct {
 // status cannot slip in (ADR-028).
 func exchangeProblem(err error) (int, string) {
 	switch {
+	case errors.Is(err, refunds.ErrProviderRefundFailed):
+		return http.StatusUnprocessableEntity, "provider refund failed"
 	case errors.Is(err, commercestore.ErrOrderNotExchangeable):
 		return http.StatusConflict, "only a completed, unreversed order can be exchanged"
 	case errors.Is(err, commercestore.ErrExchangeConflict):
@@ -118,15 +123,7 @@ func (s *Server) exchangeOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if found && existing.Settled {
-		// Re-driving settlement is idempotent. It is normally a locked read, and it also
-		// repairs a settled row whose outbox obligation is absent without relying on rollout
-		// history to make that state impossible.
-		if err := commercestore.CompleteExchangeSettlement(r.Context(), s.db, existing.OrganizerID, existing.ID, existing.ReplacementOrderID); err != nil {
-			slog.Default().ErrorContext(r.Context(), "repair settled exchange on replay", "exchange_id", existing.ID, "err", err)
-			write(w, 500, map[string]string{"error": "persist exchange"})
-			return
-		}
-		writeExchange(w, existing, true)
+		s.replaySettledExchange(w, r, existing)
 		return
 	}
 
@@ -170,6 +167,30 @@ func (s *Server) exchangeOrder(w http.ResponseWriter, r *http.Request) {
 			write(w, code, map[string]string{"error": message})
 			return
 		}
+		// Another request settled the exchange after the lookup above, and an abandonment may
+		// have finished since (R3-5). The settled replay answers it from Commerce: nothing
+		// forward is owed, and a terminal row answers `abandoned`.
+		if ex.Settled {
+			s.replaySettledExchange(w, r, ex)
+			return
+		}
+		// settling_at is best-effort, so NULL alone does not prove the provider was never
+		// called. Re-read admission only when payments gives the unwind's definitive Absent
+		// answer for this basis's money leg. Present, Indeterminate, and errors must resume
+		// as before because a refusal could strand a charged buyer.
+		//
+		// After the bind, not before it: a downgrade's evidence is keyed on the source
+		// order's PaymentSourceKey, which the looked-up row does not carry. Asked with an
+		// empty key, payments answers 400, the unwind reads that as Indeterminate, and the
+		// re-read could never run for a downgrade.
+		if !existing.Settling && s.moneyEvidence != nil {
+			evidence, evidenceErr := s.moneyEvidence.MoneyEvidence(r.Context(), ex.OrganizerID,
+				ex.ID, ex.DeltaAmount, ex.PaymentSourceKey)
+			if evidenceErr == nil && evidence == exchangeunwind.Absent &&
+				!s.checkSourceAdmission(w, r, ex.SourceOrderID, ex.OrganizerID, ex.Quantity) {
+				return
+			}
+		}
 		s.completeExchangeFromBasis(w, r, ex, true, in.PaymentToken)
 		return
 	}
@@ -193,6 +214,12 @@ func (s *Server) exchangeOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if seated {
 		write(w, http.StatusConflict, map[string]string{"error": "a seated order cannot be exchanged yet (no ticket-to-seat association)"})
+		return
+	}
+
+	// Admission belongs to access. The switch repeats this check under the source ticket
+	// locks to cover a scan that commits after this read.
+	if !s.checkSourceAdmission(w, r, order, in.OrganizerID, src.Quantity) {
 		return
 	}
 
@@ -289,6 +316,13 @@ func (s *Server) exchangeOrder(w http.ResponseWriter, r *http.Request) {
 		write(w, code, map[string]string{"error": message})
 		return
 	}
+	// A request with the same key bound and settled the exchange while this one held its
+	// target, and an abandonment may have finished since (R4-1). Commerce has the answer, so
+	// no forward step runs. The hold stays: it shares the exchange identity with the winner's.
+	if ex.Settled {
+		s.replaySettledExchange(w, r, ex)
+		return
+	}
 	ex.BuyerID, ex.HoldID, ex.PaymentSourceKey = src.BuyerID, src.HoldID, src.PaymentSourceKey
 
 	// THE BASIS, before any money (ai-review F3), and complete: hold, reservation, total,
@@ -323,6 +357,33 @@ func (s *Server) exchangeOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.completeExchangeFromBasis(w, r, ex, false, in.PaymentToken)
+}
+
+// checkSourceAdmission reads access's scoped ticket set and refuses unusable or admitted
+// sources. A 200 with no tickets means issuance has not caught up; a 404 means access did
+// not authenticate this internal request or otherwise failed to serve the dependency.
+//
+// The read and its strict decoder are accessadmission.Read, which the settled-exchange
+// abandonment and the replacement refund dispatch guard share (TKT-498). The rule and the
+// status mapping below are this check's own.
+func (s *Server) checkSourceAdmission(w http.ResponseWriter, r *http.Request, order, organizer uuid.UUID, quantity int32) bool {
+	admission, err := accessadmission.Read(r.Context(), s.accessAdmission, s.accessURL, order, organizer)
+	if err != nil {
+		write(w, http.StatusBadGateway, map[string]string{"error": "access admission unavailable"})
+		return false
+	}
+	if admission.IssuedCount == 0 || admission.IssuedCount != quantity {
+		write(w, http.StatusServiceUnavailable, map[string]string{"error": "source tickets are not issued yet"})
+		return false
+	}
+	if admission.Admitted {
+		write(w, http.StatusConflict, map[string]string{
+			"error": "source order tickets have already been admitted",
+			"code":  "source_tickets_already_admitted",
+		})
+		return false
+	}
+	return true
 }
 
 // completeExchangeFromBasis is everything after the basis is durable: the representability
@@ -425,6 +486,10 @@ func (s *Server) completeExchangeFromBasis(w http.ResponseWriter, r *http.Reques
 			write(w, http.StatusConflict, map[string]string{"error": ErrUpgradeNeedsInstrument.Error()})
 			return
 		}
+		if errors.Is(err, refunds.ErrProviderRefundFailed) {
+			write(w, http.StatusUnprocessableEntity, map[string]string{"error": "provider refund failed", "code": "provider_refund_failed"})
+			return
+		}
 		write(w, http.StatusBadGateway, map[string]string{"error": "exchange settlement unresolved"})
 		return
 	}
@@ -447,13 +512,47 @@ func (s *Server) completeExchangeFromBasis(w http.ResponseWriter, r *http.Reques
 		write(w, 500, map[string]string{"error": "persist exchange"})
 		return
 	}
-	if err := commercestore.CompleteExchangeSettlement(r.Context(), s.db, ex.OrganizerID, ex.ID, replacement); err != nil {
+	err = commercestore.CompleteExchangeSettlement(r.Context(), s.db, ex.OrganizerID, ex.ID, replacement)
+	ex.ReplacementOrderID, ex.Settled = replacement, true
+	if errors.Is(err, commercestore.ErrExchangeAbandoned) {
+		// Another request settled the exchange and its abandonment finished while this one ran
+		// its forward steps (R3-5). The locked read refused the settlement and the outbox write,
+		// so this answer is the terminal replay, not a failure.
+		ex.Abandoned = true
+		writeExchange(w, ex, true)
+		return
+	}
+	if err != nil {
 		slog.Default().ErrorContext(r.Context(), "complete exchange settlement", "err", err)
 		write(w, 500, map[string]string{"error": "persist exchange"})
 		return
 	}
-	ex.ReplacementOrderID, ex.Settled = replacement, true
 	writeExchange(w, ex, replay)
+}
+
+// replaySettledExchange answers a replay of a settled exchange from Commerce, with no dependency
+// call. Both settlement entry paths use it: the lookup that finds a settled row, and the basis
+// resume whose bind reloads one (R3-5).
+//
+// Settlement is re-driven, which is idempotent. It is normally a locked read, and it also repairs
+// a settled row whose outbox obligation is absent without relying on rollout history to make that
+// state impossible. Under the same row lock that the abandonment's terminal write takes, it
+// refuses a terminal row (TKT-498, RA2-2): the switch will never happen, so no switch obligation
+// is repaired, and the replay answers `abandoned` with the original values. That lock decides,
+// whether the abandonment finished before or after this request read the row.
+func (s *Server) replaySettledExchange(w http.ResponseWriter, r *http.Request, ex commercestore.Exchange) {
+	err := commercestore.CompleteExchangeSettlement(r.Context(), s.db, ex.OrganizerID, ex.ID, ex.ReplacementOrderID)
+	if errors.Is(err, commercestore.ErrExchangeAbandoned) {
+		ex.Abandoned = true
+		writeExchange(w, ex, true)
+		return
+	}
+	if err != nil {
+		slog.Default().ErrorContext(r.Context(), "repair settled exchange on replay", "exchange_id", ex.ID, "err", err)
+		write(w, 500, map[string]string{"error": "persist exchange"})
+		return
+	}
+	writeExchange(w, ex, true)
 }
 
 // shouldReleaseHoldOnBindError decides whether the hold this request took belongs to it.
@@ -508,6 +607,9 @@ func writeExchange(w http.ResponseWriter, ex commercestore.Exchange, replay bool
 	// still withheld — hiding the very substate migration 0011 exists to expose.
 	status := "switch_pending"
 	switch {
+	case ex.Abandoned:
+		// Terminal (TKT-498): the money and target were settled by the abandonment instead.
+		status = "abandoned"
 	case ex.TicketsExchanged && ex.CapacityReturned:
 		status = "completed"
 	case ex.TicketsExchanged:
@@ -657,16 +759,36 @@ func (s *Server) settleExchangeDelta(r *http.Request, ex commercestore.Exchange,
 		}
 		return nil
 	default:
-		code, _, err := s.call(r.Context(), http.MethodPost, s.paymentsURL+"/internal/psp/partial-refund", "",
+		code, body, err := s.call(r.Context(), http.MethodPost, s.paymentsURL+"/internal/psp/partial-refund", "",
 			map[string]any{
 				"organizer_id": ex.OrganizerID, "idempotency_key": ex.PaymentSourceKey,
 				"refund_key": "exchange-refund:" + ex.ID.String(), "amount": -delta, "currency": ex.Currency,
 			}, true)
+		if err == nil {
+			if terminal := providerRefundFailure(code, body); terminal != nil {
+				return terminal
+			}
+		}
 		if err != nil || code != http.StatusOK {
 			return fmt.Errorf("exchange refund leg: status %d: %w", code, err)
 		}
 		return nil
 	}
+}
+
+func providerRefundFailure(status int, body []byte) error {
+	if status != http.StatusUnprocessableEntity {
+		return nil
+	}
+	var failed struct {
+		Code        string `json:"code"`
+		ProviderRef string `json:"provider_ref"`
+	}
+	if json.Unmarshal(body, &failed) != nil || failed.Code != "provider_refund_failed" ||
+		!strings.HasPrefix(failed.ProviderRef, "re_") || len(failed.ProviderRef) <= len("re_") {
+		return nil
+	}
+	return fmt.Errorf("%w: %s", refunds.ErrProviderRefundFailed, failed.ProviderRef)
 }
 
 // exchangeFacts journals both GROSS legs. Deterministic ids and the exchange row's stable

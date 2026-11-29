@@ -1,4 +1,4 @@
-# Dependencies & versions
+# Dependencies and versions
 
 ## Latest stable by default (owner directive, 2026-07-12)
 
@@ -7,9 +7,45 @@ release**, looked up at implementation time — never assumed from memory. Appli
 TypeScript, Vite, PostgreSQL, Redis, NATS, GitHub Actions, linters, everything. Pinning behind
 latest requires a stated compatibility reason, recorded next to the pin.
 
-Current anchors (update as they move): Go 1.27.0 · Node 24.18.0 · pnpm 11 (pinned via `packageManager`,
-which also enforces pnpm's supply-chain `minimumReleaseAge` policy) · PostgreSQL 18.4 · Vite 8 ·
-React 19 · TypeScript 6.
+Current anchors (update as they move): Go 1.27.4 · Node 26.13.1 · pnpm 12 (pinned via `packageManager`,
+which also enforces pnpm's supply-chain `minimumReleaseAge` policy) · PostgreSQL 18.7 · Vite 8 ·
+React 19 · TypeScript `~7.0.2`. Read the manifests and lockfile for exact resolutions.
+PostgreSQL 19 waits for TKT-597. The major upgrade needs `pg_upgrade` or a dump and restore of
+existing volumes, an ADR-007 amendment, and a new check of the PostgreSQL ADR claims.
+
+- **Hold: the TypeScript 6 API for `openapi-typescript`.** Every compiler in the repository is
+  TypeScript 7. TypeScript 7 has no JavaScript compiler API, and `openapi-typescript` (latest
+  7.13.0, peer `typescript: ^5.x`) calls that API. The root `typescript` dependency is therefore
+  the alias `npm:@typescript/typescript6@~6.0.2`, Microsoft's side-by-side package for the TS 6
+  API. It has no `tsc` binary. pnpm resolves a peer from the dependent's parent, so
+  `packageExtensions` and `overrides` cannot point the peer elsewhere. `@hey-api/openapi-ts`
+  0.99.0 also calls the TS JS API, so a generator change does not remove the hold. Remove the
+  alias when an `openapi-typescript` release accepts `typescript@7`.
+- **Local Node selection.** Run `nvm use` from the repo to select the Node 26.13.1 release
+  pinned in `.nvmrc`.
+- **Node 26 in CI and images.** CI and the web images use Node 26.13.1. Node 25+ has no Corepack.
+  The web images install pnpm with npm. CI runs `corepack enable` before `setup-node`, with the
+  runner's preinstalled Node; the pnpm shim then runs under Node 26.
+
+### Go directive and holds (TKT-523)
+
+- **The `go` directive in `go.work` and in every `go.mod` names the patch release, 1.27.4.** With
+  `go 1.27.0`, the local `GOTOOLCHAIN=auto` selection can run 1.27.0, which has the standard-library
+  advisories, while CI runs 1.27.4. The directive is a minimum, not a lock: a newer local Go can
+  still run. `go.work` must be at least every module's directive.
+- **A Go patch release can break the linter.** golangci-lint v2.13.2 cannot read the go1.27.2
+  export data. `check-go-toolchain` compares minor versions only, so it stays green for that pair.
+  After a Go bump, run `make lint-go`.
+- **No Go module hold (2026-11-21).** `oapi-codegen` v2.9.0 does not import
+  `github.com/dprotaso/go-yit`, `vmware-labs/yaml-jsonpath` or the Speakeasy modules. `go mod tidy`
+  removed them from `services/catalog/go.mod`, and the TKT-523 holds on them ended.
+- **Upstream-selected Go module paths (TKT-596).** `cenkalti/backoff` has a v6 path, and
+  `dlclark/regexp2` has a v2 path. The OpenTelemetry exporters still import `backoff/v5` and
+  `oapi-codegen` still imports `regexp2` v1, so the `// indirect` requirements stay on those paths
+  until the upstream modules move.
+- **npm comes with the Node image (TKT-596).** The web Dockerfiles install pnpm with the npm bundled
+  in `node:26.13.1-alpine3.24` (npm 11.20.0). npm is not pinned on its own: it moves with the Node
+  image pin.
 
 ## Executable dependency pins
 

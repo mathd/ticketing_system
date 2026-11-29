@@ -20,7 +20,7 @@ SPIDR slicing (first sprint-sized slice).
 | `approach` | Enough technical direction to start safely — **any remedy the ticket text already proposes is verified against the code before it is inherited** |
 | `first_slice` | A meaningful increment that fits one sprint is identified |
 | `success` | COS defined — we know what "done" looks like |
-| `context_memo` | Context-mémo baked onto the ticket, **`governingAdrs` AND `governingTests` included** (`decomposition.md` § context-mémo) |
+| `context_memo` | Context-mémo baked onto the ticket, **`governingAdrs` AND `governingTests` included**, plus `premises` and `capturedCommit` (`decomposition.md` § context-mémo) |
 
 **Why `context_memo` is a gate item and not a nicety.** `SKILL.md` already says *every* pipeline ticket gets the bake — but nothing enforced it, so tickets reached Planning without one and the planner re-derived the context by hand, or didn't. The planner is the stage that can least afford to improvise it: whoever drafts reads **code, not decision history**, so an ADR that makes the obvious solution wrong is invisible to it — it recommends the wrong thing with every fact correct (TKT-62: ADR-008 is what made `CREATE INDEX CONCURRENTLY` pointless; TKT-61: ADR-017 *was* the whole ticket and arrived only because the orchestrator went looking). Resolve `governingAdrs` from `registry.bindingPath` at shaping, when there is time to read, rather than at Planning under a drafting deadline. `deferred` is available if the area genuinely has no governing decisions — but say so in `note`, so "none" is a finding rather than an omission. **Every cited ADR must resolve to a real file at HEAD** — `git -C <repo> cat-file -e HEAD:<registry.bindingPath>/<ADR>` or an `ls`. A mémo that names an ADR which does not exist (a planned-but-unwritten decision, or a slot reused for a different topic) sends the drafter looking for a spec that isn't there and costs a Planning-time reconciliation (TKT-56 cited `ADR-030-stripe-behind-psp-port.md`, but ADR-030 was the catalog-coverage gate and the Stripe ADR had never been written — it had to be authored mid-run as ADR-032). If the governing decision is not yet recorded, the honest mémo entry is a `deferred` item whose `note` says "ADR to be authored", not a citation of a file that does not exist.
 
@@ -63,7 +63,7 @@ about the reachable property instead.
   board's "your move" strip. No ticket for it; the answer lands in the thread, the agent records it.
 - `spike: "<KEY>"` links the item to the spike investigating it.
 
-**Gate 1 is hard-blocked** (board-enforced in local mode; discipline in Jira mode) while any item
+**Gate 1 is hard-blocked** (board-enforced) while any item
 is `open` or an open blocker exists. `deferred` passes.
 
 **Exception: `approach: deferred` does *not* pass when the ticket touches auth, money paths, data
@@ -144,7 +144,10 @@ there is nothing observable between them the second guard is untestable and the 
    existing patterns, feasibility). Fill what you can yourself: draft objective, scope, COS,
    first slice (SPIDR: split by Spike/Path/Interface/Data/Rules until one slice fits a sprint).
    This read is also where a **remedy the ticket proposes** gets checked rather than inherited
-   (above) — including, and especially, one that cites a precedent ticket.
+   (above) — including, and especially, one that cites a precedent ticket. The same goes for an
+   AC struck as **already discharged** by another ticket or ADR: cite the code path that
+   discharges it (file:line) and read it. TKT-169's AC-4 was struck as "discharged by ADR-067",
+   but ADR-067's unwind refuses exactly the settled exchange the AC was about.
 2. **Surface the rest, Example-Mapping style** — for each COS/rule, try a concrete example; what
    you can't exemplify is an unknown. Sort unknowns into:
    - **investigations** (answerable by work) → spawn a **spike** (below);
@@ -163,14 +166,21 @@ A spike is a ticket `type: "Spike"` whose deliverable is a **decision, not code*
 
 - **Create**: summary = the question; body/comment carries the **timebox** (default: 1 day) and
   expected output; link parent `blocked-by` spike; usually `risk:low` (plan gate skipped).
-- **Flow**: same pipeline, same labels. Building = investigate (read code, prototype, measure) —
-  **no PR expected**; a throwaway branch is fine, delete it. **Spikes skip PO Review**: they close
+- **Flow**: same pipeline, same labels. Building = investigate (read code, prototype, measure).
+  **A spike that commits a deliverable** (an ADR, a decision note, probe evidence) **goes through a
+  branch and a PR** and merges only after `check` succeeds, like any other ticket: the `main`
+  ruleset does not stop an agent session, so the pipeline must (TKT-374 pushed straight to `main`).
+  A spike that commits nothing needs no PR; delete its throwaway branch. **Spikes skip PO Review**: they close
   `Building → Done` directly (the answer is judged by the humans at the parent's Gate 1, so a
   separate acceptance gate would be ceremony). Remove the pipeline label at Done as usual.
 - **Close**: at Done, post the answer on the **parent** as
   `<!-- sdlc:stage=backlog kind=spike-result -->` (recommendation + evidence, ≤ 10 lines), flip the
   parent's readiness item (`open` → `met`, drop the `spike` ref into the note), and update the
   parent's `kind=readiness` comment.
+- **Executed proofs stay on the story that implements the work.** The spike names the proofs the
+  story must execute (tests, mutations, races) and probes only the riskiest assumption, enough to
+  choose. It does not build the story's test suite in advance. TKT-380 spent about half its time on
+  proofs that later moved back to TKT-382.
 - **Timebox is real**: expiring without an answer IS an answer ("too uncertain — descope or
   re-slice"); post that as the spike-result.
 - Multiple spikes per parent are normal; they're the "multiple blockers during shaping" case and

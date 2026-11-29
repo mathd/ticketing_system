@@ -1,7 +1,7 @@
 # Shared builder for all Go components (five services + gateway).
 # Build arg PKG selects the binary, e.g.:
 #   docker build -f build/go.Dockerfile --build-arg PKG=ticketing/services/catalog/cmd/catalog .
-FROM golang:1.27.0-bookworm@sha256:ded31c68586d2e49e760acc2e65a884b23d032e9bbbed0ae0c55abd3fcaf4452 AS build
+FROM golang:1.27.4-trixie@sha256:f18c3d73a184fb0582828510722e723b63a93f7188d11dd223d9be6f6880e65d AS build
 WORKDIR /src
 COPY go.work go.work.sum* ./
 COPY shared/ shared/
@@ -15,7 +15,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 # Distroless: no shell, no curl — the container healthcheck exec's the
 # binary's own `healthcheck` subcommand instead.
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:f5b485ea962d9bd1186b2f6b3a061191539b905b82ec395de78cbfae51f20e35
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931
 COPY --from=build /out/app /app
 USER nonroot
 ENTRYPOINT ["/app"]
