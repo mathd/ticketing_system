@@ -335,6 +335,12 @@ const terms = (r: { quantity: number; reason: string }) => `${r.quantity} ticket
             refund. If another staff member submitted the original request, Commerce can
             refuse your repeat: ask that staff member to retry it, or reconcile the refund.</>
           )}
+          {guidance.retryOtherTerms && refundRetry && (
+            /* D55. The saved form has this key with other terms: not a retry of this request.
+               No replay or exact-key guarantee for this request. */
+            <> The retry form below has the same key with different terms: {terms(refundRetry)}.
+            Reconcile this request before you use that form.</>
+          )}
           {guidance.retrySavedRefund && <> Use the saved request below to retry that refund.</>}
           {guidance.reconcile && (
             /* The unsettled key is on no form here: a new submission would be a second
@@ -372,8 +378,11 @@ const terms = (r: { quantity: number; reason: string }) => `${r.quantity} ticket
       <p role="status" data-refund-notice="reconcile">
         This page found an unresolved refund for this order, but it cannot offer a retry of it
         now: key {reconcileRefund.idempotencyKey}, {terms(reconcileRefund)}. Commerce did not
-        confirm how this refund ended, so it may have moved money. No form on this page carries
-        its key. Reconcile this refund before you start another one.
+        confirm how this refund ended, so it may have moved money.
+        {guidance.observedRetryOtherTerms && refundRetry
+          ? <> The retry form below has the same key with different terms: {terms(refundRetry)}.
+            Reconcile this refund before you use that form.</>
+          : <> No form on this page carries its key. Reconcile this refund before you start another one.</>}
       </p>
     </section>
   )}
@@ -408,10 +417,13 @@ const terms = (r: { quantity: number; reason: string }) => `${r.quantity} ticket
       <p>Saved request: {terms(refundRetry)}.</p>
       <p>
         Submitting this sends the original key, quantity and reason again. A repeat under that
-        key cannot create a second refund. If another staff member submitted the original
-        request, Commerce can refuse your repeat: ask that staff member to retry it, or
-        reconcile the refund. Do not start a new refund for this order until this has been
-        resolved.
+        key cannot create a second refund.
+        {!activeRefund && (
+          /* D58. While a claim is held, staff wait for that request instead (R6-3). */
+          <> If another staff member submitted the original request, Commerce can refuse your
+          repeat: ask that staff member to retry it, or reconcile the refund.</>
+        )}
+        Do not start a new refund for this order until this has been resolved.
       </p>
       <button type="submit">Retry the same refund</button>
     </form>

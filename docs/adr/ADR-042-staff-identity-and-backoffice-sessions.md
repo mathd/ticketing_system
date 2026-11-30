@@ -560,8 +560,11 @@ so it can expire or be evicted while its replay is in flight.
    key, do not. Such a response tells staff to reconcile. It says a refund may or may not have been
    applied only for an ambiguous answer whose own key is still unsettled. The same applies to the
    saved refund that a response found before its staff detail read: unless that read names its exact
-   key as abandoned or the response's own success settles it, a response whose forms do not carry
-   that key offers no fresh form and names that request by key and terms for reconciliation.
+   key as abandoned or the response's own success for that request settles it, a response whose
+   forms do not carry that request offers no fresh form and names that request by key and terms for
+   reconciliation. A request is its key, quantity and reason: a saved retry form with the same key
+   and other terms stays the one retry, but the page tells staff to reconcile the earlier request
+   before they use it and gives no exact-key guarantee for that request.
 
 A Commerce read of an order's refunds (TKT-201) can replace the saved retry storage. It cannot
 replace the claim, because a read cannot see a request that is still in flight.

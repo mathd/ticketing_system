@@ -45,6 +45,10 @@ const staff = { organizerId: ORGANIZER, staffId: STAFF, organizerAssertion: 'ass
 const requestA: RefundInput = { orderId: ORDER, quantity: 2, reason: 'first form', idempotencyKey: KEY_A };
 const requestB: RefundInput = { orderId: ORDER, quantity: 1, reason: 'second form', idempotencyKey: KEY_B };
 const requestC: RefundInput = { orderId: ORDER, quantity: 3, reason: 'third form', idempotencyKey: KEY_C };
+// D55. Key A with other terms: another request, not a retry of `requestA`.
+const requestAOtherQuantity: RefundInput = { ...requestA, quantity: 1 };
+const requestAOtherReason: RefundInput = { ...requestA, reason: 'later form' };
+const requestAOtherTerms: RefundInput = { ...requestA, quantity: 1, reason: 'later form' };
 
 function form(request: RefundInput, overrides: Record<string, string> = {}) {
   const fields: Record<string, string> = {
@@ -597,7 +601,9 @@ const noGuidance: OrderGuidance = {
   replay: false,
   retrySavedRefund: false,
   retryExactKey: false,
+  retryOtherTerms: false,
   reconcile: false,
+  observedRetryOtherTerms: false,
   outcomeUnknown: false,
   actionAbandoned: false,
   newRefundAfterAbandonment: false,
@@ -729,9 +735,14 @@ describe('resolveOrderForms: retry guidance', () => {
       action: refundAmbiguous({ ...requestC, idempotencyKey: KEY_C.toUpperCase() }), savedRefund: requestC,
     }, { reconcile: true, outcomeUnknown: true }],
     ['an ambiguous refund whose saved entry is gone', { action: refundAmbiguous(requestA) }, { reconcile: true, outcomeUnknown: true }],
-    ['an ambiguous refund with no form at all', { action: refundAmbiguous(requestA), view: unavailableView }, {
-      reconcile: true, outcomeUnknown: true,
-    }],
+    // D55 (A6-1). A request is its key, quantity and reason. A retry form with the same key
+    // and other terms is not this request's retry: reconcile it before using the form.
+    ['an ambiguous refund whose key is on the retry form with another quantity', {
+      action: refundAmbiguous(requestA), savedRefund: requestAOtherQuantity,
+    }, { retryOtherTerms: true, outcomeUnknown: true }],
+    ['an ambiguous refund whose key is on the retry form with another reason', {
+      action: refundAmbiguous(requestA), savedRefund: requestAOtherReason,
+    }, { retryOtherTerms: true, outcomeUnknown: true }],
     // A decided refusal of a saved retry leaves its key unresolved too. Its alert states
     // the exact-key guarantee, not a replay promise (A4-1): Commerce can refuse a repeat
     // from another staff member.
@@ -743,6 +754,9 @@ describe('resolveOrderForms: retry guidance', () => {
     }, { retryExactKey: true }],
     ['an unresolved decided refusal whose saved entry is gone', { action: refundUnresolvedRefusal(requestA) }, { reconcile: true }],
     ['a blocked refund whose blocking key is on the retry form', { action: refundBlocked(requestA), savedRefund: requestA }, { retrySavedRefund: true }],
+    ['a blocked refund whose blocking key is on the retry form with other terms', {
+      action: refundBlocked(requestA), savedRefund: requestAOtherTerms,
+    }, { retryOtherTerms: true }],
     // D45. An unsettled blocker on no rendered form gets the reconcile instruction.
     ['a blocked refund beside a retry for another key', { action: refundBlocked(requestA), savedRefund: requestB }, { reconcile: true }],
     ['a blocked refund whose blocker expired', { action: refundBlocked(requestA) }, { reconcile: true }],
@@ -851,6 +865,11 @@ describe('resolveOrderForms: the saved refund observed before the last wait', ()
     ['an observed key still on the retry form', { observedRefund: requestA, savedRefund: requestA }, {
       reconcile: null, retry: requestA, fresh: false,
     }],
+    // D55. The retry form has the observed key with other terms, so it does not carry the
+    // observed request.
+    ['an observed key on the retry form with other terms', { observedRefund: requestA, savedRefund: requestAOtherTerms }, {
+      reconcile: requestA, retry: requestAOtherTerms, fresh: false, guidance: { observedRetryOtherTerms: true },
+    }],
     ['an observed key that the detail confirms abandoned', { observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]) }, {
       reconcile: null, retry: null, fresh: true,
     }],
@@ -860,6 +879,20 @@ describe('resolveOrderForms: the saved refund observed before the last wait', ()
     ['a success for another key', {
       action: { kind: 'refunded', refund: refundA, request: requestB, joined: false }, clearTerms: true, observedRefund: requestA,
     }, { reconcile: requestA, retry: null, fresh: false }],
+    ['a success for the observed key with other terms', {
+      action: { kind: 'refunded', refund: refundA, request: requestAOtherTerms, joined: false }, clearTerms: true, observedRefund: requestA,
+    }, { reconcile: requestA, retry: null, fresh: false }],
+    // D56 (R6-1). The notice stays unless the action alert already tells staff to reconcile
+    // that same request.
+    ['a claim refusal that names the observed request', { action: claimBlocked(requestA), clearTerms: true, observedRefund: requestA }, {
+      reconcile: requestA, retry: null, fresh: false,
+    }],
+    ['a first-attempt decided refusal of the observed request', {
+      action: refusalAction('refused', 'refund unresolved', requestA), observedRefund: requestA,
+    }, { reconcile: requestA, retry: null, fresh: false }],
+    ['an unresolved refusal whose observed request has other terms', {
+      action: refundUnresolvedRefusal(requestAOtherTerms), clearTerms: true, observedRefund: requestA,
+    }, { reconcile: requestA, retry: null, fresh: false, guidance: { reconcile: true } }],
     // D45's wording already covers a key that the action or its blocker names.
     ['a blocked refund whose observed blocker expired', { action: refundBlocked(requestA), clearTerms: true, observedRefund: requestA }, {
       reconcile: null, retry: null, fresh: false, guidance: { reconcile: true },
@@ -883,9 +916,23 @@ describe('resolveOrderForms: retirement and confirmation', () => {
     refusalAction(request === null ? 'invalid' : 'refused', 'refused', request);
 
   it.each<[string, Setup, { retired: RefundInput | null; kept: RefundInput | undefined; action: 'kept' | 'none'; newRefund: boolean; fresh?: boolean; unknown?: boolean }]>([
-    ['the tracked key is confirmed and cleared, with a refusal of that key', {
-      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]), action: refusalOf(requestA),
+    // D57 (R6-2). Only the action's own request (D55), unresolved or abandoned under a code,
+    // gives way. A decided refusal left nothing unresolved, so it stays beside the notice.
+    ['the tracked key is confirmed and cleared, with an unresolved refusal of that request', {
+      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]),
+      action: refundUnresolvedRefusal(requestA), clearTerms: true,
     }, { retired: requestA, kept: undefined, action: 'none', newRefund: true }],
+    ['the tracked key is confirmed and cleared, with a coded abandonment of that request', {
+      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]),
+      action: codedAbandonment(requestA), clearTerms: true,
+    }, { retired: requestA, kept: undefined, action: 'none', newRefund: true }],
+    ['the tracked key is confirmed and cleared, with a decided refusal of that request', {
+      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]), action: refusalOf(requestA),
+    }, { retired: requestA, kept: undefined, action: 'kept', newRefund: true }],
+    ['a first-attempt quantity refusal of the retired key, whose later valid request is confirmed abandoned', {
+      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]),
+      action: refusalAction('refused', 'refund quantity exceeds the order', { ...requestA, quantity: 9, reason: 'too many' }),
+    }, { retired: requestA, kept: undefined, action: 'kept', newRefund: true }],
     ['the tracked key is confirmed and cleared, with an unresolved answer for that key', {
       savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]), action: refundAmbiguous(requestA), clearTerms: true,
     }, { retired: requestA, kept: undefined, action: 'none', newRefund: true }],
@@ -959,6 +1006,21 @@ describe('resolveOrderForms: retirement and confirmation', () => {
     expect(result.action).toMatchObject({ joined: true, request: requestA });
     expect(result.retiredRefund).toEqual(requestA);
     expect(result.guidance).toEqual({ ...noGuidance, newRefundAfterRetirement: true });
+  });
+
+  // D55, D57. The retired request has the action's key with other terms, so the action
+  // stays. Commerce's evidence is per key: the alert states the abandonment of the action's
+  // key, because the notice names other terms, and the new-refund instruction appears once.
+  it('keeps an unresolved answer for the retired key with other terms and states its abandonment', () => {
+    const action = refundAmbiguous(requestAOtherTerms);
+    const { result } = resolve({
+      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]), action, clearTerms: true,
+    });
+    expect(result.action).toEqual(action);
+    expect(result.retiredRefund).toEqual(requestA);
+    expect(result.reconcileRefund).toBeNull();
+    expect(result.guidance).toEqual({ ...noGuidance, actionAbandoned: true, newRefundAfterAbandonment: true });
+    expect(result.refundForm).toEqual({ idempotencyKey: expect.stringMatching(FRESH), quantity: '', reason: '' });
   });
 
   // D23. Only an exact confirmation of the unresolved action's own key settles it.

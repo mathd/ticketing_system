@@ -1837,6 +1837,212 @@ describe('the order page applies each action result before the lookup', () => {
     expect(calls.filter((c) => c.method === 'POST')).toEqual([]);
   }, 30_000);
 
+  // D55 (A6-1). Refund A for one ticket answers ambiguously, and its staff detail read
+  // waits. A's saved entry expires. A later submission reuses key A with other terms,
+  // answers ambiguously and saves those terms. A's page keeps that saved form, the one
+  // retry, but it is not A's retry. The alert names both terms and tells staff to
+  // reconcile A before they use the form. It gives no exact-key guarantee for A.
+  it('tells staff to reconcile the request when the retry form has its key with other terms', async () => {
+    const realNow = Date.now.bind(Date);
+    let offset = 0;
+    // Before the tracker module loads: it captures Date.now as its clock.
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offset);
+    try {
+      const { unresolvedRefunds, UNRESOLVED_TTL_MS } = await import('../src/lib/unresolved-refunds');
+      const heldDetail = deferred<Response>();
+      const calls = stubUpstreams({
+        refund: [json({ error: 'response lost after commit' }, 502), json({ error: 'response lost after commit' }, 502)],
+        order: [completed(), completed()],
+        detail: [heldDetail.promise, detailRows({ key: REFUND_KEY, abandoned: false })],
+      });
+      const laterForm = { orderId: ORDER, quantity: 3, reason: 'later terms', idempotencyKey: REFUND_KEY };
+      const laterRetry = { key: REFUND_KEY, quantity: '3', reason: 'later terms', button: 'Retry the same refund' };
+
+      const a = submit({ ...validRefund, quantity: '1', reason: 'one ticket' });
+      await vi.waitFor(() => expect(callNames(calls)).toContain(`GET ${detailPath}`));
+      offset = UNRESOLVED_TTL_MS + 1;
+      expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toBeUndefined();
+      const later = await submit({ ...validRefund, quantity: '3', reason: 'later terms' });
+      expect(forms(later.html, 'refund')).toEqual([laterRetry]);
+      expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toEqual(laterForm);
+
+      heldDetail.resolve(detailRows({ key: REFUND_KEY, abandoned: false }));
+      const { status, html } = await a;
+      expect(status).toBe(200);
+      expect(refundAlert(html)).toBe(
+        `response lost after commit ${REFUND_UNKNOWN} Request: 1 ticket(s), reason “one ticket”. The retry form below has the same key with different terms: 3 ticket(s), reason “later terms”. Reconcile this request before you use that form.`,
+      );
+      expect(html).not.toContain(REFUND_EXACT_KEY);
+      expect(reconcileNotice(html)).toBeUndefined();
+      expect(forms(html, 'refund')).toEqual([laterRetry]);
+      expect(calls.filter((c) => c.method === 'POST').map((c) => [c.key, c.body])).toEqual([
+        [REFUND_KEY, { quantity: 1, actor: STAFF, reason: 'one ticket' }],
+        [REFUND_KEY, { quantity: 3, actor: STAFF, reason: 'later terms' }],
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  }, 30_000);
+
+  // D55, D49. A plain lookup finds saved refund A and starts its staff detail read. A
+  // expires, and a later submission saves key A with other terms. The lookup has no action
+  // alert, so its notice names A and the form's terms and tells staff to reconcile A first.
+  it('names the observed request and the retry form\'s other terms when a later request reuses its key during the detail read', async () => {
+    const realNow = Date.now.bind(Date);
+    let offset = 0;
+    // Before the tracker module loads: it captures Date.now as its clock.
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offset);
+    try {
+      const { unresolvedRefunds, UNRESOLVED_TTL_MS } = await import('../src/lib/unresolved-refunds');
+      unresolvedRefunds.note(ORGANIZER, savedRefund);
+      const heldDetail = deferred<Response>();
+      const calls = stubUpstreams({
+        refund: [json({ error: 'response lost after commit' }, 502)],
+        order: [completed(), completed()],
+        detail: [heldDetail.promise, detailRows({ key: REFUND_KEY, abandoned: false })],
+      });
+      const laterRetry = { key: REFUND_KEY, quantity: '3', reason: 'later terms', button: 'Retry the same refund' };
+
+      const lookup = submit({ _action: 'lookup', order_id: ORDER, ticket_ref: '' });
+      await vi.waitFor(() => expect(callNames(calls)).toContain(`GET ${detailPath}`));
+      offset = UNRESOLVED_TTL_MS + 1;
+      const later = await submit({ ...validRefund, quantity: '3', reason: 'later terms' });
+      expect(forms(later.html, 'refund')).toEqual([laterRetry]);
+
+      heldDetail.resolve(detailRows({ key: REFUND_KEY, abandoned: false }));
+      const { status, html } = await lookup;
+      expect(status).toBe(200);
+      expect(refundAlert(html)).toBeUndefined();
+      expect(reconcileNotice(html)).toBe(
+        `This page found an unresolved refund for this order, but it cannot offer a retry of it now: key ${REFUND_KEY}, 2 ticket(s), reason “original request”. Commerce did not confirm how this refund ended, so it may have moved money. The retry form below has the same key with different terms: 3 ticket(s), reason “later terms”. Reconcile this refund before you use that form.`,
+      );
+      expect(forms(html, 'refund')).toEqual([laterRetry]);
+    } finally {
+      clock.mockRestore();
+    }
+  }, 30_000);
+
+  // D56 (R6-1). Refund A holds the claim when submission B arrives, so B is refused. A
+  // answers ambiguously and is saved. B's lookup then finds A saved and starts its staff
+  // detail read. While that read waits, a replay of A succeeds and clears it. The detail
+  // does not name A. B's alert names A but does not tell staff to reconcile it, so the
+  // page keeps the separate notice for A and offers no refund form.
+  it('keeps the reconcile notice on a claim-blocked page when a replay clears the observed key during the detail read', async () => {
+    const { unresolvedRefunds } = await import('../src/lib/unresolved-refunds');
+    const heldWrite = deferred<Response>();
+    const heldLookup = deferred<Response>();
+    const heldDetail = deferred<Response>();
+    const calls = stubUpstreams({
+      refund: [heldWrite.promise, refunded()],
+      order: [heldLookup.promise, completed(), completed()],
+      detail: [detailRows({ key: REFUND_KEY, abandoned: false }), heldDetail.promise],
+    });
+    const detailReads = () => callNames(calls).filter((n) => n === `GET ${detailPath}`).length;
+
+    const a = submit(validRefund);
+    await vi.waitFor(() => expect(callNames(calls)).toContain(`POST ${refundPath}`));
+    const b = submit(newerFields);
+    await vi.waitFor(() => expect(callNames(calls)).toContain(`GET ${orderPath}`));
+    heldWrite.resolve(json({ error: 'response lost after commit' }, 502));
+    const aPage = await a;
+    expect(aPage.html).toContain(REFUND_UNKNOWN);
+    expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toEqual(savedRefund);
+
+    heldLookup.resolve(completed());
+    await vi.waitFor(() => expect(detailReads()).toBe(2));
+    const replay = await submit(validRefund);
+    expect(replay.html).toContain(`Refund ${REFUND_ID}`);
+    expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toBeUndefined();
+
+    heldDetail.resolve(detailRows());
+    const { status, html } = await b;
+    expect(status).toBe(200);
+    const alert = refundAlert(html);
+    expect(alert).toContain(CLAIM_BLOCKED);
+    expect(alert).toContain(`The request in progress: key ${REFUND_KEY}, 2 ticket(s), reason “original request”.`);
+    expect(alert).toContain(LOOK_UP_AGAIN);
+    expect(alert).not.toContain(REFUND_RECONCILE);
+    expect(reconcileNotice(html)).toBe(
+      `This page found an unresolved refund for this order, but it cannot offer a retry of it now: key ${REFUND_KEY}, 2 ticket(s), reason “original request”. Commerce did not confirm how this refund ended, so it may have moved money. No form on this page carries its key. ${REFUND_RECONCILE}`,
+    );
+    expect(forms(html, 'refund')).toEqual([]);
+    expect(calls.filter((c) => c.method === 'POST').map((c) => c.key)).toEqual([REFUND_KEY, REFUND_KEY]);
+  }, 30_000);
+
+  // D57 (R6-2). A first attempt under key A asks for more tickets than the order has, and
+  // Commerce refuses it before it binds the key. While that page waits for its lookup, a
+  // later valid submission under A answers ambiguously and is saved. The first page's
+  // detail read confirms A abandoned, so the page retires the saved request. The quantity
+  // refusal stays beside the retirement notice, and each message names its own terms.
+  it('keeps a first-attempt refusal beside the retirement of a later request under its key', async () => {
+    const { unresolvedRefunds } = await import('../src/lib/unresolved-refunds');
+    const heldLookup = deferred<Response>();
+    const calls = stubUpstreams({
+      refund: [json({ error: 'refund quantity exceeds the order' }, 400), json({ error: 'response lost after commit' }, 502)],
+      order: [heldLookup.promise, completed()],
+      detail: [detailRows({ key: REFUND_KEY, abandoned: false }), detailRows({ key: REFUND_KEY, abandoned: true })],
+    });
+
+    const first = submit({ ...validRefund, quantity: '9', reason: 'too many' });
+    await vi.waitFor(() => expect(callNames(calls)).toContain(`GET ${orderPath}`));
+    const later = await submit(validRefund);
+    expect(later.html).toContain(REFUND_UNKNOWN);
+    expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toEqual(savedRefund);
+
+    heldLookup.resolve(completed());
+    const { status, html } = await first;
+    expect(status).toBe(200);
+    expect(refundAlert(html)).toBe('refund quantity exceeds the order Request: 9 ticket(s), reason “too many”.');
+    expect(retirementNotice(html)).toBe(
+      `An operator recorded the saved refund as abandoned: 2 ticket(s), reason “original request”. ${NEW_REFUND}`,
+    );
+    expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toBeUndefined();
+    const refundForms = forms(html, 'refund');
+    expect(refundForms).toHaveLength(1);
+    expect(refundForms[0]).toMatchObject({ quantity: '', reason: '', button: 'Refund' });
+    expect([REFUND_KEY, OTHER_REFUND_KEY]).not.toContain(refundForms[0].key);
+    expect(calls.filter((c) => c.method === 'POST').map((c) => [c.key, c.body])).toEqual([
+      [REFUND_KEY, { quantity: 9, actor: STAFF, reason: 'too many' }],
+      [REFUND_KEY, { quantity: 2, actor: STAFF, reason: 'original request' }],
+    ]);
+  }, 30_000);
+
+  // D58 (R6-3). A lookup while the saved retry's replay holds the claim keeps the saved
+  // form and its exact-key guarantee. It leaves out the instruction to ask the original
+  // staff member to retry: staff wait for the request in progress. With no claim held,
+  // the saved form gives that instruction.
+  it('gives the staff-identity retry instruction on the saved form only while no claim is held', async () => {
+    const { unresolvedRefunds } = await import('../src/lib/unresolved-refunds');
+    unresolvedRefunds.note(ORGANIZER, savedRefund);
+    const heldWrite = deferred<Response>();
+    const calls = stubUpstreams({
+      refund: [heldWrite.promise],
+      order: [completed(), completed(), completed()],
+      detail: [detailRows({ key: REFUND_KEY, abandoned: false }), detailRows({ key: REFUND_KEY, abandoned: false })],
+    });
+    const lookupFields = { _action: 'lookup', order_id: ORDER, ticket_ref: '' };
+    const ASK_ORIGINAL = 'ask that staff member to retry it';
+    const savedForm = (html: string) => squash(html.split('<form').find((f) => f.includes('Retry this refund')) ?? '');
+
+    const idle = await submit(lookupFields);
+    expect(progressNotice(idle.html)).toBeUndefined();
+    expect(savedForm(idle.html)).toContain(ASK_ORIGINAL);
+
+    const owner = submit(validRefund);
+    await vi.waitFor(() => expect(callNames(calls)).toContain(`POST ${refundPath}`));
+    const held = await submit(lookupFields);
+    expect(progressNotice(held.html)).toContain('A refund for this order is in progress');
+    expect(forms(held.html, 'refund')).toEqual([
+      { key: REFUND_KEY, quantity: '2', reason: 'original request', button: 'Retry the same refund' },
+    ]);
+    expect(savedForm(held.html)).toContain('A repeat under that key cannot create a second refund.');
+    expect(held.html).not.toContain(ASK_ORIGINAL);
+
+    heldWrite.resolve(refunded());
+    expect((await owner).html).toContain(`Refund ${REFUND_ID}`);
+    expect(calls.filter((c) => c.method === 'POST').map((c) => c.key)).toEqual([REFUND_KEY]);
+  }, 30_000);
+
   // D47 (R4-3). Staff B joins staff A's first refund under key A. Commerce answers
   // ambiguously, so A's owner saves A. B's staff detail read confirms A abandoned, so
   // B's page retires A. The joined alert keeps the owner's message and terms and states

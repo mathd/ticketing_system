@@ -456,10 +456,18 @@ export type OrderGuidance = {
    */
   retryExactKey: boolean;
   /**
+   * D55. The rendered retry form has the key of the unsettled request that the action or
+   * its blocker names, with other terms. It is not that request's retry: reconcile that
+   * request before using the form. No exact-key guarantee for it.
+   */
+  retryOtherTerms: boolean;
+  /**
    * The unsettled key that the action or its blocker names is on no rendered form.
    * Reconcile before acting again.
    */
   reconcile: boolean;
+  /** D55. The rendered retry form has the key of `reconcileRefund`, with other terms. */
+  observedRetryOtherTerms: boolean;
   /**
    * An ambiguous refund answer whose own key no exact evidence settled. Only then may
    * the page say the refund may or may not have been applied (D47).
@@ -489,7 +497,10 @@ export type OrderGuidance = {
 };
 
 export type OrderForms = {
-  /** The action to show. A refusal of the retired key gives way to the retirement notice. */
+  /**
+   * The action to show. A refusal that left the retired request unresolved, or a coded
+   * abandonment of it, gives way to the retirement notice (D57).
+   */
   action: OrderPageAction;
   /** The saved refund this response retired, with its terms for the notice, or null. */
   retiredRefund: RefundInput | null;
@@ -500,14 +511,23 @@ export type OrderForms = {
   /**
    * The saved refund this page found before its last wait, when no exact evidence settled
    * its key and no rendered form carries it (D49). Staff must reconcile it, so no fresh
-   * form is rendered. Null when the action or its blocker names the same key: the action
-   * alert already covers it.
+   * form is rendered. Null when the action alert already tells staff to reconcile that same
+   * request (D56).
    */
   reconcileRefund: RefundInput | null;
   refundForm: FreshRefundForm | null;
   resendForm: ResendForm | null;
   guidance: OrderGuidance;
 };
+
+/**
+ * D55. One refund request: its exact key and its terms. A form or a message that has the
+ * same key with other terms does not carry or cover the request. Commerce's abandonment
+ * evidence is per key, so `abandonedRefundKeys` still compares the key only.
+ */
+function sameRequest(a: RefundInput, b: RefundInput): boolean {
+  return a.idempotencyKey === b.idempotencyKey && a.quantity === b.quantity && a.reason === b.reason;
+}
 
 /**
  * Decide what the order page renders, after its last upstream wait (TKT-616).
@@ -517,8 +537,9 @@ export type OrderForms = {
  *
  * 1. Retirement. The saved refund tracked NOW is retired only when commerce's staff
  *    detail named its exact key as abandoned. Only that response shows the notice.
- *    Only a refusal that this submission got from Commerce about that exact key gives
- *    way to it. A joined result, a blocked result and every other result stay. A
+ *    Only a refusal that this submission got from Commerce about that exact request, and
+ *    that left it unresolved or was a coded abandonment, gives way to it (D57). A joined
+ *    result, a blocked result and every other result stay. A
  *    confirmation of the active claim's key is recorded on the claim, which stays held.
  * 2. Refund form. A saved refund is always the one retry, with its saved terms, even
  *    when the public lookup failed. Otherwise a completed order gets a fresh form,
@@ -533,8 +554,10 @@ export type OrderForms = {
  * 3. Resend form. A completed order gets one, with the saved key when there is one.
  *    A saved refund or an active claim does not prevent a resend.
  * 4. Guidance. A retry instruction needs a rendered retry form that carries the action's
- *    exact key. A tracked key alone is not enough. While a refund is being sent, the
- *    instruction to wait replaces every instruction to use the saved retry form.
+ *    exact request: its key and terms (D55). A tracked key alone is not enough. A form
+ *    with that key and other terms gets the instruction to reconcile first. While a refund
+ *    is being sent, the instruction to wait replaces every instruction to use the saved
+ *    retry form.
  *    Progress always describes the claim held now (D46).
  */
 export function resolveOrderForms(input: {
@@ -574,15 +597,17 @@ export function resolveOrderForms(input: {
     input.refunds.clear(organizerId, refundRetry.orderId, refundRetry.idempotencyKey);
     retiredRefund = refundRetry;
     refundRetry = null;
-    // A refusal that this submission got from Commerce about the retired key says
-    // nothing more than the notice. A joined result shows the owner's outcome, which
-    // staff on this page did not otherwise see. A blocked result, a parse refusal and
-    // every result about another key or about a resend stay.
+    // D57. A refusal that this submission got from Commerce, that left the retired request
+    // unresolved or abandoned it under a code, says nothing more than the notice. A decided
+    // refusal left nothing unresolved: its reason is its own, so it stays. A joined result
+    // shows the owner's outcome, which staff on this page did not otherwise see. A blocked
+    // result, a parse refusal and every result about another request or a resend stay.
     if (
       action.kind === 'refund-refused' &&
       !action.joined &&
-      (action.reason === 'ambiguous' || action.reason === 'refused' || action.reason === 'abandoned') &&
-      action.request?.idempotencyKey === retiredRefund.idempotencyKey
+      (action.unresolved || action.reason === 'abandoned') &&
+      action.request !== null &&
+      sameRequest(action.request, retiredRefund)
     ) {
       action = { kind: 'none' };
     }
@@ -611,13 +636,14 @@ export function resolveOrderForms(input: {
   const blockerHeld = claimBlocked && active !== null && refusal?.blockingClaim === active;
   // D49. The saved refund seen before the staff detail read stays open unless the detail
   // names its exact key as abandoned or this action is a success for it. Its expiry or
-  // eviction during the read is not evidence. The final read still selects the retry form.
+  // eviction during the read is not evidence. The final read still selects the retry form,
+  // which carries the observed refund only with its key and terms (D55).
   const observed = input.observedRefund;
   const observedOpen =
     observed !== null &&
     !abandonedRefundKeys.has(observed.idempotencyKey) &&
-    !(action.kind === 'refunded' && action.request.idempotencyKey === observed.idempotencyKey) &&
-    refundRetry?.idempotencyKey !== observed.idempotencyKey;
+    !(action.kind === 'refunded' && sameRequest(action.request, observed)) &&
+    !(refundRetry !== null && sameRequest(refundRetry, observed));
 
   // 2. The refund form. The key is minted HERE, per rendered form. Two concurrent
   //    submits of one form carry the same key: the second joins the first's local
@@ -651,7 +677,9 @@ export function resolveOrderForms(input: {
     replay: false,
     retrySavedRefund: false,
     retryExactKey: false,
+    retryOtherTerms: false,
     reconcile: false,
+    observedRetryOtherTerms: false,
     outcomeUnknown: false,
     actionAbandoned: false,
     newRefundAfterAbandonment: false,
@@ -663,20 +691,26 @@ export function resolveOrderForms(input: {
     waitForActiveRefund: blockerHeld,
   };
   if (refusal !== null) {
-    const onRetryForm = refundRetry !== null && refundRetry.idempotencyKey === refusalKey;
+    const onRetryForm = refundRetry !== null && refusal.request !== null && sameRequest(refundRetry, refusal.request);
+    // D55. The retry form has this key with other terms. It stays the one retry, but it is
+    // not this request's retry, so staff reconcile this request before they use it.
+    const otherTerms = refundRetry !== null && !onRetryForm && refundRetry.idempotencyKey === refusalKey;
     if (outcomeOpen) {
       guidance.outcomeUnknown = refusal.reason === 'ambiguous';
-      if (!onRetryForm) guidance.reconcile = true;
+      if (otherTerms) guidance.retryOtherTerms = true;
+      else if (!onRetryForm) guidance.reconcile = true;
       else if (active === null) guidance.retryExactKey = true;
     } else if (refusal.reason === 'blocked') {
       if (onRetryForm) guidance.retrySavedRefund = active === null;
+      else if (otherTerms) guidance.retryOtherTerms = blockerOpen;
       else guidance.reconcile = blockerOpen;
     }
     // D50. A blocker that the detail confirms abandoned and that this response did not
-    // retire: the alert states the abandonment, because no notice does.
+    // retire: the alert states the abandonment, because no notice does. A notice about the
+    // same key with other terms does not state it for this request (D55).
     const blockerAbandoned = refusal.reason === 'blocked' && refusalKey !== null && abandonedRefundKeys.has(refusalKey);
-    guidance.actionAbandoned =
-      (confirmed || blockerAbandoned) && refusal.reason !== 'abandoned' && retiredRefund?.idempotencyKey !== refusalKey;
+    const retiredThisRequest = retiredRefund !== null && refusal.request !== null && sameRequest(retiredRefund, refusal.request);
+    guidance.actionAbandoned = (confirmed || blockerAbandoned) && refusal.reason !== 'abandoned' && !retiredThisRequest;
   } else if (action.kind === 'redelivery-refused' && action.ambiguous) {
     const onResendForm = resendForm !== null && resendForm.resuming && resendForm.idempotencyKey === action.subjectKey;
     guidance.replay = onResendForm;
@@ -690,13 +724,25 @@ export function resolveOrderForms(input: {
   guidance.newRefundAfterAbandonment = newRefund && abandonmentInAlert;
   guidance.newRefundAfterRetirement = newRefund && !abandonmentInAlert;
 
+  // D56. The separate notice gives way only when the action alert already tells staff to
+  // reconcile that same request. A claim refusal and a decided refusal name it without
+  // that instruction, so they keep the notice.
+  const alertReconciles =
+    observed !== null &&
+    refusal !== null &&
+    refusal.request !== null &&
+    (guidance.reconcile || guidance.retryOtherTerms) &&
+    sameRequest(refusal.request, observed);
+  const reconcileRefund = observedOpen && !alertReconciles ? observed : null;
+  guidance.observedRetryOtherTerms =
+    reconcileRefund !== null && refundRetry !== null && refundRetry.idempotencyKey === reconcileRefund.idempotencyKey;
+
   return {
     action,
     retiredRefund,
     refundRetry,
     activeRefund: active?.request ?? null,
-    // The action alert already covers a key that the action or its blocker names.
-    reconcileRefund: observedOpen && observed.idempotencyKey !== refusalKey ? observed : null,
+    reconcileRefund,
     refundForm,
     resendForm,
     guidance,
