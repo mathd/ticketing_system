@@ -92,7 +92,13 @@ function squash(text: string) {
 
 /** The order page's retirement notice, with its whitespace folded, or undefined. */
 function retirementNotice(html: string) {
-  const m = html.match(/<p role="status"(?![^>]*in-progress)[^>]*>([\s\S]*?)<\/p>/)?.[1];
+  const m = html.match(/<p role="status" data-refund-notice="retired"[^>]*>([\s\S]*?)<\/p>/)?.[1];
+  return m === undefined ? undefined : squash(m);
+}
+
+/** The order page's notice about an observed refund that no form carries (D49), or undefined. */
+function reconcileNotice(html: string) {
+  const m = html.match(/<p role="status" data-refund-notice="reconcile"[^>]*>([\s\S]*?)<\/p>/)?.[1];
   return m === undefined ? undefined : squash(m);
 }
 
@@ -1172,7 +1178,11 @@ describe('the order page applies each action result before the lookup', () => {
   const newerRefund = { orderId: ORDER, quantity: 1, reason: 'second form', idempotencyKey: OTHER_REFUND_KEY };
   const newerFields = { ...validRefund, quantity: '1', reason: 'second form', idempotency_key: OTHER_REFUND_KEY };
   const REFUND_UNKNOWN = 'This refund may or may not have been applied.';
+  // D51 (A5-1). The refund alert never promises a replay. It gives this guidance when the
+  // retry form carries the exact key.
   const REFUND_REPLAY = 'replay rather than refund twice';
+  const REFUND_EXACT_KEY =
+    'The retry form below carries the same key, so a repeat cannot create a second refund. If another staff member submitted the original request, Commerce can refuse your repeat: ask that staff member to retry it, or reconcile the refund.';
   const REFUND_RECONCILE = 'Reconcile this refund before you start another one.';
   const RESEND_UNKNOWN = 'Access did not confirm the outcome';
   const RESEND_REPLAY = 'replays the same request rather than sending';
@@ -1182,10 +1192,10 @@ describe('the order page applies each action result before the lookup', () => {
 
   // R2-1, D45. The page saw saved refund A after its own ambiguous answer. During the
   // staff detail read, a concurrent replay of A succeeds and settles it. No form carries
-  // A any more, so the page keeps the warning and drops the replay promise. The success
-  // happened on another response, so this response has no exact evidence that A
+  // A any more, so the page keeps the warning and drops the retry-form guidance. The
+  // success happened on another response, so this response has no exact evidence that A
   // settled, and it offers no fresh form.
-  it('drops the refund replay promise and offers no fresh form when a concurrent replay settles the key during the detail read', async () => {
+  it('drops the retry-form guidance and offers no fresh form when a concurrent replay settles the key during the detail read', async () => {
     const { unresolvedRefunds } = await import('../src/lib/unresolved-refunds');
     const heldDetail = deferred<Response>();
     const calls = stubUpstreams({
@@ -1203,7 +1213,7 @@ describe('the order page applies each action result before the lookup', () => {
     heldDetail.resolve(detailRows({ key: REFUND_KEY, abandoned: false }));
     const { status, html } = await first;
     expect(forms(html, 'refund')).toEqual([]);
-    expect(html).not.toContain(REFUND_REPLAY);
+    expect(html).not.toContain(REFUND_EXACT_KEY);
     expect(status).toBe(200);
     expect(html).toContain(REFUND_UNKNOWN);
     expect(html).toContain(REFUND_RECONCILE);
@@ -1318,7 +1328,7 @@ describe('the order page applies each action result before the lookup', () => {
       expect(alert).not.toContain('second form');
       const notice = retirementNotice(html);
       expect(notice).toBe('An operator recorded the saved refund as abandoned: 1 ticket(s), reason “second form”.');
-      expect(html).not.toContain(REFUND_REPLAY);
+      expect(html).not.toContain(REFUND_EXACT_KEY);
       expect(html).not.toContain(NEW_REFUND);
       expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toBeUndefined();
       // D45 (R4-1). A is still unresolved and B's retirement settles only B, so the page
@@ -1339,7 +1349,9 @@ describe('the order page applies each action result before the lookup', () => {
   // A2-2. A resend succeeds while saved refund A is tracked, and its staff detail read
   // waits. A concurrent replay settles A, and a new refund B becomes ambiguous. The held
   // answer confirms B abandoned and does not confirm A. The page tests the key it finds
-  // after the wait, so it retires B and keeps the resend result.
+  // after the wait, so it retires B and keeps the resend result. D49: A's success happened
+  // on another response, so this response has no exact evidence that A settled. It names
+  // A for reconciliation and offers no fresh form.
   it('retires the refund key tracked after the detail read, not the key seen before it', async () => {
     const { unresolvedRefunds } = await import('../src/lib/unresolved-refunds');
     unresolvedRefunds.note(ORGANIZER, savedRefund);
@@ -1371,11 +1383,9 @@ describe('the order page applies each action result before the lookup', () => {
     const notice = retirementNotice(html);
     expect(notice).toContain('1 ticket(s)');
     expect(notice).toContain('second form');
-    expect(notice).toContain(NEW_REFUND);
-    const refundForms = forms(html, 'refund');
-    expect(refundForms).toHaveLength(1);
-    expect(refundForms[0]).toMatchObject({ quantity: '', reason: '', button: 'Refund' });
-    expect([REFUND_KEY, OTHER_REFUND_KEY]).not.toContain(refundForms[0].key);
+    expect(notice).not.toContain(NEW_REFUND);
+    expect(reconcileNotice(html)).toContain(`key ${REFUND_KEY}, 2 ticket(s), reason “original request”.`);
+    expect(forms(html, 'refund')).toEqual([]);
     expect(status).toBe(200);
     expect(calls.filter((c) => c.method === 'POST').map((c) => c.key)).toEqual([RESEND_KEY, REFUND_KEY, OTHER_REFUND_KEY]);
   }, 30_000);
@@ -1556,6 +1566,10 @@ describe('the order page applies each action result before the lookup', () => {
     for (const page of [ownerPage, joinedPage]) {
       const alert = refundAlert(page.html);
       expect(alert).toContain('response lost after commit This refund may or may not have been applied.');
+      // D51 (A5-1). Staff B's next submission goes out under B's identity, so the page
+      // states the exact-key guarantee and never promises a replay.
+      expect(alert).toContain(REFUND_EXACT_KEY);
+      expect(alert).not.toContain(REFUND_REPLAY);
       expect(alert).not.toContain('staff B terms');
       expect(page.status).toBe(200);
       expect(forms(page.html, 'refund')).toEqual([
@@ -1668,7 +1682,8 @@ describe('the order page applies each action result before the lookup', () => {
       expect(forms(html, 'refund')).toEqual([
         { key: REFUND_KEY, quantity: '2', reason: 'original request', button: 'Retry the same refund' },
       ]);
-      expect(refundAlert(html)).toContain(REFUND_REPLAY);
+      expect(refundAlert(html)).toContain(`${REFUND_UNKNOWN} Request: 2 ticket(s), reason “original request”. ${REFUND_EXACT_KEY}`);
+      expect(html).not.toContain(REFUND_REPLAY);
       expect(calls.filter((c) => c.method === 'POST').map((c) => [c.key, c.body])).toEqual([
         [REFUND_KEY, { quantity: 2, actor: STAFF, reason: 'original request' }],
       ]);
@@ -1745,6 +1760,81 @@ describe('the order page applies each action result before the lookup', () => {
     } finally {
       clock.mockRestore();
     }
+  }, 30_000);
+
+  // D49 (R5-1). The page finds saved refund A after its lookup and starts the staff
+  // detail read. A expires during the read, and the detail does not name A. Expiry is not
+  // evidence that A settled: the page offers no refund form and names A by key and terms.
+  // A plain lookup has no action alert, so the instruction is its own notice.
+  it.each<[string, Record<string, string>, string | undefined]>([
+    ['a plain lookup', { _action: 'lookup', order_id: ORDER, ticket_ref: '' }, undefined],
+    ['an invalid refund', { ...validRefund, quantity: '0', reason: 'typed again', idempotency_key: OTHER_REFUND_KEY },
+      'Quantity must be a whole number between 1 and 50.'],
+  ])('names the observed refund and offers no refund form when it expires during the detail read of %s', async (_name, fields, alert) => {
+    const realNow = Date.now.bind(Date);
+    let offset = 0;
+    // Before the tracker module loads: it captures Date.now as its clock.
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offset);
+    try {
+      const { unresolvedRefunds, UNRESOLVED_TTL_MS } = await import('../src/lib/unresolved-refunds');
+      unresolvedRefunds.note(ORGANIZER, savedRefund);
+      const heldDetail = deferred<Response>();
+      const calls = stubUpstreams({ order: [completed()], detail: [heldDetail.promise] });
+
+      const page = submit(fields);
+      await vi.waitFor(() => expect(callNames(calls)).toContain(`GET ${detailPath}`));
+      offset = UNRESOLVED_TTL_MS + 1;
+      expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toBeUndefined();
+      heldDetail.resolve(detailRows({ key: OTHER_REFUND_KEY, abandoned: false }));
+      const { status, html } = await page;
+
+      expect(status).toBe(200);
+      expect(reconcileNotice(html)).toBe(
+        `This page found an unresolved refund for this order, but it cannot offer a retry of it now: key ${REFUND_KEY}, 2 ticket(s), reason “original request”. Commerce did not confirm how this refund ended, so it may have moved money. No form on this page carries its key. ${REFUND_RECONCILE}`,
+      );
+      expect(forms(html, 'refund')).toEqual([]);
+      expect(forms(html, 'resend')).toHaveLength(1);
+      expect(refundAlert(html)).toBe(alert);
+      expect(html.match(/role="alert"/g) ?? []).toHaveLength(alert === undefined ? 0 : 1);
+      expect(retirementNotice(html)).toBeUndefined();
+      expect(html).not.toContain('typed again');
+      expect(calls.filter((c) => c.method === 'POST')).toEqual([]);
+      expect(calls.filter((c) => c.path === detailPath).map((c) => c.assertion)).toEqual([ASSERTION]);
+    } finally {
+      clock.mockRestore();
+    }
+  }, 30_000);
+
+  // D50 (R5-2). Saved A blocks submission B. While B waits for its staff detail read, a
+  // lookup retires A. B's read then confirms A abandoned. B did not retire A, so B's alert
+  // keeps the refusal, states A's abandonment with A's terms, and gives the new-refund
+  // instruction once, beside the blank fresh form.
+  it('states the blocking refund\'s abandonment when another response retired it during the detail read', async () => {
+    const { unresolvedRefunds } = await import('../src/lib/unresolved-refunds');
+    unresolvedRefunds.note(ORGANIZER, savedRefund);
+    const heldDetail = deferred<Response>();
+    const calls = stubUpstreams({ order: [completed(), completed()], detail: [heldDetail.promise, staffDetail(true)] });
+
+    const b = submit(newerFields);
+    await vi.waitFor(() => expect(callNames(calls)).toContain(`GET ${detailPath}`));
+    const lookup = await submit({ _action: 'lookup', order_id: ORDER, ticket_ref: '' });
+    expect(retirementNotice(lookup.html)).toContain('2 ticket(s), reason “original request”');
+    expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toBeUndefined();
+
+    heldDetail.resolve(staffDetail(true));
+    const { status, html } = await b;
+    expect(status).toBe(200);
+    expect(refundAlert(html)).toBe(
+      `This order already has an unresolved refund, so this submission was blocked and did not reach Commerce. The blocking request: 2 ticket(s), reason “original request”. An operator recorded this refund as abandoned. ${NEW_REFUND}`,
+    );
+    expect(retirementNotice(html)).toBeUndefined();
+    expect(reconcileNotice(html)).toBeUndefined();
+    expect(squash(html).split(NEW_REFUND)).toHaveLength(2);
+    const refundForms = forms(html, 'refund');
+    expect(refundForms).toHaveLength(1);
+    expect(refundForms[0]).toMatchObject({ quantity: '', reason: '', button: 'Refund' });
+    expect([REFUND_KEY, OTHER_REFUND_KEY]).not.toContain(refundForms[0].key);
+    expect(calls.filter((c) => c.method === 'POST')).toEqual([]);
   }, 30_000);
 
   // D47 (R4-3). Staff B joins staff A's first refund under key A. Commerce answers

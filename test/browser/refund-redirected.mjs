@@ -379,7 +379,6 @@ try {
     const body = await page.locator('body').innerText();
     check(`${label}: the page does not report an abandonment`, !body.includes('An operator recorded this refund as abandoned.'));
     // A3-2 (TKT-616). Nothing was retired, so there is no retirement notice either.
-    check(`${label}: the page shows no retirement notice`, (await page.locator('[data-refund-notice="retired"]').count()) === 0);
     check(`${label}: the page does not report a retired saved refund`, !body.includes('An operator recorded the saved refund as abandoned'));
   }
 

@@ -13,7 +13,15 @@
 // nothing public maps one to the other (see lib/order-console.ts). Both fields
 // are optional; the page renders whichever half it can answer.
 import Layout from '../layouts/Layout.astro';
-import { loadOrderConsole, parseLookup, parseRedelivery, parseRefund, type ConsoleView, type Lookup } from '../lib/order-console';
+import {
+  loadOrderConsole,
+  parseLookup,
+  parseRedelivery,
+  parseRefund,
+  type ConsoleView,
+  type Lookup,
+  type RefundInput,
+} from '../lib/order-console';
 import {
   ABANDONED_REFUND_MESSAGE,
   NEW_REFUND_INSTRUCTION,
@@ -48,10 +56,10 @@ let lookedUp: Lookup = {};
 // refund terms, and the resolver decides whether a fresh form may reuse them.
 let submitted = { order_id: '', ticket_ref: '', quantity: '', reason: '' };
 let clearTerms = false;
-// The order whose saved refund this page recovers, whether the page found one after
-// its lookup, and the keys commerce's staff read reported abandoned for it.
+// The order whose saved refund this page recovers, the saved refund the page found after
+// its lookup (D49), and the keys commerce's staff read reported abandoned for it.
 let refundOrderId: string | undefined;
-let sawSavedRefund = false;
+let observedRefund: RefundInput | null = null;
 let abandonedRefundKeys: ReadonlySet<string> = new Set();
 
 if (Astro.request.method === 'POST') {
@@ -121,8 +129,8 @@ if (Astro.request.method === 'POST') {
     const orderOnly = parseLookup(submitted.order_id, '');
     if (orderOnly.ok) refundOrderId = orderOnly.value.orderId;
   }
-  if (refundOrderId && unresolvedRefunds.find(staff.organizerId, refundOrderId)) {
-    sawSavedRefund = true;
+  observedRefund = refundOrderId ? (unresolvedRefunds.find(staff.organizerId, refundOrderId) ?? null) : null;
+  if (refundOrderId && observedRefund) {
     abandonedRefundKeys = await confirmedAbandonedRefundKeys({
       orderId: refundOrderId,
       organizerId: staff.organizerId,
@@ -142,13 +150,13 @@ const resolved: OrderForms = resolveOrderForms({
   refundOrderId,
   clearTerms,
   submittedTerms: { quantity: submitted.quantity, reason: submitted.reason },
-  sawSavedRefund,
+  observedRefund,
   abandonedRefundKeys,
   refunds: unresolvedRefunds,
   resends: unresolvedRedeliveries,
   mintKey: randomUUID,
 });
-const { refundRetry, refundForm, resendForm, retiredRefund, activeRefund, guidance } = resolved;
+const { refundRetry, refundForm, resendForm, retiredRefund, activeRefund, reconcileRefund, guidance } = resolved;
 action = resolved.action;
 /** One request's terms, as every refund message on this page names them. */
 const terms = (r: { quantity: number; reason: string }) => `${r.quantity} ticket(s), reason “${r.reason}”`;
@@ -310,19 +318,19 @@ const terms = (r: { quantity: number; reason: string }) => `${r.quantity} ticket
             <> The request in progress: key {action.request.idempotencyKey}, {terms(action.request)}.
             This page cannot report the outcome of that request.</>
           )}
-          {action.request && action.reason === 'blocked' && <> The unresolved request: {terms(action.request)}.</>}
+          {action.request && action.reason === 'blocked' && (
+            /* D50. The detail confirmed the blocker abandoned after another response retired it. */
+            <> {guidance.actionAbandoned ? 'The blocking request' : 'The unresolved request'}: {terms(action.request)}.</>
+          )}
           {action.request && !action.joined && action.reason !== 'claim-blocked' && action.reason !== 'blocked' && (
             <> Request: {terms(action.request)}.</>
           )}
           {action.request && action.reason === 'failed' && <> Request: {terms(action.request)}.</>}
           {guidance.actionAbandoned && <> {ABANDONED_REFUND_MESSAGE}</>}
-          {guidance.replay && (
-            /* The retry form below carries this exact key, so resubmitting is a replay. */
-            <> Submit the same request again — it will replay rather than refund twice.</>
-          )}
           {guidance.retryExactKey && (
-            /* A decided refusal: the key is safe to repeat, but Commerce binds it to the
-               original staff member, so a repeat can be refused (A4-1). */
+            /* An unresolved answer, ambiguous or decided: the key is safe to repeat, but
+               Commerce binds it to the original staff member, so a repeat can be refused.
+               Never a replay promise (A4-1, D51). */
             <> The retry form below carries the same key, so a repeat cannot create a second
             refund. If another staff member submitted the original request, Commerce can
             refuse your repeat: ask that staff member to retry it, or reconcile the refund.</>
@@ -351,6 +359,21 @@ const terms = (r: { quantity: number; reason: string }) => `${r.quantity} ticket
       <p role="status" data-refund-notice="retired">
         An operator recorded the saved refund as abandoned: {terms(retiredRefund)}.
         {guidance.newRefundAfterRetirement && <> {NEW_REFUND_INSTRUCTION}</>}
+      </p>
+    </section>
+  )}
+
+  {reconcileRefund && (
+    /* D49. A saved refund this page found before its last read, which no exact evidence
+       settled and no form here carries. No fresh refund form is rendered beside it. A
+       status, not an alert: the action alert stays the page's one alert. */
+    <section class="refund-result">
+      <h2>Unresolved refund</h2>
+      <p role="status" data-refund-notice="reconcile">
+        This page found an unresolved refund for this order, but it cannot offer a retry of it
+        now: key {reconcileRefund.idempotencyKey}, {terms(reconcileRefund)}. Commerce did not
+        confirm how this refund ended, so it may have moved money. No form on this page carries
+        its key. Reconcile this refund before you start another one.
       </p>
     </section>
   )}
