@@ -1842,6 +1842,46 @@ describe('the order page applies each action result before the lookup', () => {
     }
   }, 30_000);
 
+  // V7-1. An invalid refund finds saved refund A before the lookup. During the lookup an
+  // operator's abandonment retires A and another submission saves refund B. The page's
+  // read after the lookup finds B, and B is the observation: the earlier A must not
+  // replace it. B then expires during the staff detail read, which names only A
+  // abandoned. B is still open, so the page offers no refund form and names B.
+  it('keeps a refund saved during the lookup open when an invalid refund saw an earlier one', async () => {
+    const realNow = Date.now.bind(Date);
+    let offset = 0;
+    // Before the tracker module loads: it captures Date.now as its clock.
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offset);
+    try {
+      const { unresolvedRefunds, UNRESOLVED_TTL_MS } = await import('../src/lib/unresolved-refunds');
+      unresolvedRefunds.note(ORGANIZER, savedRefund);
+      const heldLookup = deferred<Response>();
+      const heldDetail = deferred<Response>();
+      const calls = stubUpstreams({ order: [heldLookup.promise], detail: [heldDetail.promise] });
+
+      const page = submit({ ...validRefund, quantity: '0', reason: 'typed again', idempotency_key: OTHER_REFUND_KEY });
+      await vi.waitFor(() => expect(callNames(calls)).toContain(`GET ${orderPath}`));
+      expect(unresolvedRefunds.clear(ORGANIZER, ORDER, REFUND_KEY)).toBe(true);
+      unresolvedRefunds.note(ORGANIZER, newerRefund);
+      heldLookup.resolve(completed());
+      await vi.waitFor(() => expect(callNames(calls)).toContain(`GET ${detailPath}`));
+      offset = UNRESOLVED_TTL_MS + 1;
+      expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toBeUndefined();
+      heldDetail.resolve(detailRows({ key: REFUND_KEY, abandoned: true }));
+      const { status, html } = await page;
+
+      expect(status).toBe(200);
+      expect(reconcileNotice(html)).toBe(
+        `This page found an unresolved refund for this order, but it cannot offer a retry of it now: key ${OTHER_REFUND_KEY}, 1 ticket(s), reason “second form”. Commerce did not confirm how this refund ended, so it may have moved money. No form on this page carries its key. ${REFUND_RECONCILE}`,
+      );
+      expect(forms(html, 'refund')).toEqual([]);
+      expect(refundAlert(html)).toBe('Quantity must be a whole number between 1 and 50.');
+      expect(calls.filter((c) => c.method === 'POST')).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
+  }, 30_000);
+
   // D50 (R5-2). Saved A blocks submission B. While B waits for its staff detail read, a
   // lookup retires A. B's read then confirms A abandoned. B did not retire A, so B's alert
   // keeps the refusal, states A's abandonment with A's terms, and gives the new-refund
