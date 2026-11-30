@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import type { RefundCompletion } from '../src/lib/order-actions';
 import {
   MAX_UNRESOLVED,
   UNRESOLVED_TTL_MS,
@@ -9,14 +10,16 @@ import {
 const ORG = 'org-1';
 const ORDER = '11111111-1111-4111-8111-111111111111';
 const OTHER_ORDER = '22222222-2222-4222-8222-222222222222';
+// Hex letters, so the upper-case spelling is the same order and another string.
+const LETTER_ORDER = '9abcdef0-1111-4111-8111-111111111111';
 const K1 = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 const K2 = 'ffffffff-1111-4222-8333-444444444444';
 
-const req = (orderId: string, idempotencyKey: string) => ({
+const req = (orderId: string, idempotencyKey: string, reason = 'customer called') => ({
   orderId,
   idempotencyKey,
   quantity: 1,
-  reason: 'customer called',
+  reason,
 });
 
 let now = 1_000_000;
@@ -63,10 +66,12 @@ describe('an outstanding refund outlives the request that produced it (TKT-194)'
     expect(refunds.clear('org-ab', upperOrder.toLowerCase(), K1)).toBe(true);
   });
 
-  it('keeps the FIRST key, and a later attempt does not replace it', () => {
-    refunds.note(ORG, req(ORDER, K1));
-    refunds.note(ORG, req(ORDER, K2));
-    expect(refunds.find(ORG, ORDER)).toMatchObject({ idempotencyKey: K1 });
+  // TKT-616 (D22, D32). Only the owner of the order's claim saves a retry, so a save
+  // replaces the entry: an ambiguous answer starts a new window for the saved request.
+  it('replaces the entry for the order when a request is saved again', () => {
+    refunds.note(ORG, req(ORDER, K1, 'first'));
+    refunds.note(ORG, req(ORDER, K2, 'second'));
+    expect(refunds.find(ORG, ORDER)).toEqual(req(ORDER, K2, 'second'));
   });
 
   it('is gone once commerce has settled it', () => {
@@ -91,6 +96,20 @@ describe('an outstanding refund outlives the request that produced it (TKT-194)'
     expect(refunds.find(ORG, ORDER)).toBeUndefined();
   });
 
+  it('starts a new window when a live entry is saved again late in its window', () => {
+    now = 1_000;
+    refunds.note(ORG, req(ORDER, K1));
+    now = 1_000 + UNRESOLVED_TTL_MS - 10;
+    refunds.note(ORG, req(ORDER, K1));
+    // Past the old deadline, inside the new one.
+    now = 1_000 + UNRESOLVED_TTL_MS + 10;
+    expect(refunds.find(ORG, ORDER)).toMatchObject({ idempotencyKey: K1 });
+    now = 1_000 + UNRESOLVED_TTL_MS - 10 + UNRESOLVED_TTL_MS;
+    expect(refunds.find(ORG, ORDER)).toBeDefined();
+    now++;
+    expect(refunds.find(ORG, ORDER)).toBeUndefined();
+  });
+
   // Bounded like the session map, and bounded in the direction that keeps the
   // newest entries: dropping a record is what costs money, so the eviction must
   // not throw away what just happened.
@@ -102,5 +121,114 @@ describe('an outstanding refund outlives the request that produced it (TKT-194)'
     expect(refunds.find(ORG, 'one-more')).toBeDefined();
     expect(refunds.find(ORG, 'order-0')).toBeUndefined();
     expect(refunds.find(ORG, `order-${MAX_UNRESOLVED - 1}`)).toBeDefined();
+  });
+
+  it('moves a refreshed entry to the newest position', () => {
+    for (let i = 0; i < MAX_UNRESOLVED; i++) {
+      refunds.note(ORG, req(`order-${i}`, `key-${i}`));
+    }
+    // Refresh the oldest, then add one past the bound.
+    refunds.note(ORG, req('order-0', 'key-0'));
+    refunds.note(ORG, req('one-more', K2));
+    expect(refunds.find(ORG, 'order-0')).toMatchObject({ idempotencyKey: 'key-0' });
+    expect(refunds.find(ORG, 'order-1')).toBeUndefined();
+    expect(refunds.find(ORG, 'order-2')).toBeDefined();
+    expect(refunds.find(ORG, 'one-more')).toBeDefined();
+  });
+
+  // A9.3. A refresh in a full map evicts nothing.
+  it('evicts nothing when an entry of a full map is refreshed', () => {
+    for (let i = 0; i < MAX_UNRESOLVED; i++) {
+      refunds.note(ORG, req(`order-${i}`, `key-${i}`));
+    }
+    refunds.note(ORG, req('order-500', 'key-500'));
+    for (let i = 0; i < MAX_UNRESOLVED; i++) {
+      expect(refunds.find(ORG, `order-${i}`)).toMatchObject({ idempotencyKey: `key-${i}` });
+    }
+  });
+});
+
+// TKT-616 (D21, D35, D37). The active claim: one request sends a refund for an order
+// at a time. It is separate from the saved retry.
+describe('the active refund claim (TKT-616)', () => {
+  const settled: RefundCompletion = { kind: 'failed', request: req(ORDER, K1) };
+
+  it('holds one claim per organizer and order, with UUID case folded', () => {
+    const owner = refunds.acquire('ORG-AB', req(LETTER_ORDER.toUpperCase(), K1));
+
+    expect(refunds.active('org-ab', LETTER_ORDER)).toMatchObject({ request: req(LETTER_ORDER.toUpperCase(), K1), confirmedAbandoned: false });
+    expect(() => refunds.acquire('org-ab', req(LETTER_ORDER, K2))).toThrow('already held');
+    expect(refunds.active('org-ab', OTHER_ORDER)).toBeUndefined();
+    expect(refunds.active('another-org', LETTER_ORDER)).toBeUndefined();
+    expect(createUnresolvedRefundTracker(() => now).active('org-ab', LETTER_ORDER)).toBeUndefined();
+    // A claim is not a saved retry.
+    expect(refunds.find('org-ab', LETTER_ORDER)).toBeUndefined();
+    expect(owner.release()).toBe(true);
+    expect(refunds.active('org-ab', LETTER_ORDER)).toBeUndefined();
+  });
+
+  it('can be released only by the handle that acquired it', () => {
+    const first = refunds.acquire(ORG, req(ORDER, K1));
+    const peer = refunds.acquire(ORG, req(OTHER_ORDER, K1));
+    const otherTracker = createUnresolvedRefundTracker(() => now).acquire(ORG, req(ORDER, K1));
+
+    expect(peer.release()).toBe(true);
+    expect(otherTracker.release()).toBe(true);
+    expect(refunds.active(ORG, ORDER)).toBeDefined();
+    expect(first.release()).toBe(true);
+
+    // A stale handle cannot end a later claim, even one with the same key.
+    const second = refunds.acquire(ORG, req(ORDER, K1));
+    expect(first.release()).toBe(false);
+    expect(refunds.active(ORG, ORDER)).toMatchObject({ request: req(ORDER, K1) });
+    expect(second.release()).toBe(true);
+    expect(second.release()).toBe(false);
+  });
+
+  it('shares one completion that resolves once, and never rejects', async () => {
+    const owner = refunds.acquire(ORG, req(ORDER, K1));
+    const waiter = refunds.active(ORG, ORDER)?.completion;
+    owner.release();
+    owner.settle(settled);
+    owner.settle({ kind: 'failed', request: req(ORDER, K2) });
+    expect(await waiter).toEqual(settled);
+    expect(await owner.claim.completion).toEqual(settled);
+  });
+
+  it('stays held when the saved retry expires', () => {
+    now = 1_000;
+    refunds.note(ORG, req(ORDER, K1));
+    const owner = refunds.acquire(ORG, req(ORDER, K1));
+    now = 1_000 + UNRESOLVED_TTL_MS + 1;
+    expect(refunds.find(ORG, ORDER)).toBeUndefined();
+    expect(refunds.active(ORG, ORDER)).toMatchObject({ request: req(ORDER, K1) });
+    expect(owner.release()).toBe(true);
+  });
+
+  it('stays held when the saved retry is evicted', () => {
+    refunds.note(ORG, req(ORDER, K1));
+    const owner = refunds.acquire(ORG, req(ORDER, K1));
+    for (let i = 0; i < MAX_UNRESOLVED; i++) {
+      refunds.note(ORG, req(`order-${i}`, `key-${i}`));
+    }
+    expect(refunds.find(ORG, ORDER)).toBeUndefined();
+    expect(refunds.active(ORG, ORDER)).toMatchObject({ request: req(ORDER, K1) });
+    expect(owner.release()).toBe(true);
+  });
+
+  it('records a confirmation only for its exact key, and stays held', () => {
+    refunds.note(ORG, req(ORDER, K1));
+    const owner = refunds.acquire(ORG, req(ORDER, K1));
+
+    expect(refunds.confirmAbandoned(ORG, ORDER, K2)).toBe(false);
+    expect(refunds.confirmAbandoned(ORG, ORDER, K1.toUpperCase())).toBe(false);
+    expect(refunds.active(ORG, ORDER)?.confirmedAbandoned).toBe(false);
+    expect(refunds.confirmAbandoned(ORG, OTHER_ORDER, K1)).toBe(false);
+    expect(refunds.clear(ORG, ORDER, K1)).toBe(true);
+    expect(refunds.confirmAbandoned(ORG, ORDER, K1)).toBe(true);
+    expect(refunds.active(ORG, ORDER)).toMatchObject({ request: req(ORDER, K1), confirmedAbandoned: true });
+    expect(owner.claim.confirmedAbandoned).toBe(true);
+    expect(owner.release()).toBe(true);
+    expect(refunds.confirmAbandoned(ORG, ORDER, K1)).toBe(false);
   });
 });

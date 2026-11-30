@@ -186,12 +186,11 @@ describe('Back Office upstream calls do not follow a redirect (wire)', () => {
       status: 'completed',
       refunds: [{ refund_id: REFUND, idempotency_key: REFUND_KEY, abandoned: true }],
     }));
-    const { confirmsAbandonedRefund } = await import('../src/lib/commerce');
+    const { confirmedAbandonedRefundKeys } = await import('../src/lib/commerce');
 
-    const confirmed = await confirmsAbandonedRefund({
+    const confirmed = await confirmedAbandonedRefundKeys({
       orderId: ORDER,
       organizerId: ORGANIZER,
-      idempotencyKey: REFUND_KEY,
       assertion: ASSERTION,
     });
 
@@ -202,7 +201,7 @@ describe('Back Office upstream calls do not follow a redirect (wire)', () => {
       'x-catalog-organizer-assertion': ASSERTION,
     });
     expectNoTargetRequest(p);
-    expect(confirmed).toBe(false);
+    expect([...confirmed]).toEqual([]);
   });
 
   it('staff authentication: the target gets neither password nor token, and sign-in fails', async () => {

@@ -89,7 +89,7 @@ We adopt Option 4.
       is an `AmbiguousMutationError` with the redirect as its cause. The first hop received the
       write, so its outcome is unknown.
     - The staff refund POST is `ambiguous`, and the page keeps the original key and its terms.
-    - The abandonment lookup returns `false`, so the page keeps the saved key and offers only the
+    - The abandonment lookup returns an empty set, so the page keeps the saved key and offers only the
       retry form. A refused redirect is a failed read in the sense of ADR-087 §16. Only a direct
       Commerce answer can settle the key.
     - The ticket resend is `ambiguous` and keeps its retry key.

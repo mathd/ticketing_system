@@ -223,11 +223,12 @@ export const NEW_REFUND_INSTRUCTION = 'If the buyer is still owed, submit a new 
  * The idempotency keys of the refunds that commerce's staff order detail reports as
  * abandoned, for exactly this organizer and order (TKT-525, ADR-087, TKT-616).
  *
- * The saved retry keeps the original request, actor included, because commerce
- * fingerprints the key over it. Another staff member's retry of that key is a
- * generic 409, not `refund_abandoned`, so the refund write cannot tell this page
- * that the key is settled. This read can: it is scoped by the session's verified
- * organizer assertion, not by the actor.
+ * The saved retry keeps the original key, quantity and reason. The actor comes from
+ * the session of the staff member who submits the retry, and commerce fingerprints
+ * the key over the actor too. Another staff member's retry of that key is therefore a
+ * generic 409, not `refund_abandoned`, so the refund write cannot tell this page that
+ * the key is settled. This read can: it is scoped by the session's verified organizer
+ * assertion, not by the actor.
  *
  * One answer is one snapshot of the order's refunds. The page tests the key it
  * finds in its tracker AFTER this wait, so a key that replaced the one seen before
@@ -275,22 +276,6 @@ export async function confirmedAbandonedRefundKeys(req: {
   } catch {
     return new Set<string>();
   }
-}
-
-/**
- * Whether commerce's staff order detail confirms a COMMITTED abandonment of the
- * refund behind exactly this organizer, order and idempotency key. A wrapper over
- * {@link confirmedAbandonedRefundKeys}, with the same fail-closed rules.
- */
-export async function confirmsAbandonedRefund(req: {
-  orderId: string;
-  organizerId: string;
-  idempotencyKey: string;
-  /** The session's organizer assertion. Server-side only. */
-  assertion: string;
-}): Promise<boolean> {
-  const keys = await confirmedAbandonedRefundKeys(req);
-  return keys.has(req.idempotencyKey);
 }
 
 /** Commerce's machine-readable refusal code, or undefined. */

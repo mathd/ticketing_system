@@ -13,6 +13,9 @@ Accepted
 **Amended by TKT-194 (2026-08-04)** — the back office is no longer catalog-only. See
 § *TKT-194 amendment* below.
 
+**Amended by TKT-616 (2026-11-29)** — refund admission. One active refund per organizer and
+order in this process, separate from the saved retry. See § *TKT-616 amendment* below.
+
 `POST /staff/authenticate` is **no longer public**: it is guarded like every other unsafe catalog
 operation, by a dedicated `CatalogStaffWriteCredential`. The **conclusion** changed; the
 **reasoning** did not. Decision 1's objection was to placing the *shared*
@@ -508,3 +511,64 @@ TKT-194 (US-B5), TKT-191, TKT-197, TKT-193, ADR-002 (the route table is the boun
 ADR-037 (a refunded order stays completed), ADR-040 (idempotency), ADR-001 (money), ADR-021 (name the
 adversary). **TKT-203** carries the resend, which does not exist. Refund limits, approval and a review
 surface are unowned.
+
+## TKT-616 amendment — one active refund per order, separate from the saved retry
+
+### Context
+
+The saved retry (§ *An unresolved refund is server state*) records a refund after its answer. It
+does not control a refund that is still in flight. Two forms rendered before either answer can
+carry two keys, and each key could reach Commerce. Commerce makes a repeat of one key safe. It does
+not make two keys for one order safe. The saved retry also has a 24-hour TTL and a 1,000-entry bound,
+so it can expire or be evicted while its replay is in flight.
+
+### Decision
+
+1. **Exclusive local admission.** While one request sends a refund, it holds the *active claim*
+   for its organizer and order. Organizer and order UUIDs compare without case. The claim is
+   separate from the saved retry: the expiry, eviction or retirement of the retry does not release
+   it. Only the handle that acquired the claim releases it.
+2. **Admission order.** The refund handler checks the claim, then the saved retry, then acquires
+   the claim. It decides in one synchronous turn, before any `await`.
+3. **Same key: join.** A submission with the held key sends no write. It waits for the owner's
+   shared completion and shows the owner's result, terms and HTTP status. The completion always
+   resolves. When the owner's dispatch throws, the owner request still fails, and a waiter shows one
+   safe alert that names the owner's terms and no exception detail.
+4. **Different key: refuse.** A submission with another key is refused before it reaches Commerce.
+   The page names the blocking request by key, quantity and reason, says that this response cannot
+   report its outcome, and asks staff to look up the order again before another refund. That
+   response offers no fresh refund form, also when the claim ends during its lookup.
+5. **Visible while held.** Every other response that finds a held claim shows that a refund is in
+   progress and offers no fresh refund form. A saved retry form stays available, and the instruction
+   to wait replaces the instruction to use it.
+6. **Publication before release.** The owner saves or settles the retry, then releases the claim,
+   then resolves the completion, in one turn. An ambiguous answer saves the request with a new
+   24-hour window at the newest eviction position. A decided refusal of a saved retry keeps a live
+   entry's timestamp and terms. If the entry expired or was evicted during the call, the owner saves
+   it again with a new window. When Commerce's scoped staff detail confirms the exact active key as
+   abandoned during the call, the claim records it and the owner does not restore the retry.
+7. **Lifetime.** The claim lasts for the local dispatch and its synchronous outcome handling. The
+   upstream call and its body read use the five-second `withUpstreamDeadline`. The claim has no TTL
+   of its own.
+
+A Commerce read of an order's refunds (TKT-201) can replace the saved retry storage. It cannot
+replace the claim, because a read cannot see a request that is still in flight.
+
+### Limits and residuals
+
+- **Process-local.** A restart loses every claim and saved retry. Each replica holds its own
+  claims, so two replicas can each admit one key for the same order.
+- **Local deadline.** A request that this process timed out can still run at Commerce after the
+  claim ends.
+- **Joined identity.** A joined submission inherits the owner's staff identity at Commerce. Commerce
+  fingerprints the key over the actor (`refundFingerprint`, `services/commerce/internal/store/refunds.go`).
+  When staff A joins staff B's replay of A's saved retry, B's actor goes on the wire, and A can see
+  a generic 409. A must then retry the saved form.
+- **No outcome after a refusal.** After a different-key refusal, the console has no read that shows
+  the outcome of the blocking request. A later lookup can show a blank fresh form after that request
+  succeeded. Staff reconcile from Commerce's records. This is an accepted residual of the owner's
+  decision to join same-key submissions and refuse other keys.
+
+### References
+
+TKT-616, TKT-194, TKT-201 (the refund read), TKT-525 and ADR-087 (abandonment), ADR-088 (redirects).

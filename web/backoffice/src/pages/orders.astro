@@ -14,7 +14,12 @@
 // are optional; the page renders whichever half it can answer.
 import Layout from '../layouts/Layout.astro';
 import { loadOrderConsole, parseLookup, parseRedelivery, parseRefund, type ConsoleView, type Lookup } from '../lib/order-console';
-import { NEW_REFUND_INSTRUCTION, confirmedAbandonedRefundKeys, refundOrder } from '../lib/commerce';
+import {
+  ABANDONED_REFUND_MESSAGE,
+  NEW_REFUND_INSTRUCTION,
+  confirmedAbandonedRefundKeys,
+  refundOrder,
+} from '../lib/commerce';
 import { redeliverOrderTickets } from '../lib/access';
 import {
   handleRefund,
@@ -79,7 +84,15 @@ if (Astro.request.method === 'POST') {
   if (result) {
     action = result.action;
     if (result.status !== undefined) Astro.response.status = result.status;
-    if (result.kind === 'refund') clearTerms = result.clearTerms;
+    if (result.kind === 'refund') {
+      clearTerms = result.clearTerms;
+      // A joined submission sent nothing. The request it shows, and the terms a
+      // correction form keeps, are the owner's (TKT-616).
+      if (result.action.joined && result.action.request) {
+        submitted.quantity = String(result.action.request.quantity);
+        submitted.reason = result.action.request.reason;
+      }
+    }
   }
 
   // 2. Load the view, so the page shows what it is talking about either way. Only a
@@ -100,8 +113,9 @@ if (Astro.request.method === 'POST') {
   //    When a saved refund exists, ask commerce's staff read, scoped by this
   //    session's organizer, which refund keys an operator abandoned (TKT-525,
   //    ADR-087). The retry is keyed by organizer and order and keeps the original
-  //    request, so another staff member's retry is a generic 409 and never
-  //    `refund_abandoned`. The read can settle it; the write cannot.
+  //    key, quantity and reason, but the actor is the submitting staff member's, so
+  //    another staff member's retry is a generic 409 and never `refund_abandoned`.
+  //    The read can settle it; the write cannot.
   refundOrderId = lookedUp.orderId;
   if (!refundOrderId && refunding) {
     const orderOnly = parseLookup(submitted.order_id, '');
@@ -117,8 +131,9 @@ if (Astro.request.method === 'POST') {
   }
 }
 
-// 4. Every form and every retry instruction, from both trackers as they are after the
-//    last upstream wait. Nothing below waits or reads a tracker again.
+// 4. Every form and every retry instruction, from both trackers and the active refund
+//    claim as they are after the last upstream wait. Nothing below waits or reads a
+//    tracker again.
 const resolved: OrderForms = resolveOrderForms({
   organizerId: staff.organizerId,
   action,
@@ -133,8 +148,10 @@ const resolved: OrderForms = resolveOrderForms({
   resends: unresolvedRedeliveries,
   mintKey: randomUUID,
 });
-const { refundRetry, refundForm, resendForm, retiredRefund, guidance } = resolved;
+const { refundRetry, refundForm, resendForm, retiredRefund, activeRefund, guidance } = resolved;
 action = resolved.action;
+/** One request's terms, as every refund message on this page names them. */
+const terms = (r: { quantity: number; reason: string }) => `${r.quantity} ticket(s), reason “${r.reason}”`;
 ---
 
 <Layout title="Look up an order — Back-office">
@@ -246,6 +263,13 @@ action = resolved.action;
           {' '}{action.refund.currency} in minor units, in total.
         </p>
         <p class="muted">Refund {action.refund.refundId}</p>
+        {action.joined && (
+          /* This submission sent nothing: it waited for the same key's request. */
+          <p>
+            Another submission of this form was already in progress, so this page sent nothing
+            and shows the result of that submission: {terms(action.request)}.
+          </p>
+        )}
         {action.refund.replay && (
           /* A replay is the SAME refund answered again, not a second one — which
              is what the idempotency key buys. Saying so stops an operator
@@ -272,10 +296,25 @@ action = resolved.action;
            and a retry instruction appears only when the form it names is rendered. */
         <p class="error" role="alert">
           {action.message}
-          {action.reason === 'ambiguous' && (
+          {action.reason === 'ambiguous' && !action.confirmedAbandoned && !guidance.actionAbandoned && (
             /* Never "no refund happened": commerce may have applied it. */
             <> This refund may or may not have been applied.</>
           )}
+          {action.request && action.joined && action.reason !== 'failed' && (
+            <> Another submission of this form was already in progress, so this page sent
+            nothing and shows the result of that submission: {terms(action.request)}.</>
+          )}
+          {action.request && action.reason === 'claim-blocked' && (
+            /* The blocking request, by key and terms. This response cannot see how it ended. */
+            <> The request in progress: key {action.request.idempotencyKey}, {terms(action.request)}.
+            This page cannot report the outcome of that request.</>
+          )}
+          {action.request && action.reason === 'blocked' && <> The unresolved request: {terms(action.request)}.</>}
+          {action.request && !action.joined && action.reason !== 'claim-blocked' && action.reason !== 'blocked' && (
+            <> Request: {terms(action.request)}.</>
+          )}
+          {action.request && action.reason === 'failed' && <> Request: {terms(action.request)}.</>}
+          {guidance.actionAbandoned && <> {ABANDONED_REFUND_MESSAGE}</>}
           {guidance.replay && (
             /* The retry form below carries this exact key, so resubmitting is a replay. */
             <> Submit the same request again — it will replay rather than refund twice.</>
@@ -287,6 +326,9 @@ action = resolved.action;
             <> No form on this page carries its key, so a new submission would not replay it.
             Reconcile this refund before you start another one.</>
           )}
+          {action.reason === 'claim-blocked' && (guidance.waitForActiveRefund
+            ? <> Wait for that request to finish, then look up the order again before you submit another refund.</>
+            : <> Look up the order again before you submit another refund.</>)}
           {guidance.newRefundAfterAbandonment && <> {NEW_REFUND_INSTRUCTION}</>}
         </p>
       )}
@@ -298,10 +340,21 @@ action = resolved.action;
        retired, which can differ from the request just attempted (A4). */
     <section class="refund-result">
       <h2>Refund</h2>
-      <p role="status">
-        An operator recorded the saved refund as abandoned: {retiredRefund.quantity} ticket(s),
-        reason “{retiredRefund.reason}”.
+      <p role="status" data-refund-notice="retired">
+        An operator recorded the saved refund as abandoned: {terms(retiredRefund)}.
         {guidance.newRefundAfterRetirement && <> {NEW_REFUND_INSTRUCTION}</>}
+      </p>
+    </section>
+  )}
+
+  {activeRefund && guidance.refundInProgress && (
+    /* Every response that finds a refund being sent says so, except the responses
+       whose action already does: a claim-blocked or a joined submission. */
+    <section class="refund-progress">
+      <h2>Refund in progress</h2>
+      <p role="status" data-refund-notice="in-progress">
+        A refund for this order is in progress: {terms(activeRefund)}. Wait for that request to
+        finish, then look up the order again before you submit another refund.
       </p>
     </section>
   )}
@@ -309,8 +362,9 @@ action = resolved.action;
   {refundRetry && (
     /* Rendered from the REQUEST, not from a reloaded order: the outage that lost
        the response may also have taken the read. Same key, same quantity, same
-       reason — so submitting this is a replay commerce recognises, never a
-       second refund. */
+       reason, so Commerce cannot make a second refund under it. A submission of
+       this form while the same key is being sent joins that request's local
+       dispatch and sends nothing. */
     <form method="post" action="" class="refund">
       <input type="hidden" name="_action" value="refund" />
       <input type="hidden" name="order_id" value={refundRetry.orderId} />
@@ -319,11 +373,13 @@ action = resolved.action;
       <input type="hidden" name="quantity" value={String(refundRetry.quantity)} />
       <input type="hidden" name="reason" value={refundRetry.reason} />
       <h2>Retry this refund</h2>
-      <p>Saved request: {refundRetry.quantity} ticket(s), reason “{refundRetry.reason}”.</p>
+      <p>Saved request: {terms(refundRetry)}.</p>
       <p>
-        Submitting this again replays the same request — commerce will return the original
-        refund rather than making a second one. Do not start a new refund for this order until
-        this has been resolved.
+        Submitting this sends the original key, quantity and reason again. A repeat under that
+        key cannot create a second refund. If another staff member submitted the original
+        request, Commerce can refuse your repeat: ask that staff member to retry it, or
+        reconcile the refund. Do not start a new refund for this order until this has been
+        resolved.
       </p>
       <button type="submit">Retry the same refund</button>
     </form>
@@ -447,5 +503,6 @@ action = resolved.action;
   .caveat { border-left: 3px solid #a8322d; padding-left: 0.8rem; }
   .refund { max-width: 30rem; }
   .refund-result { border-left: 3px solid var(--accent); padding-left: 0.8rem; margin: 1.5rem 0; }
+  .refund-progress { border-left: 3px solid #a8322d; padding-left: 0.8rem; margin: 1.5rem 0; }
   .ticket { border-top: 1px solid var(--muted); padding-top: 0.5rem; margin-top: 1rem; }
 </style>
