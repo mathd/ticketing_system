@@ -732,7 +732,10 @@ func TestFeeLossReasonWireValuesArePinned(t *testing.T) {
 // TKT-617: rows that pull each ranking axis against every later one, with the
 // fee resolver's own fixtures. In each row the winner has the HIGHER id and the
 // LOWER priority, so only the axis named in the row can make it win, and the
-// row fails by itself when that axis of the shared comparator breaks.
+// row fails by itself when that axis of the shared comparator breaks. The
+// ordinary exact-channel case is not repeated here: "an exact channel beats
+// channel-agnostic even at lower priority" in TestSelectFeeRulesTruthTable
+// already gives the agnostic loser the higher priority and the lower id.
 func TestSelectFeeRulesEachAxisDecidesAgainstLaterAxes(t *testing.T) {
 	reseller := ptr("reseller")
 	tests := []struct {
@@ -747,13 +750,6 @@ func TestSelectFeeRulesEachAxisDecidesAgainstLaterAxes(t *testing.T) {
 			rules: []FeeRule{fee(2, ScopeSlot, "service"),
 				feeWithPriority(feeWithChannel(fee(1, ScopeVenue, "service"), "reseller"), 9)},
 			want: map[uuid.UUID]string{ruleID(1): ReasonLessSpecific},
-		},
-		{
-			name:    "ordinary exact channel beats a louder agnostic rule",
-			channel: reseller,
-			rules: []FeeRule{feeWithChannel(fee(2, ScopeEvent, "service"), "reseller"),
-				feeWithPriority(fee(1, ScopeEvent, "service"), 9)},
-			want: map[uuid.UUID]string{ruleID(1): ReasonLessChannelSpecific},
 		},
 		{
 			name: "forced broader scope beats a louder forced narrower rule",

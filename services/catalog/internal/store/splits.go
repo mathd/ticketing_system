@@ -134,8 +134,10 @@ func SelectSplitSchedule(at time.Time, code string, channel *string, scopes Pric
 
 	sort.Slice(scoped, func(i, j int) bool { return scoped[i].ID.String() < scoped[j].ID.String() })
 
-	// NO DUPLICATE-ID GUARD HERE, and that is structural rather than an omission
-	// (TKT-306; ADR-046 §7's TKT-306 amendment has the table).
+	// NO DUPLICATE-ID GUARD HERE. The guard is DEFERRED, not structural (TKT-306;
+	// ADR-046 §7's TKT-306 amendment has the table). Its revisit trigger is in
+	// ADR-046 §7's TKT-617 amendment (TKT-617 plan decision D6): any change to
+	// this function's signature or to its fees_postgres.go caller reopens it.
 	//
 	// The price and fee resolvers refuse two rules sharing an id, because the last
 	// tie-break is the id and the winner would otherwise depend on input order. The
@@ -159,8 +161,7 @@ func SelectSplitSchedule(at time.Time, code string, channel *string, scopes Pric
 	//
 	// Calling this structural would suppress ADR-046 §7's revisit trigger on a
 	// MONEY-ALLOCATION path. TKT-617 shared the comparator and kept this guard
-	// deferred: any change to this function's signature or to its fees_postgres.go
-	// caller reopens it (ADR-046 §7, TKT-617 amendment).
+	// deferred, with the trigger named above.
 	//
 	// WHAT HAPPENS TODAY, measured: two schedules sharing an id and tied on every
 	// ranking axis produce an ORDER-DEPENDENT winner — [a,b] and [b,a] return

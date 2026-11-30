@@ -9,8 +9,12 @@ import "github.com/google/uuid"
 // shared. Each selector keeps its own arity and eligibility: SelectPricingRule
 // picks one rule or the base price, SelectFeeRules picks at most one rule per
 // fee code, and SelectSplitSchedule picks one schedule or an unsplit reason.
-// Each selector also keeps its own channel filter, duplicate-id guard,
-// currency check, window reasons, forced partition and provenance.
+// Each selector also keeps its own channel filter, window reasons, forced
+// partition and provenance. SelectPricingRule and SelectFeeRules also own
+// their duplicate-id guards and currency checks. SelectSplitSchedule has
+// neither: a split schedule has no currency, and its duplicate-id guard is
+// deferred (see the comment in SelectSplitSchedule and ADR-046 §7, TKT-617
+// amendment).
 
 // ruleRank is the part of a candidate that decides precedence. Each selector
 // projects its own rule type into it at the call site.

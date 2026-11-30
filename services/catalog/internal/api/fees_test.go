@@ -502,6 +502,14 @@ func TestFeeLossReasonEnumMatchesTheContract(t *testing.T) {
 		}
 		declared[s] = true
 	}
+	// The loss reasons SelectFeeRules is known to emit, listed by hand. This
+	// test is a parity check between these listed constants and the contract
+	// enum. It observes no resolver output, so a new return in ruleLossReason()
+	// (services/catalog/internal/store/rule_rank.go) does not fail it until
+	// someone adds the constant here. The evidence that the selector emits each
+	// reason is in the independent selector tables in
+	// services/catalog/internal/store/fees_test.go, for example
+	// TestFeeLossReasonsAreExactAndTotal and TestEveryFeeLossReasonIsReachable.
 	emitted := map[string]bool{
 		store.ReasonLessSpecific: true, store.ReasonForcedBroaderScope: true,
 		store.ReasonExcludedByForcedRule: true, store.ReasonLowerForcedScope: true,

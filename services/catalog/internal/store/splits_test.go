@@ -225,6 +225,14 @@ type splitLoserWant struct {
 	reason string
 }
 
+// expectedSchedule copies s with its parts in new storage, before the selector
+// runs. An expectation that shares the Parts array with the selector input
+// cannot see a selector that changes a part in place (ai-review R1-3).
+func expectedSchedule(s SplitSchedule) *SplitSchedule {
+	s.Parts = append([]SplitPart(nil), s.Parts...)
+	return &s
+}
+
 // assertSplitSelection checks a split outcome completely: resolver version,
 // mode, unsplit reason, the winner's id AND parts, and the complete candidate
 // list in its id-ascending order with each exact reason.
@@ -300,9 +308,17 @@ func TestSelectSplitScheduleEachAxisDecidesAgainstLaterAxes(t *testing.T) {
 			winner: 0, wantMode: SplitModeSplit,
 			wantLosers: []splitLoserWant{{ruleID(1), ReasonLowerPriority}},
 		},
+		// With DISTINCT ids, a tie on every other axis is decided by the id in
+		// both input orders. The same-id case is the order-dependent gap pinned
+		// by TestSplitScheduleDuplicateIDsAreOrderDependent_Gap.
 		"the lowest id breaks a full tie": {
 			schedules: []SplitSchedule{sched(2, ScopeEvent, "service"), sched(1, ScopeEvent, "service")},
 			winner:    1, wantMode: SplitModeSplit,
+			wantLosers: []splitLoserWant{{ruleID(2), ReasonStableIDTiebreak}},
+		},
+		"the lowest id breaks a full tie with the lowest id first": {
+			schedules: []SplitSchedule{sched(1, ScopeEvent, "service"), sched(2, ScopeEvent, "service")},
+			winner:    0, wantMode: SplitModeSplit,
 			wantLosers: []splitLoserWant{{ruleID(2), ReasonStableIDTiebreak}},
 		},
 		"forced broader scope beats a louder forced narrower schedule": {
@@ -401,30 +417,12 @@ func TestSelectSplitScheduleEachAxisDecidesAgainstLaterAxes(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			got := SelectSplitSchedule(feeAt, "service", tc.channel, feeScopes, tc.schedules)
 			var want *SplitSchedule
 			if tc.winner >= 0 {
-				want = &tc.schedules[tc.winner]
+				want = expectedSchedule(tc.schedules[tc.winner])
 			}
+			got := SelectSplitSchedule(feeAt, "service", tc.channel, feeScopes, tc.schedules)
 			assertSplitSelection(t, got, tc.wantMode, tc.wantReason, want, tc.wantLosers)
-		})
-	}
-}
-
-// TKT-617: with DISTINCT ids, a tie on every other axis is decided by the id,
-// whatever the input order. Both orders give the same winner and the same parts.
-// The same-id case is the order-dependent gap pinned by
-// TestSplitScheduleDuplicateIDsAreOrderDependent_Gap.
-func TestSelectSplitScheduleDistinctIDTieIsInputOrderIndependent(t *testing.T) {
-	low, high := sched(1, ScopeEvent, "service"), sched(2, ScopeEvent, "service")
-	for name, input := range map[string][]SplitSchedule{
-		"low first":  {low, high},
-		"high first": {high, low},
-	} {
-		t.Run(name, func(t *testing.T) {
-			got := SelectSplitSchedule(feeAt, "service", nil, feeScopes, input)
-			assertSplitSelection(t, got, SplitModeSplit, "", &low,
-				[]splitLoserWant{{ruleID(2), ReasonStableIDTiebreak}})
 		})
 	}
 }

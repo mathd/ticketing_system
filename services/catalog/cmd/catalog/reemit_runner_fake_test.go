@@ -28,64 +28,67 @@ func (c portCall) String() string {
 	return fmt.Sprintf("%s(after=%s, limit=%d)", c.method, c.after, c.limit)
 }
 
-func listCall(method string, after *uuid.UUID) portCall {
-	a := "nil"
-	if after != nil {
-		a = after.String()
+// wantPageLimit is the page size the TKT-617 plan states for every
+// re-emission command. It is a literal, not reemitBatchSize, so a change to the
+// production constant fails the trace (ai-review A1-3).
+const wantPageLimit = 100
+
+func cursorString(after *uuid.UUID) string {
+	if after == nil {
+		return "nil"
 	}
-	return portCall{method: method, after: a, limit: reemitBatchSize}
+	return after.String()
+}
+
+func listCall(method string, after *uuid.UUID) portCall {
+	return portCall{method: method, after: cursorString(after), limit: wantPageLimit}
 }
 
 func publishCall(method string, row store.Performance) portCall {
 	return portCall{method: method, row: row.ID}
 }
 
-// fakePage is one scripted list result.
+// fakePage is one scripted list result. during, if set, runs inside the list
+// call, before the fake reads the context it received.
 type fakePage struct {
-	rows []store.Performance
-	err  error
+	rows   []store.Performance
+	err    error
+	during func()
 }
 
 // reemitFake implements both runner ports with distinguishable methods. It
 // records the method name, cursor, limit and row of every call, so a runner
 // that uses another command's list or publish method fails on its trace.
 //
-// It serves either a keyset over rows (rows != nil) or the scripted pages in
-// call order. A list call after the last scripted page fails the test at
-// once, so a bad cursor or a missing stop cannot hang it.
+// It serves the scripted pages in call order. A list call after the last
+// scripted page fails the test at once, so a bad cursor or a missing stop
+// cannot hang it.
 //
-// Like the real JetStream publisher, publish returns ctx.Err() when the
-// context is done: nats.go refuses to send on a done context.
+// Like the real ports, list and publish return the error of the context they
+// received when it is done: the Postgres query and nats.go both refuse a done
+// context. A runner that gives list or publish another context than its own
+// therefore shows in the trace and in the error.
 type reemitFake struct {
 	t         *testing.T
-	rows      []store.Performance
 	pages     []fakePage
 	onPublish func(store.Performance) error
 	calls     []portCall
 	published []store.Performance
 }
 
-func (f *reemitFake) list(method string, after *uuid.UUID, limit int) ([]store.Performance, error) {
-	f.calls = append(f.calls, portCall{method: method, after: listCall(method, after).after, limit: limit})
-	if len(f.calls) > 10*reemitBatchSize {
-		f.t.Fatalf("runaway runner: %d calls", len(f.calls))
-	}
-	if f.rows != nil {
-		start := 0
-		if after != nil {
-			for i, r := range f.rows {
-				if r.ID == *after {
-					start = i + 1
-				}
-			}
-		}
-		return f.rows[start:min(start+limit, len(f.rows))], nil
-	}
+func (f *reemitFake) list(ctx context.Context, method string, after *uuid.UUID, limit int) ([]store.Performance, error) {
+	f.calls = append(f.calls, portCall{method: method, after: cursorString(after), limit: limit})
 	if len(f.pages) == 0 {
 		f.t.Fatalf("unexpected list call %s after the scripted pages; trace %v", f.calls[len(f.calls)-1], f.calls)
 	}
 	p := f.pages[0]
 	f.pages = f.pages[1:]
+	if p.during != nil {
+		p.during()
+	}
+	if err := ctx.Err(); err != nil {
+		return p.rows, err
+	}
 	return p.rows, p.err
 }
 
@@ -103,16 +106,16 @@ func (f *reemitFake) publish(ctx context.Context, method string, perf store.Perf
 	return nil
 }
 
-func (f *reemitFake) ListPublishedUngroupedPerformances(_ context.Context, after *uuid.UUID, limit int) ([]store.Performance, error) {
-	return f.list("ListPublishedUngroupedPerformances", after, limit)
+func (f *reemitFake) ListPublishedUngroupedPerformances(ctx context.Context, after *uuid.UUID, limit int) ([]store.Performance, error) {
+	return f.list(ctx, "ListPublishedUngroupedPerformances", after, limit)
 }
 
-func (f *reemitFake) ListOrphanPreventionCandidates(_ context.Context, after *uuid.UUID, limit int) ([]store.Performance, error) {
-	return f.list("ListOrphanPreventionCandidates", after, limit)
+func (f *reemitFake) ListOrphanPreventionCandidates(ctx context.Context, after *uuid.UUID, limit int) ([]store.Performance, error) {
+	return f.list(ctx, "ListOrphanPreventionCandidates", after, limit)
 }
 
-func (f *reemitFake) ListBestAvailableOrderingCandidates(_ context.Context, after *uuid.UUID, limit int) ([]store.Performance, error) {
-	return f.list("ListBestAvailableOrderingCandidates", after, limit)
+func (f *reemitFake) ListBestAvailableOrderingCandidates(ctx context.Context, after *uuid.UUID, limit int) ([]store.Performance, error) {
+	return f.list(ctx, "ListBestAvailableOrderingCandidates", after, limit)
 }
 
 func (f *reemitFake) PerformancePublishedBackfill(ctx context.Context, p store.Performance) error {
@@ -138,6 +141,7 @@ type reemitCommand struct {
 	listPrefix    string // before ": %w"
 	publishVerb   string // before " <id>: %w"
 	countKey      string
+	row           func(i int) store.Performance // a candidate row of this command's kind
 }
 
 var (
@@ -145,16 +149,19 @@ var (
 		name: "reemit-policies", run: runReemitPolicies, entry: reemitPolicies,
 		listMethod: "ListPublishedUngroupedPerformances", publishMethod: "PerformancePublishedBackfill",
 		listPrefix: "list published performances", publishVerb: "re-emit", countKey: "reemitted",
+		row: policyRow,
 	}
 	orphanCommand = reemitCommand{
 		name: "reemit-orphan-prevention", run: runReemitOrphanPrevention, entry: reemitOrphanPrevention,
 		listMethod: "ListOrphanPreventionCandidates", publishMethod: "PerformancePublishedOrphanCorrection",
 		listPrefix: "list orphan prevention candidates", publishVerb: "correct", countKey: "corrected",
+		row: func(int) store.Performance { return enabledSeatedRow() },
 	}
 	orderingCommand = reemitCommand{
 		name: "reemit-best-available-ordering", run: runReemitBestAvailableOrdering, entry: reemitBestAvailableOrdering,
 		listMethod: "ListBestAvailableOrderingCandidates", publishMethod: "PerformancePublishedBestAvailableOrderingCorrection",
 		listPrefix: "list best-available ordering candidates", publishVerb: "correct", countKey: "corrected",
+		row: func(int) store.Performance { return ruleOffSeatedRow() },
 	}
 )
 
@@ -162,10 +169,10 @@ func (c reemitCommand) countLine(n int) string {
 	return fmt.Sprintf("catalog %s: %s=%d\n", c.name, c.countKey, n)
 }
 
-func perfRows(n int) []store.Performance {
+func (c reemitCommand) rows(n int) []store.Performance {
 	rows := make([]store.Performance, n)
 	for i := range rows {
-		rows[i] = perfRow("single")
+		rows[i] = c.row(i)
 	}
 	return rows
 }
@@ -198,7 +205,7 @@ func testReemitRunner(t *testing.T, c reemitCommand) {
 	id := func(row store.Performance) *uuid.UUID { v := row.ID; return &v }
 
 	t.Run("two pages, the first short, then an empty page", func(t *testing.T) {
-		rows := perfRows(5)
+		rows := c.rows(5)
 		f := &reemitFake{t: t, pages: []fakePage{{rows: rows[:2]}, {rows: rows[2:]}, {}}}
 		err := runScripted(t, context.Background(), c, f, []portCall{
 			l(nil), p(rows[0]), p(rows[1]),
@@ -208,26 +215,40 @@ func testReemitRunner(t *testing.T, c reemitCommand) {
 		if err != nil {
 			t.Fatalf("err = %v, want nil", err)
 		}
-		if fmt.Sprint(f.published) != fmt.Sprint(rows) {
-			t.Errorf("published %v, want every row once, in order", f.published)
+		// Each listed row reaches the publisher unchanged, with the fields its
+		// event needs: the re-entry policy for policies, the bound seat map and
+		// the rule flag for the two corrections.
+		if len(f.published) != len(rows) {
+			t.Fatalf("published %d rows, want %d", len(f.published), len(rows))
+		}
+		for i := range rows {
+			if f.published[i] != rows[i] {
+				t.Errorf("published[%d] = %+v, want %+v", i, f.published[i], rows[i])
+			}
 		}
 	})
 
+	// ai-review R1-2: the signal arrives while the second list call runs, and
+	// the store returns the error of the context it received, as a cancelled
+	// Postgres query does. A runner that gave list another context would get
+	// the rows back and publish one.
 	t.Run("a list failure after a successful page", func(t *testing.T) {
-		rows := perfRows(3)
-		cause := errors.New("database gone")
+		rows := c.rows(3)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 		// The failing list also returns a row: the runner must publish none of it.
-		f := &reemitFake{t: t, pages: []fakePage{{rows: rows[:2]}, {rows: rows[2:], err: cause}}}
-		err := runScripted(t, context.Background(), c, f, []portCall{
+		f := &reemitFake{t: t, pages: []fakePage{{rows: rows[:2]}, {rows: rows[2:], during: cancel}}}
+		err := runScripted(t, ctx, c, f, []portCall{
 			l(nil), p(rows[0]), p(rows[1]), l(id(rows[1])),
 		}, 2)
-		if !errors.Is(err, cause) || err.Error() != c.listPrefix+": database gone" {
-			t.Fatalf("err = %v, want %q wrapping the cause", err, c.listPrefix+": database gone")
+		want := c.listPrefix + ": " + context.Canceled.Error()
+		if !errors.Is(err, context.Canceled) || err.Error() != want {
+			t.Fatalf("err = %v, want %q wrapping context.Canceled", err, want)
 		}
 	})
 
 	t.Run("a publish failure partway through a later page, then a fresh run", func(t *testing.T) {
-		rows := perfRows(5)
+		rows := c.rows(5)
 		cause := errors.New("broker down")
 		f := &reemitFake{t: t, pages: []fakePage{{rows: rows[:2]}, {rows: rows[2:]}},
 			onPublish: func(perf store.Performance) error {
@@ -267,7 +288,7 @@ func testReemitRunner(t *testing.T, c reemitCommand) {
 	})
 
 	t.Run("cancellation after a complete page", func(t *testing.T) {
-		rows := perfRows(2)
+		rows := c.rows(2)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		// The signal arrives after the last row of the page is published. No
@@ -290,7 +311,7 @@ func testReemitRunner(t *testing.T, c reemitCommand) {
 	// row with the command's publish verb; it adds no "catalog <cmd>: "
 	// prefix, which main.go adds when it prints the error.
 	t.Run("cancellation in the middle of a page", func(t *testing.T) {
-		rows := perfRows(3)
+		rows := c.rows(3)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		f := &reemitFake{t: t, pages: []fakePage{{rows: rows}},

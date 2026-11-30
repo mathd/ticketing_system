@@ -1037,7 +1037,9 @@ func TestDuplicateRuleIDsErrorOnlyWhenTheyCouldChangeTheAnswer(t *testing.T) {
 // the id) happens to pick the same winner. In each row below the winner has the
 // HIGHER id and the LOWER priority, so only the axis named in the row can make
 // it win. This is what lets a mutation of the shared comparator fail at the
-// price seam by itself.
+// price seam by itself. The ordinary exact-channel case is not repeated here:
+// channel_beats_a_higher_priority_agnostic_rule in TestSelectPricingRuleChannelAxis
+// already gives the agnostic loser the higher priority and the lower id.
 func TestSelectPricingRuleEachAxisDecidesAgainstLaterAxes(t *testing.T) {
 	reseller := chanReq("reseller")
 	tests := []struct {
@@ -1057,16 +1059,6 @@ func TestSelectPricingRuleEachAxisDecidesAgainstLaterAxes(t *testing.T) {
 			},
 			wantWinner: ruleB, wantAmount: 3100,
 			wantLosers: []loserWant{{ruleA, ReasonLessSpecific}},
-		},
-		{
-			name:      "ordinary_exact_channel_beats_agnostic_higher_priority_lower_id",
-			requested: reseller,
-			rules: []PriceRule{
-				onChannel(rule(ruleB, ScopeEvent, eventID, 2500), "reseller"),
-				withPriority(rule(ruleA, ScopeEvent, eventID, 3300), 9),
-			},
-			wantWinner: ruleB, wantAmount: 2500,
-			wantLosers: []loserWant{{ruleA, ReasonLessChannelSpecific}},
 		},
 		{
 			name: "forced_broader_scope_beats_forced_narrower_higher_priority_lower_id",
