@@ -44,7 +44,7 @@ const PERFORMANCE_ID = '70000000-0000-4000-8000-000000000001';
 const TICKET_TYPE_ID = '80000000-0000-4000-8000-000000000001';
 const CHANNEL_ID = '90000000-0000-4000-8000-000000000001';
 const REFUND_ID = 'a0000000-0000-4000-8000-000000000001';
-import { confirmsAbandonedRefund, getOrderState, refundOrder } from '../src/lib/commerce';
+import { confirmedAbandonedRefundKeys, getOrderState, refundOrder } from '../src/lib/commerce';
 import {
   getStaffAvailability,
   InventoryApiError,
@@ -818,30 +818,44 @@ describe('the order console reads (TKT-193)', () => {
   });
 });
 
-// TKT-525 R2-1. The staff order detail settles a saved retry that another staff
-// member cannot replay: true ONLY for a readable 200 naming this order, this
-// organizer and an abandoned refund under exactly this key. Everything else keeps
-// the saved retry.
-describe('the committed-abandonment read (TKT-525)', () => {
+// TKT-525 R2-1, TKT-616. The staff order detail settles a saved retry that another
+// staff member cannot replay. The page asks commerce once and tests the key it tracks
+// AFTER the wait, so the read returns every abandoned key of the scoped order, with
+// exact bytes. Only a readable 200 for this order and organizer supplies keys; only
+// rows with a string key and `abandoned === true` count. Every other answer is the
+// empty set, which keeps the saved retry.
+describe('the abandoned refund key set (TKT-525, TKT-616)', () => {
   const ORDER = 'abcdef01-2345-4678-89ab-cdef01234567';
-  const KEY = 'a0000000-0000-4000-8000-000000000001';
-  const ask = { orderId: ORDER, organizerId: TEST_ORGANIZER_ID, idempotencyKey: KEY, assertion: 'session-assertion' };
-  function detail(overrides: Record<string, unknown> = {}, refund: Record<string, unknown> = {}) {
+  // Two abandoned keys with letters, so a case-folding client changes them.
+  const ABANDONED_1 = 'AbCdEf01-0000-4000-8000-000000000001';
+  const ABANDONED_2 = 'a0000000-0000-4000-8000-00000000000b';
+  const ACTIVE = 'a0000000-0000-4000-8000-00000000000c';
+  const ask = { orderId: ORDER, organizerId: TEST_ORGANIZER_ID, assertion: 'session-assertion' };
+  function detail(overrides: Record<string, unknown> = {}) {
     return {
       order_id: ORDER,
       organizer_id: TEST_ORGANIZER_ID,
       status: 'completed',
       refunds: [
-        { refund_id: 'r-other', idempotency_key: 'another-key', abandoned: false },
-        { refund_id: 'r-1', idempotency_key: KEY, abandoned: true, ...refund },
+        { refund_id: 'r-1', idempotency_key: ABANDONED_1, abandoned: true },
+        { refund_id: 'r-2', idempotency_key: ACTIVE, abandoned: false },
+        null,
+        'not a row',
+        { refund_id: 'r-3', idempotency_key: 42, abandoned: true },
+        { refund_id: 'r-4', idempotency_key: 'a0000000-0000-4000-8000-00000000000d', abandoned: 'true' },
+        { refund_id: 'r-5', idempotency_key: 'a0000000-0000-4000-8000-00000000000e' },
+        { refund_id: 'r-6', abandoned: true },
+        { refund_id: 'r-7', idempotency_key: ABANDONED_2, abandoned: true },
       ],
       ...overrides,
     };
   }
+  const keysOf = async (req: typeof ask) => [...(await confirmedAbandonedRefundKeys(req))].sort();
 
-  it('confirms an abandoned refund under exactly this key, through the staff read', async () => {
+  it('returns exactly the abandoned keys of the scoped order, with their bytes, through the staff read', async () => {
     const calls = spyFetch(detail(), 200);
-    expect(await confirmsAbandonedRefund(ask)).toBe(true);
+    expect(await keysOf(ask)).toEqual([ABANDONED_1, ABANDONED_2].sort());
+    expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe(`http://localhost:8082/internal/orders/${ORDER}`);
     expect(calls[0].method).toBe('GET');
     expect(calls[0].headers['X-Commerce-Staff-Write-Token']).toBe('commerce-test-credential');
@@ -850,45 +864,57 @@ describe('the committed-abandonment read (TKT-525)', () => {
 
   // R3-2. The form accepts an uppercase UUID; commerce answers in canonical
   // lowercase. The order and organizer compare case-insensitively.
-  it('confirms when the order and organizer were asked in uppercase and commerce answers lowercase', async () => {
+  it('accepts an answer whose order and organizer differ from the request only in case', async () => {
     const calls = spyFetch(detail(), 200);
-    expect(await confirmsAbandonedRefund({
-      ...ask,
-      orderId: ORDER.toUpperCase(),
-      organizerId: TEST_ORGANIZER_ID.toUpperCase(),
-    })).toBe(true);
+    expect(await keysOf({ ...ask, orderId: ORDER.toUpperCase(), organizerId: TEST_ORGANIZER_ID.toUpperCase() }))
+      .toEqual([ABANDONED_1, ABANDONED_2].sort());
     expect(calls[0].url).toBe(`http://localhost:8082/internal/orders/${ORDER.toUpperCase()}`);
   });
 
-  it('confirms when the organizer differs only in case', async () => {
+  it('accepts an organizer that commerce spells in another case', async () => {
     const organizer = 'fedcba98-7654-4321-8fed-cba987654321';
-    spyFetch(detail({ organizer_id: organizer }), 200);
-    expect(await confirmsAbandonedRefund({ ...ask, organizerId: organizer.toUpperCase() })).toBe(true);
+    spyFetch(detail({ organizer_id: organizer.toUpperCase() }), 200);
+    expect(await keysOf({ ...ask, organizerId: organizer })).toEqual([ABANDONED_1, ABANDONED_2].sort());
   });
 
   it.each([
-    ['the key is not abandoned', detail({}, { abandoned: false }), 200],
-    ['the key differs only in case', detail({}, { idempotency_key: KEY.toUpperCase() }), 200],
-    ['the order id is not a UUID', detail({ order_id: `${ORDER} ` }), 200],
-    ['the organizer id is not a UUID', detail({ organizer_id: 42 }), 200],
-    ['the abandoned flag is not a boolean', detail({}, { abandoned: 'true' }), 200],
-    ['the abandoned flag is absent', detail({}, { abandoned: undefined }), 200],
-    ['only another key is abandoned', detail({}, { idempotency_key: 'another-key-2' }), 200],
+    // The status gate, with an otherwise positive body.
+    ['commerce answers 201 with the same positive body', detail(), 201],
+    ['commerce answers 404', detail(), 404],
+    ['commerce answers 500 with the same positive body', detail(), 500],
+    // The identity gates, with an otherwise positive body.
     ['another order answered', detail({ order_id: 'deadbeef-1234-4567-89ab-cdef01234567' }), 200],
     ['another organizer answered', detail({ organizer_id: '00000000-0000-0000-0000-000000000002' }), 200],
+    ['the order id is not a UUID', detail({ order_id: `${ORDER} ` }), 200],
+    ['the order id is missing', detail({ order_id: undefined }), 200],
+    ['the organizer id is not a UUID', detail({ organizer_id: 42 }), 200],
+    // The rows.
     ['the refunds are missing', detail({ refunds: undefined }), 200],
-    ['commerce answers 404', { error: 'not found' }, 404],
-    ['commerce answers 500', detail(), 500],
-  ])('keeps the saved retry when %s', async (_name, body, status) => {
+    ['the refunds are not an array', detail({ refunds: { 0: { idempotency_key: ABANDONED_1, abandoned: true } } }), 200],
+    ['no row is abandoned', detail({ refunds: [{ refund_id: 'r-1', idempotency_key: ABANDONED_1, abandoned: false }] }), 200],
+    ['the body is not an object', ['not', 'an', 'object'], 200],
+  ])('returns the empty set when %s', async (_name, body, status) => {
     spyFetch(body, status);
-    expect(await confirmsAbandonedRefund(ask)).toBe(false);
+    expect(await keysOf(ask)).toEqual([]);
   });
 
-  it('keeps the saved retry when commerce cannot be reached', async () => {
+  it('returns the empty set when the body is not JSON', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>not json</html>', { status: 200 })));
+    expect(await keysOf(ask)).toEqual([]);
+  });
+
+  it('returns the empty set when commerce cannot be reached', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => {
       throw new TypeError('fetch failed');
     }));
-    expect(await confirmsAbandonedRefund(ask)).toBe(false);
+    expect(await keysOf(ask)).toEqual([]);
+  });
+
+  it('fails as a configuration error when the credential is missing', async () => {
+    delete process.env.COMMERCE_STAFF_WRITE_TOKEN;
+    const calls = spyFetch(detail(), 200);
+    await expect(confirmedAbandonedRefundKeys(ask)).rejects.toThrow('COMMERCE_STAFF_WRITE_TOKEN is not set');
+    expect(calls).toEqual([]);
   });
 });
 

@@ -208,37 +208,45 @@ export async function refundOrder(req: RefundRequest): Promise<RefundOutcome> {
 }
 
 /**
- * What the page says when commerce settles a refund key as abandoned. It does
- * not say that nothing reached the payment provider: a request admitted before
- * the abandonment can have reached it (ADR-087 §13).
+ * What the page says when commerce settles a refund key as abandoned. It states the
+ * fact only. It does not say that nothing reached the payment provider: a request
+ * admitted before the abandonment can have reached it (ADR-087 §13). The page adds
+ * the instruction to submit a new refund only when it renders a fresh form and no
+ * other refund outcome is unknown (TKT-616).
  */
-export const ABANDONED_REFUND_MESSAGE =
-  'An operator recorded this refund as abandoned. ' +
-  'If the buyer is still owed, submit a new refund below.';
+export const ABANDONED_REFUND_MESSAGE = 'An operator recorded this refund as abandoned.';
+
+/** The instruction that follows an abandonment when the page renders a fresh refund form. */
+export const NEW_REFUND_INSTRUCTION = 'If the buyer is still owed, submit a new refund below.';
 
 /**
- * Whether commerce's staff order detail confirms a COMMITTED abandonment of the
- * refund behind exactly this organizer, order and idempotency key (TKT-525,
- * ADR-087).
+ * The idempotency keys of the refunds that commerce's staff order detail reports as
+ * abandoned, for exactly this organizer and order (TKT-525, ADR-087, TKT-616).
  *
- * The saved retry keeps the original request, actor included, because commerce
- * fingerprints the key over it. Another staff member's retry of that key is a
- * generic 409, not `refund_abandoned`, so the refund write cannot tell this page
- * that the key is settled. This read can: it is scoped by the session's verified
- * organizer assertion, not by the actor.
+ * The saved retry keeps the original key, quantity and reason. The actor comes from
+ * the session of the staff member who submits the retry, and commerce fingerprints
+ * the key over the actor too. Another staff member's retry of that key is therefore a
+ * generic 409, not `refund_abandoned`, so the refund write cannot tell this page that
+ * the key is settled. This read can: it is scoped by the session's verified organizer
+ * assertion, not by the actor.
  *
- * Fails closed. Any answer other than a readable 200 that names this order, this
- * organizer and an abandoned refund under this key is `false`, and the caller
- * keeps the saved retry. A redirect is refused before its body is read
- * (ADR-088), so a redirect target cannot confirm anything.
+ * One answer is one snapshot of the order's refunds. The page tests the key it
+ * finds in its tracker AFTER this wait, so a key that replaced the one seen before
+ * the read is confirmed only when commerce names it.
+ *
+ * Fails closed. Only a readable 200 that names this order and this organizer
+ * supplies keys, and only rows with a string key and `abandoned === true` count. Any
+ * other answer is the empty set. A redirect is refused before its body is read
+ * (ADR-088), so a redirect target cannot confirm anything. The keys keep their exact
+ * bytes: an idempotency key is opaque.
  */
-export async function confirmsAbandonedRefund(req: {
+export async function confirmedAbandonedRefundKeys(req: {
   orderId: string;
   organizerId: string;
-  idempotencyKey: string;
   /** The session's organizer assertion. Server-side only. */
   assertion: string;
-}): Promise<boolean> {
+}): Promise<ReadonlySet<string>> {
+  // OUTSIDE the try: a missing credential is a configuration defect, not "not confirmed".
   const credential = commerceStaffCredential();
   try {
     return await withUpstreamDeadline(async (signal) => {
@@ -249,22 +257,24 @@ export async function confirmsAbandonedRefund(req: {
         },
         signal,
       });
-      if (res.status !== 200) return false;
+      const keys = new Set<string>();
+      if (res.status !== 200) return keys;
       const b = responseObject(await res.json(), 'staff order detail');
       // Case-insensitive, as everywhere else on this console: the form accepts an
-      // uppercase UUID, and commerce answers in canonical lowercase (R3-2). The key
-      // below stays an exact match. A mismatch throws, and the catch answers false.
+      // uppercase UUID, and commerce answers in canonical lowercase (R3-2). A
+      // mismatch throws, and the catch answers the empty set.
       sameIdentity(uuid(b.order_id, 'order_id'), req.orderId, 'order_id');
       sameIdentity(uuid(b.organizer_id, 'organizer_id'), req.organizerId, 'organizer_id');
-      if (!Array.isArray(b.refunds)) return false;
-      return b.refunds.some((f: unknown) => {
-        if (typeof f !== 'object' || f === null) return false;
+      if (!Array.isArray(b.refunds)) return keys;
+      for (const f of b.refunds as unknown[]) {
+        if (typeof f !== 'object' || f === null) continue;
         const r = f as Record<string, unknown>;
-        return r.idempotency_key === req.idempotencyKey && r.abandoned === true;
-      });
+        if (typeof r.idempotency_key === 'string' && r.abandoned === true) keys.add(r.idempotency_key);
+      }
+      return keys;
     });
   } catch {
-    return false;
+    return new Set<string>();
   }
 }
 

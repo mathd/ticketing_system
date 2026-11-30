@@ -68,7 +68,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-039 | [An exchange settles the difference — one provider movement, two gross facts](ADR-039-exchange-settles-the-difference.md) | Accepted |
 | ADR-040 | [A cancellation refund is a durable run with a per-order ledger, and the refund key does not know about the run](ADR-040-event-cancellation-bulk-refund-runs.md) | Accepted; §3 ceiling qualified by ADR-087 for abandoned refunds; amended by TKT-607 |
 | ADR-041 | [Where an orphan-seat rule is arbitrated](ADR-041-orphan-seat-arbitration.md) | Accepted |
-| ADR-042 | [Staff identity lives in catalog; the back office holds the session](ADR-042-staff-identity-and-backoffice-sessions.md) | Accepted; TKT-191/194/197 amendments |
+| ADR-042 | [Staff identity lives in catalog; the back office holds the session](ADR-042-staff-identity-and-backoffice-sessions.md) | Accepted; TKT-191/194/197/616 amendments |
 | ADR-043 | [Where a service's auth guard lives — declared security vs inline check](ADR-043-where-a-service-auth-guard-lives.md) | Accepted |
 | ADR-044 | [Inventory serves public availability from memory](ADR-044-inventory-availability-cache.md) | Accepted |
 | ADR-045 | [Catalog serves its public reads from memory](ADR-045-catalog-public-read-cache.md) | Accepted |
