@@ -537,10 +537,13 @@ so it can expire or be evicted while its replay is in flight.
 4. **Different key: refuse.** A submission with another key is refused before it reaches Commerce.
    The page names the blocking request by key, quantity and reason, says that this response cannot
    report its outcome, and asks staff to look up the order again before another refund. That
-   response offers no fresh refund form, also when the claim ends during its lookup.
+   response offers no fresh refund form, also when the claim ends during its lookup. It asks staff
+   to wait first only while the same claim instance is still held. A later claim with the same key
+   is a different claim.
 5. **Visible while held.** Every other response that finds a held claim shows that a refund is in
-   progress and offers no fresh refund form. A saved retry form stays available, and the instruction
-   to wait replaces the instruction to use it.
+   progress and offers no fresh refund form. The status names the claim held at the page's final
+   read, also on a joined response. A saved retry form stays available, and the instruction to wait
+   replaces the instruction to use it.
 6. **Publication before release.** The owner saves or settles the retry, then releases the claim,
    then resolves the completion, in one turn. An ambiguous answer saves the request with a new
    24-hour window at the newest eviction position. A decided refusal of a saved retry keeps a live
@@ -550,6 +553,12 @@ so it can expire or be evicted while its replay is in flight.
 7. **Lifetime.** The claim lasts for the local dispatch and its synchronous outcome handling. The
    upstream call and its body read use the five-second `withUpstreamDeadline`. The claim has no TTL
    of its own.
+8. **Exact evidence before a fresh form.** A response offers no fresh refund form while its action,
+   its blocking saved refund or its joined owner names a key that no exact evidence settled. Only a
+   success, a coded abandonment, or Commerce's scoped staff detail naming that exact key as
+   abandoned settles it. The expiry or eviction of the saved retry, and the retirement of another
+   key, do not. Such a response tells staff to reconcile. It says a refund may or may not have been
+   applied only for an ambiguous answer whose own key is still unsettled.
 
 A Commerce read of an order's refunds (TKT-201) can replace the saved retry storage. It cannot
 replace the claim, because a read cannot see a request that is still in flight.

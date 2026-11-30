@@ -71,6 +71,9 @@ export const MAX_UNRESOLVED = 1000;
  * `completion` always resolves, with the owner's result or with a failure marker. It
  * never rejects: a rejection that no waiter handles would end the Node process and
  * lose every claim and saved retry.
+ *
+ * The tracker gives the same object for one claim for as long as that claim is held.
+ * Compare two values by identity to tell a claim from a later claim with the same key.
  */
 export type ActiveRefund = {
   /** The request the owner sends: its exact key and its effective terms. */
@@ -123,6 +126,8 @@ type Claim = {
   request: RefundInput;
   completion: Promise<RefundCompletion>;
   confirmedAbandoned: boolean;
+  /** The one public view of this claim. */
+  view: ActiveRefund;
 };
 
 /** Creates one isolated tracker. Production owns the instance exported below. */
@@ -135,11 +140,6 @@ export function createUnresolvedRefundTracker(
   // an order in upper case and staff B in lower case (TKT-525).
   const key = (organizerId: string, orderId: string) =>
     `${organizerId.toLowerCase()} ${orderId.toLowerCase()}`;
-  const view = (claim: Claim): ActiveRefund => ({
-    request: claim.request,
-    completion: claim.completion,
-    confirmedAbandoned: claim.confirmedAbandoned,
-  });
 
   return {
     note(organizerId, request) {
@@ -175,7 +175,7 @@ export function createUnresolvedRefundTracker(
 
     active(organizerId, orderId) {
       const claim = claims.get(key(organizerId, orderId));
-      return claim ? view(claim) : undefined;
+      return claim?.view;
     },
 
     acquire(organizerId, request) {
@@ -185,12 +185,22 @@ export function createUnresolvedRefundTracker(
       const completion = new Promise<RefundCompletion>((done) => {
         resolve = done;
       });
-      const claim: Claim = { request, completion, confirmedAbandoned: false };
+      const claim: Claim = {
+        request,
+        completion,
+        confirmedAbandoned: false,
+        view: {
+          request,
+          completion,
+          // Read when used, so a confirmation recorded later is visible to the owner.
+          get confirmedAbandoned() {
+            return claim.confirmedAbandoned;
+          },
+        },
+      };
       claims.set(k, claim);
       return {
-        get claim() {
-          return view(claim);
-        },
+        claim: claim.view,
         release() {
           // Identity, not key: a stale handle must not end a later claim on the same key.
           if (claims.get(k) !== claim) return false;

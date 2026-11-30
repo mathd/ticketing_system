@@ -104,11 +104,11 @@ function refusalAction(
     kind: 'refund-refused',
     reason,
     message,
-    subjectKey: request?.idempotencyKey ?? null,
     request,
     joined: false,
     unresolved: false,
     confirmedAbandoned: false,
+    blockingClaim: null,
     ...overrides,
   };
 }
@@ -183,11 +183,17 @@ describe('handleRefund: admission and the active claim', () => {
     // instead of waiting on the held response.
     const second = handleRefund(form(requestB), staff, tracker, dispatch);
     expect(writes).toHaveLength(1);
-    expect(await second).toEqual({
+    const blocked = await second;
+    expect(blocked).toEqual({
       kind: 'refund',
-      action: refusalAction('claim-blocked', CLAIM_BLOCKED_REFUND_MESSAGE, requestA),
+      action: refusalAction('claim-blocked', CLAIM_BLOCKED_REFUND_MESSAGE, requestA, {
+        blockingClaim: real.active(ORGANIZER, ORDER) ?? null,
+      }),
       clearTerms: true,
     });
+    // D46. The refusal holds the claim instance itself, so the page can tell it from a
+    // later claim with the same key.
+    expect(blocked.action.kind === 'refund-refused' && blocked.action.blockingClaim).toBe(real.active(ORGANIZER, ORDER));
 
     held.resolve(ambiguous);
     expect((await first).action).toEqual(
@@ -211,11 +217,13 @@ describe('handleRefund: admission and the active claim', () => {
 
     expect(b).toEqual({
       kind: 'refund',
-      action: refusalAction('claim-blocked', CLAIM_BLOCKED_REFUND_MESSAGE, requestA),
+      action: refusalAction('claim-blocked', CLAIM_BLOCKED_REFUND_MESSAGE, requestA, {
+        blockingClaim: tracker.active(ORGANIZER, ORDER) ?? null,
+      }),
       clearTerms: true,
     });
     answer(KEY_A).resolve({ ok: true, value: refundA });
-    expect((await replay).action).toEqual({ kind: 'refunded', refund: refundA, subjectKey: KEY_A, request: requestA, joined: false });
+    expect((await replay).action).toEqual({ kind: 'refunded', refund: refundA, request: requestA, joined: false });
     expect(sent.map((r) => [r.idempotencyKey, r.quantity, r.reason])).toEqual([[KEY_A, 2, 'first form']]);
     expect(tracker.find(ORGANIZER, ORDER)).toBeUndefined();
     expect(tracker.active(ORGANIZER, ORDER)).toBeUndefined();
@@ -232,7 +240,7 @@ describe('handleRefund: admission and the active claim', () => {
     expect(tracker.find(ORGANIZER, ORDER)).toBeUndefined();
     expect(tracker.active(ORGANIZER, ORDER)?.request).toEqual(requestA);
     // With the retry gone, the claim alone refuses another key.
-    expect((await handleRefund(form(requestB), staff, tracker, dispatch)).action).toMatchObject({ reason: 'claim-blocked', subjectKey: KEY_A });
+    expect((await handleRefund(form(requestB), staff, tracker, dispatch)).action).toMatchObject({ reason: 'claim-blocked', request: requestA });
 
     answer(KEY_A).resolve(ambiguous);
     await replay;
@@ -255,7 +263,7 @@ describe('handleRefund: admission and the active claim', () => {
     expect(tracker.clear(ORGANIZER, ORDER, KEY_A)).toBe(true);
     expect(tracker.confirmAbandoned(ORGANIZER, ORDER, KEY_A)).toBe(true);
     expect(tracker.active(ORGANIZER, ORDER)).toMatchObject({ request: requestA, confirmedAbandoned: true });
-    expect((await handleRefund(form(requestB), staff, tracker, dispatch)).action).toMatchObject({ reason: 'claim-blocked', subjectKey: KEY_A });
+    expect((await handleRefund(form(requestB), staff, tracker, dispatch)).action).toMatchObject({ reason: 'claim-blocked', request: requestA });
 
     answer(KEY_A).resolve(ambiguous);
     const result = await replay;
@@ -287,7 +295,7 @@ describe('handleRefund: a submission with the active key joins it', () => {
   it.each<[string, RefundOutcome, RefundActionResult]>([
     ['a success', { ok: true, value: refundA }, {
       kind: 'refund',
-      action: { kind: 'refunded', refund: refundA, subjectKey: KEY_A, request: requestA, joined: false },
+      action: { kind: 'refunded', refund: refundA, request: requestA, joined: false },
       clearTerms: true,
     }],
     ['a decided refusal with a status', notFound, {
@@ -328,7 +336,7 @@ describe('handleRefund: a submission with the active key joins it', () => {
     const joiner = handleRefund(form({ ...lower, orderId: LETTER_ORDER.toUpperCase(), reason: 'upper case' }), staff, tracker, dispatch);
     answer(KEY_A).resolve(ambiguous);
 
-    expect((await joiner).action).toMatchObject({ joined: true, request: lower, subjectKey: KEY_A });
+    expect((await joiner).action).toMatchObject({ joined: true, request: lower });
     await owner;
     expect(sent).toHaveLength(1);
   });
@@ -479,7 +487,7 @@ describe('handleRefund: clearTerms (A7)', () => {
     ['a first-attempt decided refusal', null, form(requestA), 'refused',
       refusalAction('refused', 'order has no captured money to refund', requestA), false],
     ['a success', null, form(requestA), 'refunded',
-      { kind: 'refunded', refund: refundA, subjectKey: KEY_A, request: requestA, joined: false }, true],
+      { kind: 'refunded', refund: refundA, request: requestA, joined: false }, true],
     ['a coded abandonment', null, form(requestA), 'abandoned',
       refusalAction('abandoned', 'An operator recorded this refund as abandoned.', requestA), true],
   ])('decides clearTerms for %s', async (_name, saved, submitted, answer, action, clearTerms) => {
@@ -537,20 +545,35 @@ type Setup = {
   savedResend?: string;
   /** A request that holds the order's active claim while the resolver runs. */
   claim?: RefundInput;
+  /**
+   * The action is a claim refusal by a claim on this request. `held`: the claim held
+   * now (`claim` must name the same request). `ended`: a claim that was released before
+   * `claim`, if any, was acquired, so a held `claim` is a later instance.
+   */
+  claimBlockedBy?: { request: RefundInput; instance: 'held' | 'ended' };
 } & Partial<Omit<ResolveInput, 'refunds' | 'resends' | 'mintKey'>>;
 
 /** The resolver with isolated real trackers and a counting key generator. */
 function resolve(setup: Setup = {}) {
-  const { savedRefund, savedResend, claim, ...overrides } = setup;
+  const { savedRefund, savedResend, claim, claimBlockedBy, ...overrides } = setup;
   const refunds = createUnresolvedRefundTracker();
   const resends = createUnresolvedRedeliveryTracker();
   if (savedRefund) refunds.note(ORGANIZER, savedRefund);
   if (savedResend) resends.note(ORGANIZER, { orderId: ORDER, idempotencyKey: savedResend });
+  let blockingClaim: ActiveRefund | null = null;
+  if (claimBlockedBy?.instance === 'ended') {
+    const ended = refunds.acquire(ORGANIZER, claimBlockedBy.request);
+    blockingClaim = ended.claim;
+    ended.release();
+  }
   const owner = claim ? refunds.acquire(ORGANIZER, claim) : undefined;
+  if (claimBlockedBy?.instance === 'held') blockingClaim = owner?.claim ?? null;
+  const action: OrderPageAction = claimBlockedBy
+    ? refusalAction('claim-blocked', CLAIM_BLOCKED_REFUND_MESSAGE, claimBlockedBy.request, { blockingClaim })
+    : (overrides.action ?? { kind: 'none' });
   let minted = 0;
   const result = resolveOrderForms({
     organizerId: ORGANIZER,
-    action: { kind: 'none' },
     view: completedView,
     lookupOrderId: ORDER,
     refundOrderId: ORDER,
@@ -562,14 +585,17 @@ function resolve(setup: Setup = {}) {
     resends,
     mintKey: () => `f0000000-0000-4000-8000-0000000000${String(++minted).padStart(2, '0')}`,
     ...overrides,
+    action,
   });
-  return { result, refunds, resends, owner };
+  return { result, refunds, resends, owner, action };
 }
 
 const noGuidance: OrderGuidance = {
   replay: false,
   retrySavedRefund: false,
+  retryExactKey: false,
   reconcile: false,
+  outcomeUnknown: false,
   actionAbandoned: false,
   newRefundAfterAbandonment: false,
   newRefundAfterRetirement: false,
@@ -582,6 +608,7 @@ const refundAmbiguous = (request: RefundInput, overrides = {}): OrderPageAction 
 const refundUnresolvedRefusal = (request: RefundInput, overrides = {}): OrderPageAction =>
   refusalAction('refused', 'refund unresolved', request, { unresolved: true, ...overrides });
 const refundBlocked = (request: RefundInput): OrderPageAction => refusalAction('blocked', BLOCKED_REFUND_MESSAGE, request);
+/** A claim refusal with no claim instance, for cases where no claim is held at the final read. */
 const claimBlocked = (request: RefundInput): OrderPageAction =>
   refusalAction('claim-blocked', CLAIM_BLOCKED_REFUND_MESSAGE, request);
 const codedAbandonment = (request: RefundInput): OrderPageAction =>
@@ -590,7 +617,7 @@ const resendAmbiguous = (key: string): OrderPageAction => ({
   kind: 'redelivery-refused', message: 'redeliver tickets', ambiguous: true, subjectKey: key,
 });
 const resent: OrderPageAction = {
-  kind: 'redelivered', redelivery: { orderId: ORDER, ticketCount: 2, replay: false }, subjectKey: RESEND_KEY,
+  kind: 'redelivered', redelivery: { orderId: ORDER, ticketCount: 2, replay: false },
 };
 
 describe('resolveOrderForms: prefill and form eligibility', () => {
@@ -625,9 +652,9 @@ describe('resolveOrderForms: prefill and form eligibility', () => {
       retry: requestA, fresh: null, resend: { key: FRESH, resuming: false },
     }],
     // These withhold the fresh form for the whole response, also with no claim left.
-    ['a claim-blocked submission after the blocking request ended', { action: claimBlocked(requestA), clearTerms: true }, {
-      retry: null, fresh: null, resend: { key: FRESH, resuming: false },
-    }],
+    ['a claim-blocked submission after the blocking request ended', {
+      claimBlockedBy: { request: requestA, instance: 'ended' }, clearTerms: true,
+    }, { retry: null, fresh: null, resend: { key: FRESH, resuming: false } }],
     ['a joined submission whose owner failed', {
       action: refusalAction('failed', OWNER_FAILED_REFUND_MESSAGE, requestA, { joined: true }), clearTerms: true,
     }, { retry: null, fresh: null, resend: { key: FRESH, resuming: false } }],
@@ -635,6 +662,36 @@ describe('resolveOrderForms: prefill and form eligibility', () => {
       action: refusalAction('failed', OWNER_FAILED_REFUND_MESSAGE, requestA, { joined: true }), clearTerms: true,
       savedRefund: requestA, sawSavedRefund: true,
     }, { retry: requestA, fresh: null, resend: { key: FRESH, resuming: false } }],
+    // D45 (R4-1). No fresh form while the action, its blocker or its joined owner names a
+    // key that no exact evidence settled. Expiry and eviction are not evidence.
+    ['an unresolved decided refusal whose saved entry expired during the waits', {
+      action: refundUnresolvedRefusal(requestA), clearTerms: true, sawSavedRefund: true,
+    }, { retry: null, fresh: null, resend: { key: FRESH, resuming: false } }],
+    ['an ambiguous refund whose saved entry is gone', { action: refundAmbiguous(requestA), clearTerms: true }, {
+      retry: null, fresh: null, resend: { key: FRESH, resuming: false },
+    }],
+    ['a joined unresolved refusal whose saved entry is gone', {
+      action: refundUnresolvedRefusal(requestA, { joined: true }), clearTerms: true,
+    }, { retry: null, fresh: null, resend: { key: FRESH, resuming: false } }],
+    ['an ambiguous refund beside the retirement of another key', {
+      action: refundAmbiguous(requestA), clearTerms: true, savedRefund: requestB, sawSavedRefund: true,
+      abandonedRefundKeys: new Set([KEY_B]),
+    }, { retry: null, fresh: null, resend: { key: FRESH, resuming: false } }],
+    ['a saved-key refusal whose blocker expired during the waits', {
+      action: refundBlocked(requestA), clearTerms: true, sawSavedRefund: true,
+    }, { retry: null, fresh: null, resend: { key: FRESH, resuming: false } }],
+    ['a saved-key refusal whose blocker is confirmed abandoned after another response retired it', {
+      action: refundBlocked(requestA), clearTerms: true, sawSavedRefund: true, abandonedRefundKeys: new Set([KEY_A]),
+    }, { retry: null, fresh: { quantity: '', reason: '' }, resend: { key: FRESH, resuming: false } }],
+    ['an unresolved refusal whose key the detail confirms', {
+      action: refundUnresolvedRefusal(requestA), clearTerms: true, abandonedRefundKeys: new Set([KEY_A]),
+    }, { retry: null, fresh: { quantity: '', reason: '' }, resend: { key: FRESH, resuming: false } }],
+    ['an unresolved refusal whose key the detail confirms only in another case', {
+      action: refundUnresolvedRefusal(requestC), clearTerms: true, abandonedRefundKeys: new Set([KEY_C.toUpperCase()]),
+    }, { retry: null, fresh: null, resend: { key: FRESH, resuming: false } }],
+    ['a first-attempt decided refusal, which settled its key', {
+      action: refusalAction('refused', 'refund unresolved', requestA),
+    }, { retry: null, fresh: { quantity: '4', reason: 'typed terms' }, resend: { key: FRESH, resuming: false } }],
   ])('%s', (_name, setup, want) => {
     const { result } = resolve(setup);
     expect(result.refundRetry).toEqual(want.retry);
@@ -655,35 +712,64 @@ describe('resolveOrderForms: prefill and form eligibility', () => {
 
 describe('resolveOrderForms: retry guidance', () => {
   it.each<[string, Setup, Partial<OrderGuidance>]>([
-    ['an ambiguous refund whose key is on the retry form', { action: refundAmbiguous(requestA), savedRefund: requestA }, { replay: true }],
-    ['an ambiguous refund beside a retry for another key', { action: refundAmbiguous(requestA), savedRefund: requestB }, { reconcile: true }],
+    ['an ambiguous refund whose key is on the retry form', { action: refundAmbiguous(requestA), savedRefund: requestA }, {
+      replay: true, outcomeUnknown: true,
+    }],
+    ['an ambiguous refund beside a retry for another key', { action: refundAmbiguous(requestA), savedRefund: requestB }, {
+      reconcile: true, outcomeUnknown: true,
+    }],
     ['an ambiguous refund beside a retry whose key differs only in case', {
       action: refundAmbiguous({ ...requestC, idempotencyKey: KEY_C.toUpperCase() }), savedRefund: requestC,
-    }, { reconcile: true }],
-    ['an ambiguous refund beside a fresh form', { action: refundAmbiguous(requestA) }, { reconcile: true }],
-    ['an ambiguous refund with no form at all', { action: refundAmbiguous(requestA), view: unavailableView }, { reconcile: true }],
-    // A decided refusal of a saved retry leaves its key unresolved too.
-    ['an unresolved decided refusal whose key is on the retry form', { action: refundUnresolvedRefusal(requestA), savedRefund: requestA }, { replay: true }],
-    ['an unresolved decided refusal beside a fresh form', { action: refundUnresolvedRefusal(requestA) }, { reconcile: true }],
+    }, { reconcile: true, outcomeUnknown: true }],
+    ['an ambiguous refund whose saved entry is gone', { action: refundAmbiguous(requestA) }, { reconcile: true, outcomeUnknown: true }],
+    ['an ambiguous refund with no form at all', { action: refundAmbiguous(requestA), view: unavailableView }, {
+      reconcile: true, outcomeUnknown: true,
+    }],
+    // A decided refusal of a saved retry leaves its key unresolved too. Its alert states
+    // the exact-key guarantee, not a replay promise (A4-1): Commerce can refuse a repeat
+    // from another staff member.
+    ['an unresolved decided refusal whose key is on the retry form', { action: refundUnresolvedRefusal(requestA), savedRefund: requestA }, {
+      retryExactKey: true,
+    }],
+    ['a joined unresolved decided refusal whose key is on the retry form', {
+      action: refundUnresolvedRefusal(requestA, { joined: true }), savedRefund: requestA,
+    }, { retryExactKey: true }],
+    ['an unresolved decided refusal whose saved entry is gone', { action: refundUnresolvedRefusal(requestA) }, { reconcile: true }],
     ['a blocked refund whose blocking key is on the retry form', { action: refundBlocked(requestA), savedRefund: requestA }, { retrySavedRefund: true }],
-    ['a blocked refund beside a retry for another key', { action: refundBlocked(requestA), savedRefund: requestB }, {}],
-    ['a blocked refund beside a fresh form', { action: refundBlocked(requestA) }, {}],
+    // D45. An unsettled blocker on no rendered form gets the reconcile instruction.
+    ['a blocked refund beside a retry for another key', { action: refundBlocked(requestA), savedRefund: requestB }, { reconcile: true }],
+    ['a blocked refund whose blocker expired', { action: refundBlocked(requestA) }, { reconcile: true }],
+    ['a blocked refund whose blocker is confirmed abandoned', { action: refundBlocked(requestA), abandonedRefundKeys: new Set([KEY_A]) }, {}],
     // Wait guidance takes precedence over every instruction to use the saved form.
     ['a blocked refund whose key is on the retry form while a refund is being sent', {
       action: refundBlocked(requestA), savedRefund: requestA, claim: requestA,
     }, { refundInProgress: true }],
     ['an ambiguous refund whose key is on the retry form while a refund is being sent', {
       action: refundAmbiguous(requestA), savedRefund: requestA, claim: requestA,
+    }, { refundInProgress: true, outcomeUnknown: true }],
+    ['an unresolved decided refusal whose key is on the retry form while a refund is being sent', {
+      action: refundUnresolvedRefusal(requestA), savedRefund: requestA, claim: requestA,
     }, { refundInProgress: true }],
-    ['a claim-blocked submission while the blocking request is still sent', { action: claimBlocked(requestA), claim: requestA }, {
-      waitForActiveRefund: true,
-    }],
-    ['a claim-blocked submission after the blocking request ended', { action: claimBlocked(requestA) }, {}],
+    // D46 (R4-2). The wait instruction is for the same claim instance only. Progress
+    // always describes the claim held at the final read.
+    ['a claim-blocked submission while the blocking claim is still held', {
+      claimBlockedBy: { request: requestA, instance: 'held' }, claim: requestA,
+    }, { waitForActiveRefund: true }],
+    ['a claim-blocked submission after the blocking claim ended', { claimBlockedBy: { request: requestA, instance: 'ended' } }, {}],
+    ['a claim-blocked submission while a later claim with the same key is held', {
+      claimBlockedBy: { request: requestA, instance: 'ended' }, claim: requestA,
+    }, { refundInProgress: true }],
+    ['a claim-blocked submission while a later claim with another key is held', {
+      claimBlockedBy: { request: requestA, instance: 'ended' }, claim: requestB,
+    }, { refundInProgress: true }],
     ['a joined result while a later refund is being sent', {
-      action: { kind: 'refunded', refund: refundA, subjectKey: KEY_A, request: requestA, joined: true }, claim: requestB,
-    }, {}],
+      action: { kind: 'refunded', refund: refundA, request: requestA, joined: true }, claim: requestB,
+    }, { refundInProgress: true }],
+    ['a joined ambiguous answer while a later refund is being sent', {
+      action: refundAmbiguous(requestA, { joined: true }), claim: requestB,
+    }, { refundInProgress: true, reconcile: true, outcomeUnknown: true }],
     ['a successful refund while a later refund is being sent', {
-      action: { kind: 'refunded', refund: refundA, subjectKey: KEY_A, request: requestA, joined: false }, claim: requestB,
+      action: { kind: 'refunded', refund: refundA, request: requestA, joined: false }, claim: requestB,
     }, { refundInProgress: true }],
     ['a parse refusal while a refund is being sent', {
       action: refusalAction('invalid', 'Quantity must be a whole number between 1 and 50.', null), claim: requestA, clearTerms: true,
@@ -705,10 +791,12 @@ describe('resolveOrderForms: retry guidance', () => {
       action: codedAbandonment(requestA), clearTerms: true, savedRefund: requestB,
     }, {}],
   ])('%s', (_name, setup, want) => {
-    const { result } = resolve(setup);
+    const { result, action } = resolve(setup);
     expect(result.guidance).toEqual({ ...noGuidance, ...want });
-    // The action, and so its unknown-outcome warning, survives every mismatch.
-    expect(result.action).toEqual(setup.action ?? { kind: 'none' });
+    // The action, and so its own message, survives every mismatch.
+    expect(result.action).toEqual(action);
+    // Progress names the claim held at the final read, never the blocking request.
+    expect(result.activeRefund).toEqual(setup.claim ?? null);
   });
 
   it('keeps a resend result and its form beside a refund in progress, with no fresh refund form', () => {
@@ -725,7 +813,7 @@ describe('resolveOrderForms: retirement and confirmation', () => {
   const refusalOf = (request: RefundInput | null): OrderPageAction =>
     refusalAction(request === null ? 'invalid' : 'refused', 'refused', request);
 
-  it.each<[string, Setup, { retired: RefundInput | null; kept: RefundInput | undefined; action: 'kept' | 'none'; newRefund: boolean }]>([
+  it.each<[string, Setup, { retired: RefundInput | null; kept: RefundInput | undefined; action: 'kept' | 'none'; newRefund: boolean; fresh?: boolean; unknown?: boolean }]>([
     ['the tracked key is confirmed and cleared, with a refusal of that key', {
       savedRefund: requestA, sawSavedRefund: true, abandonedRefundKeys: new Set([KEY_A]), action: refusalOf(requestA),
     }, { retired: requestA, kept: undefined, action: 'none', newRefund: true }],
@@ -746,7 +834,7 @@ describe('resolveOrderForms: retirement and confirmation', () => {
     }, { retired: requestA, kept: undefined, action: 'kept', newRefund: true }],
     ['an unknown outcome for another key', {
       savedRefund: requestB, sawSavedRefund: true, abandonedRefundKeys: new Set([KEY_B]), action: refundAmbiguous(requestA), clearTerms: true,
-    }, { retired: requestB, kept: undefined, action: 'kept', newRefund: false }],
+    }, { retired: requestB, kept: undefined, action: 'kept', newRefund: false, fresh: false, unknown: true }],
     ['a resend result', {
       savedRefund: requestA, sawSavedRefund: true, abandonedRefundKeys: new Set([KEY_A]), action: resent,
     }, { retired: requestA, kept: undefined, action: 'kept', newRefund: true }],
@@ -756,11 +844,16 @@ describe('resolveOrderForms: retirement and confirmation', () => {
     }, { retired: requestA, kept: undefined, action: 'kept', newRefund: true }],
     ['a claim refusal whose blocker is retired', {
       savedRefund: requestA, sawSavedRefund: true, abandonedRefundKeys: new Set([KEY_A]), action: claimBlocked(requestA), clearTerms: true,
-    }, { retired: requestA, kept: undefined, action: 'kept', newRefund: false }],
+    }, { retired: requestA, kept: undefined, action: 'kept', newRefund: false, fresh: false }],
     // A9.4. A joined page shows the owner's outcome, which staff there did not otherwise see.
     ['a joined unresolved refusal of the retired key', {
       savedRefund: requestA, sawSavedRefund: true, abandonedRefundKeys: new Set([KEY_A]),
       action: refundUnresolvedRefusal(requestA, { joined: true }), clearTerms: true,
+    }, { retired: requestA, kept: undefined, action: 'kept', newRefund: true }],
+    // D47 (R4-3). A joined ambiguous answer whose own key this response retires.
+    ['a joined ambiguous answer of the retired key', {
+      savedRefund: requestA, sawSavedRefund: true, abandonedRefundKeys: new Set([KEY_A]),
+      action: refundAmbiguous(requestA, { joined: true }), clearTerms: true,
     }, { retired: requestA, kept: undefined, action: 'kept', newRefund: true }],
   ])('%s', (_name, setup, want) => {
     const { result, refunds } = resolve(setup);
@@ -771,13 +864,27 @@ describe('resolveOrderForms: retirement and confirmation', () => {
     expect(result.guidance.newRefundAfterRetirement).toBe(want.newRefund);
     // The instruction appears once: never in the alert as well.
     expect(result.guidance.newRefundAfterAbandonment).toBe(false);
-    const claimRefused = setup.action?.kind === 'refund-refused' && setup.action.reason === 'claim-blocked';
+    // A retirement settles only the retired key. It says nothing about another key.
+    expect(result.guidance.outcomeUnknown).toBe(want.unknown ?? false);
     if (want.retired) {
-      // A retirement leaves a blank fresh form on a completed order, except after a claim refusal.
-      if (claimRefused) expect(result.refundForm).toBeNull();
+      // A retirement leaves a blank fresh form on a completed order, except where the
+      // page still names an unsettled key or refused a submission for an active claim.
+      if (want.fresh === false) expect(result.refundForm).toBeNull();
       else
         expect(result.refundForm).toEqual({ idempotencyKey: expect.stringMatching(FRESH), quantity: '', reason: '' });
     }
+  });
+
+  // D47 (R4-3). The resolver's exact-key decision, not a template inference, says whether
+  // the outcome is still unknown.
+  it('states no unknown outcome for a joined ambiguous answer whose own key this response retires', () => {
+    const { result } = resolve({
+      savedRefund: requestA, sawSavedRefund: true, abandonedRefundKeys: new Set([KEY_A]),
+      action: refundAmbiguous(requestA, { joined: true }), clearTerms: true,
+    });
+    expect(result.action).toMatchObject({ reason: 'ambiguous', joined: true, request: requestA });
+    expect(result.retiredRefund).toEqual(requestA);
+    expect(result.guidance).toEqual({ ...noGuidance, newRefundAfterRetirement: true });
   });
 
   it('names a joined result with the owner\'s terms and the retired entry with its own', () => {
@@ -797,7 +904,7 @@ describe('resolveOrderForms: retirement and confirmation', () => {
     }, { actionAbandoned: true, newRefundAfterAbandonment: true }],
     ['the detail confirms the action\'s key in another case', {
       action: refundAmbiguous(requestC), abandonedRefundKeys: new Set([KEY_C.toUpperCase()]), clearTerms: true,
-    }, { reconcile: true }],
+    }, { reconcile: true, outcomeUnknown: true }],
     ['the detail confirms another key', {
       action: refundUnresolvedRefusal(requestA), abandonedRefundKeys: new Set([KEY_B]), clearTerms: true,
     }, { reconcile: true }],

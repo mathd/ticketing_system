@@ -2,7 +2,7 @@
 // step that decides what the page renders after them.
 //
 // Each handler owns its dispatch and its tracker policy. It returns the action to
-// show, with the exact key that action describes, and an optional HTTP status. The
+// show, with the request that action describes, and an optional HTTP status. The
 // refund handler also decides whether its submitted terms may prefill a fresh form.
 // A handler returns no form and no outstanding request: the page waits for the
 // lookup and, when it needs one, a staff detail read after the handler. A request
@@ -62,7 +62,6 @@ export type RefundAction =
   | {
       kind: 'refunded';
       refund: Refund;
-      subjectKey: string;
       /** The request that was sent: its key and effective terms. */
       request: RefundInput;
       /** This submission waited for another submission of the same key and sent nothing. */
@@ -73,14 +72,9 @@ export type RefundAction =
       reason: RefundRefusalReason;
       message: string;
       /**
-       * The key this refusal is about: the dispatched key, the key that blocked the
-       * submission, or null when the form failed validation.
-       */
-      subjectKey: string | null;
-      /**
-       * The request with that key and its terms: the request that was sent (for a
-       * joined action, the owner's), or the request that blocked this submission. Null
-       * when the form failed validation.
+       * The request this refusal is about, with its exact key and its terms: the request
+       * that was sent (for a joined action, the owner's), or the request that blocked
+       * this submission. Null when the form failed validation.
        */
       request: RefundInput | null;
       /** This submission waited for another submission of the same key and sent nothing. */
@@ -95,6 +89,12 @@ export type RefundAction =
        * in flight, so the answer did not leave it unresolved.
        */
       confirmedAbandoned: boolean;
+      /**
+       * For `claim-blocked`, the claim that blocked this submission. The page compares
+       * it by identity with the claim held at its final read, because a later claim can
+       * hold the same key. Null for every other reason.
+       */
+      blockingClaim: ActiveRefund | null;
     };
 
 export type RefundActionResult = {
@@ -119,7 +119,7 @@ export type RefundCompletion =
   | { kind: 'failed'; request: RefundInput };
 
 export type ResendAction =
-  | { kind: 'redelivered'; redelivery: Redelivery; subjectKey: string }
+  | { kind: 'redelivered'; redelivery: Redelivery }
   | {
       kind: 'redelivery-refused';
       message: string;
@@ -162,11 +162,11 @@ function refusal(
     kind: 'refund-refused',
     reason,
     message,
-    subjectKey: request?.idempotencyKey ?? null,
     request,
     joined: false,
     unresolved: false,
     confirmedAbandoned: false,
+    blockingClaim: null,
   };
 }
 
@@ -221,7 +221,7 @@ export async function handleRefund(
     if (active.request.idempotencyKey === parsed.value.idempotencyKey) return joinedResult(await active.completion);
     return {
       kind: 'refund',
-      action: refusal('claim-blocked', CLAIM_BLOCKED_REFUND_MESSAGE, active.request),
+      action: { ...refusal('claim-blocked', CLAIM_BLOCKED_REFUND_MESSAGE, active.request), blockingClaim: active },
       clearTerms: true,
     };
   }
@@ -295,7 +295,7 @@ function applyRefundOutcome(
   if (outcome.ok) {
     return {
       kind: 'refund',
-      action: { kind: 'refunded', refund: outcome.value, subjectKey: request.idempotencyKey, request, joined: false },
+      action: { kind: 'refunded', refund: outcome.value, request, joined: false },
       // Clear the prefill. Re-rendering the previous quantity and reason into a
       // freshly keyed form leaves a second refund one click away, on an order that
       // stays `completed` with quantity still refundable (ai-review pass 3).
@@ -386,7 +386,7 @@ export async function handleResend(
     if (settledTheOutstandingKey) tracker.clear(staff.organizerId, request.orderId);
     return {
       kind: 'resend',
-      action: { kind: 'redelivered', redelivery: outcome.value, subjectKey: request.idempotencyKey },
+      action: { kind: 'redelivered', redelivery: outcome.value },
     };
   }
 
@@ -441,12 +441,29 @@ export type ResendForm = { idempotencyKey: string; resuming: boolean };
 
 /** Which retry instructions the page may give. Each one names a rendered form. */
 export type OrderGuidance = {
-  /** The unresolved action's key is on a rendered retry form, so resubmitting replays it. */
+  /**
+   * An ambiguous action's key is on a rendered retry form, so resubmitting replays it.
+   * For a resend, the saved key is on the resend form.
+   */
   replay: boolean;
   /** The blocked refund's saved key is on the rendered retry form. */
   retrySavedRefund: boolean;
-  /** The unresolved action's key is on no rendered form. Reconcile before acting again. */
+  /**
+   * A decided refusal left the action's key unresolved, and that key is on the rendered
+   * retry form. A repeat under it cannot make a second refund, but Commerce can refuse a
+   * repeat from another staff member, so the page does not promise a replay (A4-1).
+   */
+  retryExactKey: boolean;
+  /**
+   * The unsettled key that the action or its blocker names is on no rendered form.
+   * Reconcile before acting again.
+   */
   reconcile: boolean;
+  /**
+   * An ambiguous refund answer whose own key no exact evidence settled. Only then may
+   * the page say the refund may or may not have been applied (D47).
+   */
+  outcomeUnknown: boolean;
   /**
    * Commerce confirmed the action's own key as abandoned, and nothing else on the page
    * says so: not the action's message, and not this response's retirement notice.
@@ -456,9 +473,16 @@ export type OrderGuidance = {
   newRefundAfterAbandonment: boolean;
   /** After the retirement: a fresh form exists and no other refund outcome is unknown. */
   newRefundAfterRetirement: boolean;
-  /** A refund for this order is being sent now. Wait, then look the order up again. */
+  /**
+   * A refund for this order is being sent now: the claim held at the final read. Wait,
+   * then look the order up again. False only when that claim is the one a claim refusal
+   * already describes.
+   */
   refundInProgress: boolean;
-  /** The request that blocked this submission is still being sent. Wait before the lookup. */
+  /**
+   * The claim that blocked this submission is still held: the same claim instance, not
+   * only the same key. Wait before the lookup.
+   */
   waitForActiveRefund: boolean;
 };
 
@@ -490,14 +514,18 @@ export type OrderForms = {
  * 2. Refund form. A saved refund is always the one retry, with its saved terms, even
  *    when the public lookup failed. Otherwise a completed order gets a fresh form,
  *    except while a refund is being sent for it, after a claim-blocked submission,
- *    and after a joined submission whose owner failed. Its terms are blank when the
- *    handler said so or when this page saw a saved refund at any point, including
- *    one that disappeared during the waits.
+ *    after a joined submission whose owner failed, and while the action or its blocker
+ *    names a key that no exact evidence settled (D45). Only a success, a coded
+ *    abandonment, or an exact confirmation in Commerce's staff detail settles a key.
+ *    Expiry, eviction and the retirement of another key do not. Its terms are blank
+ *    when the handler said so or when this page saw a saved refund at any point,
+ *    including one that disappeared during the waits.
  * 3. Resend form. A completed order gets one, with the saved key when there is one.
  *    A saved refund or an active claim does not prevent a resend.
  * 4. Guidance. A replay promise needs a rendered retry form that carries the action's
  *    exact key. A tracked key alone is not enough. While a refund is being sent, the
  *    instruction to wait replaces every instruction to use the saved retry form.
+ *    Progress always describes the claim held now (D46).
  */
 export function resolveOrderForms(input: {
   organizerId: string;
@@ -541,7 +569,7 @@ export function resolveOrderForms(input: {
       action.kind === 'refund-refused' &&
       !action.joined &&
       (action.reason === 'ambiguous' || action.reason === 'refused' || action.reason === 'abandoned') &&
-      action.subjectKey === retiredRefund.idempotencyKey
+      action.request?.idempotencyKey === retiredRefund.idempotencyKey
     ) {
       action = { kind: 'none' };
     }
@@ -552,16 +580,30 @@ export function resolveOrderForms(input: {
   }
 
   const completed = input.view?.order?.ok === true && input.view.order.value.status === 'completed';
-  const refundAction = action.kind === 'refunded' || action.kind === 'refund-refused' ? action : null;
-  const claimBlocked = action.kind === 'refund-refused' && action.reason === 'claim-blocked';
-  const ownerFailed = action.kind === 'refund-refused' && action.reason === 'failed';
+  const refusal = action.kind === 'refund-refused' ? action : null;
+  const claimBlocked = refusal?.reason === 'claim-blocked';
+  const ownerFailed = refusal?.reason === 'failed';
+  // The exact key the refund refusal is about. A refund's key is its request's.
+  const refusalKey = refusal?.request?.idempotencyKey ?? null;
+  // Only an exact confirmation of the action's own key settles an unresolved answer.
+  const confirmed =
+    refusal !== null &&
+    (refusal.confirmedAbandoned || (refusal.unresolved && refusalKey !== null && abandonedRefundKeys.has(refusalKey)));
+  // The answer left the action's key unresolved, and no exact evidence settled it.
+  const outcomeOpen = refusal !== null && refusal.unresolved && !confirmed;
+  // The saved refund that blocked this submission, unless the staff detail confirmed it
+  // abandoned. Its expiry or eviction during the waits is not evidence.
+  const blockerOpen = refusal?.reason === 'blocked' && refusalKey !== null && !abandonedRefundKeys.has(refusalKey);
+  // The claim that refused this submission is still held: the same instance.
+  const blockerHeld = claimBlocked && active !== null && refusal?.blockingClaim === active;
 
   // 2. The refund form. The key is minted HERE, per rendered form. Two concurrent
   //    submits of one form carry the same key: the second joins the first's local
-  //    dispatch and sends nothing.
+  //    dispatch and sends nothing. While the page names an unsettled key, a fresh key
+  //    would be a second refund beside one that may have moved money (D45).
   const blankTerms = input.clearTerms || input.sawSavedRefund;
   const refundForm: FreshRefundForm | null =
-    refundRetry === null && completed && active === null && !claimBlocked && !ownerFailed
+    refundRetry === null && completed && active === null && !claimBlocked && !ownerFailed && !outcomeOpen && !blockerOpen
       ? {
           idempotencyKey: input.mintKey(),
           quantity: blankTerms ? '' : input.submittedTerms.quantity,
@@ -586,43 +628,41 @@ export function resolveOrderForms(input: {
   const guidance: OrderGuidance = {
     replay: false,
     retrySavedRefund: false,
+    retryExactKey: false,
     reconcile: false,
+    outcomeUnknown: false,
     actionAbandoned: false,
     newRefundAfterAbandonment: false,
     newRefundAfterRetirement: false,
-    refundInProgress: active !== null && !claimBlocked && !(refundAction?.joined ?? false),
-    waitForActiveRefund: false,
+    // The claim held now. A claim refusal describes its own blocker, so the status
+    // repeats nothing only while that same claim is held. A joined response's owner
+    // released its claim before the waiter resumed, so a claim held now is a later one.
+    refundInProgress: active !== null && !blockerHeld,
+    waitForActiveRefund: blockerHeld,
   };
-  // An unresolved refund outcome on this page that no exact confirmation settled.
-  let unknownRefund = false;
-  if (action.kind === 'refund-refused') {
-    const onRetryForm = refundRetry !== null && refundRetry.idempotencyKey === action.subjectKey;
-    // Only an exact confirmation of the action's own key settles it.
-    const confirmed =
-      action.confirmedAbandoned ||
-      (action.unresolved && action.subjectKey !== null && abandonedRefundKeys.has(action.subjectKey));
-    if (action.unresolved && !confirmed) {
-      unknownRefund = true;
-      guidance.replay = onRetryForm && active === null;
-      guidance.reconcile = !onRetryForm;
-    } else if (action.reason === 'blocked') {
-      guidance.retrySavedRefund = onRetryForm && active === null;
-    } else if (action.reason === 'claim-blocked') {
-      guidance.waitForActiveRefund = active !== null;
+  if (refusal !== null) {
+    const onRetryForm = refundRetry !== null && refundRetry.idempotencyKey === refusalKey;
+    if (outcomeOpen) {
+      guidance.outcomeUnknown = refusal.reason === 'ambiguous';
+      if (!onRetryForm) guidance.reconcile = true;
+      else if (active === null && refusal.reason === 'ambiguous') guidance.replay = true;
+      else if (active === null) guidance.retryExactKey = true;
+    } else if (refusal.reason === 'blocked') {
+      if (onRetryForm) guidance.retrySavedRefund = active === null;
+      else guidance.reconcile = blockerOpen;
     }
     guidance.actionAbandoned =
-      confirmed && action.reason !== 'abandoned' && retiredRefund?.idempotencyKey !== action.subjectKey;
+      confirmed && refusal.reason !== 'abandoned' && retiredRefund?.idempotencyKey !== refusalKey;
   } else if (action.kind === 'redelivery-refused' && action.ambiguous) {
     const onResendForm = resendForm !== null && resendForm.resuming && resendForm.idempotencyKey === action.subjectKey;
     guidance.replay = onResendForm;
     guidance.reconcile = !onResendForm;
   }
-  // The instruction to submit a new refund appears once, beside a fresh form, and only
-  // when no refund outcome on the page is still unknown. The action alert takes it
-  // when it states an abandonment; otherwise the retirement notice does.
-  const abandonmentInAlert =
-    action.kind === 'refund-refused' && (action.reason === 'abandoned' || guidance.actionAbandoned);
-  const newRefund = refundForm !== null && !unknownRefund && (abandonmentInAlert || retiredRefund !== null);
+  // The instruction to submit a new refund appears once, beside a fresh form. A fresh
+  // form exists only when no refund outcome on the page is still unknown. The action
+  // alert takes it when it states an abandonment; otherwise the retirement notice does.
+  const abandonmentInAlert = refusal !== null && (refusal.reason === 'abandoned' || guidance.actionAbandoned);
+  const newRefund = refundForm !== null && (abandonmentInAlert || retiredRefund !== null);
   guidance.newRefundAfterAbandonment = newRefund && abandonmentInAlert;
   guidance.newRefundAfterRetirement = newRefund && !abandonmentInAlert;
 
