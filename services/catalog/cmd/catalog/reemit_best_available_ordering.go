@@ -4,50 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
 
-	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
 	"ticketing/services/catalog/internal/events"
 	"ticketing/services/catalog/internal/store"
 )
-
-type orderingCorrector struct {
-	list      func(ctx context.Context, after *uuid.UUID, limit int) ([]store.Performance, error)
-	publisher orderingCorrectionPublisher
-}
-
-type orderingCorrectionPublisher interface {
-	PerformancePublishedBestAvailableOrderingCorrection(context.Context, store.Performance) error
-}
-
-func (c orderingCorrector) run(ctx context.Context) (corrected int, err error) {
-	var cursor *uuid.UUID
-	for {
-		if err := ctx.Err(); err != nil {
-			return corrected, err
-		}
-		batch, err := c.list(ctx, cursor, reemitBatchSize)
-		if err != nil {
-			return corrected, fmt.Errorf("list best-available ordering candidates: %w", err)
-		}
-		if len(batch) == 0 {
-			return corrected, nil
-		}
-		for i := range batch {
-			perf := batch[i]
-			if err := c.publisher.PerformancePublishedBestAvailableOrderingCorrection(ctx, perf); err != nil {
-				return corrected, fmt.Errorf("correct %s: %w", perf.ID, err)
-			}
-			corrected++
-		}
-		last := batch[len(batch)-1].ID
-		cursor = &last
-	}
-}
 
 func reemitBestAvailableOrdering(args []string) error {
 	if len(args) != 0 {
@@ -72,12 +38,17 @@ func reemitBestAvailableOrdering(args []string) error {
 		return fmt.Errorf("jetstream: %w", err)
 	}
 
-	st := store.NewPostgres(db)
-	c := orderingCorrector{
-		list:      st.ListBestAvailableOrderingCandidates,
-		publisher: pub,
-	}
-	corrected, err := c.run(ctx)
-	fmt.Printf("%s reemit-best-available-ordering: corrected=%d\n", serviceName, corrected)
+	_, err = runReemitBestAvailableOrdering(ctx, os.Stdout, store.NewPostgres(db), pub)
 	return err
+}
+
+// runReemitBestAvailableOrdering is the injectable core of
+// reemit-best-available-ordering; the outer command owns environment, Postgres,
+// NATS and signal wiring. It writes the count line to w before it returns, on
+// success and on failure.
+func runReemitBestAvailableOrdering(ctx context.Context, w io.Writer, st performanceCandidateStore, pub performancePublisher) (int, error) {
+	corrected, err := publishPerformancePages(ctx, st.ListBestAvailableOrderingCandidates,
+		pub.PerformancePublishedBestAvailableOrderingCorrection, "list best-available ordering candidates", "correct")
+	_, _ = fmt.Fprintf(w, "%s reemit-best-available-ordering: corrected=%d\n", serviceName, corrected)
+	return corrected, err
 }

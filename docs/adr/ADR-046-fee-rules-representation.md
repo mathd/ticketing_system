@@ -18,6 +18,10 @@ internal surface. The hiding behaviour is unchanged; see § Amendment (TKT-155) 
 two comparators resemble each other more closely than when §7 was written. Decision taken under the
 owner-waived gates of that run, recorded on the ticket.
 
+**§7 amended by TKT-617 (2026-11-30)** — price rules, fee rules and split schedules now share one
+pairwise comparison and one loss-reason function. Each selector keeps its own arity and eligibility.
+See the TKT-617 amendment in §7.
+
 *Extends [ADR-036](./ADR-036-pricing-rules-representation.md); amends nothing in it.*
 *Respects [ADR-002](./ADR-002-services-from-day-one.md)'s ownership row without amending it — see
 § 5.*
@@ -360,6 +364,45 @@ decision along with the §7 revisit trigger it belongs to.
 The determinism guard is unreachable through Postgres in all three cases — id is the primary key.
 The two that exist are pure seams refusing to pretend the invariant holds by luck; the third has not
 been written.
+
+#### Amended by TKT-617 (2026-11-30) — shared pairwise precedence and loss reasons
+
+This amendment answers the comparator-merge decision that the TKT-306 amendment left owed.
+
+Price rules, fee rules and split schedules now use one pairwise comparison, `ruleBeats`, and one
+function that gives the reason a candidate lost to the winner, `ruleLossReason`. Both are in
+`services/catalog/internal/store/rule_rank.go`. The comparison is scope first, then channel
+specificity, then descending priority, then ascending rule id. The forced partition inverts scope and
+channel specificity. An exact channel is the narrower statement in both orders; only the preferred
+direction inverts. The loss function uses scope rank to choose between `forced_broader_scope` and
+`excluded_by_forced_rule`, and it returns only the existing reason values. The comparison means
+the same thing as before, so `PricingResolverVersion`, `FeeResolverVersion` and
+`SplitResolverVersion` do not change.
+
+**Only the comparison and the loss reason are shared.** Each selector keeps its own arity and
+eligibility. This answers the arity objection in the TKT-237 amendment: a shared function compares
+two candidates and does not select a result.
+
+| selector | arity | stays in the selector |
+|---|---|---|
+| `SelectPricingRule` | one rule, or the base price | scope match, channel filter, duplicate-id guard, currency check, window reasons, forced partition, provenance |
+| `SelectFeeRules` | at most one rule per fee code | the same, plus the per-code partition |
+| `SelectSplitSchedule` | one schedule, or an `unsplit` reason | fee-code filter, scope match, channel filter, window reasons, forced partition, provenance |
+
+The price and fee duplicate-id guards keep their current scope and their position before the
+currency check.
+
+**The TKT-237 test for a merge is met.** The TKT-237 amendment said that a merged ranker must pass
+the independent price and fee truth tables unchanged. Before the old comparators were removed,
+`pricing_test.go`, `fees_test.go` and `splits_test.go` at commit `c63163a1` ran unchanged against
+the shared functions, and they passed. The three tables stay independent. TKT-617 added new rows to
+each, in which only the named axis can choose the winner.
+
+**The split duplicate-id guard stays deferred.** Adding it changes the signature or the failure
+behaviour of a money-allocation path, and TKT-617 changes no behaviour.
+`TestSplitScheduleDuplicateIDsAreOrderDependent_Gap` still pins the order-dependent result described
+in the TKT-306 amendment. **Trigger:** any change to the signature of `SelectSplitSchedule`, or to
+its caller in `fees_postgres.go`, reopens the guard.
 
 ### 8. Precedence, in full
 

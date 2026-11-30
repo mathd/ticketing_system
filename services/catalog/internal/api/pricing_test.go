@@ -351,11 +351,15 @@ func TestPriceLossReasonEnumMatchesTheContract(t *testing.T) {
 		}
 		declared[s] = true
 	}
-	// Every value lossReason() in services/catalog/internal/store/pricing.go can
-	// return. Listed by hand rather than derived, deliberately: a derivation
-	// would read the same constants the code reads and agree with it by
-	// construction, which is the fixture-cannot-fail trap. Adding a return to
-	// lossReason without adding it here is what this list exists to catch.
+	// The loss reasons SelectPricingRule is known to emit: the returns of
+	// ruleLossReason() in services/catalog/internal/store/rule_rank.go when this
+	// list was written, plus the two window reasons the selector assigns. This
+	// test is a parity check between these listed constants and the contract
+	// enum. It observes no resolver output, so a new return in ruleLossReason
+	// does not fail it until someone adds the constant here. The evidence that
+	// the selector emits each reason is in the independent selector tables in
+	// services/catalog/internal/store/pricing_test.go, which assert the exact
+	// reason of each loser.
 	emitted := map[string]bool{
 		store.ReasonLessSpecific: true, store.ReasonForcedBroaderScope: true,
 		store.ReasonExcludedByForcedRule: true, store.ReasonLowerForcedScope: true,

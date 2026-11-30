@@ -60,8 +60,8 @@ var scopeRank = map[ScopeLevel]int{
 }
 
 // Why each losing candidate lost (ADR-036 §5). The enum is closed and total
-// over the comparator below: every way a rule can lose has a value, or an
-// implementer invents one.
+// over the comparator (ruleLossReason in rule_rank.go): every way a rule can
+// lose has a value, or an implementer invents one.
 const (
 	ReasonLessSpecific         = "less_specific"
 	ReasonForcedBroaderScope   = "forced_broader_scope"
@@ -82,12 +82,12 @@ const (
 // "less_channel_specific " while a fee resolution emits "less_channel_specific"
 // would be two contract bugs that look like one typo.
 //
-// This is the ONLY thing the two comparators share, and it is data rather than
-// logic. ADR-046 §7's decision to duplicate the RANKING stands — see the
-// amendment TKT-237 made to it.
+// Since TKT-617 the three resolvers also share the ranking itself:
+// ruleBeats and ruleLossReason in rule_rank.go (ADR-046 §7, TKT-617
+// amendment).
 //
 // A channel-agnostic rule lost to an exact-channel rule at the same scope level
-// (or, under a forced partition, the other way round — see beats). A rule
+// (or, under a forced partition, the other way round — see ruleBeats). A rule
 // belonging to a DIFFERENT channel is never a loser at all: it is ineligible and
 // absent from provenance entirely.
 
@@ -416,7 +416,7 @@ func SelectPricingRule(at time.Time, in PricingCandidates) (RuleSelection, error
 	// tie-break — two rules inserted in one transaction share now().)
 	winner := competition[0]
 	for _, r := range competition[1:] {
-		if beats(r, winner, forcedPresent) {
+		if ruleBeats(priceRuleRank(r), priceRuleRank(winner), forcedPresent) {
 			winner = r
 		}
 	}
@@ -428,7 +428,7 @@ func SelectPricingRule(at time.Time, in PricingCandidates) (RuleSelection, error
 		if r.ID == winner.ID {
 			continue
 		}
-		losers = append(losers, LosingPriceRule{Rule: r, Reason: lossReason(r, winner)})
+		losers = append(losers, LosingPriceRule{Rule: r, Reason: ruleLossReason(priceRuleRank(r), priceRuleRank(winner))})
 	}
 	out.Candidates = sortedCandidates(losers)
 	return out, nil
@@ -487,92 +487,4 @@ func priceChannelEligible(r PriceRule, requested *string) bool {
 		return true
 	}
 	return requested != nil && *r.ChannelCode == *requested
-}
-
-// priceChannelSpecificity ranks a rule's channel selectivity narrowest-first, in
-// the same direction as scopeRank: 0 is the narrower (exact channel) statement.
-func priceChannelSpecificity(r PriceRule) int {
-	if r.ChannelCode != nil {
-		return 0
-	}
-	return 1
-}
-
-// beats reports whether challenger should displace best. Under a forced
-// partition BOTH specificity orders invert — scope level and channel; otherwise
-// the narrower rule wins on each. Priority then id break the remaining ties.
-//
-// Channel sits BELOW scope and ABOVE priority (ADR-046 §4, applied to prices).
-// That placement is deliberate and testable: a channel rule wins even when the
-// agnostic rule carries a higher priority, because priority disambiguates rules
-// of equal specificity and a channel rule is not of equal specificity. A
-// BROADER exact-channel rule still loses to a NARROWER agnostic one, because
-// scope is compared first.
-//
-// Both axes invert under the forced partition for one reason: a forced rule is a
-// house floor that refuses to be undercut, so the BROADEST such statement binds
-// — and a channel-agnostic rule is the broader statement. Left undefined this
-// case would fall through to priority and be decided by accident, on a money
-// path.
-func beats(challenger, best PriceRule, inverted bool) bool {
-	cr, br := scopeRank[challenger.ScopeLevel], scopeRank[best.ScopeLevel]
-	if cr != br {
-		if inverted {
-			return cr > br
-		}
-		return cr < br
-	}
-	cc, bc := priceChannelSpecificity(challenger), priceChannelSpecificity(best)
-	if cc != bc {
-		if inverted {
-			return cc > bc
-		}
-		return cc < bc
-	}
-	if challenger.Priority != best.Priority {
-		return challenger.Priority > best.Priority
-	}
-	return challenger.ID.String() < best.ID.String()
-}
-
-// lossReason maps a loser to its closed-enum reason (ADR-036 §5).
-//
-// The three forced-related reasons partition on (was the loser forced?) then
-// (is the winner BROADER in the §1 order?). "Broader" means position in that
-// order, NOT graph ancestry — event and venue are incomparable in the schema,
-// so an ancestry test would leave the commonest case, a forced venue rule
-// beating an ordinary event rule, with no reason at all.
-func lossReason(loser, winner PriceRule) string {
-	if winner.ForceAncestorOverride && !loser.ForceAncestorOverride {
-		if scopeRank[winner.ScopeLevel] > scopeRank[loser.ScopeLevel] {
-			return ReasonForcedBroaderScope
-		}
-		return ReasonExcludedByForcedRule
-	}
-	if scopeRank[loser.ScopeLevel] != scopeRank[winner.ScopeLevel] {
-		if winner.ForceAncestorOverride {
-			return ReasonLowerForcedScope
-		}
-		return ReasonLessSpecific
-	}
-	// Channel specificity, below scope and above priority.
-	//
-	// This reason is emitted ONLY for a rule that was channel-ELIGIBLE and lost
-	// on specificity — i.e. a channel-agnostic rule beaten by an exact-channel
-	// rule at the same scope (or, under a forced partition, the reverse). A rule
-	// belonging to a DIFFERENT channel never reaches here: it is filtered out as
-	// ineligible and is absent from provenance entirely, so it has no reason.
-	//
-	// The distinction matters in exactly one direction. Declaring this enum
-	// member and never emitting it would be harmless; emitting it without
-	// declaring it 500s a public money read under ADR-028's fail-closed response
-	// validation, and TestPriceLossReasonEnumMatchesTheContract is what stops
-	// that.
-	if priceChannelSpecificity(loser) != priceChannelSpecificity(winner) {
-		return ReasonLessChannelSpecific
-	}
-	if loser.Priority != winner.Priority {
-		return ReasonLowerPriority
-	}
-	return ReasonStableIDTiebreak
 }
