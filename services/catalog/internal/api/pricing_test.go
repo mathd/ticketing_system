@@ -351,11 +351,13 @@ func TestPriceLossReasonEnumMatchesTheContract(t *testing.T) {
 		}
 		declared[s] = true
 	}
-	// Every value lossReason() in services/catalog/internal/store/pricing.go can
-	// return. Listed by hand rather than derived, deliberately: a derivation
-	// would read the same constants the code reads and agree with it by
-	// construction, which is the fixture-cannot-fail trap. Adding a return to
-	// lossReason without adding it here is what this list exists to catch.
+	// Every loss reason SelectPricingRule can emit: each return of
+	// ruleLossReason() in services/catalog/internal/store/rule_rank.go, plus the
+	// two window reasons the selector assigns. Listed by hand rather than
+	// derived, deliberately: a derivation would read the same constants the code
+	// reads and agree with it by construction, which is the fixture-cannot-fail
+	// trap. Adding a return to ruleLossReason without adding it here is what this
+	// list exists to catch.
 	emitted := map[string]bool{
 		store.ReasonLessSpecific: true, store.ReasonForcedBroaderScope: true,
 		store.ReasonExcludedByForcedRule: true, store.ReasonLowerForcedScope: true,

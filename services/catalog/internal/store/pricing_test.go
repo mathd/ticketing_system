@@ -626,8 +626,9 @@ func chanReq(code string) *string { return &code }
 //
 // ADR-046 §4/§8 specify this for fees; this asserts the same semantics for
 // prices, against SelectPricingRule rather than by reading the fee tests. The
-// two comparators are deliberately separate implementations (ADR-046 §7), so a
-// shared test would prove only that one of them works.
+// resolvers share one comparator since TKT-617 (ADR-046 §7), but each keeps its
+// own truth table: the tables are what proved the shared comparator correct for
+// each resolver, and a shared test would prove it only for one of them.
 func TestSelectPricingRuleChannelAxis(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -1026,5 +1027,162 @@ func TestDuplicateRuleIDsErrorOnlyWhenTheyCouldChangeTheAnswer(t *testing.T) {
 			t.Fatalf("channel=%v: err = %v, want ErrDuplicatePriceRuleID — eligible duplicates "+
 				"make the answer depend on input order", req, err)
 		}
+	}
+}
+
+// TKT-617: rows that pull each ranking axis against every later one.
+//
+// The rows above were written to show which rule wins. Several of them would
+// still pass if one axis stopped working, because a later axis (priority, or
+// the id) happens to pick the same winner. In each row below the winner has the
+// HIGHER id and the LOWER priority, so only the axis named in the row can make
+// it win. This is what lets a mutation of the shared comparator fail at the
+// price seam by itself.
+func TestSelectPricingRuleEachAxisDecidesAgainstLaterAxes(t *testing.T) {
+	reseller := chanReq("reseller")
+	tests := []struct {
+		name       string
+		requested  *string
+		rules      []PriceRule
+		wantWinner uuid.UUID
+		wantAmount int64
+		wantLosers []loserWant
+	}{
+		{
+			name:      "ordinary_narrower_scope_beats_broader_exact_channel_higher_priority_lower_id",
+			requested: reseller,
+			rules: []PriceRule{
+				rule(ruleB, ScopeSlot, slotID, 3100),
+				withPriority(onChannel(rule(ruleA, ScopeVenue, venueID, 3400), "reseller"), 9),
+			},
+			wantWinner: ruleB, wantAmount: 3100,
+			wantLosers: []loserWant{{ruleA, ReasonLessSpecific}},
+		},
+		{
+			name:      "ordinary_exact_channel_beats_agnostic_higher_priority_lower_id",
+			requested: reseller,
+			rules: []PriceRule{
+				onChannel(rule(ruleB, ScopeEvent, eventID, 2500), "reseller"),
+				withPriority(rule(ruleA, ScopeEvent, eventID, 3300), 9),
+			},
+			wantWinner: ruleB, wantAmount: 2500,
+			wantLosers: []loserWant{{ruleA, ReasonLessChannelSpecific}},
+		},
+		{
+			name: "forced_broader_scope_beats_forced_narrower_higher_priority_lower_id",
+			rules: []PriceRule{
+				forced(rule(ruleB, ScopeVenue, venueID, 3400)),
+				forced(withPriority(rule(ruleA, ScopeSlot, slotID, 3100), 9)),
+			},
+			wantWinner: ruleB, wantAmount: 3400,
+			wantLosers: []loserWant{{ruleA, ReasonLowerForcedScope}},
+		},
+		{
+			// Scope before channel under the forced partition as well: the
+			// broader forced rule wins although it is the exact-channel one.
+			name:      "forced_broader_exact_channel_beats_forced_narrower_agnostic",
+			requested: reseller,
+			rules: []PriceRule{
+				forced(onChannel(rule(ruleB, ScopeVenue, venueID, 3400), "reseller")),
+				forced(withPriority(rule(ruleA, ScopeSlot, slotID, 3100), 9)),
+			},
+			wantWinner: ruleB, wantAmount: 3400,
+			wantLosers: []loserWant{{ruleA, ReasonLowerForcedScope}},
+		},
+		{
+			name:      "forced_agnostic_beats_forced_exact_channel_higher_priority_lower_id",
+			requested: reseller,
+			rules: []PriceRule{
+				forced(rule(ruleB, ScopeEvent, eventID, 3300)),
+				forced(withPriority(onChannel(rule(ruleA, ScopeEvent, eventID, 2500), "reseller"), 9)),
+			},
+			wantWinner: ruleB, wantAmount: 3300,
+			wantLosers: []loserWant{{ruleA, ReasonLessChannelSpecific}},
+		},
+		{
+			name: "forced_broader_winner_names_its_scope_against_a_narrower_unforced_rule",
+			rules: []PriceRule{
+				forced(rule(ruleB, ScopeVenue, venueID, 3400)),
+				withPriority(rule(ruleA, ScopeTicketType, ttID, 3000), 9),
+			},
+			wantWinner: ruleB, wantAmount: 3400,
+			wantLosers: []loserWant{{ruleA, ReasonForcedBroaderScope}},
+		},
+		{
+			// Equal scope: the forced winner is not BROADER, so the unforced
+			// peer is excluded, not outranked by scope.
+			name: "forced_winner_at_equal_scope_excludes_an_unforced_peer",
+			rules: []PriceRule{
+				forced(rule(ruleB, ScopeEvent, eventID, 3300)),
+				withPriority(rule(ruleA, ScopeEvent, eventID, 3000), 9),
+			},
+			wantWinner: ruleB, wantAmount: 3300,
+			wantLosers: []loserWant{{ruleA, ReasonExcludedByForcedRule}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := SelectPricingRule(evalAt, PricingCandidates{
+				BasePrice: basePrice, Scopes: testScopes(true), Rules: tc.rules, Channel: tc.requested,
+			})
+			if err != nil {
+				t.Fatalf("SelectPricingRule: %v", err)
+			}
+			if got.Winner == nil || got.Winner.ID != tc.wantWinner {
+				t.Fatalf("Winner = %v, want %v", got.Winner, tc.wantWinner)
+			}
+			if got.ResolvedPrice != (Money{Amount: tc.wantAmount, Currency: "EUR"}) {
+				t.Errorf("ResolvedPrice = %+v, want %d EUR", got.ResolvedPrice, tc.wantAmount)
+			}
+			assertLosers(t, got, tc.wantLosers)
+		})
+	}
+}
+
+// TKT-617: the duplicate-id guard runs before the window filter. Two
+// channel-eligible rules that share an id and are both outside their window
+// are still reported in provenance, so they still make the answer depend on
+// input order.
+func TestSelectPricingRuleRefusesWindowedOutDuplicateIDs(t *testing.T) {
+	for name, offsets := range map[string][2]*time.Duration{
+		"past":   {dur(-2 * time.Hour), dur(-time.Hour)},
+		"future": {dur(time.Hour), dur(2 * time.Hour)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := SelectPricingRule(evalAt, PricingCandidates{
+				BasePrice: basePrice, Scopes: testScopes(true),
+				Rules: []PriceRule{
+					window(rule(ruleA, ScopeEvent, eventID, 3300), offsets[0], offsets[1]),
+					window(rule(ruleA, ScopeVenue, venueID, 3400), offsets[0], offsets[1]),
+				},
+			})
+			if !errors.Is(err, ErrDuplicatePriceRuleID) {
+				t.Fatalf("err = %v, want ErrDuplicatePriceRuleID — the guard must run before the window filter", err)
+			}
+		})
+	}
+}
+
+// TKT-617 (plan-review A7): the duplicate-id guard runs before the currency
+// check. Two channel-eligible rules share an id and one of them is in a foreign
+// currency. Both input orders must report the duplicate, not the currency.
+// TestForeignChannelMisconfigurationIsInvisibleButEligibleStillFailsClosed
+// shows that the currency check still works when no duplicate is present.
+func TestSelectPricingRuleDuplicateGuardPrecedesTheCurrencyCheck(t *testing.T) {
+	eur := rule(ruleA, ScopeEvent, eventID, 3300)
+	usd := rule(ruleA, ScopeVenue, venueID, 3400)
+	usd.Currency = "USD"
+	for name, rules := range map[string][]PriceRule{
+		"eur_first": {eur, usd},
+		"usd_first": {usd, eur},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := SelectPricingRule(evalAt, PricingCandidates{
+				BasePrice: basePrice, Scopes: testScopes(true), Rules: rules, Channel: chanReq("reseller"),
+			})
+			if !errors.Is(err, ErrDuplicatePriceRuleID) {
+				t.Fatalf("err = %v, want ErrDuplicatePriceRuleID — the determinism guard precedes the currency check", err)
+			}
+		})
 	}
 }

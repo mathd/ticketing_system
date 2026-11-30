@@ -143,7 +143,7 @@ func TestSelectFeeRulesTruthTable(t *testing.T) {
 		// The forced partition EXCLUDES unforced rules, and when the forced
 		// winner is the NARROWER one there is no "broader scope" to name — the
 		// loser was simply thrown out of the competition. This row is the only
-		// producer of that reason; without it feeLossReason could return
+		// producer of that reason; without it ruleLossReason could return
 		// forced_broader_scope for every forced case and no test would know.
 		"an unforced rule excluded by a narrower forced one": {
 			rules:      []FeeRule{feeForced(fee(1, ScopeTicketType, "service")), fee(2, ScopeVenue, "service")},
@@ -422,8 +422,8 @@ func TestSelectFeeRulesRefusesDuplicateIDs(t *testing.T) {
 }
 
 // TKT-306: the guard is NARROWED to channel-eligible rules, matching what TKT-237
-// did to the price resolver. The two comparators are duplicated on purpose
-// (ADR-046 §7), and the duplication is only honest while the copies say the same
+// did to the price resolver. Each resolver keeps its own guard, even after
+// TKT-617 shared the comparator (ADR-046 §7), and the guards must say the same
 // thing — this one ran its guard BEFORE the channel filter until TKT-306.
 //
 // The rule: the guard protects the determinism of the ANSWER. A rule ineligible
@@ -538,7 +538,7 @@ func TestSelectFeeRulesHidesOtherChannelsEntirely(t *testing.T) {
 //
 // The membership-and-count version of this test was a defect the ai-review
 // caught: it checked only that each reason was *known* and that four losers
-// existed, so a feeLossReason returning less_specific for every loser passed it
+// existed, so a loss-reason function returning less_specific for every loser passed it
 // unchanged. A test whose subject is "the right reason" must assert WHICH rule
 // got WHICH reason.
 func TestFeeLossReasonsAreExactAndTotal(t *testing.T) {
@@ -726,5 +726,119 @@ func TestFeeLossReasonWireValuesArePinned(t *testing.T) {
 	}
 	if len(seen) != len(pinned) {
 		t.Errorf("got %d distinct reason values, want %d", len(seen), len(pinned))
+	}
+}
+
+// TKT-617: rows that pull each ranking axis against every later one, with the
+// fee resolver's own fixtures. In each row the winner has the HIGHER id and the
+// LOWER priority, so only the axis named in the row can make it win, and the
+// row fails by itself when that axis of the shared comparator breaks.
+func TestSelectFeeRulesEachAxisDecidesAgainstLaterAxes(t *testing.T) {
+	reseller := ptr("reseller")
+	tests := []struct {
+		name    string
+		channel *string
+		rules   []FeeRule
+		want    map[uuid.UUID]string
+	}{
+		{
+			name:    "ordinary narrower scope beats a broader exact-channel rule",
+			channel: reseller,
+			rules: []FeeRule{fee(2, ScopeSlot, "service"),
+				feeWithPriority(feeWithChannel(fee(1, ScopeVenue, "service"), "reseller"), 9)},
+			want: map[uuid.UUID]string{ruleID(1): ReasonLessSpecific},
+		},
+		{
+			name:    "ordinary exact channel beats a louder agnostic rule",
+			channel: reseller,
+			rules: []FeeRule{feeWithChannel(fee(2, ScopeEvent, "service"), "reseller"),
+				feeWithPriority(fee(1, ScopeEvent, "service"), 9)},
+			want: map[uuid.UUID]string{ruleID(1): ReasonLessChannelSpecific},
+		},
+		{
+			name: "forced broader scope beats a louder forced narrower rule",
+			rules: []FeeRule{feeForced(fee(2, ScopeVenue, "service")),
+				feeForced(feeWithPriority(fee(1, ScopeSlot, "service"), 9))},
+			want: map[uuid.UUID]string{ruleID(1): ReasonLowerForcedScope},
+		},
+		{
+			name:    "forced broader exact-channel rule beats a forced narrower agnostic one",
+			channel: reseller,
+			rules: []FeeRule{feeForced(feeWithChannel(fee(2, ScopeVenue, "service"), "reseller")),
+				feeForced(feeWithPriority(fee(1, ScopeSlot, "service"), 9))},
+			want: map[uuid.UUID]string{ruleID(1): ReasonLowerForcedScope},
+		},
+		{
+			name:    "forced agnostic rule beats a louder forced exact-channel rule",
+			channel: reseller,
+			rules: []FeeRule{feeForced(fee(2, ScopeEvent, "service")),
+				feeForced(feeWithPriority(feeWithChannel(fee(1, ScopeEvent, "service"), "reseller"), 9))},
+			want: map[uuid.UUID]string{ruleID(1): ReasonLessChannelSpecific},
+		},
+		{
+			name: "a forced broader winner names its scope against a louder narrower unforced rule",
+			rules: []FeeRule{feeForced(fee(2, ScopeVenue, "service")),
+				feeWithPriority(fee(1, ScopeTicketType, "service"), 9)},
+			want: map[uuid.UUID]string{ruleID(1): ReasonForcedBroaderScope},
+		},
+		{
+			// Equal scope: the forced winner is not BROADER, so the unforced
+			// peer is excluded, not outranked by scope.
+			name: "a forced winner at equal scope excludes a louder unforced peer",
+			rules: []FeeRule{feeForced(fee(2, ScopeEvent, "service")),
+				feeWithPriority(fee(1, ScopeEvent, "service"), 9)},
+			want: map[uuid.UUID]string{ruleID(1): ReasonExcludedByForcedRule},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sel := resolve(t, tc.channel, tc.rules...)
+			if len(sel.Fees) != 1 || sel.Fees[0].FeeCode != "service" {
+				t.Fatalf("fees = %+v, want exactly the \"service\" code", sel.Fees)
+			}
+			if w, _ := winnerOf(sel, "service"); w != ruleID(2) {
+				t.Fatalf("winner = %s, want %s", w, ruleID(2))
+			}
+			got := map[uuid.UUID]string{}
+			for _, c := range sel.Fees[0].Candidates {
+				got[c.Rule.ID] = c.Reason
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("losers = %v, want %v", got, tc.want)
+			}
+			for id, reason := range tc.want {
+				if got[id] != reason {
+					t.Errorf("rule %s lost with %q, want %q", id, got[id], reason)
+				}
+			}
+		})
+	}
+}
+
+// TKT-617: a channel-ineligible rule whose window has closed, on a fee code that
+// no eligible rule carries, must not make that code appear. The channel filter
+// runs before the window classification, so the code is absent. If the window
+// ran first, the code would appear with an outside_window_past loser and leak
+// another channel's fee matrix.
+func TestSelectFeeRulesForeignExpiredRuleOnItsOwnCodeIsAbsent(t *testing.T) {
+	past := feeAt.Add(-time.Hour)
+	for name, tc := range map[string]struct {
+		channel *string
+		foreign FeeRule
+	}{
+		"named request, foreign channel": {ptr("reseller"),
+			feeWithWindow(feeWithChannel(fee(2, ScopeEvent, "facility"), "pos"), nil, &past)},
+		"channel-less request, any channel": {nil,
+			feeWithWindow(feeWithChannel(fee(2, ScopeEvent, "facility"), "reseller"), nil, &past)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sel := resolve(t, tc.channel, fee(1, ScopeEvent, "service"), tc.foreign)
+			if len(sel.Fees) != 1 || sel.Fees[0].FeeCode != "service" {
+				t.Fatalf("fees = %+v, want only \"service\" — the foreign expired rule's code must be absent", sel.Fees)
+			}
+			if w, _ := winnerOf(sel, "service"); w != ruleID(1) || len(sel.Fees[0].Candidates) != 0 {
+				t.Fatalf("service = %+v, want winner %s and no losers", sel.Fees[0], ruleID(1))
+			}
+		})
 	}
 }

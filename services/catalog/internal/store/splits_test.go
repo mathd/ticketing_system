@@ -1,6 +1,7 @@
 package store
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -214,5 +215,216 @@ func TestSplitScheduleDuplicateIDsAreOrderDependent_Gap(t *testing.T) {
 	if len(ab.Candidates) != 0 {
 		t.Errorf("candidates = %d, want 0 — this test's claim is that the duplicate is "+
 			"NOT surfaced; if it now is, the gap is narrower than recorded", len(ab.Candidates))
+	}
+}
+
+func prioritySched(s SplitSchedule, p int32) SplitSchedule { s.Priority = p; return s }
+
+type splitLoserWant struct {
+	id     uuid.UUID
+	reason string
+}
+
+// assertSplitSelection checks a split outcome completely: resolver version,
+// mode, unsplit reason, the winner's id AND parts, and the complete candidate
+// list in its id-ascending order with each exact reason.
+func assertSplitSelection(t *testing.T, got SplitSelection, wantMode SplitMode, wantReason string,
+	wantWinner *SplitSchedule, wantLosers []splitLoserWant) {
+	t.Helper()
+	if got.ResolverVersion != SplitResolverVersion {
+		t.Errorf("resolver version = %d, want %d", got.ResolverVersion, SplitResolverVersion)
+	}
+	if got.Mode != wantMode || got.Reason != wantReason {
+		t.Fatalf("mode/reason = %q/%q, want %q/%q", got.Mode, got.Reason, wantMode, wantReason)
+	}
+	switch {
+	case wantWinner == nil && got.Winner != nil:
+		t.Fatalf("winner = %s, want none", got.Winner.ID)
+	case wantWinner != nil && got.Winner == nil:
+		t.Fatalf("winner = none, want %s", wantWinner.ID)
+	case wantWinner != nil:
+		if got.Winner.ID != wantWinner.ID {
+			t.Fatalf("winner = %s, want %s", got.Winner.ID, wantWinner.ID)
+		}
+		if !reflect.DeepEqual(got.Winner.Parts, wantWinner.Parts) {
+			t.Fatalf("winner parts = %+v, want %+v", got.Winner.Parts, wantWinner.Parts)
+		}
+	}
+	gotLosers := make([]splitLoserWant, 0, len(got.Candidates))
+	for _, c := range got.Candidates {
+		gotLosers = append(gotLosers, splitLoserWant{c.Schedule.ID, c.Reason})
+	}
+	if wantLosers == nil {
+		wantLosers = []splitLoserWant{}
+	}
+	if !reflect.DeepEqual(gotLosers, wantLosers) {
+		t.Fatalf("candidates = %+v, want %+v", gotLosers, wantLosers)
+	}
+}
+
+// TKT-617: the split comparator, row by row, with its own fixtures. Before
+// TKT-617 the split table covered six of the nine reasons. These rows add
+// lower_forced_scope, lower_priority and stable_id_tiebreak, and pull each
+// ranking axis against every later one: the winner has the HIGHER id and the
+// LOWER priority, so only the axis named in the row can make it win.
+func TestSelectSplitScheduleEachAxisDecidesAgainstLaterAxes(t *testing.T) {
+	reseller := "reseller"
+	past := feeAt.Add(-time.Hour)
+	future := feeAt.Add(time.Hour)
+	type row struct {
+		channel    *string
+		schedules  []SplitSchedule
+		winner     int // index into schedules, -1 for none
+		wantMode   SplitMode
+		wantReason string
+		wantLosers []splitLoserWant
+	}
+	tests := map[string]row{
+		"ordinary narrower scope beats a louder broader exact-channel schedule": {
+			channel: &reseller,
+			schedules: []SplitSchedule{sched(2, ScopeSlot, "service"),
+				prioritySched(channelSched(sched(1, ScopeVenue, "service"), "reseller"), 9)},
+			winner: 0, wantMode: SplitModeSplit,
+			wantLosers: []splitLoserWant{{ruleID(1), ReasonLessSpecific}},
+		},
+		"ordinary exact channel beats a louder agnostic schedule": {
+			channel: &reseller,
+			schedules: []SplitSchedule{channelSched(sched(2, ScopeEvent, "service"), "reseller"),
+				prioritySched(sched(1, ScopeEvent, "service"), 9)},
+			winner: 0, wantMode: SplitModeSplit,
+			wantLosers: []splitLoserWant{{ruleID(1), ReasonLessChannelSpecific}},
+		},
+		"higher priority wins at equal scope and channel": {
+			schedules: []SplitSchedule{prioritySched(sched(2, ScopeEvent, "service"), 5),
+				sched(1, ScopeEvent, "service")},
+			winner: 0, wantMode: SplitModeSplit,
+			wantLosers: []splitLoserWant{{ruleID(1), ReasonLowerPriority}},
+		},
+		"the lowest id breaks a full tie": {
+			schedules: []SplitSchedule{sched(2, ScopeEvent, "service"), sched(1, ScopeEvent, "service")},
+			winner:    1, wantMode: SplitModeSplit,
+			wantLosers: []splitLoserWant{{ruleID(2), ReasonStableIDTiebreak}},
+		},
+		"forced broader scope beats a louder forced narrower schedule": {
+			schedules: []SplitSchedule{forcedSched(sched(2, ScopeVenue, "service")),
+				forcedSched(prioritySched(sched(1, ScopeSlot, "service"), 9))},
+			winner: 0, wantMode: SplitModeSplit,
+			wantLosers: []splitLoserWant{{ruleID(1), ReasonLowerForcedScope}},
+		},
+		"forced broader exact-channel schedule beats a forced narrower agnostic one": {
+			channel: &reseller,
+			schedules: []SplitSchedule{forcedSched(channelSched(sched(2, ScopeVenue, "service"), "reseller")),
+				forcedSched(prioritySched(sched(1, ScopeSlot, "service"), 9))},
+			winner: 0, wantMode: SplitModeSplit,
+			wantLosers: []splitLoserWant{{ruleID(1), ReasonLowerForcedScope}},
+		},
+		"forced agnostic schedule beats a louder forced exact-channel one": {
+			channel: &reseller,
+			schedules: []SplitSchedule{forcedSched(sched(2, ScopeEvent, "service")),
+				forcedSched(prioritySched(channelSched(sched(1, ScopeEvent, "service"), "reseller"), 9))},
+			winner: 0, wantMode: SplitModeSplit,
+			wantLosers: []splitLoserWant{{ruleID(1), ReasonLessChannelSpecific}},
+		},
+		"a forced broader winner names its scope against a louder narrower unforced schedule": {
+			schedules: []SplitSchedule{forcedSched(sched(2, ScopeVenue, "service")),
+				prioritySched(sched(1, ScopeTicketType, "service"), 9)},
+			winner: 0, wantMode: SplitModeSplit,
+			wantLosers: []splitLoserWant{{ruleID(1), ReasonForcedBroaderScope}},
+		},
+		"a forced winner at equal scope excludes a louder unforced peer": {
+			schedules: []SplitSchedule{forcedSched(sched(2, ScopeEvent, "service")),
+				prioritySched(sched(1, ScopeEvent, "service"), 9)},
+			winner: 0, wantMode: SplitModeSplit,
+			wantLosers: []splitLoserWant{{ruleID(1), ReasonExcludedByForcedRule}},
+		},
+		// Channels: explicit, omitted, foreign.
+		"an explicit channel's schedule competes on that channel": {
+			channel:   &reseller,
+			schedules: []SplitSchedule{channelSched(sched(1, ScopeEvent, "service"), "reseller")},
+			winner:    0, wantMode: SplitModeSplit,
+		},
+		"an omitted channel is not a wildcard": {
+			schedules: []SplitSchedule{channelSched(sched(1, ScopeTicketType, "service"), "reseller"),
+				sched(2, ScopeVenue, "service")},
+			winner: 1, wantMode: SplitModeSplit,
+		},
+		"an omitted channel with only a channel schedule has no schedule": {
+			schedules: []SplitSchedule{channelSched(sched(1, ScopeEvent, "service"), "reseller")},
+			winner:    -1, wantMode: SplitModeUnsplit, wantReason: SplitReasonNoSchedule,
+		},
+		"a foreign channel's narrower schedule never competes": {
+			channel: &reseller,
+			schedules: []SplitSchedule{channelSched(sched(1, ScopeTicketType, "service"), "presale"),
+				sched(2, ScopeVenue, "service")},
+			winner: 1, wantMode: SplitModeSplit,
+		},
+		// The channel filter runs before the window classification. A foreign
+		// expired schedule is absent, so the code has NO schedule rather than
+		// one outside its window.
+		"a foreign expired schedule is absent, not outside its window": {
+			channel:   &reseller,
+			schedules: []SplitSchedule{windowSched(channelSched(sched(1, ScopeEvent, "service"), "pos"), nil, &past)},
+			winner:    -1, wantMode: SplitModeUnsplit, wantReason: SplitReasonNoSchedule,
+		},
+		"a foreign expired schedule is absent beside a live one": {
+			channel: &reseller,
+			schedules: []SplitSchedule{windowSched(channelSched(sched(1, ScopeTicketType, "service"), "pos"), nil, &past),
+				sched(2, ScopeVenue, "service")},
+			winner: 1, wantMode: SplitModeSplit,
+		},
+		// Both unsplit reasons, with the complete candidate list.
+		"another code's schedule leaves this code with no schedule": {
+			schedules: []SplitSchedule{sched(1, ScopeTicketType, "facility")},
+			winner:    -1, wantMode: SplitModeUnsplit, wantReason: SplitReasonNoSchedule,
+		},
+		"both window edges leave the code outside its window": {
+			schedules: []SplitSchedule{windowSched(sched(2, ScopeVenue, "service"), &future, nil),
+				windowSched(sched(1, ScopeTicketType, "service"), nil, &past)},
+			winner: -1, wantMode: SplitModeUnsplit, wantReason: SplitReasonOutsideWindow,
+			wantLosers: []splitLoserWant{{ruleID(1), ReasonOutsideWindowPast}, {ruleID(2), ReasonOutsideWindowFuture}},
+		},
+		"window losers and ranking losers are listed together in id order": {
+			schedules: []SplitSchedule{
+				sched(4, ScopeTicketType, "facility"),
+				windowSched(sched(3, ScopeSlot, "service"), &future, nil),
+				sched(2, ScopeVenue, "service"),
+				windowSched(sched(1, ScopeTicketType, "service"), nil, &past),
+				sched(5, ScopeEvent, "service"),
+			},
+			winner: 4, wantMode: SplitModeSplit,
+			wantLosers: []splitLoserWant{
+				{ruleID(1), ReasonOutsideWindowPast},
+				{ruleID(2), ReasonLessSpecific},
+				{ruleID(3), ReasonOutsideWindowFuture},
+			},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := SelectSplitSchedule(feeAt, "service", tc.channel, feeScopes, tc.schedules)
+			var want *SplitSchedule
+			if tc.winner >= 0 {
+				want = &tc.schedules[tc.winner]
+			}
+			assertSplitSelection(t, got, tc.wantMode, tc.wantReason, want, tc.wantLosers)
+		})
+	}
+}
+
+// TKT-617: with DISTINCT ids, a tie on every other axis is decided by the id,
+// whatever the input order. Both orders give the same winner and the same parts.
+// The same-id case is the order-dependent gap pinned by
+// TestSplitScheduleDuplicateIDsAreOrderDependent_Gap.
+func TestSelectSplitScheduleDistinctIDTieIsInputOrderIndependent(t *testing.T) {
+	low, high := sched(1, ScopeEvent, "service"), sched(2, ScopeEvent, "service")
+	for name, input := range map[string][]SplitSchedule{
+		"low first":  {low, high},
+		"high first": {high, low},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := SelectSplitSchedule(feeAt, "service", nil, feeScopes, input)
+			assertSplitSelection(t, got, SplitModeSplit, "", &low,
+				[]splitLoserWant{{ruleID(2), ReasonStableIDTiebreak}})
+		})
 	}
 }

@@ -10,11 +10,12 @@ import (
 // Split-schedule resolution (TKT-216 / ADR-047). Which payees a fee code is
 // owed to, resolved through the SAME hierarchy the fee itself resolves through.
 //
-// This is a third resolver in one package and the duplication is deliberate for
-// the second time (ADR-046 §7 set the rule: revisit at a third RULE KIND, not a
-// third caller). What is shared here is the shape, not the code: a split
-// schedule ranks on the same axes as a fee rule, but it wins a set of PARTS
-// rather than a value, and it has no currency, no basis and no incidence.
+// This is the third resolver in one package. Since TKT-617 it shares the
+// pairwise comparison and the loss reason with the price and fee resolvers
+// (rule_rank.go, ADR-046 §7 as amended by TKT-617). Eligibility, the forced
+// partition, window reasons and the unsplit states stay here: a split schedule
+// ranks on the same axes as a fee rule, but it wins a set of PARTS rather than a
+// value, and it has no currency, no basis and no incidence.
 
 // SplitMode says whether a fee code has an applicable split at all.
 type SplitMode string
@@ -157,7 +158,9 @@ func SelectSplitSchedule(at time.Time, code string, channel *string, scopes Pric
 	// legitimate multi-part schedule.
 	//
 	// Calling this structural would suppress ADR-046 §7's revisit trigger on a
-	// MONEY-ALLOCATION path.
+	// MONEY-ALLOCATION path. TKT-617 shared the comparator and kept this guard
+	// deferred: any change to this function's signature or to its fees_postgres.go
+	// caller reopens it (ADR-046 §7, TKT-617 amendment).
 	//
 	// WHAT HAPPENS TODAY, measured: two schedules sharing an id and tied on every
 	// ranking axis produce an ORDER-DEPENDENT winner — [a,b] and [b,a] return
@@ -209,7 +212,7 @@ func SelectSplitSchedule(at time.Time, code string, channel *string, scopes Pric
 
 	winner := competition[0]
 	for _, s := range competition[1:] {
-		if splitBeats(s, winner, forcedPresent) {
+		if ruleBeats(splitScheduleRank(s), splitScheduleRank(winner), forcedPresent) {
 			winner = s
 		}
 	}
@@ -219,7 +222,7 @@ func SelectSplitSchedule(at time.Time, code string, channel *string, scopes Pric
 		if s.ID == winner.ID {
 			continue
 		}
-		losers = append(losers, LosingSplitSchedule{Schedule: s, Reason: splitLossReason(s, winner)})
+		losers = append(losers, LosingSplitSchedule{Schedule: s, Reason: ruleLossReason(splitScheduleRank(s), splitScheduleRank(winner))})
 	}
 	out.Mode, out.Reason, out.Winner = SplitModeSplit, "", &winner
 	out.Candidates = sortedSplitLosers(losers)
@@ -237,13 +240,6 @@ func splitChannelEligible(s SplitSchedule, requested *string) bool {
 	return requested != nil && *s.ChannelCode == *requested
 }
 
-func splitChannelSpecificity(s SplitSchedule) int {
-	if s.ChannelCode != nil {
-		return 0
-	}
-	return 1
-}
-
 func splitMatchesScope(s SplitSchedule, sc PricingScopes) bool {
 	switch s.ScopeLevel {
 	case ScopeTicketType:
@@ -259,49 +255,6 @@ func splitMatchesScope(s SplitSchedule, sc PricingScopes) bool {
 	default:
 		return false
 	}
-}
-
-func splitBeats(challenger, best SplitSchedule, inverted bool) bool {
-	cr, br := scopeRank[challenger.ScopeLevel], scopeRank[best.ScopeLevel]
-	if cr != br {
-		if inverted {
-			return cr > br
-		}
-		return cr < br
-	}
-	cc, bc := splitChannelSpecificity(challenger), splitChannelSpecificity(best)
-	if cc != bc {
-		if inverted {
-			return cc > bc
-		}
-		return cc < bc
-	}
-	if challenger.Priority != best.Priority {
-		return challenger.Priority > best.Priority
-	}
-	return challenger.ID.String() < best.ID.String()
-}
-
-func splitLossReason(loser, winner SplitSchedule) string {
-	if winner.ForceAncestorOverride && !loser.ForceAncestorOverride {
-		if scopeRank[winner.ScopeLevel] > scopeRank[loser.ScopeLevel] {
-			return ReasonForcedBroaderScope
-		}
-		return ReasonExcludedByForcedRule
-	}
-	if scopeRank[loser.ScopeLevel] != scopeRank[winner.ScopeLevel] {
-		if winner.ForceAncestorOverride {
-			return ReasonLowerForcedScope
-		}
-		return ReasonLessSpecific
-	}
-	if splitChannelSpecificity(loser) != splitChannelSpecificity(winner) {
-		return ReasonLessChannelSpecific
-	}
-	if loser.Priority != winner.Priority {
-		return ReasonLowerPriority
-	}
-	return ReasonStableIDTiebreak
 }
 
 func sortedSplitLosers(losers []LosingSplitSchedule) []LosingSplitSchedule {

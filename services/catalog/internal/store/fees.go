@@ -23,12 +23,12 @@ import (
 // code's partition and the results are additive across codes — which lets the
 // comparator keep ADR-036's shape instead of inventing a stacking order.
 //
-// The comparator below DUPLICATES pricing.go's rather than sharing a helper
-// with it, and that is deliberate (ADR-046 § Deliberate duplication). Extracting
-// a common ranker would mean editing a shipped money path for a ticket that adds
-// no pricing behaviour, and the two are not the same function anyway: this one
-// adds a channel step, partitions by code, and returns a set. Revisit at a THIRD
-// rule kind, not a second.
+// The pairwise comparison and the loss reason are shared with pricing.go and
+// splits.go (rule_rank.go, ADR-046 §7 as amended by TKT-617). Everything else
+// stays here: scope matching, the channel filter, the duplicate-id guard, the
+// currency check, window reasons, the per-code partition, the forced partition
+// and provenance. This resolver returns a set, so a shared selector would have
+// to hide that arity.
 
 // FeeBasis is how a rule's number becomes money. The arithmetic itself is
 // commerce's (ADR-046 § Ownership) — catalog resolves WHICH rule applies and
@@ -60,7 +60,7 @@ const (
 
 // ReasonLessChannelSpecific is this resolver's one new loser reason: a
 // channel-agnostic rule lost to an exact-channel rule at the same scope level
-// (or, under a forced partition, the other way round — see feeBeats).
+// (or, under a forced partition, the other way round — see ruleBeats).
 const ReasonLessChannelSpecific = "less_channel_specific"
 
 // FeeResolverVersion is a commitment, not a decoration: TKT-215 persists
@@ -379,7 +379,7 @@ func selectOneFeeCode(code string, competitors []FeeRule, windowLosers []LosingF
 
 	winner := competition[0]
 	for _, r := range competition[1:] {
-		if feeBeats(r, winner, forcedPresent) {
+		if ruleBeats(feeRuleRank(r), feeRuleRank(winner), forcedPresent) {
 			winner = r
 		}
 	}
@@ -389,7 +389,7 @@ func selectOneFeeCode(code string, competitors []FeeRule, windowLosers []LosingF
 		if r.ID == winner.ID {
 			continue
 		}
-		losers = append(losers, LosingFeeRule{Rule: r, Reason: feeLossReason(r, winner)})
+		losers = append(losers, LosingFeeRule{Rule: r, Reason: ruleLossReason(feeRuleRank(r), feeRuleRank(winner))})
 	}
 	sort.Slice(losers, func(i, j int) bool { return losers[i].Rule.ID.String() < losers[j].Rule.ID.String() })
 	return FeeCodeSelection{FeeCode: code, Winner: &winner, Candidates: losers}
@@ -413,21 +413,13 @@ func feeChannelEligible(r FeeRule, requested *string) bool {
 	return requested != nil && *r.ChannelCode == *requested
 }
 
-// channelSpecificity ranks a rule's channel selectivity narrowest-first, in the
-// same direction as scopeRank: 0 is the narrower (exact channel) statement.
-func channelSpecificity(r FeeRule) int {
-	if r.ChannelCode != nil {
-		return 0
-	}
-	return 1
-}
-
 // feeMatchesScope reports whether a rule attaches to one of the derived
 // identities at the level it claims. Both halves matter: a rule at the right
 // level with a foreign id is not a candidate, and neither is a rule carrying a
 // derived id at the wrong level.
 //
-// Duplicated from matchesScope rather than shared — see the file header.
+// Each selector keeps its own scope match, because eligibility is not shared —
+// see the file header.
 func feeMatchesScope(r FeeRule, s PricingScopes) bool {
 	switch r.ScopeLevel {
 	case ScopeTicketType:
@@ -445,57 +437,4 @@ func feeMatchesScope(r FeeRule, s PricingScopes) bool {
 	default:
 		return false
 	}
-}
-
-// feeBeats reports whether challenger should displace best within one code.
-//
-// Under a forced partition BOTH specificity axes invert — scope level and
-// channel. A forced rule is a house floor that refuses to be undercut, so the
-// BROADEST such statement is the one that binds, and a channel-agnostic rule is
-// the broader statement. Left undefined this case would fall through to priority
-// and be decided by accident, on a money path (TKT-214 plan-review A4).
-func feeBeats(challenger, best FeeRule, inverted bool) bool {
-	cr, br := scopeRank[challenger.ScopeLevel], scopeRank[best.ScopeLevel]
-	if cr != br {
-		if inverted {
-			return cr > br
-		}
-		return cr < br
-	}
-	cc, bc := channelSpecificity(challenger), channelSpecificity(best)
-	if cc != bc {
-		if inverted {
-			return cc > bc
-		}
-		return cc < bc
-	}
-	if challenger.Priority != best.Priority {
-		return challenger.Priority > best.Priority
-	}
-	return challenger.ID.String() < best.ID.String()
-}
-
-// feeLossReason maps a loser to its closed-enum reason. The forced-related
-// reasons partition exactly as pricing's do; the channel reason slots in between
-// scope and priority, mirroring feeBeats.
-func feeLossReason(loser, winner FeeRule) string {
-	if winner.ForceAncestorOverride && !loser.ForceAncestorOverride {
-		if scopeRank[winner.ScopeLevel] > scopeRank[loser.ScopeLevel] {
-			return ReasonForcedBroaderScope
-		}
-		return ReasonExcludedByForcedRule
-	}
-	if scopeRank[loser.ScopeLevel] != scopeRank[winner.ScopeLevel] {
-		if winner.ForceAncestorOverride {
-			return ReasonLowerForcedScope
-		}
-		return ReasonLessSpecific
-	}
-	if channelSpecificity(loser) != channelSpecificity(winner) {
-		return ReasonLessChannelSpecific
-	}
-	if loser.Priority != winner.Priority {
-		return ReasonLowerPriority
-	}
-	return ReasonStableIDTiebreak
 }
