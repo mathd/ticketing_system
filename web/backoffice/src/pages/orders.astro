@@ -130,6 +130,10 @@ if (Astro.request.method === 'POST') {
     if (orderOnly.ok) refundOrderId = orderOnly.value.orderId;
   }
   observedRefund = refundOrderId ? (unresolvedRefunds.find(staff.organizerId, refundOrderId) ?? null) : null;
+  // An invalid refund POST read the saved refund before the lookup, from the same
+  // order field. That earlier observation stays open across the lookup: the entry's
+  // expiry or eviction during the lookup is not evidence that it settled (D49, R7-1).
+  if (result?.kind === 'refund' && result.observedRefund) observedRefund = result.observedRefund;
   if (refundOrderId && observedRefund) {
     abandonedRefundKeys = await confirmedAbandonedRefundKeys({
       orderId: refundOrderId,

@@ -1805,6 +1805,43 @@ describe('the order page applies each action result before the lookup', () => {
     }
   }, 30_000);
 
+  // R7-1. An invalid refund finds saved refund A before the page's public lookup. A
+  // expires during that lookup, so the page's own read after the lookup finds nothing.
+  // The handler's observation keeps A open: the page still reads the staff detail, offers
+  // no refund form and names A by key and terms.
+  it('keeps the saved refund an invalid refund found open when it expires during the lookup', async () => {
+    const realNow = Date.now.bind(Date);
+    let offset = 0;
+    // Before the tracker module loads: it captures Date.now as its clock.
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offset);
+    try {
+      const { unresolvedRefunds, UNRESOLVED_TTL_MS } = await import('../src/lib/unresolved-refunds');
+      unresolvedRefunds.note(ORGANIZER, savedRefund);
+      const heldLookup = deferred<Response>();
+      const calls = stubUpstreams({ order: [heldLookup.promise], detail: [detailRows({ key: OTHER_REFUND_KEY, abandoned: false })] });
+
+      const page = submit({ ...validRefund, quantity: '0', reason: 'typed again', idempotency_key: OTHER_REFUND_KEY });
+      await vi.waitFor(() => expect(callNames(calls)).toContain(`GET ${orderPath}`));
+      offset = UNRESOLVED_TTL_MS + 1;
+      expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toBeUndefined();
+      heldLookup.resolve(completed());
+      const { status, html } = await page;
+
+      expect(status).toBe(200);
+      expect(reconcileNotice(html)).toBe(
+        `This page found an unresolved refund for this order, but it cannot offer a retry of it now: key ${REFUND_KEY}, 2 ticket(s), reason “original request”. Commerce did not confirm how this refund ended, so it may have moved money. No form on this page carries its key. ${REFUND_RECONCILE}`,
+      );
+      expect(forms(html, 'refund')).toEqual([]);
+      expect(forms(html, 'resend')).toHaveLength(1);
+      expect(refundAlert(html)).toBe('Quantity must be a whole number between 1 and 50.');
+      expect(html).not.toContain('typed again');
+      expect(calls.filter((c) => c.method === 'POST')).toEqual([]);
+      expect(calls.filter((c) => c.path === detailPath).map((c) => c.assertion)).toEqual([ASSERTION]);
+    } finally {
+      clock.mockRestore();
+    }
+  }, 30_000);
+
   // D50 (R5-2). Saved A blocks submission B. While B waits for its staff detail read, a
   // lookup retires A. B's read then confirms A abandoned. B did not retire A, so B's alert
   // keeps the refusal, states A's abandonment with A's terms, and gives the new-refund

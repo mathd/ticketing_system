@@ -108,6 +108,13 @@ export type RefundActionResult = {
    * was abandoned.
    */
   clearTerms: boolean;
+  /**
+   * The saved refund that an invalid submission found for its order, before the page's
+   * lookup. The page keeps it open across that lookup: its expiry or eviction during the
+   * lookup is not evidence that it settled (D49, R7-1). Absent on every other path,
+   * because those carry their request in the action.
+   */
+  observedRefund?: RefundInput;
 };
 
 /**
@@ -200,6 +207,7 @@ export async function handleRefund(
   const { parsed } = form;
   if (!parsed.ok) {
     const orderId = form.submittedOrderId.trim();
+    const saved = tracker.find(staff.organizerId, orderId);
     return {
       kind: 'refund',
       action: refusal('invalid', parsed.message, null),
@@ -207,9 +215,8 @@ export async function handleRefund(
       // has not reached commerce, but an earlier unresolved refund may already have
       // moved money, or a refund may be in flight now. A fresh form must not then carry
       // these terms one click away.
-      clearTerms:
-        tracker.find(staff.organizerId, orderId) !== undefined ||
-        tracker.active(staff.organizerId, orderId) !== undefined,
+      clearTerms: saved !== undefined || tracker.active(staff.organizerId, orderId) !== undefined,
+      ...(saved ? { observedRefund: saved } : {}),
     };
   }
 

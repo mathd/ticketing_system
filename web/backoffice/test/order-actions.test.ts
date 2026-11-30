@@ -508,6 +508,9 @@ describe('handleRefund: clearTerms (A7)', () => {
 
     expect(result.action).toEqual(action);
     expect(result.clearTerms).toBe(clearTerms);
+    // R7-1. Only a parse refusal carries the saved refund it found: every other path
+    // carries its request in the action.
+    expect(result.observedRefund).toEqual(answer === null && saved !== null && submitted !== null && (action as { reason?: string }).reason === 'invalid' ? saved : undefined);
     expect(sent.map((r) => [r.idempotencyKey, r.quantity, r.reason])).toEqual(
       // An exact-key retry sends the SAVED terms, not the typed ones.
       answer ? [[(saved ?? requestA).idempotencyKey, (saved ?? requestA).quantity, (saved ?? requestA).reason]] : [],
@@ -531,6 +534,8 @@ describe('handleRefund: clearTerms (A7)', () => {
     );
     expect(invalid.action).toEqual(refusalAction('invalid', 'Quantity must be a whole number between 1 and 50.', null));
     expect(invalid.clearTerms).toBe(true);
+    // A held claim is not a saved refund: the page reads the claim itself after its lookup.
+    expect(invalid.observedRefund).toBeUndefined();
 
     answer(KEY_A).resolve({ ok: true, value: refundA });
     await owner;
