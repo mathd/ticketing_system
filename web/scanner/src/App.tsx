@@ -8,10 +8,7 @@ import { type OccurrenceStore, type QueuedEntry } from './occurrence-store'
 import { planReconcileBatches } from './reconcile-batch'
 import { OccurrenceRecords } from './OccurrenceRecords'
 import { CANNOT_REPAIR, presentResult, readableTime, REPAIR_NEEDED, STORAGE_UNAVAILABLE, STORAGE_UNREADY } from './scan-result'
-
-type BarcodeDetectorInstance = { detect(source: HTMLVideoElement): Promise<Array<{ rawValue?: string }>> }
-type BarcodeDetectorConstructor = new (options: { formats: string[] }) => BarcodeDetectorInstance
-declare global { interface Window { BarcodeDetector?: BarcodeDetectorConstructor } }
+import { useScannerCamera } from './use-scanner-camera'
 
 const reconcileURL = '/api/access/scans/reconciliations'
 const revocationsURL = '/api/access/scans/voided-tickets'
@@ -79,8 +76,9 @@ function App() {
   const [waiting, setWaiting] = useState(false)
   const [batchDiagnostic, setBatchDiagnostic] = useState<BatchDiagnostic>(null)
   const [reconcileWarnings, setReconcileWarnings] = useState<string[]>([])
-  const [cameraMessage, setCameraMessage] = useState('')
-  const [cameraActive, setCameraActive] = useState(false)
+  const camera = useScannerCamera()
+  // Stable for the life of the page, so the page listeners can hold it.
+  const stopCamera = camera.stop
   const [deviceToken, setDeviceToken] = useState(readDeviceToken)
   const [pairingInput, setPairingInput] = useState('')
   const [pairingBusy, setPairingBusy] = useState(false)
@@ -88,9 +86,6 @@ function App() {
   const [storageFailure, setStorageFailure] = useState<string | null>(null)
   const [hasRevocationPull, setHasRevocationPull] = useState(false)
   const [recordsRefresh, setRecordsRefresh] = useState(0)
-  const video = useRef<HTMLVideoElement>(null)
-  const stream = useRef<MediaStream | null>(null)
-  const frame = useRef<number | null>(null)
   const mounted = useRef(true)
   const lifecycle = useRef<Lifecycle>({ live: false, loop: { running: false, requested: false } })
   const lastSuccessfulSyncAt = useRef<string | null>(null)
@@ -101,7 +96,6 @@ function App() {
   const pairingGeneration = useRef(0)
   const pairingBusyRef = useRef(false)
   const pullInFlight = useRef<{ pairing: Pairing; promise: Promise<void> } | null>(null)
-  const generation = useRef(0)
   const pairing = (): Pairing => ({ token: deviceTokenRef.current, generation: pairingGeneration.current })
   const isPairing = (captured: Pairing) => captured.token === deviceTokenRef.current && captured.generation === pairingGeneration.current
   const diagnostic = () => { if (mounted.current) setRecordsRefresh((value) => value + 1) }
@@ -146,24 +140,16 @@ function App() {
     if (failure?.count.state === 'checking') correctFailure(failure.id, { state: 'unknown' })
   }
 
-  const stopCamera = () => {
-    generation.current += 1
-    if (frame.current !== null) cancelAnimationFrame(frame.current)
-    frame.current = null
-    stream.current?.getTracks().forEach((track) => track.stop())
-    stream.current = null
-    setCameraActive(false)
-  }
   const resetDirection = () => {
     stopCamera()
-    setCameraMessage('')
+    camera.clearCameraMessage()
     directionRef.current = 'entry'
     setDirection('entry')
   }
   const changeDirection = (next: ScanDirection) => {
     if (submittingRef.current || !storage.readyStore() || !deviceTokenRef.current) return
     stopCamera()
-    setCameraMessage('')
+    camera.clearCameraMessage()
     setOutcome(null)
     directionRef.current = next
     setDirection(next)
@@ -295,7 +281,7 @@ function App() {
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('storage', onPairingChange)
       scanner.current!.cancel()
-      stopCamera()
+      // The camera hook stops its own camera on unmount.
     }
     // The page listeners read mutable refs. Subscribing again would cancel an active scan.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -517,98 +503,24 @@ function App() {
     }
   }
 
-  const startCamera = async () => {
+  // Storage readiness is checked before any media API is touched. A detected value is written to
+  // the paste field and goes through the same submit path as a pasted credential.
+  const startCamera = () => {
     if (!storage.readyStore()) { setOutcome({ result: { kind: 'storage-unready' }, context: Object.freeze({ direction: directionRef.current, requestMayHaveBeenSent: false }) }); return }
-    if (!window.BarcodeDetector || !navigator.mediaDevices?.getUserMedia) {
-      setCameraMessage('Camera QR detection is unavailable in this browser. Paste the credential instead.')
-      return
-    }
-    // Supersede any in-flight start and claim this generation. A start is "stale" once the counter
-    // moves past `gen` (another start began, stopCamera ran, or the component unmounted).
-    const gen = (generation.current += 1)
-    const isStale = () => !mounted.current || generation.current !== gen
-    // Release resources owned by *this* start only — never the active stream of a newer generation.
-    const disposeOwn = (media: MediaStream) => {
-      media.getTracks().forEach((track) => track.stop())
-      if (stream.current === media) stream.current = null
-      if (video.current && video.current.srcObject === media) video.current.srcObject = null
-    }
-
-    let media: MediaStream
-    try {
-      media = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
-    } catch {
-      if (isStale()) return
+    void camera.start((value) => {
+      setPayload(value)
       stopCamera()
-      setCameraMessage('Camera access was unavailable. Paste the credential instead.')
-      return
-    }
-    if (isStale()) {
-      // Unmounted or superseded while acquiring — stop this stream, touch nothing shared.
-      media.getTracks().forEach((track) => track.stop())
-      return
-    }
-    if (!video.current) {
-      // No preview element to attach to: dispose the stream we just acquired (it is not yet the
-      // active stream, so stopCamera would not reach it) and fall back to paste.
-      media.getTracks().forEach((track) => track.stop())
-      setCameraMessage('Camera preview was unavailable. Paste the credential instead.')
-      return
-    }
-
-    // This start has won: stop any previously active stream before taking ownership, so a restart
-    // over a fully-active camera cannot orphan the old stream. In-flight prior starts dispose
-    // themselves via their own generation guard.
-    stream.current?.getTracks().forEach((track) => track.stop())
-    if (frame.current !== null) cancelAnimationFrame(frame.current)
-    frame.current = null
-
-    let detector: BarcodeDetectorInstance
-    try {
-      stream.current = media
-      video.current.srcObject = media
-      await video.current.play()
-      detector = new window.BarcodeDetector({ formats: ['qr_code'] })
-    } catch {
-      // srcObject assignment, play(), or detector construction failed — release the acquired stream.
-      disposeOwn(media)
-      if (!isStale()) {
-        setCameraActive(false)
-        setCameraMessage('Camera access was unavailable. Paste the credential instead.')
-      }
-      return
-    }
-    if (isStale()) {
-      disposeOwn(media)
-      return
-    }
-
-    setCameraActive(true)
-    setCameraMessage('Point the camera at a ticket QR code.')
-    const detect = async () => {
-      if (isStale() || !video.current) return
-      let codes: Array<{ rawValue?: string }>
-      try {
-        codes = await detector.detect(video.current)
-      } catch {
-        if (isStale()) return
-        stopCamera()
-        setCameraMessage('Camera QR detection stopped unexpectedly. Paste the credential instead.')
-        return
-      }
-      if (isStale()) return
-      const value = codes[0]?.rawValue
-      if (value) {
-        setPayload(value)
-        stopCamera()
-        await submit(value)
-        return
-      }
-      frame.current = requestAnimationFrame(() => { void detect() })
-    }
-    void detect()
+      void submit(value)
+    })
   }
 
+  // A pasted credential supersedes the camera. The submit invalidates the camera generation first,
+  // so a detection that is still in flight cannot submit the same credential as a second
+  // occurrence (TKT-620 R2-3). An empty paste submit does nothing, so it leaves the camera alone.
+  const submitPasted = () => {
+    if (payload.trim()) stopCamera()
+    void submit()
+  }
 
   const clearPairing = (reason: string, rejected: Pairing, retainResult = false) => {
     if (!isPairing(rejected)) return
@@ -687,18 +599,18 @@ function App() {
     </section> : <>
       <p>Scan a ticket QR code or paste its credential {direction === 'entry' ? 'to validate entry.' : 'to record Exit.'}</p>
       <section aria-label="Ticket scan input">
-        <form aria-label="Ticket scan" onSubmit={(event) => { event.preventDefault(); void submit() }}>
+        <form aria-label="Ticket scan" onSubmit={(event) => { event.preventDefault(); submitPasted() }}>
           <label htmlFor="qr-payload">Ticket credential</label>
           <textarea id="qr-payload" value={payload} onChange={(event) => setPayload(event.target.value)} placeholder="Paste QR credential" rows={4} />
           <div className="scanner-actions">
             <button type="submit" disabled={!ready || submitting || !payload.trim()}>Check ticket</button>
-            <button type="button" onClick={() => void startCamera()} disabled={!ready || cameraActive || submitting}>Use camera</button>
+            <button type="button" onClick={startCamera} disabled={!ready || camera.cameraActive || submitting}>Use camera</button>
             <button type="button" onClick={() => void pullRevocations()} disabled={!ready}>Refresh revocation list</button>
-            {cameraActive && <button type="button" onClick={stopCamera}>Stop camera</button>}
+            {camera.cameraActive && <button type="button" onClick={stopCamera}>Stop camera</button>}
           </div>
         </form>
-        <video ref={video} aria-label="Camera preview" muted playsInline hidden={!cameraActive} />
-        {cameraMessage && <p className="camera-note" role="status">{cameraMessage}</p>}
+        <video ref={camera.videoRef} aria-label="Camera preview" muted playsInline hidden={!camera.cameraActive} />
+        {camera.cameraMessage && <p className="camera-note" role="status">{camera.cameraMessage}</p>}
         {queuedCount > 0 && <p className="queue-note" role="status">{queuedCount} queued offline scan{queuedCount === 1 ? '' : 's'} awaiting sync.{' '}
           <button type="button" disabled={!ready} onClick={() => void syncQueued()}>Sync queued scans</button></p>}
       </section>

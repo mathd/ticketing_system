@@ -313,46 +313,23 @@ func (p *Postgres) redeemSingle(ctx context.Context, in RedeemInput) (RedeemResu
 		release()
 	}()
 
-	var id TicketIdentity
-	err = tx.QueryRowContext(ctx, `SELECT order_id,organizer_id,slot_id FROM tickets WHERE id=$1 FOR UPDATE`, in.TicketID).
-		Scan(&id.OrderID, &id.OrganizerID, &id.SlotID)
+	id, err := lockLiveTicketIdentity(ctx, tx, in)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return RedeemResult{}, ErrTicketCredential
-		}
 		return RedeemResult{}, err
-	}
-	if id.OrderID != in.OrderID || id.OrganizerID != in.OrganizerID || id.SlotID != in.SlotID {
-		return RedeemResult{}, ErrTicketCredential
 	}
 
-	// A refunded ticket is refused BEFORE the chain is verified, and the ordering is
-	// the point (TKT-157, ADR-038). A chain that does not verify takes the §D6
-	// degraded posture and ADMITS ONCE; checking the refund after it would let a
-	// refunded ticket through the gate exactly once, which is the failure this denial
-	// exists to prevent. Commercial validity is not a chain-health question.
-	refunded, err := ticketRefunded(ctx, tx, in.TicketID)
+	// A refunded or exchanged ticket is refused BEFORE the chain is verified, and the
+	// ordering is the point: see liveCommercialRefusal. The clock is read after the
+	// commit releases the ticket lock.
+	refusal, err := liveCommercialRefusal(ctx, tx, in.TicketID)
 	if err != nil {
 		return RedeemResult{}, err
 	}
-	if refunded {
+	if refusal != "" {
 		if err = tx.Commit(); err != nil {
 			return RedeemResult{}, err
 		}
-		return RedeemResult{Decision: DecisionRefunded, OccurredAt: p.now()}, nil
-	}
-	// Same position, same reason, different fact (TKT-166, ADR-039). An exchanged ticket
-	// has a live replacement somewhere; letting the degraded posture admit it once would
-	// admit the exchange twice.
-	exchanged, err := ticketExchanged(ctx, tx, in.TicketID)
-	if err != nil {
-		return RedeemResult{}, err
-	}
-	if exchanged {
-		if err = tx.Commit(); err != nil {
-			return RedeemResult{}, err
-		}
-		return RedeemResult{Decision: DecisionExchanged, OccurredAt: p.now()}, nil
+		return RedeemResult{Decision: refusal, OccurredAt: p.now()}, nil
 	}
 
 	if chainErr := p.verifyTicketChain(ctx, tx, in.TicketID, id); chainErr != nil {

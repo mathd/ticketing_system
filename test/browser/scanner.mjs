@@ -11,6 +11,7 @@ import { exitJourneys } from './lib/scanner-exit.mjs';
 import { predecessorExit } from './lib/scanner-predecessor.mjs';
 import { timedExit, timedEntry } from './lib/scanner-timing.mjs';
 import { entryCore } from './lib/scanner-entry-core.mjs';
+import { cameraSubmission } from './lib/scanner-camera.mjs';
 import { entryReasons } from './lib/scanner-entry-reasons.mjs';
 import { mixedReconciliation } from './lib/scanner-mixed.mjs';
 import { storageCore } from './lib/scanner-storage-core.mjs';
@@ -50,6 +51,8 @@ const requiredCombinedJourneyChecks = [
   'TKT-566 real-policy-refusals',
   'TKT-566 mixed-reconciliation',
 ];
+// TKT-620. Listed here, outside the camera journey, so an omitted invocation fails the run.
+const requiredCameraChecks = ['TKT-620 camera-submission'];
 const reportedChecks = new Set();
 const check = (...args) => {
   reportedChecks.add(args[0]);
@@ -254,6 +257,7 @@ try {
   );
   const shared = { browser, BASE, PG, QR_SEED, QR_KID, token, check, ACCESS_PORT, INTERNAL_TOKEN };
   Object.assign(shared, await entryCore(shared));
+  await cameraSubmission(shared);
   await entryReasons(shared);
   await mixedReconciliation(shared);
   await syncLifecycle(shared);
@@ -270,7 +274,7 @@ try {
   process.exitCode = 1;
 } finally {
   await browser.close();
-  for (const name of [...requiredSyncLifecycleChecks, ...requiredEntryReasonChecks, ...requiredCombinedJourneyChecks]) {
+  for (const name of [...requiredSyncLifecycleChecks, ...requiredEntryReasonChecks, ...requiredCombinedJourneyChecks, ...requiredCameraChecks]) {
     if (!reportedChecks.has(name)) check(name, false, 'required check was not reported; its journey did not run to completion');
   }
   if (!recorder.finish()) process.exitCode = 1;

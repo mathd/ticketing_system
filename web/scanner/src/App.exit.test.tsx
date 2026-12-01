@@ -18,16 +18,17 @@ let reconciled: Record<string, unknown>[]
 let response: () => Promise<Response>
 let rejectedAtSync: boolean
 let feedStatus: number
+let feedRequests: number
 let syncStatus: number
 beforeEach(async () => {
   dbName = `exit-app-${crypto.randomUUID()}`
   page = createTestPage({ dbName }); runtime.storage = page.storage; await page.ready()
-  requests = []; reconciled = []; rejectedAtSync = false; feedStatus = 200; syncStatus = 200
+  requests = []; reconciled = []; rejectedAtSync = false; feedStatus = 200; feedRequests = 0; syncStatus = 200
   localStorage.setItem('scanner.device-token', 'exit-device')
   response = async () => new Response('{}', { status: 503 })
   vi.stubGlobal('fetch', vi.fn(async (input: Request | string, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : input
-    if (url.includes('voided-tickets')) return Response.json({ ticket_ids: [], next_cursor: null }, { status: feedStatus })
+    if (url.includes('voided-tickets')) { feedRequests += 1; return Response.json({ ticket_ids: [], next_cursor: null }, { status: feedStatus }) }
     const data = input instanceof Request ? await input.clone().json() : JSON.parse(init!.body as string)
     if (url.endsWith('/reconciliations')) {
       reconciled.push(...data.occurrences)
@@ -120,7 +121,7 @@ it('never mints, refuses or sends a locally listed Exit', async () => {
 
 const selected = (name: 'Entry' | 'Exit') => (screen.getByRole('radio', { name }) as HTMLInputElement).checked
 
-it.each(['mode', 'storage', 'feed-401', 'sync-401', 'scan-401'] as const)('invalidates held Exit camera detection before %s changes its direction or pairing', async source => {
+it.each(['mode', 'storage', 'feed-401', 'sync-401'] as const)('invalidates held Exit camera detection before %s changes its direction or pairing', async source => {
   const control = await mintOn(page)
   page.coordinator.latch({ kind: 'queue', occurrenceId: control.scan.occurrenceId,
     outcome: { family: 'queue', cause: 'transport_failure' }, decidedAt: '2026-10-19T12:00:00.123Z' })
@@ -142,15 +143,17 @@ it.each(['mode', 'storage', 'feed-401', 'sync-401', 'scan-401'] as const)('inval
     localStorage.setItem('scanner.device-token', 'replacement')
     fireEvent(window, new StorageEvent('storage', { key: 'scanner.device-token', newValue: 'replacement' }))
   } else if (source === 'feed-401') {
+    // A refresh joins a pull that is still in flight. Let the initial pull finish first, so the
+    // refresh makes its own request and that request is the one that gets the 401 (TKT-620 R2-2).
+    await waitFor(() => expect(screen.queryByText('This device holds no revocation list yet.')).toBeNull())
+    const pulls = feedRequests
+    expect(pulls).toBeGreaterThan(0)
     feedStatus = 401
     fireEvent.click(screen.getByRole('button', { name: 'Refresh revocation list' }))
-  } else if (source === 'sync-401') {
+    await waitFor(() => expect(feedRequests).toBe(pulls + 1))
+  } else {
     syncStatus = 401
     fireEvent.click(screen.getByRole('button', { name: 'Sync queued scans' }))
-  } else {
-    response = async () => new Response('unreadable', { status: 401 })
-    await submitExit('auth-exit')
-    await waitFor(() => expect(result().textContent).toBe('Pair this deviceThis attempt was not authorized. Do not admit from this result.Pair this device and scan the ticket again.The holder may leave.'))
   }
   await waitFor(() => expect(selected('Entry')).toBe(true))
   expect(stopped).toHaveBeenCalledTimes(1)
@@ -168,6 +171,48 @@ it.each(['mode', 'storage', 'feed-401', 'sync-401', 'scan-401'] as const)('inval
   expect(await rawGetAll(dbName, STORE.occurrences)).toStrictEqual(before)
   expect(selected('Entry')).toBe(true)
   expect(screen.queryByText('Point the camera at a ticket QR code.')).toBeNull()
+})
+
+// A camera detection goes through the same submit path as a paste, so it carries the selected
+// Exit direction (TKT-620 A4-1).
+it('submits a camera detection once with the selected Exit direction and the detected payload', async () => {
+  const scannedAt = '2026-10-19T12:30:01.456Z'
+  response = async () => Response.json({ decision: 'accepted', scanned_at: scannedAt })
+  const stopped = vi.fn()
+  const detect = vi.fn().mockResolvedValueOnce([{ rawValue: 'exit-camera-credential' }]).mockResolvedValue([])
+  vi.stubGlobal('BarcodeDetector', class { detect = detect })
+  vi.stubGlobal('MediaStream', class {})
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: stopped }] })) } })
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+  render(<App />)
+  await waitFor(() => expect(screen.getByRole('radio', { name: 'Exit' }).hasAttribute('disabled')).toBe(false))
+  fireEvent.click(screen.getByRole('radio', { name: 'Exit' }))
+  expect(selected('Exit')).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: 'Use camera' }))
+  await waitFor(() => expect(requests).toHaveLength(1))
+  expect(requests[0]).toMatchObject({ qr_payload: 'exit-camera-credential', direction: 'exit' })
+  await waitFor(() => expect(result().textContent).toBe(`Exit recordedExit recorded. The holder may leave.Exit recorded at ${readableTime(scannedAt)}.`))
+  expect(requests).toHaveLength(1)
+  expect(detect).toHaveBeenCalledOnce()
+  expect(stopped).toHaveBeenCalledOnce()
+  expect(await rawGet(dbName, STORE.occurrences, requests[0].occurrence_id as string)).toMatchObject({
+    direction: 'exit', qrPayload: 'exit-camera-credential', state: 'ACTUATED',
+  })
+})
+
+// A paste submit stops the camera before the scan request starts, so a held camera cannot show
+// that the scan 401 reset stops it. The feed-401 and sync-401 cases above prove that with a
+// camera that is still active (TKT-620 R3-2).
+it('resets a scan 401 Exit to Entry and keeps Entry after re-pairing', async () => {
+  response = async () => new Response('unreadable', { status: 401 })
+  render(<App />)
+  await submitExit('auth-exit')
+  await waitFor(() => expect(result().textContent).toBe('Pair this deviceThis attempt was not authorized. Do not admit from this result.Pair this device and scan the ticket again.The holder may leave.'))
+  await waitFor(() => expect(selected('Entry')).toBe(true))
+  fireEvent.change(screen.getByLabelText('Pairing token'), { target: { value: 'repaired-device' } })
+  fireEvent.submit(screen.getByRole('form', { name: 'Device pairing' }))
+  await screen.findByLabelText('Ticket credential')
+  expect(selected('Entry')).toBe(true)
 })
 
 it('keeps the captured Exit while busy controls and a forced mode event cannot change it', async () => {
