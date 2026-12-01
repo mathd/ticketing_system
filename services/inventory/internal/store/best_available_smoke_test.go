@@ -421,6 +421,10 @@ func TestBestAvailableAndNamedSeatKeysDoNotCollide(t *testing.T) {
 // TestBestAvailableRespectsTheAggregateCeiling: the pool's coarse headroom refuses before
 // any selection happens. A drained pool must not pay for a scan to find seats it cannot
 // sell, and must not answer "no run" about a map that is full of runs.
+//
+// The party of 7 is larger than the 6-seat row, so selection would also refuse it. Only a
+// writer that checks capacity first answers ErrUnavailable. A writer that selects first
+// answers that no run is long enough.
 func TestBestAvailableRespectsTheAggregateCeiling(t *testing.T) {
 	ctx, st, _ := storeForTest(t, 10*time.Minute)
 	org, slot, seatMap := uuid.New(), uuid.New(), uuid.New()
@@ -446,7 +450,7 @@ func TestBestAvailableRespectsTheAggregateCeiling(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := st.CreateBestAvailableSeatHold(ctx, org, slot, uuid.New(), 4, 0, "EUR", uuid.NewString()); !errors.Is(err, ErrUnavailable) {
+	if _, err := st.CreateBestAvailableSeatHold(ctx, org, slot, uuid.New(), 7, 0, "EUR", uuid.NewString()); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("err = %v want ErrUnavailable — the ceiling refuses before selection, and a headroom refusal is not a geometry refusal", err)
 	}
 }

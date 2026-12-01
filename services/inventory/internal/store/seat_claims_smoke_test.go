@@ -236,21 +236,26 @@ func TestExpiredSeatReleasedInSameTxnAndSurfaced(t *testing.T) {
 // projection order (A/1/9, A/1/10) differs from the canonical lexical order
 // (A/1/10, A/1/9). A named replay answers with the canonical request; a replay that
 // read the seats back from the claim in projection order would answer differently.
+//
+// The first grant names the seats in canonical order and the retry names them in the
+// other order. So the retry's own list is not the canonical answer either: a replay that
+// echoed the raw retry list would also answer A/1/9, A/1/10. The first grant's own
+// canonicalization is TestSeatHoldBasicPersistsClaimAndSeats.
 func TestSeatHoldIdempotencyCanonicalizesOrder(t *testing.T) {
 	ctx, st, _ := storeForTest(t, 10*time.Minute)
 	org, slot := ruleOffRowPool(t, ctx, st, 100, 10)
 	tt := uuid.New()
 	want := "A/1/10,A/1/9"
 
-	first, err := st.CreateSeatHold(ctx, org, slot, tt, []string{"A/1/9", "A/1/10"}, 100, "EUR", "same-key")
+	first, err := st.CreateSeatHold(ctx, org, slot, tt, []string{"A/1/10", "A/1/9"}, 100, "EUR", "same-key")
 	if err != nil {
 		t.Fatalf("first: %v", err)
 	}
 	if strings.Join(first.Seats, ",") != want {
 		t.Fatalf("first seats = %v, want the canonical %s", first.Seats, want)
 	}
-	// Same key, seats in a different order → replay of the same claim, not a conflict.
-	replay, err := st.CreateSeatHold(ctx, org, slot, tt, []string{"A/1/10", "A/1/9"}, 100, "EUR", "same-key")
+	// Same key, seats in a non-canonical order → replay of the same claim, not a conflict.
+	replay, err := st.CreateSeatHold(ctx, org, slot, tt, []string{"A/1/9", "A/1/10"}, 100, "EUR", "same-key")
 	if err != nil {
 		t.Fatalf("replay: %v", err)
 	}
@@ -309,14 +314,18 @@ func TestOperationalAndReservationRejectSeatedPool(t *testing.T) {
 	}
 }
 
+// TestSeatHoldCapacityCeiling: the aggregate ceiling refuses before seat contention. The
+// second request names a seat that the first hold already took, so it fails both checks.
+// Only a writer that checks capacity first answers ErrUnavailable. A writer that checks
+// contention first answers with the taken seat.
 func TestSeatHoldCapacityCeiling(t *testing.T) {
 	ctx, st, _ := storeForTest(t, 10*time.Minute)
 	org, slot, _ := provisionedSeated(t, ctx, st, 2) // ceiling of 2 admissions
 	if _, err := st.CreateSeatHold(ctx, org, slot, uuid.New(), []string{"A/1/1", "A/1/2"}, 0, "EUR", "k1"); err != nil {
 		t.Fatalf("hold 2 seats: %v", err)
 	}
-	if _, err := st.CreateSeatHold(ctx, org, slot, uuid.New(), []string{"A/1/3"}, 0, "EUR", "k2"); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("hold past ceiling err = %v want ErrUnavailable", err)
+	if _, err := st.CreateSeatHold(ctx, org, slot, uuid.New(), []string{"A/1/1"}, 0, "EUR", "k2"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("hold of a taken seat past the ceiling: err = %v, want ErrUnavailable (the ceiling refuses before contention)", err)
 	}
 }
 
@@ -586,7 +595,15 @@ func TestReconcileSeatClaimStatesKeepsLiveClaimsWithInconsistentSeatRows(t *test
 // cannot refuse a request for a reason that the capacity and expiry tests do not test.
 func ruleOffRowPool(t *testing.T, ctx context.Context, st *Postgres, capacity int32, perRow int) (uuid.UUID, uuid.UUID) {
 	t.Helper()
-	org, slot, seatMap := uuid.New(), uuid.New(), uuid.New()
+	org := uuid.New()
+	return org, ruleOffRowPoolFor(t, ctx, st, org, capacity, perRow)
+}
+
+// ruleOffRowPoolFor is ruleOffRowPool for an organizer that the caller names. It returns
+// the new slot.
+func ruleOffRowPoolFor(t *testing.T, ctx context.Context, st *Postgres, org uuid.UUID, capacity int32, perRow int) uuid.UUID {
+	t.Helper()
+	slot, seatMap := uuid.New(), uuid.New()
 	seat := func(i int) string { return "A/1/" + strconv.Itoa(i) }
 	adjacency := make([]SeatAdjacencyRow, 0, perRow)
 	for i := 1; i <= perRow; i++ {
@@ -605,7 +622,7 @@ func ruleOffRowPool(t *testing.T, ctx context.Context, st *Postgres, capacity in
 	if err := st.ProvisionSeated(ctx, uuid.New(), slot, org, seatMap, capacity, false, adjacency); err != nil {
 		t.Fatalf("provision seated row: %v", err)
 	}
-	return org, slot
+	return slot
 }
 
 // heldSeats takes named seats as setup and returns the claim, failing the test on any
@@ -651,7 +668,12 @@ type expiryObservation struct {
 	preReleasedAt time.Time
 	otherStatus   string
 	otherLive     int
-	err           error
+	// The seat row that the replay releases (A/1/1), read by claim and seat identity.
+	releasedMissing bool
+	releasedAt      sql.NullTime
+	// xmin::text of the claim row, of its expiry history row and of the released seat row.
+	claimXmin, historyXmin, releasedXmin string
+	err                                  error
 }
 
 // TestSeatedExpiredReplay is the expiry branch of a seated replay (ADR-010, ADR-031,
@@ -664,6 +686,15 @@ type expiryObservation struct {
 //
 // The callback reads the committed rows through a separate connection, so it observes
 // what is COMMITTED when invalidation fires, not what the writer's transaction can see.
+//
+// Committed state alone does not show that the writes committed TOGETHER: a writer could
+// commit the claim and history, release the seat in a second transaction, and invalidate
+// after both. So the callback also reads the PostgreSQL xmin of the claim row, of the
+// expiry history row and of the released seat row, and requires one value. xmin is the
+// transaction that wrote the row version. The writes run in no savepoint, and nothing
+// freezes these rows during the test. The released seat row is read by claim and seat
+// identity, so a writer that deletes it instead of releasing it also fails.
+//
 // The fixture adds two inputs that the expiry statements must leave alone:
 //   - another live claim in the same pool (claim and seat predicates scope to one claim);
 //   - one seat row of the expiring claim that is already released, with an earlier
@@ -698,13 +729,21 @@ func TestSeatedExpiredReplay(t *testing.T) {
 			st.RegisterAvailabilityInvalidator(func(s uuid.UUID) {
 				obs.calls++
 				obs.slot = s
+				// The already-released A/1/2 is left out: an earlier transaction wrote it.
+				releasedErr := db.QueryRowContext(ctx, `SELECT xmin::text, released_at FROM claim_seats
+					WHERE claim_id=$1 AND seat_identity='A/1/1'`, first.Claim.ID).Scan(&obs.releasedXmin, &obs.releasedAt)
+				if errors.Is(releasedErr, sql.ErrNoRows) {
+					obs.releasedMissing, releasedErr = true, nil
+				}
 				obs.err = errors.Join(
-					db.QueryRowContext(ctx, `SELECT status FROM claims WHERE id=$1`, first.Claim.ID).Scan(&obs.status),
+					releasedErr,
+					db.QueryRowContext(ctx, `SELECT status, xmin::text FROM claims WHERE id=$1`, first.Claim.ID).Scan(&obs.status, &obs.claimXmin),
 					db.QueryRowContext(ctx, `SELECT count(*),
 							count(*) FILTER (WHERE organizer_id=$2 AND actor='system' AND reason='ttl_elapsed'
 								AND quantity=2 AND quantity_after=0 AND status_after='expired'
-								AND related_claim_id IS NULL AND idempotency_key IS NULL AND request_fingerprint IS NULL)
-						FROM claim_history WHERE claim_id=$1 AND action='expire'`, first.Claim.ID, org).Scan(&obs.expireRows, &obs.exactExpire),
+								AND related_claim_id IS NULL AND idempotency_key IS NULL AND request_fingerprint IS NULL),
+							COALESCE(string_agg(xmin::text, ','), '')
+						FROM claim_history WHERE claim_id=$1 AND action='expire'`, first.Claim.ID, org).Scan(&obs.expireRows, &obs.exactExpire, &obs.historyXmin),
 					db.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE released_at IS NULL),
 							max(released_at) FILTER (WHERE seat_identity='A/1/2')
 						FROM claim_seats WHERE claim_id=$1`, first.Claim.ID).Scan(&obs.liveSeats, &obs.preReleasedAt),
@@ -731,6 +770,16 @@ func TestSeatedExpiredReplay(t *testing.T) {
 			}
 			if obs.liveSeats != 0 {
 				t.Fatalf("committed live seats of the expired claim at invalidation = %d, want 0", obs.liveSeats)
+			}
+			if obs.releasedMissing {
+				t.Fatal("the seat row A/1/1 of the expired claim is gone at invalidation, want it kept with released_at set")
+			}
+			if !obs.releasedAt.Valid {
+				t.Fatal("committed seat row A/1/1 of the expired claim has released_at NULL at invalidation, want a release time")
+			}
+			if obs.claimXmin != obs.historyXmin || obs.claimXmin != obs.releasedXmin {
+				t.Fatalf("the expiry writes committed in different transactions: xmin of claim %s, of expiry history %s, of released seat %s; want one transaction",
+					obs.claimXmin, obs.historyXmin, obs.releasedXmin)
 			}
 			if !obs.preReleasedAt.Equal(preReleasedAt) {
 				t.Fatalf("an already-released seat was released again: released_at %v, want %v", obs.preReleasedAt, preReleasedAt)
@@ -925,14 +974,15 @@ func TestSeatedHoldCapacity(t *testing.T) {
 		},
 		{
 			// Demand in ANOTHER pool does not count: this pool is empty, so 0 + 0 + 2 = 2
-			// fits. The other pool is full, so a tally without the pool scope refuses.
+			// fits. The other pool belongs to the SAME organizer and is full, so a tally
+			// without the pool scope refuses, and so does a tally scoped to the organizer.
 			// The other pool's demand is written directly, so that no writer runs during
 			// setup: the request below is then the first grant either writer makes, on an
 			// empty pool.
 			name: "other pool demand", capacity: 2, request: 2,
 			setup: func(t *testing.T, ctx context.Context, st *Postgres, db *sql.DB, org, slot uuid.UUID) {
-				otherOrg, otherSlot := ruleOffRowPool(t, ctx, st, 2, 10)
-				seedTakenSeats(t, ctx, st, otherOrg, otherSlot, []string{"A/1/9", "A/1/10"})
+				otherSlot := ruleOffRowPoolFor(t, ctx, st, org, 2, 10)
+				seedTakenSeats(t, ctx, st, org, otherSlot, []string{"A/1/9", "A/1/10"})
 			},
 		},
 	}
