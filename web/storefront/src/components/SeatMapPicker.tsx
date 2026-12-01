@@ -5,7 +5,7 @@ import { parseMaxAge } from '../lib/cache';
 import type { SeatMapGeometry, SeatMapRow, SeatMapSeat, SeatMapSection } from '../lib/api';
 import type { Locale } from '../lib/locales';
 import { UI_STRINGS, plural } from '../lib/locales';
-import { dateTimeField, sameUuid, uuidField } from '../lib/wire-primitives';
+import { dateTimeField, objectBody, sameUuid, stringArray, stringField, uuidField } from '../lib/wire-primitives';
 
 // SeatMapPicker is TKT-174's seat concern, end to end: it reads the published
 // geometry and the live occupancy, renders the map, owns the selection, and reports
@@ -37,30 +37,10 @@ interface Occupancy {
   unavailable_seat_identities: string[];
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function isCallerCancellation(value: unknown): boolean {
   return value instanceof Error &&
     value.name === 'AbortError' &&
     !('timedOut' in value && value.timedOut === true);
-}
-
-function objectBody(value: unknown, name: string): Record<string, unknown> {
-  if (!isObject(value)) throw new TypeError(`${name} must be an object`);
-  return value;
-}
-
-function stringField(value: unknown, name: string, maximumLength?: number): string {
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    (maximumLength !== undefined && [...value].length > maximumLength)
-  ) {
-    throw new TypeError(`${name} must be a non-empty string${maximumLength ? ` of at most ${maximumLength} characters` : ''}`);
-  }
-  return value;
 }
 
 function integerField(value: unknown, name: string, minimum: number): number {
@@ -68,13 +48,6 @@ function integerField(value: unknown, name: string, minimum: number): number {
     throw new TypeError(`${name} must be an integer of at least ${minimum}`);
   }
   return value;
-}
-
-function stringArray(value: unknown, name: string, maximumLength: number): string[] {
-  if (!Array.isArray(value)) throw new TypeError(`${name} must be an array`);
-  const result = value.map((item, index) => stringField(item, `${name}[${index}]`, maximumLength));
-  if (new Set(result).size !== result.length) throw new TypeError(`${name} must not contain duplicates`);
-  return result;
 }
 
 function decodeOccupancy(value: unknown): Occupancy {
