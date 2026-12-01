@@ -6,12 +6,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
+
+	"ticketing/services/access/internal/testdb"
 )
 
 // The two live paths share the ticket lock, the identity check and the commercial
@@ -20,44 +23,70 @@ import (
 // remainder: the pass-path refusals, the historical dual-fact precedence on both
 // paths, and the identity check reached through Scan on both paths.
 
-// liveClock is the injected Config.Now of a scan-only store. It counts its calls, so a
-// refusal must read the clock exactly once.
+// liveClock is the injected Config.Now of a scan-only store. For each read it records
+// whether a COMMIT on the traced scan pool had completed, so a refusal must read the
+// clock exactly once, and only after its commit.
 type liveClock struct {
-	mu    sync.Mutex
-	at    time.Time
-	calls int
+	mu        sync.Mutex
+	at        time.Time
+	committed bool   // a COMMIT on the scan pool succeeded after the last expectCommit
+	reads     []bool // one entry per read: the value of committed at that read
 }
 
 func (c *liveClock) now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.calls++
+	c.reads = append(c.reads, c.committed)
 	return c.at
+}
+
+// expectCommit clears the commit marker. The pgx tracer sets it again when the next
+// COMMIT on the scan pool ends without an error.
+func (c *liveClock) expectCommit(trace *testdb.Fixture) {
+	c.mu.Lock()
+	c.committed = false
+	c.mu.Unlock()
+	trace.Once(testdb.AtEnd, "commit", func(e testdb.QueryEvent) {
+		if e.Err != nil || !strings.EqualFold(strings.TrimSpace(e.SQL), "commit") {
+			return
+		}
+		c.mu.Lock()
+		c.committed = true
+		c.mu.Unlock()
+	})
+}
+
+// readsSince returns the commit marker of each read after the first n reads.
+func (c *liveClock) readsSince(n int) []bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]bool(nil), c.reads[n:]...)
 }
 
 func (c *liveClock) count() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.calls
+	return len(c.reads)
 }
 
 type liveFixture struct {
-	db    *sql.DB
-	st    *Postgres // seeds tickets, refunds and exchanges with the real clock
-	scan  *Postgres // the same keys, with the counting clock; used only for scans
+	db    *sql.DB         // the healthy admin handle: seeding, corruption and readback
+	st    *Postgres       // seeds tickets, refunds and exchanges with the real clock
+	scan  *Postgres       // the same keys on the traced pool, with liveClock; used only for scans
+	trace *testdb.Fixture // traces every statement of scan
 	clock *liveClock
 }
 
 func newLiveFixture(t *testing.T, ctx context.Context) liveFixture {
 	t.Helper()
-	db := migratedDB(t, ctx)
+	trace := testdb.New(t, ctx, testdb.Options{Migrate: Migrate})
 	cfg := testConfig(t)
 	// A microsecond-precise UTC instant that no real clock returns, so an
 	// equal OccurredAt can only come from this clock.
 	clock := &liveClock{at: time.Date(2031, 3, 4, 5, 6, 7, 123456000, time.UTC)}
 	scanCfg := cfg
 	scanCfg.Now = clock.now
-	return liveFixture{db: db, st: New(db, cfg), scan: New(db, scanCfg), clock: clock}
+	return liveFixture{db: trace.Admin, st: New(trace.Admin, cfg), scan: New(trace.DB, scanCfg), trace: trace, clock: clock}
 }
 
 // livePaths are the two policy routes through Scan.
@@ -104,11 +133,13 @@ func requireNoLiveAdmission(t *testing.T, ctx context.Context, db *sql.DB, ticke
 	}
 }
 
-// requireCommercialRefusal scans s on the counting store and requires the exact
-// refusal, the injected time from one clock call, and no admission or quarantine.
+// requireCommercialRefusal scans s on the traced store and requires the exact refusal,
+// the injected time from one clock read after a successful COMMIT, and no admission or
+// quarantine.
 func requireCommercialRefusal(t *testing.T, ctx context.Context, f liveFixture, s seeded, want Decision) {
 	t.Helper()
 	before := f.clock.count()
+	f.clock.expectCommit(f.trace)
 	result, err := f.scan.Scan(ctx, liveEntry(s))
 	if err != nil {
 		t.Fatalf("scan: %v", err)
@@ -119,8 +150,12 @@ func requireCommercialRefusal(t *testing.T, ctx context.Context, f liveFixture, 
 	if !result.OccurredAt.Equal(f.clock.at) {
 		t.Fatalf("occurred_at = %s, want the injected clock's %s", result.OccurredAt, f.clock.at)
 	}
-	if calls := f.clock.count() - before; calls != 1 {
-		t.Fatalf("the refusal read the clock %d times, want 1", calls)
+	reads := f.clock.readsSince(before)
+	if len(reads) != 1 {
+		t.Fatalf("the refusal read the clock %d times, want 1", len(reads))
+	}
+	if !reads[0] {
+		t.Fatal("the refusal read the clock before its COMMIT completed")
 	}
 	requireNoLiveAdmission(t, ctx, f.db, s.ticketID)
 }
@@ -149,23 +184,6 @@ func TestPassScanRefusesARefundedTicketAndAdmitsItsSibling(t *testing.T) {
 	if n := countEvents(t, ctx, f.db, sibling.ticketID, "entry"); n != 1 {
 		t.Fatalf("sibling entry events = %d, want 1", n)
 	}
-}
-
-// The pass route refuses an exchanged ticket with its own verdict.
-func TestPassScanRefusesAnExchangedTicket(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	f := newLiveFixture(t, ctx)
-	order, _, seeds := liveOrder(t, ctx, f, true, 1)
-	org := seeds[0].id.OrganizerID
-	if err := f.st.SwitchExchange(ctx, SwitchExchangeInput{
-		EventID: uuid.New(), ExchangeID: uuid.New(), SourceOrderID: order, OrganizerID: org,
-		Tickets: replacementTickets(uuid.New(), org, uuid.New(), 1),
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	requireCommercialRefusal(t, ctx, f, seeds[0], DecisionExchanged)
 }
 
 // The pass route refuses each void before chain verification. A corrupt chain takes

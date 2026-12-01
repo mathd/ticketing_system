@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 
 type BarcodeDetectorInstance = { detect(source: HTMLVideoElement): Promise<Array<{ rawValue?: string }>> }
 type BarcodeDetectorConstructor = new (options: { formats: string[] }) => BarcodeDetectorInstance
@@ -91,13 +91,11 @@ export function useScannerCamera(): ScannerCamera {
       return
     }
 
-    let detector: BarcodeDetectorInstance
     try {
       stream.current = media
       preview.current = element
       element.srcObject = media
       await element.play()
-      detector = new window.BarcodeDetector({ formats: ['qr_code'] })
     } catch {
       // A stale start was already released by whatever made it stale.
       if (isStale()) return
@@ -105,7 +103,17 @@ export function useScannerCamera(): ScannerCamera {
       setCameraMessage(CAMERA_ACCESS_FAILED)
       return
     }
+    // Checked as soon as playback resumes, so a superseded start builds no detector.
     if (isStale()) return
+
+    let detector: BarcodeDetectorInstance
+    try {
+      detector = new window.BarcodeDetector({ formats: ['qr_code'] })
+    } catch {
+      stop()
+      setCameraMessage(CAMERA_ACCESS_FAILED)
+      return
+    }
 
     setCameraActive(true)
     setCameraMessage(CAMERA_READY)
@@ -134,7 +142,10 @@ export function useScannerCamera(): ScannerCamera {
     void detect()
   }, [release, stop])
 
-  useEffect(() => {
+  // A layout effect, so its cleanup runs in the commit that removes the component. A passive
+  // cleanup runs later, and a permission, playback or detection result that settles in that gap
+  // would still see a live generation and could deliver a value (TKT-620 R1-1).
+  useLayoutEffect(() => {
     // Set on every mount. Strict Mode replays this effect after its cleanup in development.
     mounted.current = true
     return () => {

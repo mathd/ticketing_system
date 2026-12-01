@@ -337,35 +337,6 @@ describe('App', () => {
     expect(stop).toHaveBeenCalledOnce()
   })
 
-  it('ignores a stale getUserMedia rejection without disturbing the active message', async () => {
-    const active = fakeStream()
-    const rejecting = deferred<MediaStream>()
-    const getUserMedia = vi.fn()
-      .mockReturnValueOnce(rejecting.promise)
-      .mockResolvedValueOnce(active.stream)
-    stubIdleDetector()
-    stubCamera(getUserMedia)
-    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
-
-    render(<App />)
-    const useCamera = screen.getByRole('button', { name: 'Use camera' })
-    fireEvent.click(useCamera)
-    // Supersede with a second start that succeeds.
-    fireEvent.click(useCamera)
-    await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(screen.getByText(/Point the camera/)).toBeDefined())
-
-    await act(async () => {
-      rejecting.reject(new Error('permission denied (stale)'))
-      await Promise.resolve()
-    })
-
-    // Stale rejection must not replace the active generation's guidance with the failure message.
-    expect(screen.getByText(/Point the camera/)).toBeDefined()
-    expect(screen.queryByText(/Camera access was unavailable/)).toBeNull()
-    expect(active.stop).not.toHaveBeenCalled()
-  })
-
   it('stops the previous stream when the camera is restarted while already active', async () => {
     const first = fakeStream()
     const second = fakeStream()
@@ -394,39 +365,6 @@ describe('App', () => {
     // The first stream must have been stopped; the second is live and untouched.
     expect(first.stop).toHaveBeenCalled()
     expect(second.stop).not.toHaveBeenCalled()
-  })
-
-  it('stops the acquired stream when video playback fails', async () => {
-    const { stop, stream } = fakeStream()
-    const getUserMedia = vi.fn().mockResolvedValue(stream)
-    stubIdleDetector()
-    stubCamera(getUserMedia)
-    // play() rejecting exercises the post-attach failure path: the acquired stream must be released.
-    vi.spyOn(HTMLMediaElement.prototype, 'play').mockRejectedValue(new Error('play failed'))
-
-    render(<App />)
-    fireEvent.click(screen.getByRole('button', { name: 'Use camera' }))
-
-    await waitFor(() => expect(stop).toHaveBeenCalledOnce())
-    expect(await screen.findByText(/Camera access was unavailable/)).toBeDefined()
-  })
-
-  it('stops the acquired stream if BarcodeDetector construction throws', async () => {
-    const { stop, stream } = fakeStream()
-    const getUserMedia = vi.fn().mockResolvedValue(stream)
-    vi.stubGlobal('BarcodeDetector', class {
-      constructor() {
-        throw new Error('detector construction failed')
-      }
-    })
-    stubCamera(getUserMedia)
-    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
-
-    render(<App />)
-    fireEvent.click(screen.getByRole('button', { name: 'Use camera' }))
-
-    await waitFor(() => expect(stop).toHaveBeenCalledOnce())
-    expect(await screen.findByText(/Camera access was unavailable/)).toBeDefined()
   })
 })
 

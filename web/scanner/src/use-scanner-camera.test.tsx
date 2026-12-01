@@ -1,4 +1,4 @@
-import { StrictMode, useLayoutEffect } from 'react'
+import { StrictMode, startTransition, useEffect, useLayoutEffect, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { act, cleanup, render, screen } from '@testing-library/react'
 import {
@@ -237,6 +237,63 @@ describe('useScannerCamera', () => {
     expect(frames.size).toBe(0)
   })
 
+  // The window between the commit that removes the consumer and React's passive cleanup
+  // (TKT-620 R1-1). Inside act, React flushes passive effects in the same synchronous pass as
+  // the commit, so this case removes the consumer in a transition outside act. React then runs
+  // passive cleanup in a later scheduler task, and the detection settles in the gap.
+  it('drops a detection that settles after the removal commit and before passive cleanup', async () => {
+    const held = deferred<Codes>()
+    stubDetector(vi.fn().mockReturnValueOnce(held.promise))
+    const { stream, stops } = twoTrackStream()
+    stubMedia(vi.fn().mockResolvedValue(stream))
+    const onDetected = vi.fn()
+    const passiveCleanup = deferred<void>()
+    let passiveCleanupRan = false
+    const settled: Array<{ passiveCleanupRan: boolean; delivered: number; tracksStopped: boolean }> = []
+    // Removed with the hook. Its passive cleanup runs in the same flush as the hook's own.
+    function PassiveMarker() {
+      useEffect(() => () => { passiveCleanupRan = true; passiveCleanup.resolve() }, [])
+      return null
+    }
+    // Stays mounted. Its layout effect runs in the removal commit, after every layout cleanup
+    // of the removed tree, and settles the held detection there.
+    function Settle({ shown }: { shown: boolean }) {
+      useLayoutEffect(() => {
+        if (shown) return
+        held.resolve([{ rawValue: 'late-ticket' }])
+        // Registered after the hook's await, so this runs after the hook's continuation.
+        void held.promise.then(() => {
+          settled.push({ passiveCleanupRan, delivered: onDetected.mock.calls.length, tracksStopped: stops.every((stop) => stop.mock.calls.length === 1) })
+        })
+      }, [shown])
+      return null
+    }
+    let hide!: () => void
+    function Parent() {
+      const [shown, setShown] = useState(true)
+      useLayoutEffect(() => { hide = () => setShown(false) }, [])
+      return <>{shown && <><Harness /><PassiveMarker /></>}<Settle shown={shown} /></>
+    }
+    render(<Parent />)
+    await startCamera(onDetected)
+    expect(active()).toBe('active')
+
+    const actEnvironment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    const previous = actEnvironment.IS_REACT_ACT_ENVIRONMENT
+    actEnvironment.IS_REACT_ACT_ENVIRONMENT = false
+    try {
+      startTransition(hide)
+      await passiveCleanup.promise
+    } finally {
+      actEnvironment.IS_REACT_ACT_ENVIRONMENT = previous
+    }
+    // The detection settled inside the window, and the camera was already invalidated there.
+    expect(settled).toEqual([{ passiveCleanupRan: false, delivered: 0, tracksStopped: true }])
+    expect(onDetected).not.toHaveBeenCalled()
+    expectStoppedOnce(stops)
+    expect(frames.size).toBe(0)
+  })
+
   it('delivers the first nonempty value once, after empty results each schedule one frame', async () => {
     const detect = vi.fn()
       .mockResolvedValueOnce([])
@@ -294,9 +351,9 @@ describe('useScannerCamera', () => {
     expectNotStopped(current.stops)
   })
 
-  it('does not activate a superseded start whose playback resumes late', async () => {
+  it('does not activate a superseded start whose playback resumes late, or build its detector', async () => {
     const detect = vi.fn().mockResolvedValue([])
-    stubDetector(detect)
+    const constructed = stubDetector(detect)
     const first = twoTrackStream()
     const replacement = deferred<MediaStream>()
     stubMedia(vi.fn().mockResolvedValueOnce(first.stream).mockReturnValueOnce(replacement.promise))
@@ -306,9 +363,11 @@ describe('useScannerCamera', () => {
     await startCamera()
     await startCamera()
     expectStoppedOnce(first.stops)
+    // The replacement permission request is still pending.
     await act(async () => { firstPlay.resolve(); await flush() })
     expect(active()).toBe('idle')
     expect(message()).toBe('')
+    expect(constructed).not.toHaveBeenCalled()
     expect(detect).not.toHaveBeenCalled()
     expect(frames.size).toBe(0)
   })
