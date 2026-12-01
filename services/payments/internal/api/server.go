@@ -246,6 +246,21 @@ func (p *settlementPlanRequest) toStorePlan() store.SettlementPlan {
 	return out
 }
 
+// writeResolvedCharge answers a charge from its recorded outcome (TKT-618). Both replay
+// points use it: the lookup before plan validation, and the bind after it. The body is
+// the stored status and fact id with `replay: true` and no `sequence`. The status code is
+// 402 for a decline, 408 for a timeout and 200 for every other status.
+func writeResolvedCharge(w http.ResponseWriter, status string, paymentID uuid.UUID) {
+	code := 200
+	if status == "declined" {
+		code = 402
+	}
+	if status == "timeout" {
+		code = 408
+	}
+	write(w, code, map[string]any{"status": status, "payment_id": paymentID, "replay": true})
+}
+
 func (s *Server) charge(w http.ResponseWriter, r *http.Request) {
 	if !s.authorized(r) {
 		write(w, 401, map[string]string{"error": "unauthorized"})
@@ -288,14 +303,7 @@ func (s *Server) charge(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if prior.Resolved {
-			code := 200
-			if prior.Status == "declined" {
-				code = 402
-			}
-			if prior.Status == "timeout" {
-				code = 408
-			}
-			write(w, code, map[string]any{"status": prior.Status, "payment_id": prior.FactID, "replay": true})
+			writeResolvedCharge(w, prior.Status, prior.FactID)
 			return
 		}
 	}
@@ -341,14 +349,7 @@ func (s *Server) charge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if replay {
-		code := 200
-		if boundStatus == "declined" {
-			code = 402
-		}
-		if boundStatus == "timeout" {
-			code = 408
-		}
-		write(w, code, map[string]any{"status": boundStatus, "payment_id": boundID, "replay": true})
+		writeResolvedCharge(w, boundStatus, boundID)
 		return
 	}
 	result, err := s.psp.Authorize(r.Context(), psp.AuthorizeRequest{

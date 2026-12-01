@@ -903,30 +903,14 @@ func (s *Server) reserveWithScope(w http.ResponseWriter, r *http.Request, scope 
 				write(w, 409, map[string]string{"error": "hold no longer matches the reservation"})
 				return
 			}
-			// 201, not 200: createReservation declares exactly one success
-			// status, and a replay was already indistinguishable from a first
-			// call before this change (ON CONFLICT DO NOTHING then returned 201
-			// too). Answering 200 would be an undeclared response, which the
-			// fail-closed validator turns into a 500 (ADR-028) — widening the
-			// contract to legalise it would be changing an API to fit an
-			// implementation detail.
-			out := map[string]any{"reservation_id": id, "hold_id": pin.hold, "buyer_id": pin.buyer,
-				"amount": pin.total, "currency": pin.currency,
-				"expires_at": replayed.ExpiresAt, "server_time": replayed.ServerTime}
-			if len(pinnedSeats) > 0 {
-				out["seats"] = pinnedSeats
-			}
-			// The breakdown comes from the PERSISTED snapshot, never from a
-			// re-resolution. Same reasoning as the amount itself: a rule change
-			// between the original reserve and the retry must not alter what the
-			// caller is told they are buying. A reservation written before this
-			// ticket has no snapshot, and then the fee fields are simply absent —
-			// which is why they are optional in the contract.
-			if err := addStoredFeeFields(out, pin.face, pin.feeSnapshot); err != nil {
-				write(w, 500, map[string]string{"error": "persist reservation"})
-				return
-			}
-			write(w, 201, out)
+			// Every field from the stored row, except the expiry and server time,
+			// which come from the Inventory replay.
+			writeStoredReservation(w, storedReservationReply{
+				ReservationID: id, HoldID: pin.hold, BuyerID: pin.buyer,
+				Amount: pin.total, FaceValue: pin.face, Currency: pin.currency,
+				ExpiresAt: replayed.ExpiresAt, ServerTime: replayed.ServerTime,
+				Seats: pinnedSeats, FeeSnapshot: pin.feeSnapshot,
+			})
 			return
 		case !errors.Is(err, sql.ErrNoRows):
 			// 500, not 503: createReservation does not declare 503, and an
@@ -1186,17 +1170,17 @@ func (s *Server) reserveWithScope(w http.ResponseWriter, r *http.Request, scope 
 			write(w, 409, map[string]string{"error": "idempotency key reused with different terms"})
 			return
 		}
-		out := map[string]any{"reservation_id": id, "hold_id": hold.ID, "buyer_id": buyer,
-			"amount": stored.total, "currency": o.Price.Currency,
-			"expires_at": hold.ExpiresAt, "server_time": hold.ServerTime}
-		if len(storedSeats) > 0 {
-			out["seats"] = storedSeats
-		}
-		if err = addStoredFeeFields(out, stored.face, stored.snapshot); err != nil {
-			write(w, 500, map[string]string{"error": "persist reservation"})
-			return
-		}
-		write(w, 201, out)
+		// The money, the fee fields and the seats from the winner's row. The hold,
+		// buyer, currency and times are this request's own: after the winner's terms
+		// match, the response uses the hold that Inventory returned to THIS request.
+		// The reread above does not fetch the winner's hold, so nothing here compares
+		// the two holds. The hold-mismatch guard exists only on the initial replay.
+		writeStoredReservation(w, storedReservationReply{
+			ReservationID: id, HoldID: hold.ID, BuyerID: buyer,
+			Amount: stored.total, FaceValue: stored.face, Currency: o.Price.Currency,
+			ExpiresAt: hold.ExpiresAt, ServerTime: hold.ServerTime,
+			Seats: storedSeats, FeeSnapshot: stored.snapshot,
+		})
 		return
 	}
 	out := map[string]any{"reservation_id": id, "hold_id": hold.ID, "buyer_id": buyer, "amount": total, "currency": o.Price.Currency, "expires_at": hold.ExpiresAt, "server_time": hold.ServerTime}
@@ -1204,6 +1188,47 @@ func (s *Server) reserveWithScope(w http.ResponseWriter, r *http.Request, scope 
 		out["seats"] = hold.Seats
 	}
 	addFeeFields(out, faceValue, composition)
+	write(w, 201, out)
+}
+
+// storedReservationReply is a reservation answered from a stored row (TKT-618). The two
+// callers, the initial lookup and the insert loser, take some fields from different
+// sources, so each one names every field at its call site.
+type storedReservationReply struct {
+	ReservationID, HoldID, BuyerID uuid.UUID
+	Amount, FaceValue              int64
+	Currency                       string
+	ExpiresAt, ServerTime          time.Time
+	Seats                          []string
+	FeeSnapshot                    []byte
+}
+
+// writeStoredReservation writes a reservation answered from a stored row.
+//
+// 201, not 200: createReservation declares exactly one success status, and a replay was
+// already indistinguishable from a first call (ON CONFLICT DO NOTHING then returned 201
+// too). Answering 200 would be an undeclared response, which the fail-closed validator
+// turns into a 500 (ADR-028) — widening the contract to legalise it would be changing an
+// API to fit an implementation detail.
+//
+// `seats` is present only for a nonempty stored seat list: absence is the GA signal.
+//
+// The breakdown comes from the PERSISTED snapshot, never from a re-resolution. Same
+// reasoning as the amount itself: a rule change between the original reserve and the
+// retry must not alter what the caller is told they are buying. A reservation written
+// before TKT-215 has no snapshot, and then the fee fields are simply absent — which is
+// why they are optional in the contract. A snapshot that does not decode is a 500.
+func writeStoredReservation(w http.ResponseWriter, reply storedReservationReply) {
+	out := map[string]any{"reservation_id": reply.ReservationID, "hold_id": reply.HoldID,
+		"buyer_id": reply.BuyerID, "amount": reply.Amount, "currency": reply.Currency,
+		"expires_at": reply.ExpiresAt, "server_time": reply.ServerTime}
+	if len(reply.Seats) > 0 {
+		out["seats"] = reply.Seats
+	}
+	if err := addStoredFeeFields(out, reply.FaceValue, reply.FeeSnapshot); err != nil {
+		write(w, 500, map[string]string{"error": "persist reservation"})
+		return
+	}
 	write(w, 201, out)
 }
 

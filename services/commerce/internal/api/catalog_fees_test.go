@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"math"
 	"math/big"
@@ -1136,5 +1137,22 @@ func TestALegacyPublicRowWithAChannelDoesNotReplayChannelLess(t *testing.T) {
 	if !sameTerms(partner, 2, uuid.MustParse(pricingTT), &stored, nil) {
 		t.Fatal("a partner retry carrying its credential's channel no longer matches its own " +
 			"stored row: TKT-248 must not have changed the authenticated path")
+	}
+}
+
+// TKT-618 (D4). A stored snapshot whose breakdown is JSON null replays as an empty array,
+// never as null. PostgreSQL refuses that envelope (reservations_fee_snapshot_shape requires an
+// array), so no database-backed test can reach this normalization; the decoder test owns it.
+func TestStoredFeeFieldsReplayANullBreakdownAsAnEmptyArray(t *testing.T) {
+	out := map[string]any{}
+	if err := addStoredFeeFields(out, 1700, []byte(`{"breakdown":null,"passed_on_fees":0}`)); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(out["fee_breakdown"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != "[]" {
+		t.Fatalf("fee_breakdown = %s, want [] for a stored null breakdown", encoded)
 	}
 }
