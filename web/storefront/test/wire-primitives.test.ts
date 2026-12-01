@@ -61,11 +61,6 @@ describe('wire strings', () => {
     expect(stringField(value, 'seat_identity', 200)).toBe(value);
   });
 
-  it('stringField accepts a string at the maximum', () => {
-    const value = 'A'.repeat(200);
-    expect(stringField(value, 'seat_identity', 200)).toBe(value);
-  });
-
   it('stringField rejects a string one past the maximum', () => {
     expect(() => stringField('A'.repeat(201), 'seat_identity', 200)).toThrow(
       new TypeError('seat_identity must be a non-empty string of at most 200 characters'),
