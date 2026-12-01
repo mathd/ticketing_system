@@ -18,16 +18,17 @@ let reconciled: Record<string, unknown>[]
 let response: () => Promise<Response>
 let rejectedAtSync: boolean
 let feedStatus: number
+let feedRequests: number
 let syncStatus: number
 beforeEach(async () => {
   dbName = `exit-app-${crypto.randomUUID()}`
   page = createTestPage({ dbName }); runtime.storage = page.storage; await page.ready()
-  requests = []; reconciled = []; rejectedAtSync = false; feedStatus = 200; syncStatus = 200
+  requests = []; reconciled = []; rejectedAtSync = false; feedStatus = 200; feedRequests = 0; syncStatus = 200
   localStorage.setItem('scanner.device-token', 'exit-device')
   response = async () => new Response('{}', { status: 503 })
   vi.stubGlobal('fetch', vi.fn(async (input: Request | string, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : input
-    if (url.includes('voided-tickets')) return Response.json({ ticket_ids: [], next_cursor: null }, { status: feedStatus })
+    if (url.includes('voided-tickets')) { feedRequests += 1; return Response.json({ ticket_ids: [], next_cursor: null }, { status: feedStatus }) }
     const data = input instanceof Request ? await input.clone().json() : JSON.parse(init!.body as string)
     if (url.endsWith('/reconciliations')) {
       reconciled.push(...data.occurrences)
@@ -142,8 +143,14 @@ it.each(['mode', 'storage', 'feed-401', 'sync-401', 'scan-401'] as const)('inval
     localStorage.setItem('scanner.device-token', 'replacement')
     fireEvent(window, new StorageEvent('storage', { key: 'scanner.device-token', newValue: 'replacement' }))
   } else if (source === 'feed-401') {
+    // A refresh joins a pull that is still in flight. Let the initial pull finish first, so the
+    // refresh makes its own request and that request is the one that gets the 401 (TKT-620 R2-2).
+    await waitFor(() => expect(screen.queryByText('This device holds no revocation list yet.')).toBeNull())
+    const pulls = feedRequests
+    expect(pulls).toBeGreaterThan(0)
     feedStatus = 401
     fireEvent.click(screen.getByRole('button', { name: 'Refresh revocation list' }))
+    await waitFor(() => expect(feedRequests).toBe(pulls + 1))
   } else if (source === 'sync-401') {
     syncStatus = 401
     fireEvent.click(screen.getByRole('button', { name: 'Sync queued scans' }))

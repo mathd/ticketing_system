@@ -514,6 +514,14 @@ function App() {
     })
   }
 
+  // A pasted credential supersedes the camera. The submit invalidates the camera generation first,
+  // so a detection that is still in flight cannot submit the same credential as a second
+  // occurrence (TKT-620 R2-3). An empty paste submit does nothing, so it leaves the camera alone.
+  const submitPasted = () => {
+    if (payload.trim()) stopCamera()
+    void submit()
+  }
+
   const clearPairing = (reason: string, rejected: Pairing, retainResult = false) => {
     if (!isPairing(rejected)) return
     resetDirection()
@@ -591,7 +599,7 @@ function App() {
     </section> : <>
       <p>Scan a ticket QR code or paste its credential {direction === 'entry' ? 'to validate entry.' : 'to record Exit.'}</p>
       <section aria-label="Ticket scan input">
-        <form aria-label="Ticket scan" onSubmit={(event) => { event.preventDefault(); void submit() }}>
+        <form aria-label="Ticket scan" onSubmit={(event) => { event.preventDefault(); submitPasted() }}>
           <label htmlFor="qr-payload">Ticket credential</label>
           <textarea id="qr-payload" value={payload} onChange={(event) => setPayload(event.target.value)} placeholder="Paste QR credential" rows={4} />
           <div className="scanner-actions">

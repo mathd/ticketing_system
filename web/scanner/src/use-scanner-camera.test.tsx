@@ -396,7 +396,25 @@ describe('useScannerCamera', () => {
     expect(detect).toHaveBeenCalledOnce()
   })
 
+  // A current rejection owns no stream: the camera stays idle, nothing attaches, and the
+  // operator is told to paste the credential (TKT-620 A2-2).
+  it('reports a rejected camera permission and attaches nothing', async () => {
+    const constructed = stubDetector(vi.fn().mockResolvedValue([]))
+    const getUserMedia = vi.fn().mockRejectedValue(new Error('denied'))
+    stubMedia(getUserMedia)
+    render(<Harness />)
+    await startCamera()
+    expect(getUserMedia).toHaveBeenCalledOnce()
+    expect(active()).toBe('idle')
+    expect(srcSetter).not.toHaveBeenCalled()
+    expect(play).not.toHaveBeenCalled()
+    expect(constructed).not.toHaveBeenCalled()
+    expect(message()).toBe(CAMERA_ACCESS_FAILED)
+    expect(message()).toContain('Paste the credential instead.')
+  })
+
   it.each([
+    ['preview attachment', CAMERA_ACCESS_FAILED],
     ['playback', CAMERA_ACCESS_FAILED],
     ['detector construction', CAMERA_ACCESS_FAILED],
     ['detection', CAMERA_DETECTION_STOPPED],
@@ -407,13 +425,18 @@ describe('useScannerCamera', () => {
       stubDetector(failure === 'detection' ? vi.fn().mockRejectedValue(new Error('detector failed')) : vi.fn().mockResolvedValue([]))
     }
     if (failure === 'playback') play.mockRejectedValueOnce(new Error('play failed'))
+    // The setter refuses the stream after permission resolves (TKT-620 A2-3). It accepts null.
+    if (failure === 'preview attachment') srcSetter.mockImplementation((value) => { if (value) throw new Error('attach failed') })
     const { stream, stops } = twoTrackStream()
     stubMedia(vi.fn().mockResolvedValue(stream))
     render(<Harness />)
     await startCamera()
     expectStoppedOnce(stops)
-    expect(srcSetter).toHaveBeenLastCalledWith(null)
+    expect((screen.getByLabelText('Camera preview') as HTMLVideoElement).srcObject).toBeNull()
+    if (failure === 'preview attachment') expect(play).not.toHaveBeenCalled()
+    else expect(srcSetter).toHaveBeenLastCalledWith(null)
     expect(message()).toBe(text)
+    expect(message()).toContain('Paste the credential instead.')
     expect(active()).toBe('idle')
     expect(frames.size).toBe(0)
   })

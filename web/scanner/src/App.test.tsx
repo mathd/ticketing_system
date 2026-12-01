@@ -6,6 +6,7 @@ import { createTestPage, destroyAllPages, type TestPage } from './test/page-fixt
 import { rawGetAll } from './test/raw-db'
 import { STORE } from './occurrence-store'
 import { ACCEPT_INSTRUCTION, OFFLINE_INSTRUCTION } from './scan-result'
+import { CAMERA_ACCESS_FAILED, CAMERA_READY } from './use-scanner-camera'
 import { forceCloseDatabase } from 'fake-indexeddb'
 const runtime = vi.hoisted(() => ({ storage: null as StorageController | null }))
 vi.mock('./occurrence-readiness', async (load) => {
@@ -227,7 +228,8 @@ describe('App', () => {
 
   // TKT-620 D3: a replacement start releases the superseded stream when it begins. The first
   // play() and the replacement permission request both stay pending, so neither settlement
-  // can be what stops the first stream.
+  // can be what stops the first stream. The first play() then rejects after the replacement is
+  // active, and that late failure must leave the replacement alone (TKT-620 R2-1).
   it('releases a superseded stream when the replacement start begins, then keeps the active stream', async () => {
     const first = fakeStream()
     const second = fakeStream()
@@ -260,22 +262,57 @@ describe('App', () => {
     await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2))
     expect(first.stop).toHaveBeenCalledOnce()
 
+    // The second start becomes active while the first play() is still pending.
     await act(async () => {
-      play1.resolve() // the first start's play finally resolves, but it is now stale
       gum2.resolve(second.stream)
       await Promise.resolve()
     })
+    await waitFor(() => expect(screen.getByText(CAMERA_READY)).toBeDefined())
+    expect(screen.getByRole('button', { name: 'Stop camera' })).toBeDefined()
 
-    // The second start becomes active, and the stale first start does not touch its stream.
-    await waitFor(() => expect(screen.getByText(/Point the camera/)).toBeDefined())
+    // The stale first play() rejects late. It must not stop the replacement or replace its message.
+    await act(async () => {
+      play1.reject(new Error('superseded playback failed'))
+      await play1.promise.catch(() => undefined)
+    })
     expect(second.stop).not.toHaveBeenCalled()
+    expect(first.stop).toHaveBeenCalledOnce()
+    expect(screen.getByText(CAMERA_READY)).toBeDefined()
+    expect(screen.queryByText(CAMERA_ACCESS_FAILED)).toBeNull()
     expect(screen.getByRole('button', { name: 'Stop camera' })).toBeDefined()
   })
 
-  // The camera reaches the scanner only through the paste field and the submit path. One
-  // detection fills the field, stops the camera once, and makes exactly one scan write.
-  it('submits a detected credential once through the scan path and fills the paste field', async () => {
+  // The camera stops before the scan request is sent: the fetch double reads the track state
+  // when the request arrives (TKT-620 R2-4). The browser journey checks the submitted field,
+  // the payload, the POST count and the Access write.
+  it('stops the camera before a detected credential reaches the scan request', async () => {
     const detect = vi.fn().mockResolvedValueOnce([{ rawValue: 'camera-ticket' }])
+    vi.stubGlobal('BarcodeDetector', class { detect = detect })
+    const track = { readyState: 'live', stop: vi.fn(() => { track.readyState = 'ended' }) }
+    stubCamera(async () => ({ getTracks: () => [track] }) as unknown as MediaStream)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const trackAtRequest: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: Request | string) => {
+      if (typeof input === 'string') return new Response(JSON.stringify({ ticket_ids: [], next_cursor: null }))
+      trackAtRequest.push(track.readyState)
+      return new Response(JSON.stringify({ decision: 'accepted', scanned_at: '2026-11-30T12:00:00Z' }))
+    }))
+
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Use camera' }))
+
+    expect(await screen.findByRole('heading', { name: 'Accepted' })).toBeDefined()
+    expect(trackAtRequest).toEqual(['ended'])
+    expect(track.stop).toHaveBeenCalledOnce()
+    await waitFor(async () => expect(await rawGetAll(dbName, STORE.occurrences)).toMatchObject([{ state: 'ACTUATED', qrPayload: 'camera-ticket' }]))
+    expect(screen.queryByRole('button', { name: 'Stop camera' })).toBeNull()
+  })
+
+  // A pasted credential supersedes a detection that is still in flight. The held detection
+  // later returns the same credential, and it must not submit a second occurrence (TKT-620 R2-3).
+  it('drops a held detection after the operator submits the same credential by paste', async () => {
+    const held = deferred<Array<{ rawValue: string }>>()
+    const detect = vi.fn().mockReturnValueOnce(held.promise)
     vi.stubGlobal('BarcodeDetector', class { detect = detect })
     const { stream, stop } = fakeStream()
     stubCamera(async () => stream)
@@ -289,15 +326,27 @@ describe('App', () => {
 
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: 'Use camera' }))
+    await waitFor(() => expect(detect).toHaveBeenCalledOnce())
+    // An empty paste submit leaves the camera running.
+    fireEvent.submit(screen.getByRole('form', { name: 'Ticket scan' }))
+    expect(stop).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Stop camera' })).toBeDefined()
 
+    pasteCredential('same-ticket')
     expect(await screen.findByRole('heading', { name: 'Accepted' })).toBeDefined()
-    expect((screen.getByLabelText('Ticket credential') as HTMLTextAreaElement).value).toBe('camera-ticket')
-    expect(sent).toHaveLength(1)
-    expect(sent[0]).toMatchObject({ direction: 'entry', qr_payload: 'camera-ticket' })
-    expect(detect).toHaveBeenCalledOnce()
+    await waitFor(async () => expect(await rawGetAll(dbName, STORE.occurrences)).toMatchObject([{ state: 'ACTUATED', qrPayload: 'same-ticket' }]))
+
+    await act(async () => {
+      held.resolve([{ rawValue: 'same-ticket' }])
+      await held.promise
+    })
+    // A delivered detection would start its submit at once and mark the form busy. Waiting until
+    // the form is idle again lets such a submit finish before the counts are read.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Check ticket' }).hasAttribute('disabled')).toBe(false))
+    expect(sent.map((row) => row.qr_payload)).toEqual(['same-ticket'])
+    expect(await rawGetAll(dbName, STORE.occurrences)).toHaveLength(1)
+    expect(screen.getByRole('heading', { name: 'Accepted' })).toBeDefined()
     expect(stop).toHaveBeenCalledOnce()
-    await waitFor(async () => expect(await rawGetAll(dbName, STORE.occurrences)).toMatchObject([{ state: 'ACTUATED', qrPayload: 'camera-ticket' }]))
-    expect(screen.queryByRole('button', { name: 'Stop camera' })).toBeNull()
   })
 
   // Storage readiness loss stops the camera at once. The held detection then resolves after

@@ -73,9 +73,10 @@ export function useScannerCamera(): ScannerCamera {
     try {
       media = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
     } catch {
+      // This start already released the earlier camera, and a rejected request owns no stream,
+      // so there is nothing to stop (TKT-620 R2-5).
       // A late rejection leaves the current preview and its message alone.
       if (isStale()) return
-      stop()
       setCameraMessage(CAMERA_ACCESS_FAILED)
       return
     }
