@@ -80,42 +80,23 @@ func (p *Postgres) admitPass(ctx context.Context, in RedeemInput, direction Admi
 		release()
 	}()
 
-	var id TicketIdentity
-	err = tx.QueryRowContext(ctx, `SELECT order_id,organizer_id,slot_id FROM tickets WHERE id=$1 FOR UPDATE`, in.TicketID).
-		Scan(&id.OrderID, &id.OrganizerID, &id.SlotID)
+	id, err := lockLiveTicketIdentity(ctx, tx, in)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return RedeemResult{}, ErrTicketCredential
-		}
 		return RedeemResult{}, err
-	}
-	if id.OrderID != in.OrderID || id.OrganizerID != in.OrganizerID || id.SlotID != in.SlotID {
-		return RedeemResult{}, ErrTicketCredential
 	}
 
 	// Refused before the chain is verified, for the same reason as the single-entry
-	// path: the §D6 degraded posture admits once, and a refunded ticket must not be
-	// the one it admits (TKT-157, ADR-038).
-	refunded, err := ticketRefunded(ctx, tx, in.TicketID)
+	// path: the §D6 degraded posture admits once, and a voided ticket must not be the
+	// one it admits (TKT-157, TKT-166).
+	refusal, err := liveCommercialRefusal(ctx, tx, in.TicketID)
 	if err != nil {
 		return RedeemResult{}, err
 	}
-	if refunded {
+	if refusal != "" {
 		if err = tx.Commit(); err != nil {
 			return RedeemResult{}, err
 		}
-		return RedeemResult{Decision: DecisionRefunded, OccurredAt: p.now()}, nil
-	}
-	// And the exchange verdict, in the same position (TKT-166, ADR-039).
-	exchanged, err := ticketExchanged(ctx, tx, in.TicketID)
-	if err != nil {
-		return RedeemResult{}, err
-	}
-	if exchanged {
-		if err = tx.Commit(); err != nil {
-			return RedeemResult{}, err
-		}
-		return RedeemResult{Decision: DecisionExchanged, OccurredAt: p.now()}, nil
+		return RedeemResult{Decision: refusal, OccurredAt: p.now()}, nil
 	}
 
 	// A chain that does not verify takes the unchanged §D6 posture for

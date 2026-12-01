@@ -6,6 +6,7 @@ import { createTestPage, destroyAllPages, type TestPage } from './test/page-fixt
 import { rawGetAll } from './test/raw-db'
 import { STORE } from './occurrence-store'
 import { ACCEPT_INSTRUCTION, OFFLINE_INSTRUCTION } from './scan-result'
+import { forceCloseDatabase } from 'fake-indexeddb'
 const runtime = vi.hoisted(() => ({ storage: null as StorageController | null }))
 vi.mock('./occurrence-readiness', async (load) => {
   const actual = await load<typeof import('./occurrence-readiness')>()
@@ -224,14 +225,18 @@ describe('App', () => {
     expect(second.stop).not.toHaveBeenCalled()
   })
 
-  it('keeps the active stream when a superseded startup finishes late', async () => {
+  // TKT-620 D3: a replacement start releases the superseded stream when it begins. The first
+  // play() and the replacement permission request both stay pending, so neither settlement
+  // can be what stops the first stream.
+  it('releases a superseded stream when the replacement start begins, then keeps the active stream', async () => {
     const first = fakeStream()
     const second = fakeStream()
     const gum1 = deferred<MediaStream>()
+    const gum2 = deferred<MediaStream>()
     const play1 = deferred<void>()
     const getUserMedia = vi.fn()
       .mockReturnValueOnce(gum1.promise)
-      .mockResolvedValueOnce(second.stream)
+      .mockReturnValueOnce(gum2.promise)
     stubIdleDetector()
     stubCamera(getUserMedia)
     // First start's play() hangs (pending) so it stays mid-flight; later starts resolve immediately.
@@ -241,24 +246,95 @@ describe('App', () => {
     render(<App />)
     const useCamera = screen.getByRole('button', { name: 'Use camera' })
 
-    // First start reaches its pending play().
+    // First start attaches its stream and reaches its pending play().
     fireEvent.click(useCamera)
     await act(async () => {
       gum1.resolve(first.stream)
       await Promise.resolve()
     })
+    await waitFor(() => expect(play).toHaveBeenCalledOnce())
+    expect(first.stop).not.toHaveBeenCalled()
 
-    // Re-enter: second start supersedes the first and reaches active state.
+    // Re-enter: the second start supersedes the first while its permission request is pending.
     fireEvent.click(screen.getByRole('button', { name: 'Use camera' }))
     await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2))
+    expect(first.stop).toHaveBeenCalledOnce()
+
     await act(async () => {
-      play1.resolve() // first start's play finally resolves — but it is now stale
+      play1.resolve() // the first start's play finally resolves, but it is now stale
+      gum2.resolve(second.stream)
       await Promise.resolve()
     })
 
-    // The stale first start stopped its own stream; the active second stream is untouched.
-    await waitFor(() => expect(first.stop).toHaveBeenCalled())
+    // The second start becomes active, and the stale first start does not touch its stream.
+    await waitFor(() => expect(screen.getByText(/Point the camera/)).toBeDefined())
     expect(second.stop).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Stop camera' })).toBeDefined()
+  })
+
+  // The camera reaches the scanner only through the paste field and the submit path. One
+  // detection fills the field, stops the camera once, and makes exactly one scan write.
+  it('submits a detected credential once through the scan path and fills the paste field', async () => {
+    const detect = vi.fn().mockResolvedValueOnce([{ rawValue: 'camera-ticket' }])
+    vi.stubGlobal('BarcodeDetector', class { detect = detect })
+    const { stream, stop } = fakeStream()
+    stubCamera(async () => stream)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const sent: Record<string, unknown>[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: Request | string) => {
+      if (typeof input === 'string') return new Response(JSON.stringify({ ticket_ids: [], next_cursor: null }))
+      sent.push(await input.clone().json())
+      return new Response(JSON.stringify({ decision: 'accepted', scanned_at: '2026-11-30T12:00:00Z' }))
+    }))
+
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Use camera' }))
+
+    expect(await screen.findByRole('heading', { name: 'Accepted' })).toBeDefined()
+    expect((screen.getByLabelText('Ticket credential') as HTMLTextAreaElement).value).toBe('camera-ticket')
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({ direction: 'entry', qr_payload: 'camera-ticket' })
+    expect(detect).toHaveBeenCalledOnce()
+    expect(stop).toHaveBeenCalledOnce()
+    await waitFor(async () => expect(await rawGetAll(dbName, STORE.occurrences)).toMatchObject([{ state: 'ACTUATED', qrPayload: 'camera-ticket' }]))
+    expect(screen.queryByRole('button', { name: 'Stop camera' })).toBeNull()
+  })
+
+  // Storage readiness loss stops the camera at once. The held detection then resolves after
+  // storage is ready again, and it must not reach the paste field, the store or the network.
+  it('invalidates a held camera detection when storage readiness is lost', async () => {
+    const held = deferred<Array<{ rawValue: string }>>()
+    const detect = vi.fn().mockReturnValueOnce(held.promise)
+    vi.stubGlobal('BarcodeDetector', class { detect = detect })
+    const { stream, stop } = fakeStream()
+    stubCamera(async () => stream)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const sent: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: Request | string) => {
+      if (typeof input === 'string') return new Response(JSON.stringify({ ticket_ids: [], next_cursor: null }))
+      sent.push(await input.clone().json())
+      return new Response(JSON.stringify({ decision: 'accepted', scanned_at: '2026-11-30T12:00:00Z' }))
+    }))
+
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Use camera' }))
+    await waitFor(() => expect(detect).toHaveBeenCalledOnce())
+
+    forceCloseDatabase(page.store().db as never)
+    await page.waitFor('failed')
+    await waitFor(() => expect(stop).toHaveBeenCalledOnce())
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry storage' }))
+    await page.waitFor('ready')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Use camera' }).hasAttribute('disabled')).toBe(false))
+
+    await act(async () => {
+      held.resolve([{ rawValue: 'stale-camera-ticket' }])
+      await held.promise
+    })
+    expect((screen.getByLabelText('Ticket credential') as HTMLTextAreaElement).value).toBe('')
+    expect(sent).toEqual([])
+    expect(await rawGetAll(dbName, STORE.occurrences)).toEqual([])
+    expect(stop).toHaveBeenCalledOnce()
   })
 
   it('ignores a stale getUserMedia rejection without disturbing the active message', async () => {

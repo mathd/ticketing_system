@@ -158,6 +158,10 @@ The [scanner entrypoint](../test/browser/scanner.mjs) maintains these combined c
   visibility delivery.
 - [Old reader](../test/browser/lib/scanner-old-reader.mjs): the frozen version-2 reader and upgrade barrier.
 - [Predecessor Exit](../test/browser/lib/scanner-predecessor.mjs): an earlier version-3 reader and current Exit records.
+- [Camera submission](../test/browser/lib/scanner-camera.mjs): a camera detection fills the field,
+  ends the track and makes one scan write through the gateway to Access. It uses its own Chrome
+  with Chrome's fake capture device and a test-double detector. It proves no physical camera
+  and no native QR decoding.
 
 The timing journey rewrites `docs/sprints/S-2/evidence/TKT-559-strict-commits.json`. Preserve that
 path's pre-run bytes and any existing edits. Keep fresh measurements outside the historical path,

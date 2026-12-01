@@ -988,6 +988,77 @@ func TestPostHandoffSocketCutIsNotAvailability(t *testing.T) {
 	}
 }
 
+// --- the commercial refusal reads under the ticket lock (TKT-620) ------------
+
+// A refund or an exchange commits while the scan waits at the ticket's FOR UPDATE.
+// The lock holder appends the void itself, as the real writers do under the same
+// lock, so the scan can read it only if the lookup runs after the lock. The scan
+// must answer with that exact refusal and write no admission or quarantine row.
+func TestCommercialVoidCommittedUnderTheTicketLockDecidesTheScan(t *testing.T) {
+	facts := []struct {
+		typ  string
+		want Decision
+	}{{"refunded", DecisionRefunded}, {"exchanged", DecisionExchanged}}
+	for _, site := range []AvailabilitySite{SiteSingleBegin, SitePassBegin} {
+		for _, fact := range facts {
+			t.Run(string(site)+"/"+fact.typ, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				defer cancel()
+				h := newScannerHarness(t, ctx, testdb.Options{})
+				ticket, in := h.single, ScanInput{RedeemInput: h.single.redeemInput()}
+				if site == SitePassBegin {
+					ticket, in = h.pass, scanInput(h.pass, uuid.New(), AdmissionEntry, time.Now().UTC())
+				}
+				lock := holdTicketLock(t, ctx, h.f.Admin, ticket.ticketID)
+				defer func() { _ = lock.Rollback() }()
+				type outcome struct {
+					result RedeemResult
+					err    error
+				}
+				done := make(chan outcome, 1)
+				go func() {
+					result, err := h.st.Scan(ctx, in)
+					done <- outcome{result, err}
+				}()
+				if !h.f.WaitForLockWait(ctx, "for update", 2*time.Second) {
+					t.Fatal("the decision's FOR UPDATE was never seen waiting")
+				}
+
+				var eventID uuid.UUID
+				if fact.typ == "refunded" {
+					refundID := uuid.New()
+					if _, err := lock.ExecContext(ctx, `
+						INSERT INTO ticket_refund_batches(organizer_id,refund_id,order_id,quantity) VALUES($1,$2,$3,1)`,
+						ticket.id.OrganizerID, refundID, ticket.id.OrderID); err != nil {
+						t.Fatal(err)
+					}
+					eventID = refundEventID(refundID, ticket.ticketID)
+				} else {
+					eventID = exchangedEventID(uuid.New(), ticket.ticketID)
+				}
+				if _, err := h.seed.appendLifecycle(ctx, lock, appendInput{
+					TicketID: ticket.ticketID, OrderID: ticket.id.OrderID, OrganizerID: ticket.id.OrganizerID, SlotID: ticket.id.SlotID,
+					EventID: eventID, Type: fact.typ,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := lock.Commit(); err != nil {
+					t.Fatal(err)
+				}
+
+				got := <-done
+				if got.err != nil {
+					t.Fatalf("scan: %v", got.err)
+				}
+				if got.result.Accepted || got.result.Decision != fact.want {
+					t.Fatalf("accepted=%t decision=%q, want refused as %q", got.result.Accepted, got.result.Decision, fact.want)
+				}
+				h.requireNoAdmission(t, ctx, ticket)
+			})
+		}
+	}
+}
+
 func holdTicketLock(t *testing.T, ctx context.Context, admin *sql.DB, ticketID uuid.UUID) *sql.Tx {
 	t.Helper()
 	tx, err := admin.BeginTx(ctx, nil)
