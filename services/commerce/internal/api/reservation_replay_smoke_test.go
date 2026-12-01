@@ -52,7 +52,8 @@ type storedRow struct {
 	snapshot         string   // "" for a SQL NULL snapshot
 	breakdown        string   // the snapshot's breakdown, as the response must carry it
 	passedOn         int64
-	ticketTypeChange bool // the row names another ticket type than the request
+	ticketTypeChange bool    // the row names another ticket type than the request
+	channel          *string // the row's channel_code; nil for SQL NULL
 }
 
 // replayFeeSnapshot is a stored envelope that agrees with its row (the table's CHECK).
@@ -90,7 +91,10 @@ func badSnapshotGARow(currency string) storedRow {
 
 func seedReservation(t *testing.T, db *sql.DB, id, org, slot, ticketType uuid.UUID, row storedRow) {
 	t.Helper()
-	var seats, snapshot any
+	var seats, snapshot, channel any
+	if row.channel != nil {
+		channel = *row.channel
+	}
 	if row.seats != nil {
 		encoded, err := json.Marshal(row.seats)
 		if err != nil {
@@ -107,10 +111,10 @@ func seedReservation(t *testing.T, db *sql.DB, id, org, slot, ticketType uuid.UU
 	if _, err := db.Exec(`
 		INSERT INTO reservations(id, organizer_id, hold_id, slot_id, ticket_type_id, buyer_id, quantity,
 		                         unit_amount, total_amount, face_value_amount, currency, status,
-		                         seat_identities, fee_resolution_snapshot)
-		VALUES($1, $2, $3, $4, $5, $6, $7, 900, $8, $9, $10, 'held', $11, $12)`,
+		                         seat_identities, fee_resolution_snapshot, channel_code)
+		VALUES($1, $2, $3, $4, $5, $6, $7, 900, $8, $9, $10, 'held', $11, $12, $13)`,
 		id, org, row.hold, slot, ticketType, row.buyer, row.qty, row.total, row.face, row.currency,
-		seats, snapshot); err != nil {
+		seats, snapshot, channel); err != nil {
 		t.Fatalf("seed reservation: %v", err)
 	}
 }
@@ -235,13 +239,8 @@ func assertStoredReply(t *testing.T, res *httptest.ResponseRecorder, want expect
 		fields["passed_on_fees"] = itoa(want.row.passedOn)
 		fields["fee_breakdown"] = want.row.breakdown
 	}
-	for _, k := range []string{"seats", "face_value", "passed_on_fees", "fee_breakdown"} {
-		_, present := got[k]
-		_, wanted := fields[k]
-		if present != wanted {
-			t.Errorf("key %q present=%v, want present=%v (body %s)", k, present, wanted, res.Body.String())
-		}
-	}
+	// The value checks below fail for every missing key, and the exact count then fails for
+	// any extra key, such as `seats` on a GA row.
 	if len(got) != len(fields)+2 {
 		t.Errorf("body has %d keys, want %d: %s", len(got), len(fields)+2, res.Body.String())
 	}
@@ -391,6 +390,14 @@ func TestAnInsertLoserIsAnsweredFromTheWinnersRow(t *testing.T) {
 		{name: "GA with an empty breakdown", row: emptyBreakdownGARow("CHF"), code: 201},
 		{name: "changed terms", row: func() storedRow { r := legacyGARow("CHF"); r.ticketTypeChange = true; return r }(),
 			code: 409, body: changedTermsBody},
+		// Only the channel differs: the winner's row names a channel and A, a public GA sale,
+		// names none. The ticket type, quantity and seat terms match, so only the stored
+		// channel that A reads back from the winner's row can refuse it.
+		{name: "a channel-only difference", row: func() storedRow {
+			r, channel := legacyGARow("CHF"), "box-office"
+			r.channel = &channel
+			return r
+		}(), code: 409, body: changedTermsBody},
 		{name: "an undecodable fee snapshot", row: badSnapshotGARow("CHF"), code: 500, body: persistFailureBody},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

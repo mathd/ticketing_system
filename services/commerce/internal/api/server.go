@@ -1171,8 +1171,10 @@ func (s *Server) reserveWithScope(w http.ResponseWriter, r *http.Request, scope 
 			return
 		}
 		// The money, the fee fields and the seats from the winner's row. The hold,
-		// buyer, currency and times are this request's own: its terms matched, and
-		// Inventory returned it the same hold.
+		// buyer, currency and times are this request's own: after the winner's terms
+		// match, the response uses the hold that Inventory returned to THIS request.
+		// The reread above does not fetch the winner's hold, so nothing here compares
+		// the two holds. The hold-mismatch guard exists only on the initial replay.
 		writeStoredReservation(w, storedReservationReply{
 			ReservationID: id, HoldID: hold.ID, BuyerID: buyer,
 			Amount: stored.total, FaceValue: stored.face, Currency: o.Price.Currency,

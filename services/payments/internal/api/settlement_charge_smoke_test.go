@@ -242,37 +242,6 @@ func feeFreePlan(amount int64) string {
 		`"total_amount":%d,"currency":"EUR","fees":[]}`, amount, amount)
 }
 
-// Idempotency must not depend on the settlement plan travelling with every retry.
-// The plan is not part of the request fingerprint, and a replay of a captured
-// charge has to return that capture — not a plan error from validation that now
-// runs earlier than the operation lookup.
-func TestAReplayedCaptureIsAnsweredFromTheRecord(t *testing.T) {
-	h, provider := chargeServer(t)
-	org := uuid.New()
-	key := "replay-" + org.String()
-	order, buyer := uuid.New().String(), uuid.New().String()
-	base := `{"organizer_id":"` + org.String() + `","order_id":"` + order +
-		`","buyer_id":"` + buyer + `","amount":5600,"currency":"EUR","payment_token":"fake-ok",`
-
-	first := postCharge(t, h, key, base+feeFreePlan(5600)+`}`)
-	if first.Code != http.StatusOK {
-		t.Fatalf("first charge: status=%d body=%s", first.Code, first.Body.String())
-	}
-	// The same charge again, this time carrying a plan that cannot be allocated.
-	unusable := base + `"settlement":{"face_value":5000,"passed_on":600,"absorbed":0,` +
-		`"total_amount":5600,"currency":"EUR","fees":[{"fee_code":"booking",` +
-		`"incidence":"passed_on","amount":600,"currency":"EUR","parts":[{"payee_id":"` +
-		uuid.New().String() + `","kind":"venue","display_name":"The venue","share_bps":4000}]}]}}`
-	second := postCharge(t, h, key, unusable)
-	if second.Code != http.StatusOK {
-		t.Fatalf("replay: status=%d body=%s, want the stored 200 — a decided operation is "+
-			"answered from the record, not re-validated", second.Code, second.Body.String())
-	}
-	if n := provider.authorizeCount(); n != 1 {
-		t.Errorf("provider called %d time(s) across a charge and its replay, want 1", n)
-	}
-}
-
 // And the reused-key 409 must survive the same reordering: a different request
 // under an existing key is a conflict whatever its plan looks like.
 func TestAReusedKeyWithADifferentRequestStillConflicts(t *testing.T) {
@@ -384,15 +353,19 @@ func TestALeaseRetryCannotSwapTheSettlementPlan(t *testing.T) {
 // TKT-618. A resolved charge is answered from its record at TWO replay points, and both
 // must give the same answer for every recorded outcome:
 //
-//   - the lookup, before the plan is validated. The replay carries a plan that passes the
-//     request schema but cannot be allocated, so a request that left this branch fails
-//     plan validation (500) instead of replaying (A1);
-//   - the bind, after a valid plan. A connector makes the lookup find nothing, or fail, for
-//     the replay request only, and the real BindOperation then reads the completed row.
+//   - the lookup, before the plan is validated. Idempotency must not depend on the
+//     settlement plan travelling with every retry: the plan is not part of the request
+//     fingerprint. The replay carries a plan that passes the request schema but cannot be
+//     allocated, so a request that left this branch fails plan validation (500) instead of
+//     replaying (A1);
+//   - the bind, after a valid plan. A connector makes the lookup find nothing for the replay
+//     request only, and the real BindOperation then reads the completed row. Every outcome
+//     replays from a lookup miss. A lookup error reaches the same bind and the same writer,
+//     so one outcome (captured) is enough to show that the error falls through to the bind.
 //
 // Each replay must answer the stored outcome's status code with exactly `status`,
-// `payment_id` (the stored fact id) and `replay: true`. It has no `sequence`, and the
-// provider is not called again.
+// `payment_id` (the stored fact id) and `replay: true`. It has no `sequence`. The fresh
+// charge calls the provider exactly once, and no replay calls it again.
 func TestAResolvedChargeReplaysTheSameAnswerAtTheLookupAndAtTheBind(t *testing.T) {
 	db, ctx := refundDB(t)
 	ring, err := store.NewKeyring("refund-key", []byte("payments-refund-leg-key-0123456"), "")
@@ -407,10 +380,11 @@ func TestAResolvedChargeReplaysTheSameAnswerAtTheLookupAndAtTheBind(t *testing.T
 	for _, tc := range []struct {
 		token, status string
 		code          int
+		bindModes     []lookupFake // the faked lookup outcomes that must reach the bind replay
 	}{
-		{"fake-ok", "captured", http.StatusOK},
-		{"fake-decline", "declined", http.StatusPaymentRequired},
-		{"fake-timeout", "timeout", http.StatusRequestTimeout},
+		{"fake-ok", "captured", http.StatusOK, []lookupFake{lookupMiss, lookupError}},
+		{"fake-decline", "declined", http.StatusPaymentRequired, []lookupFake{lookupMiss}},
+		{"fake-timeout", "timeout", http.StatusRequestTimeout, []lookupFake{lookupMiss}},
 	} {
 		t.Run(tc.status, func(t *testing.T) {
 			org := uuid.New()
@@ -419,9 +393,13 @@ func TestAResolvedChargeReplaysTheSameAnswerAtTheLookupAndAtTheBind(t *testing.T
 				`","buyer_id":"` + uuid.New().String() + `","amount":5600,"currency":"EUR","payment_token":"` + tc.token + `",`
 			// The fresh charge runs on the unwrapped server, so the fake connector is never
 			// armed for it (A4).
+			before := provider.authorizeCount()
 			first := postCharge(t, plain, key, base+feeFreePlan(5600)+`}`)
 			if first.Code != tc.code {
 				t.Fatalf("fresh charge: status=%d body=%s, want %d", first.Code, first.Body.String(), tc.code)
+			}
+			if n := provider.authorizeCount() - before; n != 1 {
+				t.Fatalf("the fresh charge called the provider %d time(s), want 1", n)
 			}
 			var stored struct {
 				status string
@@ -443,7 +421,7 @@ func TestAResolvedChargeReplaysTheSameAnswerAtTheLookupAndAtTheBind(t *testing.T
 				uuid.New().String() + `","kind":"venue","display_name":"The venue","share_bps":4000}]}]}}`
 			assertResolvedReplay(t, "lookup replay", postCharge(t, plain, key, unusable), tc.code, tc.status, stored.factID)
 
-			for _, mode := range []lookupFake{lookupMiss, lookupError} {
+			for _, mode := range tc.bindModes {
 				faked.arm(mode)
 				res := postCharge(t, viaBind, key, base+feeFreePlan(5600)+`}`)
 				lookups, binds, args := faked.disarm()
