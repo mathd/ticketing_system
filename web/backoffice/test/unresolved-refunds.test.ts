@@ -181,22 +181,37 @@ describe('the active refund claim (TKT-616)', () => {
     const waiter = refunds.active(ORG, ORDER)?.completion;
     const peer = refunds.acquire(ORG, req(OTHER_ORDER, K1));
     const otherTracker = createUnresolvedRefundTracker(() => now);
-    otherTracker.acquire(ORG, req(ORDER, K1)).finish(settled);
+    const foreign = otherTracker.acquire(ORG, req(ORDER, K1));
+    // Each claim is held before its own handle ends it.
+    expect(refunds.active(ORG, OTHER_ORDER)).toBe(peer.claim);
+    expect(otherTracker.active(ORG, ORDER)).toBe(foreign.claim);
 
+    foreign.finish(settled);
     peer.finish(settled);
     expect(refunds.active(ORG, OTHER_ORDER)).toBeUndefined();
     expect(otherTracker.active(ORG, ORDER)).toBeUndefined();
     expect(refunds.active(ORG, ORDER)).toBe(first.claim);
+
+    // finish ends the claim and resolves its completion in the same turn (ADR-042 §6):
+    // a callback attached before finish has run after one microtask checkpoint.
+    const seen: RefundCompletion[] = [];
+    void first.claim.completion.then((value) => seen.push(value));
     first.finish(settled);
     expect(refunds.active(ORG, ORDER)).toBeUndefined();
+    await Promise.resolve();
+    expect(seen).toEqual([settled]);
     expect(await bounded(waiter)).toEqual(settled);
 
-    // A stale handle cannot end a later claim, even one with the same key, and cannot
-    // change the completion it already resolved.
+    // A stale handle cannot end a later claim, even one with the same key, cannot
+    // change the completion it already resolved, and cannot resolve the later one.
     const second = refunds.acquire(ORG, req(ORDER, K1));
+    const laterWaiter = second.claim.completion;
     first.finish({ kind: 'failed', request: req(ORDER, K2) });
     expect(refunds.active(ORG, ORDER)).toBe(second.claim);
     expect(await first.claim.completion).toEqual(settled);
+    const secondResult: RefundCompletion = { kind: 'failed', request: req(OTHER_ORDER, K2) };
+    second.finish(secondResult);
+    expect(await bounded(laterWaiter)).toEqual(secondResult);
   });
 
   it('stays held when the saved retry expires', () => {
