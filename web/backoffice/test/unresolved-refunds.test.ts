@@ -22,6 +22,14 @@ const req = (orderId: string, idempotencyKey: string, reason = 'customer called'
   reason,
 });
 
+/** Fails with a named error when the completion has not resolved after a short wait. */
+function bounded<T>(promise: Promise<T> | undefined): Promise<T> {
+  return Promise.race([
+    promise as Promise<T>,
+    new Promise<T>((_, fail) => setTimeout(() => fail(new Error('the completion did not resolve')), 200)),
+  ]);
+}
+
 let now = 1_000_000;
 let refunds = createUnresolvedRefundTracker(() => now);
 
@@ -163,36 +171,47 @@ describe('the active refund claim (TKT-616)', () => {
     expect(createUnresolvedRefundTracker(() => now).active('org-ab', LETTER_ORDER)).toBeUndefined();
     // A claim is not a saved retry.
     expect(refunds.find('org-ab', LETTER_ORDER)).toBeUndefined();
-    expect(owner.release()).toBe(true);
+    expect(refunds.active('org-ab', LETTER_ORDER)).toBe(owner.claim);
+    owner.finish(settled);
     expect(refunds.active('org-ab', LETTER_ORDER)).toBeUndefined();
   });
 
-  it('can be released only by the handle that acquired it', () => {
+  it('is ended only by the handle that acquired it, and shares one completion that resolves once', async () => {
     const first = refunds.acquire(ORG, req(ORDER, K1));
-    const peer = refunds.acquire(ORG, req(OTHER_ORDER, K1));
-    const otherTracker = createUnresolvedRefundTracker(() => now).acquire(ORG, req(ORDER, K1));
-
-    expect(peer.release()).toBe(true);
-    expect(otherTracker.release()).toBe(true);
-    expect(refunds.active(ORG, ORDER)).toBeDefined();
-    expect(first.release()).toBe(true);
-
-    // A stale handle cannot end a later claim, even one with the same key.
-    const second = refunds.acquire(ORG, req(ORDER, K1));
-    expect(first.release()).toBe(false);
-    expect(refunds.active(ORG, ORDER)).toMatchObject({ request: req(ORDER, K1) });
-    expect(second.release()).toBe(true);
-    expect(second.release()).toBe(false);
-  });
-
-  it('shares one completion that resolves once, and never rejects', async () => {
-    const owner = refunds.acquire(ORG, req(ORDER, K1));
     const waiter = refunds.active(ORG, ORDER)?.completion;
-    owner.release();
-    owner.settle(settled);
-    owner.settle({ kind: 'failed', request: req(ORDER, K2) });
-    expect(await waiter).toEqual(settled);
-    expect(await owner.claim.completion).toEqual(settled);
+    const peer = refunds.acquire(ORG, req(OTHER_ORDER, K1));
+    const otherTracker = createUnresolvedRefundTracker(() => now);
+    const foreign = otherTracker.acquire(ORG, req(ORDER, K1));
+    // Each claim is held before its own handle ends it.
+    expect(refunds.active(ORG, OTHER_ORDER)).toBe(peer.claim);
+    expect(otherTracker.active(ORG, ORDER)).toBe(foreign.claim);
+
+    foreign.finish(settled);
+    peer.finish(settled);
+    expect(refunds.active(ORG, OTHER_ORDER)).toBeUndefined();
+    expect(otherTracker.active(ORG, ORDER)).toBeUndefined();
+    expect(refunds.active(ORG, ORDER)).toBe(first.claim);
+
+    // finish ends the claim and resolves its completion in the same turn (ADR-042 §6):
+    // a callback attached before finish has run after one microtask checkpoint.
+    const seen: RefundCompletion[] = [];
+    void first.claim.completion.then((value) => seen.push(value));
+    first.finish(settled);
+    expect(refunds.active(ORG, ORDER)).toBeUndefined();
+    await Promise.resolve();
+    expect(seen).toEqual([settled]);
+    expect(await bounded(waiter)).toEqual(settled);
+
+    // A stale handle cannot end a later claim, even one with the same key, cannot
+    // change the completion it already resolved, and cannot resolve the later one.
+    const second = refunds.acquire(ORG, req(ORDER, K1));
+    const laterWaiter = second.claim.completion;
+    first.finish({ kind: 'failed', request: req(ORDER, K2) });
+    expect(refunds.active(ORG, ORDER)).toBe(second.claim);
+    expect(await first.claim.completion).toEqual(settled);
+    const secondResult: RefundCompletion = { kind: 'failed', request: req(OTHER_ORDER, K2) };
+    second.finish(secondResult);
+    expect(await bounded(laterWaiter)).toEqual(secondResult);
   });
 
   it('stays held when the saved retry expires', () => {
@@ -201,8 +220,9 @@ describe('the active refund claim (TKT-616)', () => {
     const owner = refunds.acquire(ORG, req(ORDER, K1));
     now = 1_000 + UNRESOLVED_TTL_MS + 1;
     expect(refunds.find(ORG, ORDER)).toBeUndefined();
-    expect(refunds.active(ORG, ORDER)).toMatchObject({ request: req(ORDER, K1) });
-    expect(owner.release()).toBe(true);
+    expect(refunds.active(ORG, ORDER)).toBe(owner.claim);
+    owner.finish(settled);
+    expect(refunds.active(ORG, ORDER)).toBeUndefined();
   });
 
   it('stays held when the saved retry is evicted', () => {
@@ -212,8 +232,9 @@ describe('the active refund claim (TKT-616)', () => {
       refunds.note(ORG, req(`order-${i}`, `key-${i}`));
     }
     expect(refunds.find(ORG, ORDER)).toBeUndefined();
-    expect(refunds.active(ORG, ORDER)).toMatchObject({ request: req(ORDER, K1) });
-    expect(owner.release()).toBe(true);
+    expect(refunds.active(ORG, ORDER)).toBe(owner.claim);
+    owner.finish(settled);
+    expect(refunds.active(ORG, ORDER)).toBeUndefined();
   });
 
   it('records a confirmation only for its exact key, and stays held', () => {
@@ -228,7 +249,9 @@ describe('the active refund claim (TKT-616)', () => {
     expect(refunds.confirmAbandoned(ORG, ORDER, K1)).toBe(true);
     expect(refunds.active(ORG, ORDER)).toMatchObject({ request: req(ORDER, K1), confirmedAbandoned: true });
     expect(owner.claim.confirmedAbandoned).toBe(true);
-    expect(owner.release()).toBe(true);
+    expect(refunds.active(ORG, ORDER)).toBe(owner.claim);
+    owner.finish(settled);
+    expect(refunds.active(ORG, ORDER)).toBeUndefined();
     expect(refunds.confirmAbandoned(ORG, ORDER, K1)).toBe(false);
   });
 });

@@ -29,8 +29,8 @@
 // shows its result, and a submission with another key is refused before it
 // reaches Commerce. A read cannot do this, because a read cannot see a request
 // that is still in flight. The claim does not depend on the saved retry: the
-// retry's expiry, eviction or retirement does not release it. Only the request
-// that acquired it releases it, after it has saved or settled its retry.
+// retry's expiry, eviction or retirement does not end it. Only the request that
+// acquired it ends it, after it has saved or settled its retry.
 //
 // **Limits, stated rather than implied.** This is in-memory, like the session
 // store it sits beside (TKT-190). It does not survive a restart and is not
@@ -75,28 +75,29 @@ export const MAX_UNRESOLVED = 1000;
  * The tracker gives the same object for one claim for as long as that claim is held.
  * Compare two values by identity to tell a claim from a later claim with the same key.
  */
-export type ActiveRefund = {
+type Claim = {
   /** The request the owner sends: its exact key and its effective terms. */
-  readonly request: RefundInput;
-  readonly completion: Promise<RefundCompletion>;
+  request: RefundInput;
+  completion: Promise<RefundCompletion>;
   /**
    * Commerce's scoped staff detail named this exact key as abandoned while the claim
    * was held. The owner then does not save a retry for it.
    */
-  readonly confirmedAbandoned: boolean;
+  confirmedAbandoned: boolean;
 };
+
+/** The stored claim itself, read-only to everyone but the tracker. */
+export type ActiveRefund = Readonly<Claim>;
 
 /** What only the request that acquired a claim holds. */
 export interface RefundClaimHandle {
   readonly claim: ActiveRefund;
   /**
-   * Ends the claim if this handle still holds it. A handle whose claim already ended
-   * returns false and changes nothing, also when another request now holds a claim
-   * with the same key.
+   * Ends the claim, then resolves its shared completion with `value`, in one turn. A
+   * handle whose claim already ended changes no claim, also when another request now
+   * holds a claim with the same key. Only the first resolution has an effect.
    */
-  release(): boolean;
-  /** Resolves the shared completion. Only the first call has an effect. */
-  settle(value: RefundCompletion): void;
+  finish(value: RefundCompletion): void;
 }
 
 export interface UnresolvedRefundTracker {
@@ -121,14 +122,6 @@ export interface UnresolvedRefundTracker {
    */
   confirmAbandoned(organizerId: string, orderId: string, idempotencyKey: string): boolean;
 }
-
-type Claim = {
-  request: RefundInput;
-  completion: Promise<RefundCompletion>;
-  confirmedAbandoned: boolean;
-  /** The one public view of this claim. */
-  view: ActiveRefund;
-};
 
 /** Creates one isolated tracker. Production owns the instance exported below. */
 export function createUnresolvedRefundTracker(
@@ -174,8 +167,7 @@ export function createUnresolvedRefundTracker(
     },
 
     active(organizerId, orderId) {
-      const claim = claims.get(key(organizerId, orderId));
-      return claim?.view;
+      return claims.get(key(organizerId, orderId));
     },
 
     acquire(organizerId, request) {
@@ -185,28 +177,15 @@ export function createUnresolvedRefundTracker(
       const completion = new Promise<RefundCompletion>((done) => {
         resolve = done;
       });
-      const claim: Claim = {
-        request,
-        completion,
-        confirmedAbandoned: false,
-        view: {
-          request,
-          completion,
-          // Read when used, so a confirmation recorded later is visible to the owner.
-          get confirmedAbandoned() {
-            return claim.confirmedAbandoned;
-          },
-        },
-      };
+      // The resolver stays in this closure: `active` gives this object to joiners and
+      // the page, which must not resolve another request's completion.
+      const claim: Claim = { request, completion, confirmedAbandoned: false };
       claims.set(k, claim);
       return {
-        claim: claim.view,
-        release() {
+        claim,
+        finish(value) {
           // Identity, not key: a stale handle must not end a later claim on the same key.
-          if (claims.get(k) !== claim) return false;
-          return claims.delete(k);
-        },
-        settle(value) {
+          if (claims.get(k) === claim) claims.delete(k);
           resolve(value);
         },
       };
