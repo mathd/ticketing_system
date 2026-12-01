@@ -173,6 +173,33 @@ it.each(['mode', 'storage', 'feed-401', 'sync-401'] as const)('invalidates held 
   expect(screen.queryByText('Point the camera at a ticket QR code.')).toBeNull()
 })
 
+// A camera detection goes through the same submit path as a paste, so it carries the selected
+// Exit direction (TKT-620 A4-1).
+it('submits a camera detection once with the selected Exit direction and the detected payload', async () => {
+  const scannedAt = '2026-10-19T12:30:01.456Z'
+  response = async () => Response.json({ decision: 'accepted', scanned_at: scannedAt })
+  const stopped = vi.fn()
+  const detect = vi.fn().mockResolvedValueOnce([{ rawValue: 'exit-camera-credential' }]).mockResolvedValue([])
+  vi.stubGlobal('BarcodeDetector', class { detect = detect })
+  vi.stubGlobal('MediaStream', class {})
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: stopped }] })) } })
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+  render(<App />)
+  await waitFor(() => expect(screen.getByRole('radio', { name: 'Exit' }).hasAttribute('disabled')).toBe(false))
+  fireEvent.click(screen.getByRole('radio', { name: 'Exit' }))
+  expect(selected('Exit')).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: 'Use camera' }))
+  await waitFor(() => expect(requests).toHaveLength(1))
+  expect(requests[0]).toMatchObject({ qr_payload: 'exit-camera-credential', direction: 'exit' })
+  await waitFor(() => expect(result().textContent).toBe(`Exit recordedExit recorded. The holder may leave.Exit recorded at ${readableTime(scannedAt)}.`))
+  expect(requests).toHaveLength(1)
+  expect(detect).toHaveBeenCalledOnce()
+  expect(stopped).toHaveBeenCalledOnce()
+  expect(await rawGet(dbName, STORE.occurrences, requests[0].occurrence_id as string)).toMatchObject({
+    direction: 'exit', qrPayload: 'exit-camera-credential', state: 'ACTUATED',
+  })
+})
+
 // A paste submit stops the camera before the scan request starts, so a held camera cannot show
 // that the scan 401 reset stops it. The feed-401 and sync-401 cases above prove that with a
 // camera that is still active (TKT-620 R3-2).

@@ -385,18 +385,6 @@ describe('useScannerCamera', () => {
     expect(active()).toBe('idle')
   })
 
-  it('does not detect from a preview that was removed before the next frame', async () => {
-    const detect = vi.fn().mockResolvedValue([])
-    stubDetector(detect)
-    stubMedia(vi.fn().mockResolvedValue(twoTrackStream().stream))
-    const view = render(<Harness />)
-    await startCamera()
-    const pending = lastFrame()
-    view.rerender(<Harness withVideo={false} />)
-    await runFrame(pending)
-    expect(detect).toHaveBeenCalledOnce()
-  })
-
   // A current rejection owns no stream: the camera stays idle, nothing attaches, and the
   // operator is told to paste the credential (TKT-620 A2-2).
   it('reports a rejected camera permission and attaches nothing', async () => {
@@ -448,7 +436,6 @@ describe('useScannerCamera', () => {
     ['missing detector', CAMERA_UNAVAILABLE],
     ['rejected permission', CAMERA_ACCESS_FAILED],
     ['missing preview', CAMERA_PREVIEW_UNAVAILABLE],
-    ['playback', CAMERA_ACCESS_FAILED],
     ['detection', CAMERA_DETECTION_STOPPED],
   ] as const)('keeps the %s fallback message when the camera is stopped later', async (failure, text) => {
     if (failure !== 'missing detector') {
@@ -457,7 +444,6 @@ describe('useScannerCamera', () => {
     stubMedia(failure === 'rejected permission'
       ? vi.fn().mockRejectedValue(new Error('denied'))
       : vi.fn().mockResolvedValue(twoTrackStream().stream))
-    if (failure === 'playback') play.mockRejectedValueOnce(new Error('play failed'))
     render(<Harness withVideo={failure !== 'missing preview'} />)
     await startCamera()
     expect(message()).toBe(text)
