@@ -1227,6 +1227,97 @@ func TestBestAvailableReplayRefusesAPartiallyReleasedClaim(t *testing.T) {
 	}
 }
 
+// The replay guard has two predicates: every seat row the claim has must be live, and the
+// live count must equal the claim's quantity. The partially and fully returned cases above
+// fail both. The two cases below each fail exactly one, so each predicate has its own case.
+
+// TestBestAvailableReplayRefusesASurplusReleasedRow: the claim still has its original
+// quantity of live seats, plus one more row that was released. The live count matches the
+// quantity, so only the row-count comparison refuses: the claim's rows are not all live.
+func TestBestAvailableReplayRefusesASurplusReleasedRow(t *testing.T) {
+	ctx, st, db := storeForTest(t, 10*time.Minute)
+	org, slot, seat := seededBestAvailablePool(t, ctx, st, 1, 10)
+	key, tt := uuid.NewString(), uuid.New()
+
+	first, err := st.CreateBestAvailableSeatHold(ctx, org, slot, tt, 3, 0, "EUR", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// released_at >= claimed_at, as the schema requires.
+	if _, err := db.ExecContext(ctx, `INSERT INTO claim_seats(claim_id,pool_id,seat_identity,claimed_at,released_at)
+		VALUES($1,$2,$3,now()-interval '2 hours',now()-interval '1 hour')`, first.Claim.ID, slot, seat(1, 10)); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := st.CreateBestAvailableSeatHold(ctx, org, slot, tt, 3, 0, "EUR", key)
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("replay onto a claim with a released surplus row: seats %v, err %v; want ErrConflict", got.Seats, err)
+	}
+}
+
+// TestBestAvailableReplayRefusesAMissingRow: one of the claim's seat rows is gone and every
+// remaining row is live. Every row is live, so only the quantity comparison refuses: the
+// claim holds fewer seats than it was granted.
+func TestBestAvailableReplayRefusesAMissingRow(t *testing.T) {
+	ctx, st, db := storeForTest(t, 10*time.Minute)
+	org, slot, _ := seededBestAvailablePool(t, ctx, st, 1, 10)
+	key, tt := uuid.NewString(), uuid.New()
+
+	first, err := st.CreateBestAvailableSeatHold(ctx, org, slot, tt, 3, 0, "EUR", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM claim_seats WHERE claim_id=$1 AND seat_identity=$2`,
+		first.Claim.ID, first.Seats[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := st.CreateBestAvailableSeatHold(ctx, org, slot, tt, 3, 0, "EUR", key)
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("replay onto a claim with a missing seat row: seats %v, err %v; want ErrConflict", got.Seats, err)
+	}
+}
+
+// TestBestAvailableReplayRefusesATerminalClaimWithLiveSeats isolates the terminal-status
+// refusal. In normal operation a released or expired claim has released its seats in the
+// same transaction (ADR-031), so the liveness guard would refuse its replay too. Here the
+// status is set directly and every seat row stays live, so the status check is the only
+// predicate that can refuse. A refusal also rolls back without invalidating.
+func TestBestAvailableReplayRefusesATerminalClaimWithLiveSeats(t *testing.T) {
+	for _, status := range []string{"expired", "released"} {
+		t.Run(status, func(t *testing.T) {
+			ctx, st, db := storeForTest(t, 10*time.Minute)
+			org, slot, _ := seededBestAvailablePool(t, ctx, st, 1, 10)
+			key, tt := uuid.NewString(), uuid.New()
+
+			first, err := st.CreateBestAvailableSeatHold(ctx, org, slot, tt, 3, 0, "EUR", key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, `UPDATE claims SET status=$2 WHERE id=$1`, first.Claim.ID, status); err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			st.RegisterAvailabilityInvalidator(func(uuid.UUID) { calls++ })
+
+			got, err := st.CreateBestAvailableSeatHold(ctx, org, slot, tt, 3, 0, "EUR", key)
+			if !errors.Is(err, ErrConflict) {
+				t.Fatalf("replay onto a %s claim with live seats: seats %v, err %v; want ErrConflict", status, got.Seats, err)
+			}
+			if calls != 0 {
+				t.Fatalf("a refused replay invalidated %d times, want 0", calls)
+			}
+			var live int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM claim_seats WHERE claim_id=$1 AND released_at IS NULL`, first.Claim.ID).Scan(&live); err != nil {
+				t.Fatal(err)
+			}
+			if live != 3 {
+				t.Fatalf("fixture: %d live seats after the refusal, want the 3 the test set up", live)
+			}
+		})
+	}
+}
+
 // TestBestAvailableOrdersRowsByRankNotByRowKey pins the defect that only the end-to-end tier
 // could see, and the reason it could see it.
 //

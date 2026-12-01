@@ -80,7 +80,7 @@ func blockPool(t *testing.T, ctx context.Context, db *sql.DB, slot uuid.UUID) *s
 //  3. a different backend than our own.
 //
 // (1) alone is not sufficient here and that is a real constraint rather than caution:
-// CreateSeatHold (seat_claims.go:676) and CreateBestAvailableSeatHold (seat_claims.go:1554)
+// CreateSeatHold (seat_claims.go:676) and CreateBestAvailableSeatHold (seat_claims.go:1598)
 // issue BYTE-IDENTICAL lock statements, and ConvertOperational's text is a prefix of
 // DrawDownGroupReservation's. What separates those pairs is that each subtest runs against its
 // own schema and its own freshly-generated slot UUID, and only one grant is ever in flight.
