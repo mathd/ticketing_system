@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { components } from '../lib/commerce-api-types.gen';
 import { formatMoney } from '../lib/format';
 import { UI_STRINGS, fill, plural } from '../lib/locales';
-import { dateTimeField, uuidField } from '../lib/wire-primitives';
+import { dateTimeField, isObject, objectBody, stringArray, stringField, uuidField } from '../lib/wire-primitives';
 import SeatMapPicker, { type SeatMapHandle, type SeatSelection } from './SeatMapPicker';
 
 // slotId + seatMapId together mean "this performance is seated" (TKT-174). Their
@@ -32,26 +32,6 @@ type Hold = Pick<Reservation, 'hold_id' | 'expires_at' | 'server_time'>;
 
 const CURRENCY = /^[A-Z]{3}$/;
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function objectBody(value: unknown, name: string): Record<string, unknown> {
-  if (!isObject(value)) throw new TypeError(`${name} must be an object`);
-  return value;
-}
-
-function stringField(value: unknown, name: string, maximumLength?: number): string {
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    (maximumLength !== undefined && [...value].length > maximumLength)
-  ) {
-    throw new TypeError(`${name} must be a non-empty string${maximumLength ? ` of at most ${maximumLength} characters` : ''}`);
-  }
-  return value;
-}
-
 /**
  * This storefront stores displayed money in a JavaScript number. Commerce can
  * return larger int64 totals after multiplying bounded units by quantity, so
@@ -68,13 +48,6 @@ function moneyAmount(value: unknown, name: string): number {
 function currencyField(value: unknown, name: string): string {
   const result = stringField(value, name);
   if (!CURRENCY.test(result)) throw new TypeError(`${name} must be an ISO currency code`);
-  return result;
-}
-
-function stringArray(value: unknown, name: string, maximumLength: number): string[] {
-  if (!Array.isArray(value)) throw new TypeError(`${name} must be an array`);
-  const result = value.map((item, index) => stringField(item, `${name}[${index}]`, maximumLength));
-  if (new Set(result).size !== result.length) throw new TypeError(`${name} must not contain duplicates`);
   return result;
 }
 
