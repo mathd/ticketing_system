@@ -5,12 +5,21 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"database/sql/driver"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 
 	"ticketing/services/payments/internal/psp"
 	"ticketing/services/payments/internal/store"
@@ -370,4 +379,221 @@ func TestALeaseRetryCannotSwapTheSettlementPlan(t *testing.T) {
 		t.Fatalf("retry with the bound plan: status=%d body=%s, want 200 — an expired lease "+
 			"must still be recoverable", res.Code, res.Body.String())
 	}
+}
+
+// TKT-618. A resolved charge is answered from its record at TWO replay points, and both
+// must give the same answer for every recorded outcome:
+//
+//   - the lookup, before the plan is validated. The replay carries a plan that passes the
+//     request schema but cannot be allocated, so a request that left this branch fails
+//     plan validation (500) instead of replaying (A1);
+//   - the bind, after a valid plan. A connector makes the lookup find nothing, or fail, for
+//     the replay request only, and the real BindOperation then reads the completed row.
+//
+// Each replay must answer the stored outcome's status code with exactly `status`,
+// `payment_id` (the stored fact id) and `replay: true`. It has no `sequence`, and the
+// provider is not called again.
+func TestAResolvedChargeReplaysTheSameAnswerAtTheLookupAndAtTheBind(t *testing.T) {
+	db, ctx := refundDB(t)
+	ring, err := store.NewKeyring("refund-key", []byte("payments-refund-leg-key-0123456"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &countingPSP{PSP: psp.NewFake()}
+	plain := newTestServerWithPSP(store.New(db, ring), refundCredential, provider).Router(nil, true)
+	faked := newLookupFakeDB(t)
+	viaBind := newTestServerWithPSP(store.New(faked.db, ring), refundCredential, provider).Router(nil, true)
+
+	for _, tc := range []struct {
+		token, status string
+		code          int
+	}{
+		{"fake-ok", "captured", http.StatusOK},
+		{"fake-decline", "declined", http.StatusPaymentRequired},
+		{"fake-timeout", "timeout", http.StatusRequestTimeout},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			org := uuid.New()
+			key := "resolved-replay-" + org.String()
+			base := `{"organizer_id":"` + org.String() + `","order_id":"` + uuid.New().String() +
+				`","buyer_id":"` + uuid.New().String() + `","amount":5600,"currency":"EUR","payment_token":"` + tc.token + `",`
+			// The fresh charge runs on the unwrapped server, so the fake connector is never
+			// armed for it (A4).
+			first := postCharge(t, plain, key, base+feeFreePlan(5600)+`}`)
+			if first.Code != tc.code {
+				t.Fatalf("fresh charge: status=%d body=%s, want %d", first.Code, first.Body.String(), tc.code)
+			}
+			var stored struct {
+				status string
+				factID uuid.UUID
+			}
+			if err := db.QueryRowContext(ctx,
+				`SELECT status, fact_id FROM payment_operations WHERE organizer_id=$1 AND idempotency_key=$2`,
+				org, key).Scan(&stored.status, &stored.factID); err != nil {
+				t.Fatal(err)
+			}
+			if stored.status != tc.status || stored.factID == uuid.Nil {
+				t.Fatalf("stored operation = %q %s, want %q with a fact id", stored.status, stored.factID, tc.status)
+			}
+			calls := provider.authorizeCount()
+
+			unusable := base + `"settlement":{"face_value":5000,"passed_on":600,"absorbed":0,` +
+				`"total_amount":5600,"currency":"EUR","fees":[{"fee_code":"booking",` +
+				`"incidence":"passed_on","amount":600,"currency":"EUR","parts":[{"payee_id":"` +
+				uuid.New().String() + `","kind":"venue","display_name":"The venue","share_bps":4000}]}]}}`
+			assertResolvedReplay(t, "lookup replay", postCharge(t, plain, key, unusable), tc.code, tc.status, stored.factID)
+
+			for _, mode := range []lookupFake{lookupMiss, lookupError} {
+				faked.arm(mode)
+				res := postCharge(t, viaBind, key, base+feeFreePlan(5600)+`}`)
+				lookups, binds, args := faked.disarm()
+				assertResolvedReplay(t, mode.String()+" replay", res, tc.code, tc.status, stored.factID)
+				if lookups != 1 || binds != 1 {
+					t.Fatalf("%s replay: faked lookups=%d bind reads=%d, want exactly one of each: "+
+						"the answer must come from the bind replay point", mode, lookups, binds)
+				}
+				if len(args) != 2 || fmt.Sprint(args[0]) != org.String() || fmt.Sprint(args[1]) != key {
+					t.Fatalf("%s replay: the lookup was asked for %v, want organizer %s and key %s", mode, args, org, key)
+				}
+			}
+			if n := provider.authorizeCount(); n != calls {
+				t.Fatalf("the replays called the provider %d more time(s), want 0", n-calls)
+			}
+		})
+	}
+}
+
+func assertResolvedReplay(t *testing.T, name string, res *httptest.ResponseRecorder, code int, status string, factID uuid.UUID) {
+	t.Helper()
+	if res.Code != code {
+		t.Fatalf("%s: status=%d body=%s, want %d", name, res.Code, res.Body.String(), code)
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+		t.Fatalf("%s: body %s: %v", name, res.Body.String(), err)
+	}
+	want := map[string]string{
+		"status":     `"` + status + `"`,
+		"payment_id": `"` + factID.String() + `"`,
+		"replay":     `true`,
+	}
+	if len(body) != len(want) {
+		t.Fatalf("%s: body %s, want exactly the keys status, payment_id and replay", name, res.Body.String())
+	}
+	for k, v := range want {
+		if string(body[k]) != v {
+			t.Fatalf("%s: %s = %s, want %s (body %s)", name, k, body[k], v, res.Body.String())
+		}
+	}
+}
+
+type lookupFake int32
+
+const (
+	lookupOff lookupFake = iota
+	lookupMiss
+	lookupError
+)
+
+func (m lookupFake) String() string {
+	switch m {
+	case lookupMiss:
+		return "lookup miss"
+	case lookupError:
+		return "lookup error"
+	}
+	return "off"
+}
+
+// lookupFakeDB is a pool on this package's smoke database whose LookupOperation read can be
+// made to find no row or to fail. It counts the lookups it faked and the BindOperation reads,
+// and records the lookup's arguments. Every other statement runs unchanged.
+type lookupFakeDB struct {
+	db *sql.DB
+	mu sync.Mutex
+	// guarded by mu
+	mode            lookupFake
+	lookups, binds  int
+	lookupArguments []any
+}
+
+const (
+	lookupStatement = "SELECT status,fact_id,occurred_at,order_id"
+	bindStatement   = "SELECT request_fingerprint,status,fact_id,occurred_at,lease_until,settlement_digest"
+)
+
+func newLookupFakeDB(t *testing.T) *lookupFakeDB {
+	t.Helper()
+	cfg, err := pgx.ParseConfig(os.Getenv("PAYMENTS_API_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &lookupFakeDB{}
+	f.db = sql.OpenDB(lookupFakeConnector{Connector: stdlib.GetConnector(*cfg), fake: f})
+	t.Cleanup(func() { _ = f.db.Close() })
+	return f
+}
+
+func (f *lookupFakeDB) arm(mode lookupFake) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mode, f.lookups, f.binds, f.lookupArguments = mode, 0, 0, nil
+}
+
+func (f *lookupFakeDB) disarm() (lookups, binds int, args []any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mode = lookupOff
+	return f.lookups, f.binds, f.lookupArguments
+}
+
+// rewrite returns the query to run, or an error to return in its place.
+func (f *lookupFakeDB) rewrite(query string, args []driver.NamedValue) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mode == lookupOff {
+		return query, nil
+	}
+	if strings.HasPrefix(query, bindStatement) {
+		f.binds++
+	}
+	if !strings.HasPrefix(query, lookupStatement) {
+		return query, nil
+	}
+	f.lookups++
+	f.lookupArguments = nil
+	for _, a := range args {
+		f.lookupArguments = append(f.lookupArguments, a.Value)
+	}
+	if f.mode == lookupError {
+		return "", errors.New("injected lookup failure")
+	}
+	// The real statement, made to match nothing: Scan then returns sql.ErrNoRows.
+	return query + " AND false", nil
+}
+
+type lookupFakeConnector struct {
+	driver.Connector
+	fake *lookupFakeDB
+}
+
+func (c lookupFakeConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return lookupFakeConn{Conn: conn.(*stdlib.Conn), fake: c.fake}, nil
+}
+
+type lookupFakeConn struct {
+	*stdlib.Conn
+	fake *lookupFakeDB
+}
+
+func (c lookupFakeConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	query, err := c.fake.rewrite(query, args)
+	if err != nil {
+		return nil, err
+	}
+	return c.Conn.QueryContext(ctx, query, args)
 }
