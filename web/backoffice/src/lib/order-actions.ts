@@ -191,8 +191,9 @@ function refusal(
  * - No claim, and a saved retry with another key: refuse it (`blocked`).
  * - Otherwise acquire the claim and send. A matching saved retry sends its saved terms.
  *
- * The owner saves or settles the retry, then releases the claim, then resolves the
- * shared completion, on every exit. A thrown dispatch still throws here.
+ * The owner saves or settles the retry, then finishes the claim: it ends the claim and
+ * resolves the shared completion in one call, on every exit. A thrown dispatch still
+ * throws here.
  *
  * `submittedOrderId` is the raw form field. A form that fails validation can still
  * name an order with a saved refund or an active claim. That makes the fresh form
@@ -258,10 +259,10 @@ export async function handleRefund(
     completion = { kind: 'result', result };
     return result;
   } finally {
-    // After the retry is saved or settled, in the same turn: no response can find the
-    // order with neither a claim nor the retry it needs.
-    owner.release();
-    owner.settle(completion);
+    // End the claim and resolve the completion after the retry is saved or settled, in
+    // the same turn: no response can find the order with neither a claim nor the retry
+    // it needs.
+    owner.finish(completion);
   }
 }
 

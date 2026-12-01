@@ -159,4 +159,3 @@ psql_payments "UPDATE journal_heads SET last_hash=decode(repeat('00',32),'hex');
 expect_verify_failure "chain head"
 psql_payments "TRUNCATE journal_heads; INSERT INTO journal_heads SELECT * FROM journal_heads_smoke_backup; ALTER TABLE journal_entries ENABLE TRIGGER ALL; DROP TABLE journal_entries_smoke_backup; DROP TABLE journal_heads_smoke_backup;"
 compose exec -T payments /app verify-journal
-

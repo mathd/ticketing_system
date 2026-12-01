@@ -220,4 +220,3 @@ psql_access "ALTER TABLE lifecycle_event_integrity ENABLE TRIGGER USER;
             DROP TABLE lifecycle_heads_smoke_backup;
             DROP TABLE lifecycle_checkpoints_smoke_backup;"
 compose exec -T access /app verify-lifecycle
-

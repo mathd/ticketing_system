@@ -5,7 +5,7 @@
 // resolver with isolated real trackers. The rendered races in mutation-pages.test.ts
 // start their second request only after the first one reached a named upstream call;
 // the handler cases here start the second one in the same turn, and observe the
-// tracker at the owner's release.
+// tracker when the owner finishes its claim.
 import { describe, expect, it } from 'vitest';
 
 import type { Refund, RefundOutcome, RefundRequest } from '../src/lib/commerce';
@@ -134,11 +134,11 @@ function heldDispatch() {
 
 /**
  * A call-through observer of a real tracker. It records the saved retry and the claim
- * at the owner's release, and, in a microtask queued by each `note`, whether the claim
- * was released in the same turn as the publication.
+ * when the owner finishes its claim, and, in a microtask queued by each `note`, whether
+ * the claim ended in the same turn as the publication.
  */
 function observed(tracker: UnresolvedRefundTracker) {
-  const atRelease: { saved: RefundInput | undefined; active: RefundInput | undefined }[] = [];
+  const atFinish: { saved: RefundInput | undefined; active: RefundInput | undefined }[] = [];
   const afterNote: (ActiveRefund | undefined)[] = [];
   const wrapped: UnresolvedRefundTracker = {
     ...tracker,
@@ -149,27 +149,24 @@ function observed(tracker: UnresolvedRefundTracker) {
     acquire(organizerId, request) {
       const handle = tracker.acquire(organizerId, request);
       return {
-        get claim() {
-          return handle.claim;
-        },
-        settle: (value) => handle.settle(value),
-        release() {
-          atRelease.push({
+        claim: handle.claim,
+        finish(value) {
+          atFinish.push({
             saved: tracker.find(organizerId, request.orderId),
             active: tracker.active(organizerId, request.orderId)?.request,
           });
-          return handle.release();
+          handle.finish(value);
         },
       };
     },
   };
-  return { tracker: wrapped, atRelease, afterNote };
+  return { tracker: wrapped, atFinish, afterNote };
 }
 
 describe('handleRefund: admission and the active claim', () => {
   it('claims the order in the same turn as the call, so a second key in that turn sends nothing', async () => {
     const real = createUnresolvedRefundTracker();
-    const { tracker, atRelease, afterNote } = observed(real);
+    const { tracker, atFinish, afterNote } = observed(real);
     const writes: { key: string; active: RefundInput | undefined; saved: RefundInput | undefined }[] = [];
     const held = deferred<RefundOutcome>();
     const dispatch = (req: RefundRequest) => {
@@ -203,8 +200,8 @@ describe('handleRefund: admission and the active claim', () => {
     expect((await first).action).toEqual(
       refusalAction('ambiguous', 'Commerce could not be reached.', requestA, { unresolved: true }),
     );
-    // The retry was saved before the release, and the release ran in the same turn.
-    expect(atRelease).toEqual([{ saved: requestA, active: requestA }]);
+    // The retry was saved before the claim ended, and the claim ended in the same turn.
+    expect(atFinish).toEqual([{ saved: requestA, active: requestA }]);
     expect(afterNote).toEqual([undefined]);
     expect(real.active(ORGANIZER, ORDER)).toBeUndefined();
     expect(real.find(ORGANIZER, ORDER)).toEqual(requestA);
@@ -409,19 +406,19 @@ describe('handleRefund: the saved window after a decided refusal of a retry', ()
     const tracker = createUnresolvedRefundTracker(() => now.value);
     tracker.note(ORGANIZER, requestA);
     const real = tracker;
-    const { tracker: watched, atRelease } = observed(real);
+    const { tracker: watched, atFinish } = observed(real);
     const { dispatch, answer } = heldDispatch();
     const replay = handleRefund(form(requestA, { quantity: '5', reason: 'typed again' }), staff, watched, dispatch);
-    return { tracker: real, atRelease, replay, answer: answer(KEY_A) };
+    return { tracker: real, atFinish, replay, answer: answer(KEY_A) };
   }
 
   it('saves the retry again with a new window when it expired during the call', async () => {
     const now = { value: 1_000 };
-    const { tracker, atRelease, replay, answer } = heldReplay(now);
+    const { tracker, atFinish, replay, answer } = heldReplay(now);
     now.value += UNRESOLVED_TTL_MS + 1;
     answer.resolve(refused);
     expect((await replay).action).toEqual(refusalAction('refused', 'refund unresolved', requestA, { unresolved: true }));
-    expect(atRelease).toEqual([{ saved: requestA, active: requestA }]);
+    expect(atFinish).toEqual([{ saved: requestA, active: requestA }]);
     const answeredAt = now.value;
     now.value = answeredAt + UNRESOLVED_TTL_MS;
     expect(tracker.find(ORGANIZER, ORDER)).toEqual(requestA);
@@ -431,27 +428,27 @@ describe('handleRefund: the saved window after a decided refusal of a retry', ()
 
   it('saves the retry again when it was evicted during the call', async () => {
     const now = { value: 1_000 };
-    const { tracker, atRelease, replay, answer } = heldReplay(now);
+    const { tracker, atFinish, replay, answer } = heldReplay(now);
     for (let i = 0; i < MAX_UNRESOLVED; i++) {
       tracker.note(ORGANIZER, { ...requestB, orderId: `order-${i}`, idempotencyKey: `key-${i}` });
     }
     expect(tracker.find(ORGANIZER, ORDER)).toBeUndefined();
     answer.resolve(refused);
     await replay;
-    expect(atRelease).toEqual([{ saved: requestA, active: requestA }]);
+    expect(atFinish).toEqual([{ saved: requestA, active: requestA }]);
     expect(tracker.find(ORGANIZER, ORDER)).toEqual(requestA);
   });
 
   it('does not restore the retry when it was retired during the call, and reports the abandonment', async () => {
     const now = { value: 1_000 };
-    const { tracker, atRelease, replay, answer } = heldReplay(now);
+    const { tracker, atFinish, replay, answer } = heldReplay(now);
     tracker.clear(ORGANIZER, ORDER, KEY_A);
     tracker.confirmAbandoned(ORGANIZER, ORDER, KEY_A);
     answer.resolve(refused);
     expect((await replay).action).toEqual(
       refusalAction('refused', 'refund unresolved', requestA, { confirmedAbandoned: true }),
     );
-    expect(atRelease).toEqual([{ saved: undefined, active: requestA }]);
+    expect(atFinish).toEqual([{ saved: undefined, active: requestA }]);
     expect(tracker.find(ORGANIZER, ORDER)).toBeUndefined();
   });
 
@@ -576,7 +573,7 @@ function resolve(setup: Setup = {}) {
   if (claimBlockedBy?.instance === 'ended') {
     const ended = refunds.acquire(ORGANIZER, claimBlockedBy.request);
     blockingClaim = ended.claim;
-    ended.release();
+    ended.finish({ kind: 'failed', request: claimBlockedBy.request });
   }
   const owner = claim ? refunds.acquire(ORGANIZER, claim) : undefined;
   if (claimBlockedBy?.instance === 'held') blockingClaim = owner?.claim ?? null;
@@ -1063,7 +1060,9 @@ describe('resolveOrderForms: retirement and confirmation', () => {
     expect(refunds.active(ORGANIZER, ORDER)).toMatchObject({ request: requestA, confirmedAbandoned: true });
     expect(result.refundForm).toBeNull();
     expect(result.guidance).toEqual({ ...noGuidance, refundInProgress: true });
-    expect(owner?.release()).toBe(true);
+    expect(refunds.active(ORGANIZER, ORDER)).toBe(owner?.claim);
+    owner?.finish({ kind: 'failed', request: requestA });
+    expect(refunds.active(ORGANIZER, ORDER)).toBeUndefined();
   });
 
   it('records nothing on the claim for another key', () => {

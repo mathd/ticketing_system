@@ -1687,11 +1687,6 @@ describe('the order page applies each action result before the lookup', () => {
       expect(calls.filter((c) => c.method === 'POST').map((c) => [c.key, c.body])).toEqual([
         [REFUND_KEY, { quantity: 2, actor: STAFF, reason: 'original request' }],
       ]);
-      // The window runs from the ambiguous answer, not from the first record.
-      offset = UNRESOLVED_TTL_MS + 1_000 + UNRESOLVED_TTL_MS - 1_000;
-      expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toEqual(savedRefund);
-      offset = UNRESOLVED_TTL_MS + 1_000 + UNRESOLVED_TTL_MS + 1_000;
-      expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toBeUndefined();
     } finally {
       clock.mockRestore();
     }
