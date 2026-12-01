@@ -683,10 +683,6 @@ func (p *Postgres) CreateSeatHold(ctx context.Context, org, slot, ticketType uui
 	if kind != "seated" || !seatMapID.Valid {
 		return SeatHold{}, ErrPoolKindMismatch
 	}
-	limit := capacity
-	if target.Valid {
-		limit = target.Int32
-	}
 	qty := int32(len(canon))
 	fp := seatFingerprint(org, slot, ticketType, canon, unitAmount, currency)
 
@@ -716,13 +712,7 @@ func (p *Postgres) CreateSeatHold(ctx context.Context, org, slot, ticketType uui
 			return SeatHold{}, ErrIdempotency
 		}
 		if existing.expired() {
-			if _, err = tx.ExecContext(ctx, `UPDATE claims SET status='expired',updated_at=now() WHERE id=$1 AND status='held'`, existing.ID); err != nil {
-				return SeatHold{}, err
-			}
-			if err = appendHistory(ctx, tx, org, existing.ID, nil, "expire", "system", "ttl_elapsed", existing.Quantity, 0, "expired", nil, nil); err != nil {
-				return SeatHold{}, err
-			}
-			if _, err = tx.ExecContext(ctx, `UPDATE claim_seats SET released_at=now() WHERE claim_id=$1 AND released_at IS NULL`, existing.ID); err != nil {
+			if err = expireSeatedReplay(ctx, tx, org, existing); err != nil {
 				return SeatHold{}, err
 			}
 			if err = p.commitAvailability(tx, slot); err != nil {
@@ -754,12 +744,8 @@ func (p *Postgres) CreateSeatHold(ctx context.Context, org, slot, ticketType uui
 	if err = sweepExpired(ctx, tx, slot); err != nil {
 		return SeatHold{}, err
 	}
-	var held int32
-	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(quantity),0) FROM claims WHERE pool_id=$1 AND `+liveClaims, slot).Scan(&held); err != nil {
+	if err = checkSeatedHoldCapacity(ctx, tx, slot, capacity, confirmed, target, qty); err != nil {
 		return SeatHold{}, err
-	}
-	if int64(confirmed)+int64(held)+int64(qty) > int64(limit) {
-		return SeatHold{}, ErrUnavailable
 	}
 
 	// Arbitrate BEFORE writing anything (ai-review). The pool row is held FOR UPDATE
@@ -862,6 +848,57 @@ func (p *Postgres) CreateSeatHold(ctx context.Context, org, slot, ticketType uui
 		return SeatHold{}, err
 	}
 	return SeatHold{Claim: c, SeatMapID: seatMapID.UUID, Seats: canon, PinnedBy: pinnedBy(c.ID), ExpiredPins: expiredPins}, nil
+}
+
+// expireSeatedReplay writes the expiry of a seated claim that a replay found elapsed
+// (ADR-010, ADR-031). Both seated writers call it in their own transaction, which holds
+// the pool lock, after they match the fingerprint and Claim.expired reports true.
+//
+// It moves the claim to 'expired', appends one expiry history row, and releases the
+// claim's live seat rows, in that order. It does not commit. The caller commits through
+// commitAvailability and then returns ErrConflict, so the three writes commit together
+// and invalidation follows the commit (ADR-044).
+//
+// It does not reconcile a pending capacity target, and it does not check that the claim
+// UPDATE changed a row. Both match the behaviour before this function existed. TKT-627
+// owns them.
+func expireSeatedReplay(ctx context.Context, tx *sql.Tx, org uuid.UUID, claim Claim) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE claims SET status='expired',updated_at=now() WHERE id=$1 AND status='held'`, claim.ID); err != nil {
+		return err
+	}
+	if err := appendHistory(ctx, tx, org, claim.ID, nil, "expire", "system", "ttl_elapsed", claim.Quantity, 0, "expired", nil, nil); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE claim_seats SET released_at=now() WHERE claim_id=$1 AND released_at IS NULL`, claim.ID); err != nil {
+		return err
+	}
+	return nil
+}
+
+// checkSeatedHoldCapacity is the aggregate ceiling of a fresh seated hold (ADR-010,
+// ADR-026). Both seated writers call it in their own transaction, which holds the pool
+// lock, after sweepExpired. It refuses with ErrUnavailable when confirmed + live held +
+// quantity exceeds the limit. The limit is the pending target when there is one, and
+// physical capacity otherwise.
+//
+// capacity, confirmed and target are the values the caller read with the pool lock,
+// before the sweep. The sweep can reconcile a pending target, but it cannot change the
+// limit derived here: reconciliation sets capacity to GREATEST(target, demand) and clears
+// the target only when demand is at or below it. Passing the locked values keeps the
+// behaviour the writers had before this function existed.
+func checkSeatedHoldCapacity(ctx context.Context, tx *sql.Tx, pool uuid.UUID, capacity, confirmed int32, target sql.NullInt32, quantity int32) error {
+	limit := capacity
+	if target.Valid {
+		limit = target.Int32
+	}
+	var held int32
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(sum(quantity),0) FROM claims WHERE pool_id=$1 AND `+liveClaims, pool).Scan(&held); err != nil {
+		return err
+	}
+	if int64(confirmed)+int64(held)+int64(quantity) > int64(limit) {
+		return ErrUnavailable
+	}
+	return nil
 }
 
 // SeatOccupancy is the buyer-facing answer to "which seats can I not have" on a
@@ -1568,10 +1605,6 @@ func (p *Postgres) CreateBestAvailableSeatHold(ctx context.Context, org, slot, t
 	if kind != "seated" || !seatMapID.Valid {
 		return SeatHold{}, ErrPoolKindMismatch
 	}
-	limit := capacity
-	if target.Valid {
-		limit = target.Int32
-	}
 	fp := bestAvailableFingerprint(org, slot, ticketType, count, unitAmount, currency)
 
 	// Replay BEFORE selection, and this ordering is the safety property, not a shortcut.
@@ -1591,13 +1624,7 @@ func (p *Postgres) CreateBestAvailableSeatHold(ctx context.Context, org, slot, t
 			return SeatHold{}, ErrIdempotency
 		}
 		if existing.expired() {
-			if _, err = tx.ExecContext(ctx, `UPDATE claims SET status='expired',updated_at=now() WHERE id=$1 AND status='held'`, existing.ID); err != nil {
-				return SeatHold{}, err
-			}
-			if err = appendHistory(ctx, tx, org, existing.ID, nil, "expire", "system", "ttl_elapsed", existing.Quantity, 0, "expired", nil, nil); err != nil {
-				return SeatHold{}, err
-			}
-			if _, err = tx.ExecContext(ctx, `UPDATE claim_seats SET released_at=now() WHERE claim_id=$1 AND released_at IS NULL`, existing.ID); err != nil {
+			if err = expireSeatedReplay(ctx, tx, org, existing); err != nil {
 				return SeatHold{}, err
 			}
 			if err = p.commitAvailability(tx, slot); err != nil {
@@ -1652,12 +1679,8 @@ func (p *Postgres) CreateBestAvailableSeatHold(ctx context.Context, org, slot, t
 	if err = sweepExpired(ctx, tx, slot); err != nil {
 		return SeatHold{}, err
 	}
-	var held int32
-	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(quantity),0) FROM claims WHERE pool_id=$1 AND `+liveClaims, slot).Scan(&held); err != nil {
+	if err = checkSeatedHoldCapacity(ctx, tx, slot, capacity, confirmed, target, count); err != nil {
 		return SeatHold{}, err
-	}
-	if int64(confirmed)+int64(held)+int64(count) > int64(limit) {
-		return SeatHold{}, ErrUnavailable
 	}
 
 	// A pool with no ordering projection cannot be selected over, and saying so is a
