@@ -159,7 +159,9 @@ The [scanner entrypoint](../test/browser/scanner.mjs) maintains these combined c
 - [Old reader](../test/browser/lib/scanner-old-reader.mjs): the frozen version-2 reader and upgrade barrier.
 - [Predecessor Exit](../test/browser/lib/scanner-predecessor.mjs): an earlier version-3 reader and current Exit records.
 - [Camera submission](../test/browser/lib/scanner-camera.mjs): a camera detection fills the field,
-  ends the track and makes one scan write through the gateway to Access. It uses its own Chrome
+  ends the track and makes one scan write through the gateway to Access. A credential pasted and
+  submitted while a detection is held ends the track, and the released detection makes no second
+  write. It uses its own Chrome
   with Chrome's fake capture device and a test-double detector. It proves no physical camera
   and no native QR decoding.
 

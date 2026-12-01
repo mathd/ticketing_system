@@ -1024,15 +1024,11 @@ func TestCommercialVoidCommittedUnderTheTicketLockDecidesTheScan(t *testing.T) {
 					t.Fatal("the decision's FOR UPDATE was never seen waiting")
 				}
 
+				// The live refusal reads only the lifecycle event, so the fixture writes no
+				// refund batch row (TKT-620 R3-4).
 				var eventID uuid.UUID
 				if fact.typ == "refunded" {
-					refundID := uuid.New()
-					if _, err := lock.ExecContext(ctx, `
-						INSERT INTO ticket_refund_batches(organizer_id,refund_id,order_id,quantity) VALUES($1,$2,$3,1)`,
-						ticket.id.OrganizerID, refundID, ticket.id.OrderID); err != nil {
-						t.Fatal(err)
-					}
-					eventID = refundEventID(refundID, ticket.ticketID)
+					eventID = refundEventID(uuid.New(), ticket.ticketID)
 				} else {
 					eventID = exchangedEventID(uuid.New(), ticket.ticketID)
 				}

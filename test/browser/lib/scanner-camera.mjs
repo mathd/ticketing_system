@@ -7,6 +7,9 @@
 // qr_code format, and a detect() call on anything other than the playing preview with
 // a live capture track. It returns nothing until the test releases the signed fixture
 // credential. After that, it returns the credential on every call until the test ends.
+// The second case holds one detect() call open. While it is held, the operator pastes
+// a credential and submits the rendered form. The test then releases the held call
+// with that credential, and the app must not submit it again (TKT-620 R3-1).
 import { chromium } from 'playwright-core';
 import { assert, pair, scanPath } from './scanner-controls.mjs';
 
@@ -20,8 +23,14 @@ export async function cameraSubmission({ BASE, token, check, fixture, facts, qua
     context.setDefaultNavigationTimeout(15000);
     await context.addInitScript(() => {
       // detections: detect() calls. delivered: results that carried the credential.
-      // scanPosts: scan POSTs counted in the page when fetch is called.
-      const state = window.__tkt620Camera = { credential: null, detections: 0, delivered: 0, scanPosts: 0, errors: [] };
+      // hold: the next detect() call stays pending until release(value) settles it.
+      const state = window.__tkt620Camera = { credential: null, detections: 0, delivered: 0, errors: [], hold: false, held: null, released: 0 };
+      state.release = (value) => {
+        const settle = state.held;
+        state.held = null;
+        state.released += 1;
+        settle([{ rawValue: value }]);
+      };
       const refuse = (message) => { state.errors.push(message); throw new TypeError(message); };
       window.BarcodeDetector = class {
         constructor(options) {
@@ -36,24 +45,25 @@ export async function cameraSubmission({ BASE, token, check, fixture, facts, qua
           if (source.paused) refuse('detect() received a preview that is not playing');
           const track = source.srcObject?.getVideoTracks?.()[0];
           if (track?.readyState !== 'live') refuse(`detect() received a preview without a live video track: ${track?.readyState}`);
+          if (state.hold) {
+            state.hold = false;
+            return new Promise(resolve => { state.held = resolve; });
+          }
           if (state.credential === null) return [];
           state.delivered += 1;
           return [{ rawValue: state.credential }];
         }
-      };
-      const nativeFetch = window.fetch;
-      window.fetch = (input, init) => {
-        const request = input instanceof Request ? input : null;
-        const url = new URL(request ? request.url : String(input), location.href);
-        const method = (init?.method ?? request?.method ?? 'GET').toUpperCase();
-        if (url.pathname === '/api/access/scans' && method === 'POST') state.scanPosts += 1;
-        return nativeFetch.call(window, input, init);
       };
     });
     const page = await context.newPage();
     const posts = [];
     page.on('request', request => { if (scanPath(request.url()) && request.method() === 'POST') posts.push(request); });
     const doubleErrors = () => page.evaluate(() => window.__tkt620Camera.errors);
+    // The button is disabled while a scan submits or the camera is active.
+    const idle = () => page.waitForFunction(() => {
+      const button = [...document.querySelectorAll('button')].find(b => b.textContent === 'Use camera');
+      return !!button && !button.disabled;
+    });
 
     await pair(page, token);
     const ticket = fixture();
@@ -101,14 +111,10 @@ export async function cameraSubmission({ BASE, token, check, fixture, facts, qua
     // Checkpoint 2: the submission has finished. The button is disabled while a scan
     // submits or the camera is active. A second submit chained on the first one's
     // completion starts in the same task, so the button stays disabled until it ends.
-    await page.waitForFunction(() => {
-      const button = [...document.querySelectorAll('button')].find(b => b.textContent === 'Use camera');
-      return !!button && !button.disabled;
-    });
+    await idle();
 
     assert.deepEqual(await doubleErrors(), []);
     assert.equal(await page.evaluate(() => window.__tkt620Camera.delivered), 1, 'detector results that carried the credential');
-    assert.equal(await page.evaluate(() => window.__tkt620Camera.scanPosts), 1, 'scan POSTs counted in the page');
     assert.equal(posts.length, 1, `observed ${posts.length} scan POSTs`);
     assert.equal(await page.getByLabel('Ticket credential').inputValue(), ticket.credential);
     assert.equal(posted.qr_payload, ticket.credential);
@@ -117,6 +123,58 @@ export async function cameraSubmission({ BASE, token, check, fixture, facts, qua
     assert.deepEqual(facts(ticket.ticket), [{ occurrence_id: posted.occurrence_id, event_type: 'entry', occurred_at: new Date(accepted.scanned_at).toISOString() }]);
     assert.equal(quarantine(ticket.ticket), 0);
     assert.equal(await page.getByRole('button', { name: 'Stop camera' }).count(), 0);
+
+    // A pasted credential supersedes a detection that is still in flight (TKT-620 R2-3, R3-1).
+    // The camera runs with one detect() call held. The operator submits the same credential
+    // through the rendered form. When that scan has finished, the held call returns it.
+    const pasted = fixture();
+    await page.evaluate(() => { const state = window.__tkt620Camera; state.credential = null; state.hold = true; });
+    await page.getByRole('button', { name: 'Use camera' }).click();
+    await page.getByText(READY, { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Stop camera' }).waitFor();
+    await page.evaluate(() => {
+      window.__tkt620Track = document.querySelector('video[aria-label="Camera preview"]')?.srcObject?.getVideoTracks?.()[0];
+    });
+    await page.waitForFunction(() => window.__tkt620Camera.errors.length > 0 || window.__tkt620Camera.held !== null);
+    assert.deepEqual(await doubleErrors(), []);
+    assert.equal(await page.evaluate(() => window.__tkt620Track?.readyState), 'live');
+
+    const pasteRequest = page.waitForRequest(r => scanPath(r.url()) && r.method() === 'POST');
+    const pasteResponse = page.waitForResponse(r => scanPath(r.url()) && r.status() === 200);
+    await page.getByLabel('Ticket credential').fill(pasted.credential);
+    await page.getByRole('form', { name: 'Ticket scan' }).getByRole('button', { name: 'Check ticket', exact: true }).click();
+    const pastePosted = (await pasteRequest).postDataJSON();
+    const pasteAccepted = await (await pasteResponse).json();
+    // The paste scan has finished: the button is disabled while a scan submits.
+    await page.waitForFunction(() => {
+      const button = [...document.querySelectorAll('button')].find(b => b.textContent === 'Check ticket');
+      return !!button && !button.disabled;
+    });
+    await page.getByRole('heading', { name: 'Accepted', exact: true }).waitFor();
+
+    // The held call returns the pasted credential. A delivered value would stop the camera and
+    // start its submit in the same task, so the camera button would stay disabled until that
+    // submit ends. A loop that still ran would call detect() on the next frame.
+    const detectionsBeforeRelease = await page.evaluate(() => window.__tkt620Camera.detections);
+    await page.evaluate(value => window.__tkt620Camera.release(value), pasted.credential);
+    await idle();
+    const afterRelease = await page.evaluate(async () => {
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve()));
+      await frame();
+      await frame();
+      return { track: window.__tkt620Track.readyState, detections: window.__tkt620Camera.detections, released: window.__tkt620Camera.released };
+    });
+
+    assert.deepEqual(await doubleErrors(), []);
+    assert.deepEqual(afterRelease, { track: 'ended', detections: detectionsBeforeRelease, released: 1 });
+    assert.equal(posts.length, 2, `observed ${posts.length - 1} scan POSTs for the pasted credential`);
+    assert.equal(pastePosted.qr_payload, pasted.credential);
+    assert.equal(pastePosted.direction, 'entry');
+    assert.deepEqual(facts(pasted.ticket), [{ occurrence_id: pastePosted.occurrence_id, event_type: 'entry', occurred_at: new Date(pasteAccepted.scanned_at).toISOString() }]);
+    assert.equal(quarantine(pasted.ticket), 0);
+    assert.equal(await page.getByRole('button', { name: 'Stop camera' }).count(), 0);
+    // The paste stopped the camera, so the guidance to point it is gone (TKT-620 R3-3).
+    assert.equal(await page.getByText(READY, { exact: true }).count(), 0);
     check('TKT-620 camera-submission', true);
     await context.close();
   } finally {

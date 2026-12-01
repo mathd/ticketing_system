@@ -205,7 +205,8 @@ describe('useScannerCamera', () => {
     })
     expect(onDetected).not.toHaveBeenCalled()
     expect(requestFrame.mock.calls.length).toBe(requested)
-    expect(message()).toBe(CAMERA_READY)
+    // Stop removed the ready guidance, and a late failure shows no fallback (TKT-620 R3-3).
+    expect(message()).toBe('')
     expect(active()).toBe('idle')
   })
 
@@ -439,6 +440,30 @@ describe('useScannerCamera', () => {
     expect(message()).toContain('Paste the credential instead.')
     expect(active()).toBe('idle')
     expect(frames.size).toBe(0)
+  })
+
+  // Stop removes only the ready guidance. A later stop, for example from a paste submit, keeps
+  // the fallback that tells the operator to paste the credential (TKT-620 R3-3).
+  it.each([
+    ['missing detector', CAMERA_UNAVAILABLE],
+    ['rejected permission', CAMERA_ACCESS_FAILED],
+    ['missing preview', CAMERA_PREVIEW_UNAVAILABLE],
+    ['playback', CAMERA_ACCESS_FAILED],
+    ['detection', CAMERA_DETECTION_STOPPED],
+  ] as const)('keeps the %s fallback message when the camera is stopped later', async (failure, text) => {
+    if (failure !== 'missing detector') {
+      stubDetector(failure === 'detection' ? vi.fn().mockRejectedValue(new Error('detector failed')) : vi.fn().mockResolvedValue([]))
+    }
+    stubMedia(failure === 'rejected permission'
+      ? vi.fn().mockRejectedValue(new Error('denied'))
+      : vi.fn().mockResolvedValue(twoTrackStream().stream))
+    if (failure === 'playback') play.mockRejectedValueOnce(new Error('play failed'))
+    render(<Harness withVideo={failure !== 'missing preview'} />)
+    await startCamera()
+    expect(message()).toBe(text)
+    act(() => camera.stop())
+    expect(message()).toBe(text)
+    expect(active()).toBe('idle')
   })
 
   it('starts under Strict Mode, whose effect replay runs the unmount cleanup once', async () => {

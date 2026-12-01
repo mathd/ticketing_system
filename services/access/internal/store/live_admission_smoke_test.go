@@ -278,7 +278,8 @@ func TestLiveScanRefusesAMismatchedCredential(t *testing.T) {
 					_, _, seeds := liveOrder(t, ctx, f, path.pass, 1)
 					s := seeds[0]
 					otherSlot := uuid.New()
-					if path.pass {
+					// Only the wrong-slot case uses the other pass slot (TKT-620 R3-4).
+					if path.pass && tc.name == "slot" {
 						if err := f.st.UpsertSlotPolicy(ctx, uuid.New(), SlotPolicy{SlotID: otherSlot, OrganizerID: s.id.OrganizerID, Policy: ReEntryPolicy{Mode: "multi"}}); err != nil {
 							t.Fatal(err)
 						}

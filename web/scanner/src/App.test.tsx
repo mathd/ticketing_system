@@ -349,6 +349,32 @@ describe('App', () => {
     expect(stop).toHaveBeenCalledOnce()
   })
 
+  // A paste submit stops a running camera and hides its preview, so the guidance to point the
+  // camera goes too, during the scan and after it (TKT-620 R3-3).
+  it('removes the camera guidance when a pasted credential stops a running camera', async () => {
+    stubIdleDetector()
+    const { stream, stop } = fakeStream()
+    stubCamera(async () => stream)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    let answer: ((value: Response) => void) | undefined
+    vi.stubGlobal('fetch', routedFetch(() => new Promise<Response>((resolve) => { answer = resolve })))
+
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Use camera' }))
+    expect(await screen.findByText(CAMERA_READY)).toBeDefined()
+
+    pasteCredential('pasted-ticket')
+    // The scan request is open, so the guidance is checked during the scan.
+    await waitFor(() => expect(answer).toBeDefined())
+    expect(screen.getByText('Checking...')).toBeDefined()
+    expect(stop).toHaveBeenCalledOnce()
+    expect(screen.queryByText(CAMERA_READY)).toBeNull()
+    await act(async () => { answer!(new Response(JSON.stringify({ decision: 'accepted', scanned_at: '2026-12-01T12:00:00Z' }), { status: 200 })) })
+    expect(await screen.findByRole('heading', { name: 'Accepted' })).toBeDefined()
+    expect(screen.queryByText(CAMERA_READY)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Stop camera' })).toBeNull()
+  })
+
   // Storage readiness loss stops the camera at once. The held detection then resolves after
   // storage is ready again, and it must not reach the paste field, the store or the network.
   it('invalidates a held camera detection when storage readiness is lost', async () => {
@@ -473,11 +499,13 @@ describe('device pairing', () => {
   })
 })
 
-it('cancels a held camera detection across auth refusal and pairing B; fresh B detection works',async()=>{
-  const pending=deferred<Array<{rawValue:string}>>()
-  const detect=vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue([{rawValue:'fresh-b'}])
+// A paste submit stops the camera before the scan request starts, so a held camera cannot show
+// that this auth reset stops it. The feed-401 and sync-401 cases in App.exit.test.tsx prove
+// that with a camera that is still active (TKT-620 R3-2).
+it('sends a scan 401 to pairing; after pairing B a fresh camera detection submits',async()=>{
+  const detect=vi.fn().mockResolvedValue([{rawValue:'fresh-b'}])
   vi.stubGlobal('BarcodeDetector',class{detect=detect})
-  const {stream,stop}=fakeStream();stubCamera(async()=>stream)
+  const {stream}=fakeStream();stubCamera(async()=>stream)
   vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue()
   const sent:Record<string,unknown>[]=[]
   vi.stubGlobal('fetch',vi.fn(async(input:Request|string)=>{
@@ -485,13 +513,11 @@ it('cancels a held camera detection across auth refusal and pairing B; fresh B d
     sent.push(await input.clone().json())
     return sent.length===1?new Response('',{status:401}):new Response(JSON.stringify({decision:'accepted',scanned_at:'2026-10-18T12:34:56.789Z'}))
   }))
-  render(<App/>);fireEvent.click(screen.getByRole('button',{name:'Use camera'}));await waitFor(()=>expect(detect).toHaveBeenCalledOnce())
-  pasteCredential('manual-a');await screen.findByLabelText('Pairing token');expect(stop).toHaveBeenCalled()
+  render(<App/>)
+  pasteCredential('manual-a');await screen.findByLabelText('Pairing token')
   fireEvent.change(screen.getByLabelText('Pairing token'),{target:{value:'token-b'}});fireEvent.submit(screen.getByRole('form',{name:'Device pairing'}))
   await screen.findByLabelText('Ticket credential');expect(screen.queryByRole('alert',{name:'Scan result'})).toBeNull()
-  const original=await rawGetAll(dbName,STORE.occurrences)
-  await act(async()=>{pending.resolve([{rawValue:'stale-a'}]);await pending.promise})
-  expect(sent.map(row=>row.qr_payload)).toEqual(['manual-a']);expect(await rawGetAll(dbName,STORE.occurrences)).toStrictEqual(original)
+  expect(detect).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button',{name:'Use camera'}));await screen.findByRole('heading',{name:'Accepted'})
   expect(sent.map(row=>row.qr_payload)).toEqual(['manual-a','fresh-b'])
   expect((await rawGetAll(dbName,STORE.occurrences) as {state:string}[]).filter(row=>row.state==='ACTUATED')).toHaveLength(1)

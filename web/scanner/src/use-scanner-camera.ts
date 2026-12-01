@@ -52,7 +52,11 @@ export function useScannerCamera(): ScannerCamera {
   const stop = useCallback(() => {
     generation.current += 1
     release()
-    if (mounted.current) setCameraActive(false)
+    if (!mounted.current) return
+    setCameraActive(false)
+    // The ready guidance describes a running camera, so it goes when the camera stops. A fallback
+    // message stays, because it tells the operator to paste the credential (TKT-620 R3-3).
+    setCameraMessage((current) => (current === CAMERA_READY ? '' : current))
   }, [release])
 
   const clearCameraMessage = useCallback(() => setCameraMessage(''), [])

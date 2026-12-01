@@ -121,7 +121,7 @@ it('never mints, refuses or sends a locally listed Exit', async () => {
 
 const selected = (name: 'Entry' | 'Exit') => (screen.getByRole('radio', { name }) as HTMLInputElement).checked
 
-it.each(['mode', 'storage', 'feed-401', 'sync-401', 'scan-401'] as const)('invalidates held Exit camera detection before %s changes its direction or pairing', async source => {
+it.each(['mode', 'storage', 'feed-401', 'sync-401'] as const)('invalidates held Exit camera detection before %s changes its direction or pairing', async source => {
   const control = await mintOn(page)
   page.coordinator.latch({ kind: 'queue', occurrenceId: control.scan.occurrenceId,
     outcome: { family: 'queue', cause: 'transport_failure' }, decidedAt: '2026-10-19T12:00:00.123Z' })
@@ -151,13 +151,9 @@ it.each(['mode', 'storage', 'feed-401', 'sync-401', 'scan-401'] as const)('inval
     feedStatus = 401
     fireEvent.click(screen.getByRole('button', { name: 'Refresh revocation list' }))
     await waitFor(() => expect(feedRequests).toBe(pulls + 1))
-  } else if (source === 'sync-401') {
+  } else {
     syncStatus = 401
     fireEvent.click(screen.getByRole('button', { name: 'Sync queued scans' }))
-  } else {
-    response = async () => new Response('unreadable', { status: 401 })
-    await submitExit('auth-exit')
-    await waitFor(() => expect(result().textContent).toBe('Pair this deviceThis attempt was not authorized. Do not admit from this result.Pair this device and scan the ticket again.The holder may leave.'))
   }
   await waitFor(() => expect(selected('Entry')).toBe(true))
   expect(stopped).toHaveBeenCalledTimes(1)
@@ -175,6 +171,21 @@ it.each(['mode', 'storage', 'feed-401', 'sync-401', 'scan-401'] as const)('inval
   expect(await rawGetAll(dbName, STORE.occurrences)).toStrictEqual(before)
   expect(selected('Entry')).toBe(true)
   expect(screen.queryByText('Point the camera at a ticket QR code.')).toBeNull()
+})
+
+// A paste submit stops the camera before the scan request starts, so a held camera cannot show
+// that the scan 401 reset stops it. The feed-401 and sync-401 cases above prove that with a
+// camera that is still active (TKT-620 R3-2).
+it('resets a scan 401 Exit to Entry and keeps Entry after re-pairing', async () => {
+  response = async () => new Response('unreadable', { status: 401 })
+  render(<App />)
+  await submitExit('auth-exit')
+  await waitFor(() => expect(result().textContent).toBe('Pair this deviceThis attempt was not authorized. Do not admit from this result.Pair this device and scan the ticket again.The holder may leave.'))
+  await waitFor(() => expect(selected('Entry')).toBe(true))
+  fireEvent.change(screen.getByLabelText('Pairing token'), { target: { value: 'repaired-device' } })
+  fireEvent.submit(screen.getByRole('form', { name: 'Device pairing' }))
+  await screen.findByLabelText('Ticket credential')
+  expect(selected('Entry')).toBe(true)
 })
 
 it('keeps the captured Exit while busy controls and a forced mode event cannot change it', async () => {
