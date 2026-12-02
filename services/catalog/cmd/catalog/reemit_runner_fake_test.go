@@ -49,11 +49,14 @@ func publishCall(method string, row store.Performance) portCall {
 }
 
 // fakePage is one scripted list result. during, if set, runs inside the list
-// call, before the fake reads the context it received.
+// call, before the fake reads the context it received. afterContextCheck, if
+// set, runs after that read, immediately before the fake returns the scripted
+// result, so a cancellation it makes cannot turn the result into a list error.
 type fakePage struct {
-	rows   []store.Performance
-	err    error
-	during func()
+	rows              []store.Performance
+	err               error
+	during            func()
+	afterContextCheck func()
 }
 
 // reemitFake implements both runner ports with distinguishable methods. It
@@ -88,6 +91,9 @@ func (f *reemitFake) list(ctx context.Context, method string, after *uuid.UUID, 
 	}
 	if err := ctx.Err(); err != nil {
 		return p.rows, err
+	}
+	if p.afterContextCheck != nil {
+		p.afterContextCheck()
 	}
 	return p.rows, p.err
 }
@@ -303,6 +309,21 @@ func testReemitRunner(t *testing.T, c reemitCommand) {
 		err := runScripted(t, ctx, c, f, []portCall{l(nil), p(rows[0]), p(rows[1])}, 2)
 		if !errors.Is(err, context.Canceled) || err.Error() != context.Canceled.Error() {
 			t.Fatalf("err = %v, want context.Canceled unwrapped at the page boundary", err)
+		}
+	})
+
+	// TKT-634: the signal arrives while the terminal list call runs, after the
+	// store has read its context, so the store returns a successful empty
+	// page. The runner must still report the cancellation, unwrapped, with the
+	// count of the rows it published before.
+	t.Run("cancellation during the terminal empty list", func(t *testing.T) {
+		rows := c.rows(1)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		f := &reemitFake{t: t, pages: []fakePage{{rows: rows}, {afterContextCheck: cancel}}}
+		err := runScripted(t, ctx, c, f, []portCall{l(nil), p(rows[0]), l(id(rows[0]))}, 1)
+		if !errors.Is(err, context.Canceled) || err.Error() != context.Canceled.Error() {
+			t.Fatalf("err = %v, want context.Canceled unwrapped after the terminal list", err)
 		}
 	})
 

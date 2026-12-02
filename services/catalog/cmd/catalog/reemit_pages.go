@@ -39,8 +39,10 @@ type performancePublisher interface {
 // current candidate set through the same publisher. Retries and cursor
 // persistence are the operator's, not this loop's.
 //
-// It checks ctx before each list only. A cancellation in the middle of a page
-// stops at the next publish, because the publisher refuses a done context.
+// It checks ctx before each list and again when a list returns an empty page,
+// so a cancellation that arrives during the terminal list is still reported
+// with the count (TKT-634). A cancellation in the middle of a page stops at the
+// next publish, because the publisher refuses a done context.
 // List and publish errors get one wrap, with listErrorPrefix or with
 // publishVerb and the row id. The caller's command name is added by main.go.
 func publishPerformancePages(
@@ -60,7 +62,7 @@ func publishPerformancePages(
 			return published, fmt.Errorf("%s: %w", listErrorPrefix, err)
 		}
 		if len(batch) == 0 {
-			return published, nil
+			return published, ctx.Err()
 		}
 		for i := range batch {
 			perf := batch[i]
