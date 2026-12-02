@@ -95,11 +95,12 @@ We adopt Option 4.
     - The staff refund POST is `ambiguous`, and the page keeps the original key and its terms.
     - The abandonment lookup returns an empty set, so a refused redirect confirms no abandonment. A
       refused redirect is a failed read in the sense of ADR-087 §16. Only a direct Commerce answer
-      can settle the key. The page then chooses its refund form from the request that it tracks
-      after the read, and from a saved refund that it observed before the read and that is still
-      unsettled. When the tracker still holds the saved request, the page offers its retry form.
-      When the observed request expired or was evicted during the read, the page offers no fresh
-      refund form, names that request and tells staff to reconcile it.
+      can settle the key. The final tracker entry, after the read, supplies the retry form if an
+      entry is present. Another response can save the earlier request again after it expired or
+      was evicted, or save a replacement request, while the read runs. When the saved refund that
+      the page observed before the read stays unsettled, and the retry form does not carry its
+      exact key and terms, the page offers no fresh refund form, names that request and tells
+      staff to reconcile it. A replacement retry form can appear beside that reconciliation notice.
     - The ticket resend is `ambiguous` and keeps its retry key.
 5. **Existing messages**. A redirect shows the call's existing unreachable or ambiguous
    message, for example "Commerce could not be reached." Known limit: the resend message "access did

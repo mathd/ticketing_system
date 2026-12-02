@@ -230,8 +230,9 @@ cover suspension, bfcache, physical passage or venue performance.
 
 #### Remaining limits
 
-TKT-559 checks both wall and monotonic elapsed time from submission. Mint and send must finish
-before 3 s; an admission decision must finish before 30 s. Equality is late. Invalid readings,
+TKT-559 checks both wall and monotonic elapsed time from submission. The scanner must confirm the
+mint and start the request before 3 s; an admission decision must finish before 30 s. Equality is
+late. Invalid readings,
 monotonic regression or more than 1000 ms disagreement stop the scan. Timers only wake the
 controller; each continuation checks elapsed time even if its timer was delayed. A stalled denial
 keeps the refusal with its reason unavailable. A stalled accepted body or unanswered request gives
