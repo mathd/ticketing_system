@@ -15,7 +15,7 @@ export type ScannerCamera = {
   cameraActive: boolean
   cameraMessage: string
   clearCameraMessage: () => void
-  // Starts a new camera generation. onDetected receives the first nonempty QR value, once.
+  // Starts a new camera generation. onDetected receives the first non-blank QR value, unchanged, once.
   start: (onDetected: (value: string) => void) => Promise<void>
   // Stable for the life of the component. Invalidates the current generation and releases its camera.
   stop: () => void
@@ -137,7 +137,8 @@ export function useScannerCamera(): ScannerCamera {
         return
       }
       if (isStale()) return
-      const value = codes[0]?.rawValue
+      // The first result with non-whitespace text, in detector order. It is delivered unchanged.
+      const value = codes.find(({ rawValue }) => rawValue?.trim())?.rawValue
       if (value) {
         onDetected(value)
         return
