@@ -588,8 +588,19 @@ func TestGatewayProxyTimeoutFromEnv(t *testing.T) {
 		if err == nil || err.Error() != want {
 			t.Fatalf("err = %v, want %q", err, want)
 		}
-		if strings.Contains(err.Error(), proxyUpperDiagnostic) || strings.Contains(err.Error(), proxyFloorDiagnostic) {
-			t.Fatalf("err = %v, want only the headroom diagnostic", err)
+	})
+
+	// The headroom is relative to the resolved proxy budget, not to the
+	// default. 40s/44s passes the floor and the strict order, and also passes a
+	// fixed comparison against the default 35s write timeout. Only a 5s gap
+	// above the 40s budget refuses it. The accepted 40s/45s override above is
+	// the matching boundary.
+	t.Run("refuses a 4s gap above a 40s budget with the headroom diagnostic", func(t *testing.T) {
+		t.Setenv("GATEWAY_PROXY_TIMEOUT", "40s")
+		_, err := GatewayProxyTimeoutFromEnv(44 * time.Second)
+		want := "GATEWAY_PROXY_TIMEOUT (40s) leaves 4s before HTTP_WRITE_TIMEOUT (44s); " + proxyHeadroomDiagnostic
+		if err == nil || err.Error() != want {
+			t.Fatalf("err = %v, want %q", err, want)
 		}
 	})
 }

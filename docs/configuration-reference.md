@@ -44,7 +44,7 @@ The Compose file is the executable authority. Update this table with interpolati
 | `DB_MAX_IDLE_CONNS` | `10` | Per-process database pool bound; see configuration limits |
 | `DB_MAX_OPEN_CONNS` | `25` | Per-process database pool bound; see configuration limits |
 | `GATEWAY_PORT` | `8080` | Published gateway host port |
-| `GATEWAY_PROXY_TIMEOUT` | `30s` | Gateway upstream budget per request; `30s` ≤ value and value + `5s` ≤ gateway `HTTP_WRITE_TIMEOUT`; reads keep the standard transport retries, writes are never retried or replayed; see configuration limits |
+| `GATEWAY_PROXY_TIMEOUT` | `30s` | Gateway upstream budget per request; `30s` ≤ value and value + `5s` ≤ gateway `HTTP_WRITE_TIMEOUT`; reads keep the standard transport retries; a write is never sent to the upstream a second time; see configuration limits |
 | `HOLD_TTL` | `10m` | Inventory default hold duration |
 | `HTTP_IDLE_TIMEOUT` | `60s` | HTTP server timeout; see configuration limits |
 | `HTTP_READ_HEADER_TIMEOUT` | `5s` | HTTP server timeout; see configuration limits |

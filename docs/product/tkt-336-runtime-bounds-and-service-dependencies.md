@@ -24,8 +24,8 @@ The validated findings R3, R4, R5, and R7 concern CLI dispatch, gateway proxy bo
 
 - Configuration:
   - `shared/go/runtimecfg` provides `GatewayProxyTimeoutFromEnv(writeTimeout time.Duration) (time.Duration, error)` and `GatewayHTTPFromEnv() (HTTP, error)`.
-  - `GATEWAY_PROXY_TIMEOUT` defaults to `30s`. Accepted range: `30s ≤ GATEWAY_PROXY_TIMEOUT < HTTP_WRITE_TIMEOUT`, using the gateway's resolved write timeout.
-  - Refusals, each with its own message: a non-positive, malformed or empty value; a value below `30s`; a value greater than or equal to `HTTP_WRITE_TIMEOUT`.
+  - `GATEWAY_PROXY_TIMEOUT` defaults to `30s`. Accepted range: `30s ≤ GATEWAY_PROXY_TIMEOUT < HTTP_WRITE_TIMEOUT`, using the gateway's resolved write timeout. Superseded by TKT-632: the accepted range is now `30s ≤ GATEWAY_PROXY_TIMEOUT` and `GATEWAY_PROXY_TIMEOUT + 5s ≤ HTTP_WRITE_TIMEOUT`.
+  - Refusals, each with its own message: a non-positive, malformed or empty value; a value below `30s`; a value greater than or equal to `HTTP_WRITE_TIMEOUT`. Superseded by TKT-632: a fourth refusal, with its own message, follows for a gap below `5s`.
   - `GatewayHTTPFromEnv()` gives the gateway a `35s` `HTTP_WRITE_TIMEOUT` fallback. `HTTPFromEnv()` and the five services keep `30s`.
   - The gateway keeps the TKT-557 write-timeout floor of `30s` and runs it before the proxy check. Startup refuses a configuration that fails either check before it creates a resource or a listener.
   - `compose.yaml` sets only the gateway's defaults: `HTTP_WRITE_TIMEOUT: ${HTTP_WRITE_TIMEOUT:-35s}` and `GATEWAY_PROXY_TIMEOUT: ${GATEWAY_PROXY_TIMEOUT:-30s}`. Access keeps `30s` from the shared anchor.

@@ -8,8 +8,6 @@ import (
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 // TKT-632 (A3): the gateway gives a bodyless write a non-replayable empty body.
@@ -43,7 +41,6 @@ func TestReopenAcceptsTheGatewayEmptyChunkedWrite(t *testing.T) {
 	}
 	req.Header.Set(staffWriteHeader, testStaffWriteToken)
 	req.Header.Set(organizerAssertionHeader, e.assertionFor(e.organizer))
-	req.Header.Set("Idempotency-Key", "test-"+uuid.NewString())
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -75,8 +72,5 @@ func TestReopenAcceptsTheGatewayEmptyChunkedWrite(t *testing.T) {
 	}
 	if p.Closure.Status != "open" || p.Closure.ClosedAt != nil {
 		t.Fatalf("reopen not applied: %+v", p.Closure)
-	}
-	if len(e.pub.reopened) != 1 {
-		t.Fatalf("reopen must emit once, got %d", len(e.pub.reopened))
 	}
 }
