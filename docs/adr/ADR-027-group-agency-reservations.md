@@ -72,7 +72,7 @@ Pay-later terms, invoicing and dunning are explicitly TKT-34.
   **Upgrade boundary (TKT-313, TKT-636).** A group placement stores a request fingerprint with
   its key: the SHA-256 digest of the request fields. TKT-313 changed those fields to the framed
   `grp-place/v2` format. The `grp-place/v2` tag separates the new hash input from the legacy
-  input, so the same request gives a different digest. After `grp-place/v2` deploys, a retry of a
+  input. After `grp-place/v2` deploys, a retry of a
   placement whose key has a fingerprint in the legacy format gets HTTP 409, also when the
   request is the same. The retry does not change the original placement. Reconcile the
   original placement before you submit the request with a new key: a new key can create a

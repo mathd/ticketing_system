@@ -16,10 +16,10 @@ Accepted
 **Amended by TKT-616 (2026-11-29)** — refund admission. One active refund per organizer and
 order in this process, separate from the saved retry. See § *TKT-616 amendment* below.
 
-**Amended by TKT-636 (2026-12-02)** — *TKT-616 amendment, item 8 only.* The exact-evidence rule
-applies to an unsettled request. An ordinary decided refusal of a first attempt, an ordinary
-decided refusal of a saved retry and a coded abandonment are separate cases. The instruction to
-reconcile applies when the retry form does not carry the unsettled request.
+**Amended by TKT-636 (2026-12-02)** — *TKT-616 amendment, item 8 only.* Item 8 states only the
+settlement invariants. The exact-evidence rule applies to an unsettled request. An ordinary
+decided refusal does not show whether a refund moved under its key. `resolveOrderForms` and its
+tests own the per-case staff guidance.
 
 `POST /staff/authenticate` is **no longer public**: it is guarded like every other unsafe catalog
 operation, by a dedicated `CatalogStaffWriteCredential`. The **conclusion** changed; the
@@ -558,29 +558,29 @@ so it can expire or be evicted while its replay is in flight.
 7. **Lifetime.** The claim lasts for the local dispatch and its synchronous outcome handling. The
    upstream call and its body read use the five-second `withUpstreamDeadline`. The claim has no TTL
    of its own.
-8. **Exact evidence before a fresh form for an unsettled request.** An ambiguous answer leaves its
-   request unsettled. An ordinary decided refusal of a saved retry settles that retry attempt and
-   leaves the original request unsettled. An ordinary decided refusal of a first attempt settles
-   its key, because nothing moved: that response can show a fresh correction form with the
-   submitted terms when the other form conditions permit it. A coded abandonment is a decided
-   refusal that settles its exact key: the page clears a saved retry with that key, and a fresh form
-   after it has blank terms. A response offers no fresh refund form while its action, its blocking saved
-   refund or its joined owner names an unsettled key that no exact evidence settled. Only a
-   success, a coded abandonment, or Commerce's scoped staff detail naming that exact key as
-   abandoned settles an unsettled key. That staff detail can settle a saved request after an
-   ordinary refusal of its retry, also when it confirms the key during the call (item 6). The
-   expiry or eviction of the saved retry, and the retirement of another key, do not. Such a
-   response tells staff to reconcile the unsettled request when the retry form does not carry its
-   exact key and terms. When the retry form carries that request, the response tells staff to
-   retry it with that form. While a claim is active, the instruction to wait takes precedence
-   (item 5). A response says a refund may or may not have been applied only for an ambiguous
-   answer whose own key is still unsettled. The same applies to the
-   saved refund that a response found before its staff detail read: unless that read names its exact
-   key as abandoned or the response's own success for that request settles it, a response whose
-   forms do not carry that request offers no fresh form and names that request by key and terms for
-   reconciliation. A request is its key, quantity and reason: a saved retry form with the same key
-   and other terms stays the one retry, but the page tells staff to reconcile the earlier request
-   before they use it and gives no exact-key guarantee for that request.
+8. **Exact evidence before a fresh form for an unsettled request.** A request is its key, quantity
+   and reason. An ambiguous answer leaves its request unsettled. Only a success, a coded
+   abandonment, or Commerce's scoped staff detail naming the exact key as abandoned settles an
+   unsettled request. The expiry or eviction of the saved retry does not. These invariants apply:
+   - Exact evidence, the exact key and terms, is necessary only for a request that is still
+     unsettled.
+   - An ordinary decided refusal of a saved retry settles that retry attempt. The original request
+     stays unsettled.
+   - A coded abandonment settles its exact key, and a fresh form after it has blank terms. The
+     staff detail can also confirm the exact key as abandoned and settle a saved request, including
+     during the call (item 6).
+   - An ordinary decided refusal of a dispatch that had no saved retry at admission leaves no
+     unsettled request for that action. The page can then show a correction form with the
+     submitted terms when its other conditions permit it. A refusal does not show whether a refund
+     moved under the key. The saved retry can expire before the dispatch, and Commerce can refuse
+     a fingerprint mismatch against an existing refund under the same key.
+   - While a saved request that the page found before its staff detail read stays unsettled, and
+     the retry form does not carry its exact key and terms, the page shows no fresh correction
+     form and tells staff to reconcile that request.
+
+   `resolveOrderForms` in `web/backoffice/src/lib/order-actions.ts` is the source of the per-case
+   staff guidance. Its tests in `web/backoffice/test/order-actions.test.ts` and
+   `web/backoffice/test/mutation-pages.test.ts` pin that guidance.
 
 A Commerce read of an order's refunds (TKT-201) can replace the saved retry storage. It cannot
 replace the claim, because a read cannot see a request that is still in flight.
