@@ -295,31 +295,67 @@ describe('useScannerCamera', () => {
     expect(frames.size).toBe(0)
   })
 
-  it('delivers the first nonempty value once, after empty results each schedule one frame', async () => {
-    const detect = vi.fn()
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ rawValue: '' }, { rawValue: 'not-first' }])
-      .mockResolvedValueOnce([{ rawValue: 'ticket-1' }, { rawValue: 'ticket-2' }])
+  // Frame selection (TKT-633). A result is eligible when its rawValue has non-whitespace text.
+  // The first eligible result in detector order is delivered unchanged, once. A frame without one
+  // delivers nothing and schedules the next frame.
+  it('delivers the first of two eligible values, unchanged, once', async () => {
+    const detect = vi.fn().mockResolvedValueOnce([{ rawValue: '  FIRST  ' }, { rawValue: 'SECOND' }]).mockResolvedValue([])
     stubDetector(detect)
     stubMedia(vi.fn().mockResolvedValue(twoTrackStream().stream))
     const onDetected = vi.fn()
     render(<Harness />)
     await startCamera(onDetected)
     expect(detect).toHaveBeenCalledOnce()
-    expect(requestFrame).toHaveBeenCalledOnce()
+    expect(onDetected).toHaveBeenCalledOnce()
+    expect(onDetected).toHaveBeenCalledWith('  FIRST  ')
+    expect(requestFrame).not.toHaveBeenCalled()
+    expect(frames.size).toBe(0)
+  })
+
+  // One row per rejected input class, each followed by a usable value in the same frame.
+  it.each([
+    ['an empty first value', [{ rawValue: '' }, { rawValue: 'VALID' }]],
+    ['a whitespace-only first value', [{ rawValue: '  ' }, { rawValue: 'VALID' }]],
+    ['a first result without rawValue', [{}, { rawValue: 'VALID' }]],
+  ] as Array<[string, Codes]>)('delivers the later usable value once after %s in the same frame', async (_, codes) => {
+    const detect = vi.fn().mockResolvedValueOnce(codes).mockResolvedValue([])
+    stubDetector(detect)
+    stubMedia(vi.fn().mockResolvedValue(twoTrackStream().stream))
+    const onDetected = vi.fn()
+    render(<Harness />)
+    await startCamera(onDetected)
+    expect(detect).toHaveBeenCalledOnce()
+    expect(onDetected).toHaveBeenCalledOnce()
+    expect(onDetected).toHaveBeenCalledWith('VALID')
+    expect(requestFrame).not.toHaveBeenCalled()
+    expect(frames.size).toBe(0)
+  })
+
+  it('delivers nothing and schedules one frame after each result without a usable value', async () => {
+    // The whitespace value comes first: a truthiness check alone would deliver it.
+    const detect = vi.fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ rawValue: ' \t\n ' }, { rawValue: '' }, {}])
+      .mockResolvedValue([])
+    stubDetector(detect)
+    const { stream, stops } = twoTrackStream()
+    stubMedia(vi.fn().mockResolvedValue(stream))
+    const onDetected = vi.fn()
+    render(<Harness />)
+    await startCamera(onDetected)
+    expect(detect).toHaveBeenCalledOnce()
     expect(onDetected).not.toHaveBeenCalled()
+    expect(active()).toBe('active')
+    expect(requestFrame).toHaveBeenCalledOnce()
+    expect(frames.size).toBe(1)
 
     await runFrame(lastFrame())
     expect(detect).toHaveBeenCalledTimes(2)
-    expect(requestFrame).toHaveBeenCalledTimes(2)
     expect(onDetected).not.toHaveBeenCalled()
-
-    await runFrame(lastFrame())
-    expect(detect).toHaveBeenCalledTimes(3)
-    expect(onDetected).toHaveBeenCalledOnce()
-    expect(onDetected).toHaveBeenCalledWith('ticket-1')
+    expect(active()).toBe('active')
+    expectNotStopped(stops)
     expect(requestFrame).toHaveBeenCalledTimes(2)
-    expect(frames.size).toBe(0)
+    expect(frames.size).toBe(1)
   })
 
   it('stops every track of a permission result that arrives after stop and never attaches it', async () => {
