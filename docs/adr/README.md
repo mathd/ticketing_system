@@ -53,7 +53,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-024 | [Channel Allocations as Derived-Usage Rows Inside the Pool Lock](ADR-024-channel-allocations.md) | Accepted |
 | ADR-025 | [Admission lifecycle events and offline reconciliation](ADR-025-admission-events-and-offline-reconciliation.md) | Accepted; amended by ADR-085 |
 | ADR-026 | [Inventory Capacity Adjustment — Derived Clamp with a Pending Target](ADR-026-inventory-capacity-adjustment-clamp.md) | Accepted |
-| ADR-027 | [Group Reservations as Expiring Claims; Draw-Down Reuses the Conversion Carve](ADR-027-group-agency-reservations.md) | Accepted |
+| ADR-027 | [Group Reservations as Expiring Claims; Draw-Down Reuses the Conversion Carve](ADR-027-group-agency-reservations.md) | Accepted; amended by TKT-636 |
 | ADR-028 | [Response-schema drift fails closed with 500](ADR-028-response-drift-fail-closed.md) | Accepted |
 | ADR-029 | [Seat-identity pinning contract for safe published-seat-map edits](ADR-029-seat-identity-pinning-contract.md) | Accepted; amended by TKT-318 |
 | ADR-030 | [Catalog stays out of the smoke happy-path coverage gate](ADR-030-catalog-coverage-gate-scope.md) | Accepted |
@@ -68,7 +68,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-039 | [An exchange settles the difference — one provider movement, two gross facts](ADR-039-exchange-settles-the-difference.md) | Accepted |
 | ADR-040 | [A cancellation refund is a durable run with a per-order ledger, and the refund key does not know about the run](ADR-040-event-cancellation-bulk-refund-runs.md) | Accepted; §3 ceiling qualified by ADR-087 for abandoned refunds; amended by TKT-607 |
 | ADR-041 | [Where an orphan-seat rule is arbitrated](ADR-041-orphan-seat-arbitration.md) | Accepted |
-| ADR-042 | [Staff identity lives in catalog; the back office holds the session](ADR-042-staff-identity-and-backoffice-sessions.md) | Accepted; TKT-191/194/197/616 amendments |
+| ADR-042 | [Staff identity lives in catalog; the back office holds the session](ADR-042-staff-identity-and-backoffice-sessions.md) | Accepted; TKT-191/194/197/616/636 amendments |
 | ADR-043 | [Where a service's auth guard lives — declared security vs inline check](ADR-043-where-a-service-auth-guard-lives.md) | Accepted |
 | ADR-044 | [Inventory serves public availability from memory](ADR-044-inventory-availability-cache.md) | Accepted |
 | ADR-045 | [Catalog serves its public reads from memory](ADR-045-catalog-public-read-cache.md) | Accepted |
@@ -99,7 +99,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-070 | [The reversal claims' organizer check is a column comparison, not a correlated subquery](ADR-070-indexable-reversal-claim-scoping.md) | Accepted |
 | ADR-071 | [Cross-service ordering is an honest-caller guarantee, enforced in the caller and declared at the boundary](ADR-071-internal-mutation-ordering-honest-caller.md) | Accepted |
 | ADR-072 | [NATS JetStream publisher access control lists](ADR-072-nats-publisher-acls.md) | Accepted |
-| ADR-073 | [Runtime bounds and service dependencies](ADR-073-runtime-bounds-and-service-dependencies.md) | Accepted; amended by TKT-632 |
+| ADR-073 | [Runtime bounds and service dependencies](ADR-073-runtime-bounds-and-service-dependencies.md) | Accepted; amended by TKT-632, TKT-636 |
 | ADR-074 | [Associate seats with tickets at issuance](ADR-074-ticket-seat-association-at-issuance.md) | Accepted |
 | ADR-075 | [Proposed waitlist capacity capture and ADR-023 amendment](ADR-075-proposed-waitlist-capacity-capture.md) | Proposed; no active policy |
 | ADR-076 | [Proposed rotating ticket credentials and offline clock trust](ADR-076-proposed-rotating-ticket-credentials.md) | Proposed; no rotating-credential policy accepted |
@@ -114,7 +114,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-085 | [Scanner local outcome model](ADR-085-scanner-local-outcome-model.md) | Accepted model; staged delivery and venue qualification limits |
 | ADR-086 | [Parallel CI gate parts](ADR-086-parallel-ci-gate-parts.md) | Accepted |
 | ADR-087 | [Operator outcomes for failed post-purchase refunds](ADR-087-operator-outcomes-for-failed-post-purchase-refunds.md) | Accepted; amends ADR-032, ADR-037 §4 and ADR-040 §3; amended by TKT-595, TKT-602 and TKT-607 |
-| ADR-088 | [Back Office upstream calls refuse redirects](ADR-088-backoffice-upstream-redirects.md) | Accepted; amended by TKT-607 |
+| ADR-088 | [Back Office upstream calls refuse redirects](ADR-088-backoffice-upstream-redirects.md) | Accepted; amended by TKT-607, TKT-636 |
 | ADR-089 | [Québec French typography and display formatting](ADR-089-quebec-french-typography-and-display-formatting.md) | Accepted; working typography rule pending TKT-593 |
 
 Use [the ADR template](<[template].md>) for a new decision. Record current implementation and

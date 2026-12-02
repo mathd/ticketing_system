@@ -19,8 +19,10 @@ six principals receives an independent `/dev/urandom` draw stored in `.env`:
 - `NATS_COMMERCE_PASSWORD`: publish rights for commerce order events.
 - `NATS_ACCESS_PASSWORD`: publish rights for access alarms and subscription rights for order/performance events.
 - `NATS_INVENTORY_PASSWORD`: consumer rights only; zero platform publish rights.
-- `NATS_PAYMENTS_PASSWORD`: zero publish/subscribe rights. The payments service does not connect
-  to NATS (ADR-073). The credential stays for negative ACL tests only (ADR-072).
+- `NATS_PAYMENTS_PASSWORD`: the password of the broker's retained `payments` principal, which
+  has zero publish/subscribe rights. The payments service has no broker connection (ADR-073). The
+  base `compose.yaml` still requires this variable (`:?`) in the `nats` service environment for
+  that deny-all principal. Negative ACL smoke tests use it (ADR-072).
 
 ### Quarantine reprocess needs no NATS credential
 

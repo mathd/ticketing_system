@@ -13,6 +13,10 @@ components. The known open instances elsewhere are listed under [Known exception
 
 **Amended by TKT-607 (2026-11-23)** — *the known exceptions list only.*
 
+**Amended by TKT-636 (2026-12-02)** — *Decision 4, the abandonment-lookup item only.* A refused
+redirect confirms no abandonment. The final refund form depends on the request that the page
+tracks after the read.
+
 ## Context
 
 The Back Office server calls Catalog, Commerce, Inventory and Access. Some calls go through the
@@ -89,9 +93,14 @@ We adopt Option 4.
       is an `AmbiguousMutationError` with the redirect as its cause. The first hop received the
       write, so its outcome is unknown.
     - The staff refund POST is `ambiguous`, and the page keeps the original key and its terms.
-    - The abandonment lookup returns an empty set, so the page keeps the saved key and offers only the
-      retry form. A refused redirect is a failed read in the sense of ADR-087 §16. Only a direct
-      Commerce answer can settle the key.
+    - The abandonment lookup returns an empty set, so a refused redirect confirms no abandonment. A
+      refused redirect is a failed read in the sense of ADR-087 §16. Only a direct Commerce answer
+      can settle the key. The final tracker entry, after the read, supplies the retry form if an
+      entry is present. Another response can save the earlier request again after it expired or
+      was evicted, or save a replacement request, while the read runs. When the saved refund that
+      the page observed before the read stays unsettled, and the retry form does not carry its
+      exact key and terms, the page offers no fresh refund form, names that request and tells
+      staff to reconcile it. A replacement retry form can appear beside that reconciliation notice.
     - The ticket resend is `ambiguous` and keeps its retry key.
 5. **Existing messages**. A redirect shows the call's existing unreachable or ambiguous
    message, for example "Commerce could not be reached." Known limit: the resend message "access did
