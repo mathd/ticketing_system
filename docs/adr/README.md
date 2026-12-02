@@ -99,7 +99,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-070 | [The reversal claims' organizer check is a column comparison, not a correlated subquery](ADR-070-indexable-reversal-claim-scoping.md) | Accepted |
 | ADR-071 | [Cross-service ordering is an honest-caller guarantee, enforced in the caller and declared at the boundary](ADR-071-internal-mutation-ordering-honest-caller.md) | Accepted |
 | ADR-072 | [NATS JetStream publisher access control lists](ADR-072-nats-publisher-acls.md) | Accepted |
-| ADR-073 | [Runtime bounds and service dependencies](ADR-073-runtime-bounds-and-service-dependencies.md) | Accepted |
+| ADR-073 | [Runtime bounds and service dependencies](ADR-073-runtime-bounds-and-service-dependencies.md) | Accepted; amended by TKT-632 |
 | ADR-074 | [Associate seats with tickets at issuance](ADR-074-ticket-seat-association-at-issuance.md) | Accepted |
 | ADR-075 | [Proposed waitlist capacity capture and ADR-023 amendment](ADR-075-proposed-waitlist-capacity-capture.md) | Proposed; no active policy |
 | ADR-076 | [Proposed rotating ticket credentials and offline clock trust](ADR-076-proposed-rotating-ticket-credentials.md) | Proposed; no rotating-credential policy accepted |

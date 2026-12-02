@@ -29,8 +29,9 @@ func HTTPFromEnv() (HTTP, error) {
 
 // GatewayHTTPFromEnv resolves the gateway's server timeouts (TKT-336, D9). It
 // reads the same variables as HTTPFromEnv. Only the write fallback differs:
-// 35 s, so that the default 30 s GATEWAY_PROXY_TIMEOUT stays strictly below
-// it. An explicit HTTP_WRITE_TIMEOUT applies to the gateway as given.
+// 35 s, so that the default 30 s GATEWAY_PROXY_TIMEOUT stays the required 5 s
+// below it (TKT-632). An explicit HTTP_WRITE_TIMEOUT applies to the gateway as
+// given.
 func GatewayHTTPFromEnv() (HTTP, error) {
 	return httpFromEnv(35 * time.Second)
 }
@@ -340,10 +341,20 @@ const DefaultGatewayProxyTimeout = 30 * time.Second
 // end the scanner's window early with a gateway 504 (ADR-085 §2.4b).
 const minimumGatewayProxyTimeout = 30 * time.Second
 
+// minimumGatewayWriteHeadroom is the smallest gap the gateway accepts between
+// GATEWAY_PROXY_TIMEOUT and its HTTP_WRITE_TIMEOUT (TKT-632, D1). The server
+// write deadline starts when the request headers are read, before the proxy
+// timer starts in the handler. The gap is the time the gateway has to send its
+// 504 after the proxy budget expires. 5 s is a policy choice: it keeps the
+// default 30 s / 35 s pair and the 40 s / 45 s override valid. It is not
+// derived from a measured need.
+const minimumGatewayWriteHeadroom = 5 * time.Second
+
 // GatewayProxyTimeoutFromEnv reads GATEWAY_PROXY_TIMEOUT and returns the
 // per-request upstream budget. It checks, in this order: a positive duration,
-// at least minimumGatewayProxyTimeout, and strictly less than writeTimeout,
-// the gateway's resolved HTTP_WRITE_TIMEOUT. Each check has its own
+// at least minimumGatewayProxyTimeout, strictly less than writeTimeout (the
+// gateway's resolved HTTP_WRITE_TIMEOUT), and at least
+// minimumGatewayWriteHeadroom below writeTimeout. Each check has its own
 // diagnostic. A zero writeTimeout refuses every value.
 func GatewayProxyTimeoutFromEnv(writeTimeout time.Duration) (time.Duration, error) {
 	timeout, err := duration("GATEWAY_PROXY_TIMEOUT", DefaultGatewayProxyTimeout)
@@ -355,6 +366,12 @@ func GatewayProxyTimeoutFromEnv(writeTimeout time.Duration) (time.Duration, erro
 	}
 	if timeout >= writeTimeout {
 		return 0, fmt.Errorf("GATEWAY_PROXY_TIMEOUT (%v) must be less than HTTP_WRITE_TIMEOUT (%v)", timeout, writeTimeout)
+	}
+	// The strict-order check above keeps its own message for an equal or
+	// reversed pair, and it makes this subtraction positive.
+	if headroom := writeTimeout - timeout; headroom < minimumGatewayWriteHeadroom {
+		return 0, fmt.Errorf("GATEWAY_PROXY_TIMEOUT (%v) leaves %v before HTTP_WRITE_TIMEOUT (%v); the gateway needs at least %v to send its 504",
+			timeout, headroom, writeTimeout, minimumGatewayWriteHeadroom)
 	}
 	return timeout, nil
 }

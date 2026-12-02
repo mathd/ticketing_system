@@ -36,6 +36,7 @@ The validated findings R3, R4, R5, and R7 concern CLI dispatch, gateway proxy bo
   - Post-header stalls: once headers have been sent to the client, a body timeout aborts and truncates the response stream rather than attempting an impossible 504.
   - Connection reuse: retains standard idle connection pool ceilings (`MaxIdleConns: 500`, `MaxIdleConnsPerHost: 100`).
   - No application-level retries or request-body replays on write methods.
+  - Superseded detail, TKT-632: the gateway's transport also makes no second attempt for a write, with or without a body or an idempotency header, and the proxy budget must leave at least `5s` before `HTTP_WRITE_TIMEOUT`. See the [ADR-073 amendment](../adr/ADR-073-runtime-bounds-and-service-dependencies.md).
   - Upgrades (HTTP 101 Switching Protocols): bidirectional byte streaming is supported, and the connection is terminated upon context expiration.
 
 ### 3. Proxy trace propagation and export-time redaction (R5)

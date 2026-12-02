@@ -609,8 +609,9 @@ services:
       HTTP_READ_HEADER_TIMEOUT: ${HTTP_READ_HEADER_TIMEOUT:-5s}
       HTTP_READ_TIMEOUT: ${HTTP_READ_TIMEOUT:-15s}
       # The gateway's defaults differ from the &go-env services (TKT-336, ADR-073):
-      # 30s <= GATEWAY_PROXY_TIMEOUT < HTTP_WRITE_TIMEOUT. A shared HTTP_WRITE_TIMEOUT
-      # override still reaches the gateway; an override of 30s or less stops it.
+      # 30s <= GATEWAY_PROXY_TIMEOUT and GATEWAY_PROXY_TIMEOUT + 5s <= HTTP_WRITE_TIMEOUT
+      # (TKT-632). A shared HTTP_WRITE_TIMEOUT override still reaches the gateway; with
+      # the default proxy budget, an override below 35s stops it.
       HTTP_WRITE_TIMEOUT: ${HTTP_WRITE_TIMEOUT:-35s}
       HTTP_IDLE_TIMEOUT: ${HTTP_IDLE_TIMEOUT:-60s}
       GATEWAY_PROXY_TIMEOUT: ${GATEWAY_PROXY_TIMEOUT:-30s}

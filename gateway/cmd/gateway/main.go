@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -220,9 +221,11 @@ func port() string {
 
 // minimumWriteTimeout is the smallest HTTP_WRITE_TIMEOUT the gateway accepts
 // (TKT-557, D5), the same minimum as Access behind it. Since TKT-336 the proxy
-// budget is at least 30 s and strictly below the write timeout, so every value
-// this guard refuses is also refused by the proxy check. The guard stays first
-// so that the operator sees the write-timeout message for a value below 30 s.
+// budget is at least 30 s and strictly below the write timeout, and since
+// TKT-632 it is also at least 5 s below it. Every value this guard refuses is
+// therefore also refused by the proxy checks, and the proxy checks also refuse
+// write timeouts from 30 s to below 35 s. The guard stays first so that the
+// operator sees the write-timeout message for a value below 30 s.
 const minimumWriteTimeout = 30 * time.Second
 
 func run() error {
@@ -375,6 +378,7 @@ func apiProxy(u *url.URL, prefix string, stripAPIPrefix bool, opts ...proxyOptio
 				pr.Out.URL.Path = pr.In.URL.Path
 			}
 			pr.SetXForwarded()
+			markWriteNonReplayable(pr.Out)
 		},
 		// r can be the outbound request; its context is a child of the proxy's
 		// timer context, so context.Cause still reports errProxyBudgetExpired.
@@ -393,6 +397,28 @@ func apiProxy(u *url.URL, prefix string, stripAPIPrefix bool, opts ...proxyOptio
 		defer cancel()
 		rp.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// markWriteNonReplayable stops the transport from sending a proxied write
+// twice (TKT-632, D3). Go's transport resends a request on a reused connection
+// that fails before the first response byte when the request has no body, or
+// can rewind its body with GetBody, and is a read or carries Idempotency-Key or
+// X-Idempotency-Key. It also resends a request with no body or with GetBody
+// when it wrote no byte. A non-nil body that is not http.NoBody, with no
+// GetBody, fails all of these conditions. ReverseProxy sets a zero-length
+// inbound body to nil before Rewrite, so a bodyless write gets an empty reader.
+// The transport then frames a bodyless POST, PUT or PATCH as an empty chunked
+// body. The four read methods keep the standard transport retries. Pools,
+// headers and the request context do not change.
+func markWriteNonReplayable(out *http.Request) {
+	switch out.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return
+	}
+	out.GetBody = nil
+	if out.Body == nil || out.Body == http.NoBody {
+		out.Body = io.NopCloser(http.NoBody)
+	}
 }
 
 // registerHealthRoutes keeps the three health questions separate. Gateway

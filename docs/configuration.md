@@ -43,14 +43,17 @@ The other services keep their current policy.
 
 **The gateway's write default is `35s`; every other process keeps `30s`** (TKT-336,
 [ADR-073](adr/ADR-073-runtime-bounds-and-service-dependencies.md)). The binary and Compose both use
-these defaults. The gateway also needs `HTTP_WRITE_TIMEOUT` to be strictly greater than
-`GATEWAY_PROXY_TIMEOUT` (see [Gateway](#gateway)), so with the default `30s` proxy budget it refuses a
-write timeout of `30s` or less. A shell or `.env` value of `HTTP_WRITE_TIMEOUT` reaches Access and the
-gateway alike. Compose itself accepts `29s`: both processes refuse it. Compose also accepts an
-explicit `30s`: Access accepts it, and the gateway refuses it with the proxy upper-bound message.
+these defaults. The gateway also needs `HTTP_WRITE_TIMEOUT` to be at least `5s` greater than
+`GATEWAY_PROXY_TIMEOUT` (TKT-632, see [Gateway](#gateway)), so with the default `30s` proxy budget it
+refuses a write timeout below `35s`. A shell or `.env` value of `HTTP_WRITE_TIMEOUT` reaches Access and
+the gateway alike. Compose itself accepts `29s`: both processes refuse it. Compose also accepts an
+explicit `30s`: Access accepts it, and the gateway refuses it with the proxy upper-bound message. A
+value above `30s` and below `35s` is accepted by Access and refused by the gateway with the headroom
+message.
 
-To upgrade an `.env` that sets `HTTP_WRITE_TIMEOUT=30s`, remove that line to use the split defaults,
-or set a value above the gateway's proxy budget, for example `45s` with `GATEWAY_PROXY_TIMEOUT=40s`.
+To upgrade an `.env` that sets `HTTP_WRITE_TIMEOUT` below `35s`, remove that line to use the split
+defaults, or set a value at least `5s` above the gateway's proxy budget, for example `45s` with
+`GATEWAY_PROXY_TIMEOUT=40s`.
 
 The proxy budget does not close the boundary race with Access. The gateway starts its proxy timer
 before the forwarded Access request starts Access's write deadline. With the defaults, the gateway's
@@ -68,11 +71,19 @@ registered route's env var is missing. The route table is explicit by design.
 
 `GATEWAY_PROXY_TIMEOUT` (default `30s`) is the upstream budget of every proxied request (TKT-336,
 [ADR-073](adr/ADR-073-runtime-bounds-and-service-dependencies.md)). The accepted range is
-`30s ≤ GATEWAY_PROXY_TIMEOUT < HTTP_WRITE_TIMEOUT`, using the gateway's resolved write timeout
-(default `35s`). The gateway checks, in this order, the TKT-557 write floor, a positive duration, the
-`30s` floor, and the strict upper bound, and refuses to start with a separate message for each. The
-`30s` floor keeps a gateway `504` from ending the scanner's 30 s window early. The binary refuses an
+`30s ≤ GATEWAY_PROXY_TIMEOUT` and `GATEWAY_PROXY_TIMEOUT + 5s ≤ HTTP_WRITE_TIMEOUT`, using the
+gateway's resolved write timeout (default `35s`). The gateway checks, in this order, the TKT-557 write
+floor, a positive duration, the `30s` floor, the strict upper bound, and the `5s` write headroom
+(TKT-632), and refuses to start with a separate message for each. The `30s` floor keeps a gateway
+`504` from ending the scanner's 30 s window early. The server write deadline starts before the proxy
+timer, so the `5s` headroom is the time the gateway has to send its `504`. The binary refuses an
 explicitly empty value; Compose replaces an empty value with the default.
+
+The gateway never sends a proxied write to the upstream a second time (TKT-632). A write is every
+method other than `GET`, `HEAD`, `OPTIONS` and `TRACE`, with or without a body or an idempotency
+header. Those four read methods keep the standard Go transport retries. A write that fails on a
+reused upstream connection gets a `502`. A bodyless `POST`, `PUT` or `PATCH` reaches the upstream as
+an empty chunked body.
 
 The budget covers active upstream I/O: headers, the response body, and upgraded connections. It does
 not guarantee that a `504` reaches a blocked or disconnected client. Before upstream headers, the

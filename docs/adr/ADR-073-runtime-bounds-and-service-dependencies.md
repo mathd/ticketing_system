@@ -6,6 +6,11 @@ Date: 2026-09-14
 
 Accepted, TKT-336.
 
+**Amended by TKT-632 (2026-12-01)**, *Gateway deadline and the retry rule only.* The gateway now
+requires at least `5s` between `GATEWAY_PROXY_TIMEOUT` and its `HTTP_WRITE_TIMEOUT`, with its own
+startup message. The gateway transport never sends a proxied write a second time. The replaced
+wording is kept at each changed paragraph.
+
 ## Context
 
 The validated review identified four runtime issues:
@@ -19,17 +24,38 @@ The validated review identified four runtime issues:
 
 ### Gateway deadline
 
-Add one gateway-wide `GATEWAY_PROXY_TIMEOUT`. It defaults to `30s`. The gateway accepts it only when `30s ≤ GATEWAY_PROXY_TIMEOUT < HTTP_WRITE_TIMEOUT`, where `HTTP_WRITE_TIMEOUT` is the gateway's resolved value. Startup checks three conditions in this order, each with its own message: a positive duration, the `30s` floor, and the strict upper bound. The binary refuses an explicitly empty value. Compose replaces an empty value with the default.
+Add one gateway-wide `GATEWAY_PROXY_TIMEOUT`. It defaults to `30s`. The gateway accepts it only when `30s ≤ GATEWAY_PROXY_TIMEOUT` and `GATEWAY_PROXY_TIMEOUT + 5s ≤ HTTP_WRITE_TIMEOUT`, where `HTTP_WRITE_TIMEOUT` is the gateway's resolved value. Startup checks four conditions in this order, each with its own message: a positive duration, the `30s` floor, the strict upper bound, and the `5s` write headroom. The binary refuses an explicitly empty value. Compose replaces an empty value with the default.
+
+> **Amended by TKT-632.** The original text was: "The gateway accepts it only when `30s ≤ GATEWAY_PROXY_TIMEOUT < HTTP_WRITE_TIMEOUT` [...] Startup checks three conditions in this order [...]: a positive duration, the `30s` floor, and the strict upper bound." The server write deadline starts when the request headers are read, before the proxy timer starts in the handler. A narrow gap could therefore close the write window before the gateway sends its pre-header 504. The strict upper bound stays before the headroom check, so an equal or reversed pair keeps the upper-bound message. The headroom message names both variables, both resolved values, and the `5s` minimum. The gap is inclusive: the default `30s`/`35s` pair and the `40s`/`45s` override are exactly at the boundary and stay valid. The `5s` value is a policy choice that keeps these two pairs. It is not derived from a measured need. The headroom gives the gateway time to send a 504 to a responsive client. A blocked or disconnected client, or a gateway that stalls past the margin, can still lose that response.
 
 The gateway resolves its HTTP timeouts with `runtimecfg.GatewayHTTPFromEnv()`. Its `HTTP_WRITE_TIMEOUT` fallback is `35s`. `HTTPFromEnv()` and the five services keep `30s`. Compose sets only the gateway's defaults to `HTTP_WRITE_TIMEOUT=${HTTP_WRITE_TIMEOUT:-35s}` and `GATEWAY_PROXY_TIMEOUT=${GATEWAY_PROXY_TIMEOUT:-30s}`; the shared `&go-env` anchor keeps `30s`. A shared `HTTP_WRITE_TIMEOUT` override still reaches the gateway, so an explicit `30s` or less now stops gateway startup.
 
 The `30s` floor exists for the scanner (ADR-085 §2.4b). The scanner gives each scan, reconciliation and voided-ticket refresh 30 s, and its clock starts before the gateway's proxy timer. A budget of at least 30 s therefore cannot end the scanner's window early with a gateway 504. The first draft of this ADR used `25s`, which could do that. The five-second gap between the default proxy budget and the gateway write timeout is the same gap the `25s`/`30s` pair had.
 
-The gateway keeps the TKT-557 check that `HTTP_WRITE_TIMEOUT` is at least `30s`, and runs it before the proxy check. With a `30s` proxy floor and a strict `proxy < write` rule, every write timeout that check refuses is also refused by the proxy check. The check only selects which message the operator sees.
+The gateway keeps the TKT-557 check that `HTTP_WRITE_TIMEOUT` is at least `30s`, and runs it before the proxy check. With a `30s` proxy floor and the `5s` headroom, every write timeout that check refuses is also refused by the proxy checks. For a write timeout below `30s`, the check only selects which message the operator sees. The proxy checks also refuse a write timeout from `30s` to below `35s`, which the TKT-557 check accepts.
+
+> **Amended by TKT-632.** The original text was: "With a `30s` proxy floor and a strict `proxy < write` rule, every write timeout that check refuses is also refused by the proxy check. The check only selects which message the operator sees."
 
 `buildGateway` resolves this configuration and registers every proxied route with the resolved budget, before `run` creates any resource. Wrap `ReverseProxy.ServeHTTP` with `context.WithTimeoutCause`, derived from the incoming request context, with a private cause, and defer cancellation. The standard transport observes this context during upstream I/O. Before final response headers, `ErrorHandler` answers 504 only when `context.Cause` is that private cause. Every other error answers 502, including a transport error that wraps `context.DeadlineExceeded`, such as a dial timeout, and a parent context that expired or was canceled. ADR-085 states that a gateway 504 comes only after the full proxy budget. That statement holds by construction because of this cause check. After headers, the proxy aborts a stalled response body. ReverseProxy also closes upgraded connections when the request context expires.
 
 Keep the existing connection pools and add no application retry. A response-header timeout alone cannot cover a stalled body. Custom body wrappers would duplicate cancellation and upgrade handling already provided by `net/http`.
+
+### Gateway write retries (TKT-632)
+
+The gateway transport never sends a proxied write a second time. A write is every method other than `GET`, `HEAD`, `OPTIONS` and `TRACE`. The rule applies with or without a body, and with or without an idempotency header.
+
+Go 1.27.4's HTTP/1 transport resends a request on a reused connection that fails before the first response byte when two conditions are true. First, the request has no body, or it can rewind its body with `GetBody`. Second, the method is one of the four read methods, or the request carries `Idempotency-Key` or `X-Idempotency-Key`. It also resends a request with no body or with `GetBody` when it wrote no byte (`nothingWrittenError`). Before TKT-632, a bodyless staff write with an idempotency header, for example `POST /api/catalog/performances/{id}/reopen`, could therefore reach the upstream twice. TKT-336 COS-2 did not permit this.
+
+`apiProxy.Rewrite` marks each outbound write as non-replayable. It clears `GetBody`. When the body is nil or `http.NoBody`, it sets an empty reader that is not `http.NoBody`. ReverseProxy sets a zero-length inbound body to nil before `Rewrite`, so every bodyless write gets the empty reader. A body that is not nil, not `http.NoBody`, and has no `GetBody` fails each replay condition above. The transport, its pools, its tracing, the forwarded headers, both idempotency header values and the request context do not change.
+
+Retries that remain:
+
+- `GET`, `HEAD`, `OPTIONS` and `TRACE` keep the standard transport retries.
+- Writes have no transport retry. This includes Go's zero-byte retry after a `nothingWrittenError` or `errServerClosedIdle`. That loss is forced: the same non-replayable body that stops a replay after the upstream read the request also stops the zero-byte retry. A bodyless write that loses the race with an idle-connection close now gets a 502, as a body-bearing write already did.
+
+The framing of a bodyless write changes. Go frames a bodyless `POST`, `PUT` or `PATCH` as `Transfer-Encoding: chunked` with a zero-length body. It still sends no payload byte. A bodyless `DELETE` is still sent without a body. A Catalog API test sends `POST /performances/{id}/reopen` with this framing through the contract-validated router and gets the normal 200. The other services' write operations with this framing are not verified by a dedicated test. A search of service and web source for `ContentLength`, `Content-Length` and `TransferEncoding` found no inbound check that depends on zero-length framing.
+
+In the Go 1.27.4 source, the same body condition also stops HTTP/2 from resending a stream after `REFUSED_STREAM` or a retryable `GOAWAY`. That path is not tested: all upstreams are plain `http://`, and the transport does not enable h2c.
 
 ### Proxy tracing and URL sanitization
 
@@ -54,7 +80,8 @@ Retain the broker's deny-all payments principal and its negative ACL tests for c
 - Stalled upstream reads are canceled at the proxy deadline. The bound covers active upstream I/O. It does not guarantee delivery of a 504 to a disconnected or blocked client, or limit the number of concurrent requests. The server read and write limits stay in force.
 - With the defaults, a stalled upstream or an upgraded connection holds gateway resources for 30 s, five seconds more than the first draft. Explicit overrides can extend that period.
 - Streams and upgraded connections exceeding the deadline close. Longer-lived streams require coordinated proxy and server timeout settings.
-- An operator `.env` that sets `HTTP_WRITE_TIMEOUT=30s` now stops gateway startup with the proxy upper-bound message. Remove the override to use the split defaults, or set it above the selected proxy budget.
+- An operator `.env` that sets `HTTP_WRITE_TIMEOUT=30s` now stops gateway startup with the proxy upper-bound message. Since TKT-632, a value above `30s` and below `35s` stops it with the headroom message. Remove the override to use the split defaults, or set it at least `5s` above the selected proxy budget.
+- Since TKT-632, a proxied write reaches the upstream at most once. A write that fails on a reused connection gets a 502, including a bodyless write that Go formerly retried after a zero-byte failure. A client that wants to try again must send a new request.
 - The gateway cannot undo an Access commit. With the defaults, the proxy timer expires before Access's 30 s write deadline, so a response Access commits at that boundary becomes a gateway 504 and its occurrence stays uncertain. ADR-085 §2.4b records this race; this decision does not remove it.
 - Gateway requests create client spans and propagate their context downstream. URL attributes pass through export-time sanitization; this is not a guarantee about arbitrary application-defined span attributes or events.
 - CLI typos fail before starting a server or running a command.
@@ -63,6 +90,7 @@ Retain the broker's deny-all payments principal and its negative ACL tests for c
 ## References
 
 - [Acceptance specification](../product/tkt-336-runtime-bounds-and-service-dependencies.md)
+- [ADR-085 §2.4b: runtime limits](scanner-outcomes/state-model.md#24b-runtime-limits-and-closed-classes-adr-085-d35adr-085-d39)
 - [ADR-002: Services from day one](ADR-002-services-from-day-one.md)
 - [ADR-007: PostgreSQL and NATS](ADR-007-postgres-nats.md)
 - [ADR-012: Ticket issuance and QR credentials](ADR-012-ticket-issuance-and-qr-credentials.md)
