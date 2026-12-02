@@ -355,6 +355,7 @@ describe('commerce response decoding', () => {
     ['omits the refused seats', undefined],
     ['returns an empty refused-seat set', []],
     ['names a seat outside the submitted selection', ['Stalls/A/2']],
+    ['repeats a submitted seat', [SEAT_IDENTITY, SEAT_IDENTITY]],
   ])('does not apply a seat_taken refusal that %s', async (_name, seatIdentities) => {
     const body = {
       error: 'seat unavailable',

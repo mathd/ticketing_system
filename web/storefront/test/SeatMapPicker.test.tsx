@@ -341,6 +341,10 @@ describe('SeatMapPicker', () => {
       geometry(),
       occupancy(['S'.repeat(201)]),
     ]],
+    ['duplicate occupancy seat identities', () => [
+      geometry(),
+      occupancy(['Stalls/A1/1', 'Stalls/A1/1']),
+    ]],
     ['an unknown offering status', () => [
       geometry(),
       occupancy([], { offering_status: 'paused' }),
