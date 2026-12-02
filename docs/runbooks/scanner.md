@@ -70,9 +70,8 @@ A failed outcome write does not give the scanner permission to choose another de
 Host desktop Chrome 155.0.8059.79 produced a native `TypeError`, whose constructor is `TypeError`
 and whose message is exactly `Failed to fetch`, on offline, route-abort and complete-POST socket-loss
 checks. Host desktop Chrome 158.0.8127.88 produced the same shape on the same three checks in the
-S-6 candidate browser run (evidence under `docs/sprints/S-6/evidence/`). Only that exact native
-promise-rejection shape selects the network fallback. There is no browser-family, user-agent or
-version gate. Android Chrome, other engines and other desktop Chrome versions have not been tested.
+S-6 candidate browser run. Only that exact native promise-rejection shape selects the network
+fallback. There is no browser-family, user-agent or version gate. Android Chrome, other engines and other desktop Chrome versions have not been tested.
 They select the fallback only on that same shape; other shapes need an operator.
 Expected, not verified on iOS or Firefox: a network-loss scan needs an operator. Re-run the native
 browser checks after a Chrome update. The owner selects venue devices.

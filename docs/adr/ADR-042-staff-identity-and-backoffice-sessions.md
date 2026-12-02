@@ -562,8 +562,6 @@ so it can expire or be evicted while its replay is in flight.
    and reason. An ambiguous answer leaves its request unsettled. Only a success, a coded
    abandonment, or Commerce's scoped staff detail naming the exact key as abandoned settles an
    unsettled request. The expiry or eviction of the saved retry does not. These invariants apply:
-   - Exact evidence, the exact key and terms, is necessary only for a request that is still
-     unsettled.
    - An ordinary decided refusal of a saved retry settles that retry attempt. The original request
      stays unsettled.
    - A coded abandonment settles its exact key, and a fresh form after it has blank terms. The
@@ -574,6 +572,9 @@ so it can expire or be evicted while its replay is in flight.
      submitted terms when its other conditions permit it. A refusal does not show whether a refund
      moved under the key. The saved retry can expire before the dispatch, and Commerce can refuse
      a fingerprint mismatch against an existing refund under the same key.
+   - While this page's action, including a joined result, or the saved request that blocked it
+     names a request that no evidence above settled, the page shows no fresh correction form. The
+     expiry or eviction of the saved retry does not change this.
    - While a saved request that the page found before its staff detail read stays unsettled, and
      the retry form does not carry its exact key and terms, the page shows no fresh correction
      form and tells staff to reconcile that request.
