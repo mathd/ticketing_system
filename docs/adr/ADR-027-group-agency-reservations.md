@@ -6,6 +6,9 @@ Date: 2026-07-16
 
 Accepted (approved at the TKT-79 plan gate, 2026-07-16)
 
+**Amended by TKT-636 (2026-12-02)** — *Decision, Idempotency & audit only.* Adds the
+`grp-place/v2` upgrade boundary for group-placement retries.
+
 ## Context
 
 Organizers grant groups and agencies long-lived reservations drawn down over time
@@ -65,6 +68,15 @@ Pay-later terms, invoicing and dunning are explicitly TKT-34.
   `draw_down`), never the claims key namespace; the child's claims-row key is namespaced
   `grp-draw:<source>:<key>`. The counterparty stays inventory metadata — it never enters
   the payment journal.
+
+  **Upgrade boundary (TKT-313, TKT-636).** A group placement stores a request fingerprint with
+  its key. TKT-313 changed that fingerprint to the framed `grp-place/v2` format, and no
+  `grp-place/v2` value can equal a legacy value. After `grp-place/v2` deploys, a retry of a
+  placement whose key has a fingerprint in the legacy format gets HTTP 409, also when the
+  request is the same. The retry does not change the original placement. Reconcile the
+  original placement before you submit the request with a new key: a new key can create a
+  second reservation. This change does not alter the stored fingerprint formats of buyer holds,
+  conversions (`op-convert`) or draw-downs (`grp-draw`). Golden tests pin their bytes.
 
 ## Consequences
 

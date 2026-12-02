@@ -362,7 +362,8 @@ the replay rule:
   the currency. A new fixed field that can contain `:` breaks this, and needs its own frame.
 - **Group placement.** `PlaceGroupReservation` has its own fingerprint (`reservations.go`). This
   section does not claim that it is framed against the same collision. TKT-313 (PR #410) owns that
-  framing.
+  framing. Its upgrade boundary for retries of keys stored before `grp-place/v2` is in
+  [ADR-027, Decision, Idempotency & audit](ADR-027-group-agency-reservations.md#decision).
 
 A second review pass argued the framing broke compatibility with fingerprints written by this
 ticket's own first commit. **Rejected on its premise:** that commit lives only on an unmerged

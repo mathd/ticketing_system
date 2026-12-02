@@ -16,6 +16,10 @@ Accepted
 **Amended by TKT-616 (2026-11-29)** — refund admission. One active refund per organizer and
 order in this process, separate from the saved retry. See § *TKT-616 amendment* below.
 
+**Amended by TKT-636 (2026-12-02)** — *TKT-616 amendment, item 8 only.* The exact-evidence rule
+applies to an unsettled request. A decided refusal of a first attempt and a decided refusal of a
+saved retry are separate cases.
+
 `POST /staff/authenticate` is **no longer public**: it is guarded like every other unsafe catalog
 operation, by a dedicated `CatalogStaffWriteCredential`. The **conclusion** changed; the
 **reasoning** did not. Decision 1's objection was to placing the *shared*
@@ -553,12 +557,17 @@ so it can expire or be evicted while its replay is in flight.
 7. **Lifetime.** The claim lasts for the local dispatch and its synchronous outcome handling. The
    upstream call and its body read use the five-second `withUpstreamDeadline`. The claim has no TTL
    of its own.
-8. **Exact evidence before a fresh form.** A response offers no fresh refund form while its action,
-   its blocking saved refund or its joined owner names a key that no exact evidence settled. Only a
+8. **Exact evidence before a fresh form for an unsettled request.** An ambiguous answer leaves its
+   request unsettled. A decided refusal of a saved retry settles that retry attempt and leaves the
+   original request unsettled. A decided refusal of a first attempt settles its key, because nothing
+   moved: that response can show a fresh correction form with the submitted terms when the other
+   form conditions permit it. A response offers no fresh refund form while its action, its blocking
+   saved refund or its joined owner names an unsettled key that no exact evidence settled. Only a
    success, a coded abandonment, or Commerce's scoped staff detail naming that exact key as
-   abandoned settles it. The expiry or eviction of the saved retry, and the retirement of another
-   key, do not. Such a response tells staff to reconcile. It says a refund may or may not have been
-   applied only for an ambiguous answer whose own key is still unsettled. The same applies to the
+   abandoned settles an unsettled key. The expiry or eviction of the saved retry, and the
+   retirement of another key, do not. Such a response tells staff to reconcile. It says a refund
+   may or may not have been applied only for an ambiguous answer whose own key is still unsettled.
+   The same applies to the
    saved refund that a response found before its staff detail read: unless that read names its exact
    key as abandoned or the response's own success for that request settles it, a response whose
    forms do not carry that request offers no fresh form and names that request by key and terms for

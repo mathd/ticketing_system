@@ -11,6 +11,11 @@ requires at least `5s` between `GATEWAY_PROXY_TIMEOUT` and its `HTTP_WRITE_TIMEO
 startup message. The gateway transport never sends a proxied write a second time. The replaced
 wording is kept at each changed paragraph.
 
+**Amended by TKT-636 (2026-12-02)**, *the scanner deadlines in Gateway deadline only.* The `30s`
+floor serves the live scan's decision window. Reconciliation has a 15-second abort timer for each
+batch, and the gateway budget bounds each proxied voided-ticket feed page. The replaced wording is
+kept at the changed paragraph.
+
 ## Context
 
 The validated review identified four runtime issues:
@@ -30,7 +35,9 @@ Add one gateway-wide `GATEWAY_PROXY_TIMEOUT`. It defaults to `30s`. The gateway 
 
 The gateway resolves its HTTP timeouts with `runtimecfg.GatewayHTTPFromEnv()`. Its `HTTP_WRITE_TIMEOUT` fallback is `35s`. `HTTPFromEnv()` and the five services keep `30s`. Compose sets only the gateway's defaults to `HTTP_WRITE_TIMEOUT=${HTTP_WRITE_TIMEOUT:-35s}` and `GATEWAY_PROXY_TIMEOUT=${GATEWAY_PROXY_TIMEOUT:-30s}`; the shared `&go-env` anchor keeps `30s`. A shared `HTTP_WRITE_TIMEOUT` override still reaches the gateway, so an explicit `30s` or less now stops gateway startup.
 
-The `30s` floor exists for the scanner (ADR-085 §2.4b). The scanner gives each scan, reconciliation and voided-ticket refresh 30 s, and its clock starts before the gateway's proxy timer. A budget of at least 30 s therefore cannot end the scanner's window early with a gateway 504. The first draft of this ADR used `25s`, which could do that. The five-second gap between the default proxy budget and the gateway write timeout is the same gap the `25s`/`30s` pair had.
+The `30s` floor exists for the scanner (ADR-085 §2.4b). A live scan has a 30 s decision window, and its scan clock starts before the scanner sends the request, so before the gateway's proxy timer. A budget of at least 30 s therefore cannot end the live scan's window early with a gateway 504. Reconciliation has its own deadline: the scanner starts a 15 s abort timer for each batch and clears it after the fetch and the response decode, before it applies the results locally. The voided-ticket refresh fetches pages until the cursor is `null`. The gateway bounds each proxied page with its proxy budget, and the browser has no deadline for the full refresh. The first draft of this ADR used `25s`, which could end a live scan's window early. The five-second gap between the default proxy budget and the gateway write timeout is the same gap the `25s`/`30s` pair had.
+
+> **Amended by TKT-636.** The original text was: "The scanner gives each scan, reconciliation and voided-ticket refresh 30 s, and its clock starts before the gateway's proxy timer. A budget of at least 30 s therefore cannot end the scanner's window early with a gateway 504. The first draft of this ADR used `25s`, which could do that." The scanner gives 30 s only to the live scan. Reconciliation uses a 15 s timer for each batch, and the voided-ticket refresh has no browser deadline.
 
 The gateway keeps the TKT-557 check that `HTTP_WRITE_TIMEOUT` is at least `30s`, and runs it before the proxy check. With a `30s` proxy floor and the `5s` headroom, every write timeout that check refuses is also refused by the proxy checks. For a write timeout below `30s`, the check only selects which message the operator sees. This order applies with every proxy budget: for example, a `40s` budget with a `29s` write timeout gets the TKT-557 write-floor message, not the proxy upper-bound message. The proxy checks also refuse a write timeout from `30s` to below `35s`, which the TKT-557 check accepts.
 

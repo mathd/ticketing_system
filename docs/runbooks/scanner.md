@@ -69,9 +69,11 @@ A failed outcome write does not give the scanner permission to choose another de
 
 Host desktop Chrome 155.0.8059.79 produced a native `TypeError`, whose constructor is `TypeError`
 and whose message is exactly `Failed to fetch`, on offline, route-abort and complete-POST socket-loss
-checks. Only that exact native promise-rejection shape selects the network fallback. There is no
-browser-family, user-agent or version gate. Android Chrome, other engines and later versions have
-not been tested. They select the fallback only on that same shape; other shapes need an operator.
+checks. Host desktop Chrome 158.0.8127.88 produced the same shape on the same three checks in the
+S-6 candidate browser run (evidence under `docs/sprints/S-6/evidence/`). Only that exact native
+promise-rejection shape selects the network fallback. There is no browser-family, user-agent or
+version gate. Android Chrome, other engines and other desktop Chrome versions have not been tested.
+They select the fallback only on that same shape; other shapes need an operator.
 Expected, not verified on iOS or Firefox: a network-loss scan needs an operator. Re-run the native
 browser checks after a Chrome update. The owner selects venue devices.
 
@@ -392,9 +394,9 @@ during connection startup, and 57P03 or 53300 from a statement instead of a conn
 above on all eight Access operations. That `500` does **not** mean that nothing happened: a handler
 can panic after a store commit. A panic after the headers aborts the response and keeps the status
 that was already sent. A killed process, a shutdown deadline, a network loss or an expired write can
-still lose a response. Both servers refuse an `HTTP_WRITE_TIMEOUT` below 30 s. The gateway's proxy
-budget (`GATEWAY_PROXY_TIMEOUT`, default 30 s, TKT-336) starts before Access's write deadline, so at
-the boundary it can expire first and turn a committed answer into a gateway `504`; the occurrence
+still lose a response. Both servers refuse an `HTTP_WRITE_TIMEOUT` below 30 s. The gateway's
+[proxy budget](../configuration.md#gateway) (`GATEWAY_PROXY_TIMEOUT`, default 30 s, TKT-336) starts
+before Access's write deadline, so at the boundary it can expire first and turn a committed answer into a gateway `504`; the occurrence
 stays uncertain. On a scan, that `504` arrives after the scanner's 30 s window and changes no scanner
 outcome. Equal values do not close this race. The recovered `500` on the other
 Access operations changes no eligibility: Commerce leaves a refund's ticket-voiding obligation
