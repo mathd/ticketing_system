@@ -344,8 +344,10 @@ const minimumGatewayProxyTimeout = 30 * time.Second
 // minimumGatewayWriteHeadroom is the smallest gap the gateway accepts between
 // GATEWAY_PROXY_TIMEOUT and its HTTP_WRITE_TIMEOUT (TKT-632, D1). The server
 // write deadline starts when the request headers are read, before the proxy
-// timer starts in the handler. The gap is the time the gateway has to send its
-// 504 after the proxy budget expires. 5 s is a policy choice: it keeps the
+// timer starts in the handler. The gap is the nominal time the gateway has to
+// send its 504 after the proxy budget expires. The time from reading the
+// request headers to the start of the proxy timer uses part of it, so the real
+// time is a little shorter. 5 s is a policy choice: it keeps the
 // default 30 s / 35 s pair and the 40 s / 45 s override valid. It is not
 // derived from a measured need.
 const minimumGatewayWriteHeadroom = 5 * time.Second

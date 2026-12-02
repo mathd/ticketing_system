@@ -50,8 +50,10 @@ the gateway alike. Compose itself accepts `29s`: both processes refuse it. Compo
 explicit `30s`: Access accepts it, and the gateway refuses it with the proxy upper-bound message. A
 value above `30s` and below `35s` is accepted by Access and refused by the gateway with the headroom
 message. That headroom message assumes the default `30s` proxy budget. With a larger budget, a write
-timeout equal to or below the budget gets the upper-bound message, and a write timeout less than `5s`
-above the budget gets the headroom message.
+timeout from `30s` to the budget gets the upper-bound message, and a write timeout less than `5s`
+above the budget gets the headroom message. Each proxy message applies only when the earlier startup
+checks pass (see [Gateway](#gateway)). A write timeout below `30s` always gets the TKT-557 write-floor
+message first: for example, a `40s` budget with a `29s` write timeout gets the write-floor message.
 
 To upgrade an `.env` that sets `HTTP_WRITE_TIMEOUT` below `35s` while `GATEWAY_PROXY_TIMEOUT` keeps
 its `30s` default, remove that line to use the split defaults. With another proxy budget, removing the
@@ -87,8 +89,8 @@ explicitly empty value; Compose replaces an empty value with the default.
 The gateway never sends a proxied write to the upstream a second time (TKT-632). A write is every
 method other than `GET`, `HEAD`, `OPTIONS` and `TRACE`, with or without a body or an idempotency
 header. Those four read methods keep the standard Go transport retries. When the reused upstream
-connection of a write fails before upstream headers and before the proxy budget expires, the gateway
-answers `502`. When the budget expires first, it still answers `504`. Over HTTP/1, a bodyless `POST`,
+connection of a write fails before upstream headers, the gateway answers `504` if the proxy budget has
+expired at the time its error handler checks the request context. If not, it answers `502`. Over HTTP/1, a bodyless `POST`,
 `PUT` or `PATCH` reaches the upstream as an empty chunked body. No upstream uses HTTP/2 today. For
 HTTP/2, the Go source shows that the transport can replace an unusable connection before it sends the
 request, and that it does not send a write a second time. That HTTP/2 path is not tested.

@@ -395,8 +395,10 @@ func apiProxy(u *url.URL, prefix string, stripAPIPrefix bool, opts ...proxyOptio
 		// A body copy that fails after ReverseProxy has written the upstream
 		// headers does not come here: ReverseProxy aborts the response. A write
 		// whose reused connection fails before upstream headers comes here once,
-		// because the transport does not send it again (TKT-632). It gets 502,
-		// or 504 when the proxy budget expired first.
+		// because the transport does not send it again (TKT-632). It gets 504
+		// when the proxy budget has expired at the time this handler checks the
+		// context, and 502 otherwise. A budget that expires after the transport
+		// error and before this check therefore also gives 504.
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, _ error) {
 			if errors.Is(context.Cause(r.Context()), errProxyBudgetExpired) {
 				w.WriteHeader(http.StatusGatewayTimeout)

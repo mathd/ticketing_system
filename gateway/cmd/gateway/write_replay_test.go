@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync"
@@ -43,7 +44,6 @@ type scriptedUpstream struct {
 	mu       sync.Mutex
 	conns    []net.Conn
 	receipts []upstreamReceipt
-	settleBy time.Time // when not zero, the read deadline of every connection
 }
 
 func newScriptedUpstream(t *testing.T) *scriptedUpstream {
@@ -86,9 +86,6 @@ func (u *scriptedUpstream) accept() {
 		u.mu.Lock()
 		u.conns = append(u.conns, c)
 		id := len(u.conns)
-		if !u.settleBy.IsZero() {
-			_ = c.SetReadDeadline(u.settleBy)
-		}
 		u.mu.Unlock()
 		u.wg.Add(1)
 		go u.serve(c, id)
@@ -139,36 +136,71 @@ func (u *scriptedUpstream) serve(c net.Conn, id int) {
 	}
 }
 
-// settle returns the receipts after the upstream has read all the bytes that
-// reached it. Call it after the gateway answered. Each attempt ended before
-// that answer, so its connection and its bytes are already in the kernel
-// queues. A deadline in the near future does not stop a read or an accept of
-// bytes and connections that are already queued. It only ends the wait for
-// more, so every reader stops after it has read what was sent. The wait group
-// orders the final read of the receipts after the last write to them.
-func (u *scriptedUpstream) settle(t *testing.T) []upstreamReceipt {
-	t.Helper()
-	deadline := time.Now().Add(200 * time.Millisecond)
-	u.mu.Lock()
-	u.settleBy = deadline
-	for _, c := range u.conns {
-		_ = c.SetReadDeadline(deadline)
-	}
-	u.mu.Unlock()
-	_ = u.ln.SetDeadline(deadline)
-	done := make(chan struct{})
-	go func() {
-		u.wg.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the scripted upstream did not stop reading")
-	}
+// snapshot returns a copy of the receipts. The upstream records a receipt and
+// reads its body before it answers or closes the connection, so each attempt
+// that ended before the gateway answered is complete in the copy. The copy
+// does not prove that no other attempt started: connAssignments counts the
+// attempts.
+func (u *scriptedUpstream) snapshot() []upstreamReceipt {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return append([]upstreamReceipt(nil), u.receipts...)
+}
+
+// connAssignment is one connection that the transport gave to an outbound
+// request. reused is true for a connection from the idle pool.
+type connAssignment struct {
+	path   string
+	reused bool
+}
+
+// connTrace wraps the proxy transport and records each connection assignment
+// with httptrace.GotConn. It attaches the trace to the outbound request before
+// the real RoundTrip. The transport calls GotConn once for each attempt, its
+// own retries included, before RoundTrip returns. Thus, when the gateway has
+// answered, the record holds every attempt, and the count depends on no
+// timer. httptrace.WithClientTrace keeps the hooks that ReverseProxy and the
+// tracing transport attach.
+type connTrace struct {
+	base http.RoundTripper
+
+	mu   sync.Mutex
+	conn []connAssignment
+}
+
+func (ct *connTrace) RoundTrip(r *http.Request) (*http.Response, error) {
+	path := r.URL.Path
+	trace := &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			ct.mu.Lock()
+			ct.conn = append(ct.conn, connAssignment{path: path, reused: info.Reused})
+			ct.mu.Unlock()
+		},
+	}
+	return ct.base.RoundTrip(r.WithContext(httptrace.WithClientTrace(r.Context(), trace)))
+}
+
+// assignments returns the connection assignments for one outbound path.
+func (ct *connTrace) assignments(path string) []connAssignment {
+	ct.mu.Lock()
+	defer ct.mu.Unlock()
+	var out []connAssignment
+	for _, a := range ct.conn {
+		if a.path == path {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// traceProxyTransport puts a connTrace around the current proxy transport for
+// one test. Call it before apiProxy, which reads the transport when it builds
+// the route.
+func traceProxyTransport(t *testing.T) *connTrace {
+	t.Helper()
+	ct := &connTrace{base: proxyTransport}
+	useProxyTransport(t, ct)
+	return ct
 }
 
 // warmUp sends one GET through the gateway, so that the upstream connection 1
@@ -192,9 +224,10 @@ func warmUp(t *testing.T, client *http.Client, gatewayURL string) {
 // GetBody, when a reused connection fails before the first response byte. Each
 // case below uses apiProxy and the production proxyTransport, warms the pool,
 // and then sends the request on the reused connection, which the upstream
-// closes after it reads the request. A write must reach the upstream once and
-// get an empty 502. A read keeps the standard transport retry and gets the 204
-// from a fresh connection. An unkeyed bodyless write is not replayable after
+// closes after it reads the request. A connTrace around the transport counts
+// the attempts. A write must get one connection, the reused one, and an empty
+// 502. A read keeps the standard transport retry: it gets the reused
+// connection and then a fresh one, and the 204 from the fresh one. An unkeyed bodyless write is not replayable after
 // the upstream read it, so it is not a case here. Its replay path is the
 // zero-byte retry in TestGatewayProxyDoesNotRetryAnUnwrittenWrite.
 func TestGatewayProxyDoesNotReplayWritesHTTP1(t *testing.T) {
@@ -239,6 +272,7 @@ func TestGatewayProxyDoesNotReplayWritesHTTP1(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			attempts := traceProxyTransport(t)
 			upstream := newScriptedUpstream(t)
 			proxy := apiProxy(upstream.url(t), "/api/test/", true)
 			gateway := httptest.NewServer(proxy)
@@ -281,7 +315,18 @@ func TestGatewayProxyDoesNotReplayWritesHTTP1(t *testing.T) {
 				status, respBody = resp.StatusCode, string(b)
 			}
 
-			receipts := upstream.settle(t)
+			// The attempt count comes from the transport, so a second attempt
+			// counts even if it fails before the upstream reads it.
+			conns := attempts.assignments("/write")
+			if tc.wantRetry {
+				if len(conns) != 2 || !conns[0].reused || conns[1].reused {
+					t.Fatalf("connection assignments = %+v, want the reused connection and then one fresh connection", conns)
+				}
+			} else if len(conns) != 1 || !conns[0].reused {
+				t.Fatalf("connection assignments = %+v for one %s, want only the reused connection (no write replay)", conns, tc.method)
+			}
+
+			receipts := upstream.snapshot()
 			if len(receipts) == 0 {
 				t.Fatalf("the upstream received no request; status = %d", status)
 			}
@@ -381,6 +426,7 @@ func TestGatewayProxyDoesNotRetryAnUnwrittenWrite(t *testing.T) {
 	}
 	t.Cleanup(base.CloseIdleConnections)
 	useProxyTransport(t, obs.WrapTransport(base))
+	attempts := traceProxyTransport(t)
 	dialedConns := func() []*zeroByteConn {
 		dialMu.Lock()
 		defer dialMu.Unlock()
@@ -408,7 +454,10 @@ func TestGatewayProxyDoesNotRetryAnUnwrittenWrite(t *testing.T) {
 		t.Fatalf("read response: %v", err)
 	}
 
-	receipts := upstream.settle(t)
+	if got := attempts.assignments("/write"); len(got) != 1 || !got[0].reused {
+		t.Fatalf("connection assignments = %+v, want only the reused connection (no transport retry)", got)
+	}
+	receipts := upstream.snapshot()
 	if got := conns[0].refused.Load(); got != 1 {
 		t.Fatalf("the reused connection refused %d writes, want 1 (the write must meet the reused connection)", got)
 	}

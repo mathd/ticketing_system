@@ -23,7 +23,6 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	otrace "go.opentelemetry.io/otel/trace"
 	"ticketing/shared/obs"
-	"ticketing/shared/runtimecfg"
 )
 
 // gatewayChildEnv makes this test binary run the real gateway entrypoint in a
@@ -530,72 +529,6 @@ func TestGatewayProxyTimeoutPostHeaderAbortsStream(t *testing.T) {
 	}
 }
 
-// TKT-632 (COS 2, A2): the server write deadline starts when the request
-// headers are read, before the proxy timer starts in the handler. With the
-// accepted 5s headroom between the two, the client still receives the
-// gateway's pre-header 504. This is the fast mechanism test: the proxy budget
-// is scaled to 1s and the gap stays 5s. The real 30s/35s pair through the
-// production setup is TestGatewayDefaultTimeoutsDeliverThePreHeader504.
-func TestGatewayProxyTimeoutAtWriteHeadroomBoundary(t *testing.T) {
-	const proxyBudget = time.Second
-	const writeTimeout = proxyBudget + 5*time.Second
-
-	var upstreamRequests atomic.Int32
-	var cancelOnce sync.Once
-	upstreamCanceled := make(chan struct{})
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamRequests.Add(1)
-		_, _ = io.Copy(io.Discard, r.Body)
-		// Hold before the response headers until the proxy cancels.
-		<-r.Context().Done()
-		cancelOnce.Do(func() { close(upstreamCanceled) })
-	}))
-	defer upstream.Close()
-
-	u, err := url.Parse(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewUnstartedServer(securityHeaders(apiProxy(u, "/api/test/", true, withProxyTimeout(proxyBudget))))
-	runtimecfg.HTTP{WriteTimeout: writeTimeout}.Apply(srv.Config)
-	// Without a write deadline the server would also deliver the 504, so the
-	// test must prove that the deadline is on the real server.
-	if srv.Config.WriteTimeout != writeTimeout {
-		t.Fatalf("server WriteTimeout = %v, want %v", srv.Config.WriteTimeout, writeTimeout)
-	}
-	srv.Start()
-	defer srv.Close()
-
-	// The watchdog is beyond the write deadline, so a lost 504 is a client
-	// error and not a client timeout that hides it.
-	client := &http.Client{Timeout: writeTimeout + 4*time.Second}
-	start := time.Now()
-	resp, err := client.Post(srv.URL+"/api/test/slow", "text/plain", strings.NewReader("client-body"))
-	elapsed := time.Since(start)
-	if err != nil {
-		t.Fatalf("the client received no response after %v: %v", elapsed, err)
-	}
-	body, err := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if err != nil {
-		t.Fatalf("read 504 body: %v", err)
-	}
-	if resp.StatusCode != http.StatusGatewayTimeout || len(body) != 0 {
-		t.Fatalf("status = %d body = %q, want an empty 504", resp.StatusCode, body)
-	}
-	if elapsed < proxyBudget || elapsed >= writeTimeout {
-		t.Fatalf("504 after %v, want it after the %v proxy budget and before the %v write deadline", elapsed, proxyBudget, writeTimeout)
-	}
-	select {
-	case <-upstreamCanceled:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the upstream request was not canceled after the proxy budget expired")
-	}
-	if got := upstreamRequests.Load(); got != 1 {
-		t.Fatalf("upstream requests = %d, want 1", got)
-	}
-}
-
 // withProcessEnv sets and unsets environment variables while fn runs, and
 // restores them before it returns. t.Setenv keeps its change until the test
 // ends, and a test that calls it cannot call t.Parallel. Call this only before
@@ -641,23 +574,36 @@ func withProcessEnv(t *testing.T, set map[string]string, unset []string, fn func
 // the production setup. With GATEWAY_PROXY_TIMEOUT and HTTP_WRITE_TIMEOUT
 // absent, buildGateway resolves the 30s budget and the 35s write timeout and
 // registers the routes. newServer, which run calls, applies the resolved write
-// timeout to the real server. The test applies no timeout itself. The upstream
-// holds before its response headers. The client must receive the gateway's
-// empty 504 after the 30s budget and before the 35s write deadline. The test
+// timeout to the real server. The test applies no timeout itself, and it
+// clears the five HTTP timeout variables so that no inherited value changes
+// the server. The upstream holds before its response headers. The client must
+// receive the gateway's empty 504 after the 30s budget. The server write
+// deadline closes the connection without a response, so a received 504 was
+// written before that deadline. The client clock also includes connection
+// setup and request delivery, so the test sets no upper bound on it. The test
 // waits 30s, so it runs in parallel.
 func TestGatewayDefaultTimeoutsDeliverThePreHeader504(t *testing.T) {
 	const wantProxy = 30 * time.Second
 	const wantWrite = 35 * time.Second
 
 	var upstreamRequests atomic.Int32
-	var cancelOnce sync.Once
-	upstreamCanceled := make(chan struct{})
+	// release ends a stalled upstream handler at cleanup, so that the close of
+	// the upstream server does not wait for it when the cancellation under
+	// test is lost. upstreamCanceled records only that cancellation.
+	release := make(chan struct{})
+	upstreamCanceled := make(chan struct{}, 1)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upstreamRequests.Add(1)
 		_, _ = io.Copy(io.Discard, r.Body)
 		// Hold before the response headers until the proxy cancels.
-		<-r.Context().Done()
-		cancelOnce.Do(func() { close(upstreamCanceled) })
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			select {
+			case upstreamCanceled <- struct{}{}:
+			default:
+			}
+		}
 	}))
 	t.Cleanup(upstream.Close)
 
@@ -666,7 +612,14 @@ func TestGatewayDefaultTimeoutsDeliverThePreHeader504(t *testing.T) {
 		routeEnv[envVar] = upstream.URL
 	}
 	var srv *http.Server
-	withProcessEnv(t, routeEnv, []string{"GATEWAY_PROXY_TIMEOUT", "HTTP_WRITE_TIMEOUT"}, func() {
+	timeoutEnv := []string{
+		"GATEWAY_PROXY_TIMEOUT",
+		"HTTP_WRITE_TIMEOUT",
+		"HTTP_READ_HEADER_TIMEOUT",
+		"HTTP_READ_TIMEOUT",
+		"HTTP_IDLE_TIMEOUT",
+	}
+	withProcessEnv(t, routeEnv, timeoutEnv, func() {
 		httpConfig, mux, err := buildGateway()
 		if err != nil {
 			t.Fatalf("buildGateway: %v", err)
@@ -686,9 +639,13 @@ func TestGatewayDefaultTimeoutsDeliverThePreHeader504(t *testing.T) {
 	}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
+	// Cleanups run in reverse order, so release runs before both servers
+	// close.
+	t.Cleanup(func() { close(release) })
 
 	// The watchdog is beyond the write deadline, so a lost 504 is a client
-	// error and not a client timeout that hides it.
+	// error and not a client timeout that hides it. It only fails a stuck
+	// fixture.
 	client := &http.Client{Timeout: wantWrite + 5*time.Second}
 	start := time.Now()
 	resp, err := client.Post("http://"+ln.Addr().String()+"/api/access/scans", "application/json", strings.NewReader(`{}`))
@@ -704,8 +661,8 @@ func TestGatewayDefaultTimeoutsDeliverThePreHeader504(t *testing.T) {
 	if resp.StatusCode != http.StatusGatewayTimeout || len(body) != 0 {
 		t.Fatalf("status = %d body = %q, want an empty 504", resp.StatusCode, body)
 	}
-	if elapsed < wantProxy || elapsed >= wantWrite {
-		t.Fatalf("504 after %v, want it after the %v proxy budget and before the %v write deadline", elapsed, wantProxy, wantWrite)
+	if elapsed < wantProxy {
+		t.Fatalf("504 after %v, want it after the %v proxy budget", elapsed, wantProxy)
 	}
 	select {
 	case <-upstreamCanceled:
