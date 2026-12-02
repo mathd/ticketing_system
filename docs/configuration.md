@@ -43,14 +43,23 @@ The other services keep their current policy.
 
 **The gateway's write default is `35s`; every other process keeps `30s`** (TKT-336,
 [ADR-073](adr/ADR-073-runtime-bounds-and-service-dependencies.md)). The binary and Compose both use
-these defaults. The gateway also needs `HTTP_WRITE_TIMEOUT` to be strictly greater than
-`GATEWAY_PROXY_TIMEOUT` (see [Gateway](#gateway)), so with the default `30s` proxy budget it refuses a
-write timeout of `30s` or less. A shell or `.env` value of `HTTP_WRITE_TIMEOUT` reaches Access and the
-gateway alike. Compose itself accepts `29s`: both processes refuse it. Compose also accepts an
-explicit `30s`: Access accepts it, and the gateway refuses it with the proxy upper-bound message.
+these defaults. The gateway also needs `HTTP_WRITE_TIMEOUT` to be at least `5s` greater than
+`GATEWAY_PROXY_TIMEOUT` (TKT-632, see [Gateway](#gateway)), so with the default `30s` proxy budget it
+refuses a write timeout below `35s`. A shell or `.env` value of `HTTP_WRITE_TIMEOUT` reaches Access and
+the gateway alike. Compose itself accepts `29s`: both processes refuse it. Compose also accepts an
+explicit `30s`: Access accepts it, and the gateway refuses it with the proxy upper-bound message. A
+value above `30s` and below `35s` is accepted by Access and refused by the gateway with the headroom
+message. That headroom message assumes the default `30s` proxy budget. With a larger budget, a write
+timeout from `30s` to the budget gets the upper-bound message, and a write timeout less than `5s`
+above the budget gets the headroom message. Each proxy message applies only when the earlier startup
+checks pass (see [Gateway](#gateway)). A write timeout below `30s` always gets the TKT-557 write-floor
+message first: for example, a `40s` budget with a `29s` write timeout gets the write-floor message.
 
-To upgrade an `.env` that sets `HTTP_WRITE_TIMEOUT=30s`, remove that line to use the split defaults,
-or set a value above the gateway's proxy budget, for example `45s` with `GATEWAY_PROXY_TIMEOUT=40s`.
+To upgrade an `.env` that sets `HTTP_WRITE_TIMEOUT` below `35s` while `GATEWAY_PROXY_TIMEOUT` keeps
+its `30s` default, remove that line to use the split defaults. With another proxy budget, removing the
+line does not help: the `35s` fallback does not leave `5s` above any budget greater than `30s`. Set
+`HTTP_WRITE_TIMEOUT` at least `5s` above the resolved budget, for example `45s` with
+`GATEWAY_PROXY_TIMEOUT=40s`.
 
 The proxy budget does not close the boundary race with Access. The gateway starts its proxy timer
 before the forwarded Access request starts Access's write deadline. With the defaults, the gateway's
@@ -68,11 +77,23 @@ registered route's env var is missing. The route table is explicit by design.
 
 `GATEWAY_PROXY_TIMEOUT` (default `30s`) is the upstream budget of every proxied request (TKT-336,
 [ADR-073](adr/ADR-073-runtime-bounds-and-service-dependencies.md)). The accepted range is
-`30s ≤ GATEWAY_PROXY_TIMEOUT < HTTP_WRITE_TIMEOUT`, using the gateway's resolved write timeout
-(default `35s`). The gateway checks, in this order, the TKT-557 write floor, a positive duration, the
-`30s` floor, and the strict upper bound, and refuses to start with a separate message for each. The
-`30s` floor keeps a gateway `504` from ending the scanner's 30 s window early. The binary refuses an
+`30s ≤ GATEWAY_PROXY_TIMEOUT` and `GATEWAY_PROXY_TIMEOUT + 5s ≤ HTTP_WRITE_TIMEOUT`, using the
+gateway's resolved write timeout (default `35s`). The gateway checks, in this order, the TKT-557 write
+floor, a positive duration, the `30s` floor, the strict upper bound, and the `5s` write headroom
+(TKT-632), and refuses to start with a separate message for each. The `30s` floor keeps a gateway
+`504` from ending the scanner's 30 s window early. The server write deadline starts before the proxy
+timer, so the headroom gives the gateway time to send its `504`. The `5s` gap is nominal: the time
+from reading the request headers to the start of the proxy timer uses part of it. The binary refuses an
 explicitly empty value; Compose replaces an empty value with the default.
+
+The gateway never sends a proxied write to the upstream a second time (TKT-632). A write is every
+method other than `GET`, `HEAD`, `OPTIONS` and `TRACE`, with or without a body or an idempotency
+header. Those four read methods keep the standard Go transport retries. When the reused upstream
+connection of a write fails before upstream headers, the gateway answers `504` if the proxy budget has
+expired at the time its error handler checks the request context. If not, it answers `502`. Over HTTP/1, a bodyless `POST`,
+`PUT` or `PATCH` reaches the upstream as an empty chunked body. No upstream uses HTTP/2 today. For
+HTTP/2, the Go source shows that the transport can replace an unusable connection before it sends the
+request, and that it does not send a write a second time. That HTTP/2 path is not tested.
 
 The budget covers active upstream I/O: headers, the response body, and upgraded connections. It does
 not guarantee that a `504` reaches a blocked or disconnected client. Before upstream headers, the

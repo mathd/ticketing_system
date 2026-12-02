@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -528,6 +529,151 @@ func TestGatewayProxyTimeoutPostHeaderAbortsStream(t *testing.T) {
 	}
 }
 
+// withProcessEnv sets and unsets environment variables while fn runs, and
+// restores them before it returns. t.Setenv keeps its change until the test
+// ends, and a test that calls it cannot call t.Parallel. Call this only before
+// t.Parallel, while no other test of this package runs.
+func withProcessEnv(t *testing.T, set map[string]string, unset []string, fn func()) {
+	t.Helper()
+	type saved struct {
+		value string
+		ok    bool
+	}
+	prev := map[string]saved{}
+	remember := func(name string) {
+		if _, done := prev[name]; !done {
+			value, ok := os.LookupEnv(name)
+			prev[name] = saved{value: value, ok: ok}
+		}
+	}
+	defer func() {
+		for name, p := range prev {
+			if p.ok {
+				_ = os.Setenv(name, p.value)
+			} else {
+				_ = os.Unsetenv(name)
+			}
+		}
+	}()
+	for _, name := range unset {
+		remember(name)
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatalf("unsetenv %s: %v", name, err)
+		}
+	}
+	for name, value := range set {
+		remember(name)
+		if err := os.Setenv(name, value); err != nil {
+			t.Fatalf("setenv %s: %v", name, err)
+		}
+	}
+	fn()
+}
+
+// TKT-632 (D7): the accepted default pair delivers the pre-header 504 through
+// the production setup. With GATEWAY_PROXY_TIMEOUT and HTTP_WRITE_TIMEOUT
+// absent, buildGateway resolves the 30s budget and the 35s write timeout and
+// registers the routes. newServer, which run calls, applies the resolved write
+// timeout to the real server. The test applies no timeout itself, and it
+// clears the five HTTP timeout variables so that no inherited value changes
+// the server. The upstream holds before its response headers. The client must
+// receive the gateway's empty 504 after the 30s budget. The server write
+// deadline closes the connection without a response, so a received 504 was
+// written before that deadline. The client clock also includes connection
+// setup and request delivery, so the test sets no upper bound on it. The test
+// waits 30s, so it runs in parallel.
+func TestGatewayDefaultTimeoutsDeliverThePreHeader504(t *testing.T) {
+	const wantProxy = 30 * time.Second
+	const wantWrite = 35 * time.Second
+
+	var upstreamRequests atomic.Int32
+	// release ends a stalled upstream handler at cleanup, so that the close of
+	// the upstream server does not wait for it when the cancellation under
+	// test is lost. upstreamCanceled records only that cancellation.
+	release := make(chan struct{})
+	upstreamCanceled := make(chan struct{}, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamRequests.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		// Hold before the response headers until the proxy cancels.
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			select {
+			case upstreamCanceled <- struct{}{}:
+			default:
+			}
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	routeEnv := map[string]string{}
+	for _, envVar := range routes {
+		routeEnv[envVar] = upstream.URL
+	}
+	var srv *http.Server
+	timeoutEnv := []string{
+		"GATEWAY_PROXY_TIMEOUT",
+		"HTTP_WRITE_TIMEOUT",
+		"HTTP_READ_HEADER_TIMEOUT",
+		"HTTP_READ_TIMEOUT",
+		"HTTP_IDLE_TIMEOUT",
+	}
+	withProcessEnv(t, routeEnv, timeoutEnv, func() {
+		httpConfig, mux, err := buildGateway()
+		if err != nil {
+			t.Fatalf("buildGateway: %v", err)
+		}
+		srv = newServer(httpConfig, mux, slog.New(slog.DiscardHandler))
+	})
+	t.Parallel()
+
+	// Without a write deadline the server would also deliver the 504, so the
+	// test must prove that the production setup put the deadline on the server.
+	if srv.WriteTimeout != wantWrite {
+		t.Fatalf("server WriteTimeout = %v, want the resolved default %v", srv.WriteTimeout, wantWrite)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	// Cleanups run in reverse order, so release runs before both servers
+	// close.
+	t.Cleanup(func() { close(release) })
+
+	// The watchdog is beyond the write deadline, so a lost 504 is a client
+	// error and not a client timeout that hides it. It only fails a stuck
+	// fixture.
+	client := &http.Client{Timeout: wantWrite + 5*time.Second}
+	start := time.Now()
+	resp, err := client.Post("http://"+ln.Addr().String()+"/api/access/scans", "application/json", strings.NewReader(`{}`))
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("the client received no response after %v: %v", elapsed, err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatalf("read 504 body: %v", err)
+	}
+	if resp.StatusCode != http.StatusGatewayTimeout || len(body) != 0 {
+		t.Fatalf("status = %d body = %q, want an empty 504", resp.StatusCode, body)
+	}
+	if elapsed < wantProxy {
+		t.Fatalf("504 after %v, want it after the %v proxy budget", elapsed, wantProxy)
+	}
+	select {
+	case <-upstreamCanceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the upstream request was not canceled after the proxy budget expired")
+	}
+	if got := upstreamRequests.Load(); got != 1 {
+		t.Fatalf("upstream requests = %d, want 1", got)
+	}
+}
+
 func TestGatewayProxyWebSocketUpgrade(t *testing.T) {
 	upstreamDone := make(chan struct{})
 
@@ -762,6 +908,22 @@ func TestGatewayStartupRefusesAProxyBudgetEqualToTheWriteTimeout(t *testing.T) {
 	out, err := runGatewayChild(t, "HTTP_WRITE_TIMEOUT=30s")
 	if err == nil || !strings.Contains(out, "GATEWAY_PROXY_TIMEOUT (30s) must be less than HTTP_WRITE_TIMEOUT (30s)") {
 		t.Fatalf("err=%v, want the proxy upper-bound refusal; output:\n%s", err, out)
+	}
+}
+
+// TKT-632 (D1, D2): an explicit 34.999999999s write timeout passes the TKT-557
+// floor and the strict upper bound against the default 30s proxy budget. It
+// leaves 1ns less than the 5s headroom. Startup refuses with the headroom
+// message before route setup, so the child never reaches the missing route.
+func TestGatewayStartupRefusesInsufficientProxyWriteHeadroom(t *testing.T) {
+	out, err := runGatewayChild(t, "HTTP_WRITE_TIMEOUT=34.999999999s")
+	want := "GATEWAY_PROXY_TIMEOUT (30s) leaves 4.999999999s before HTTP_WRITE_TIMEOUT (34.999999999s); " +
+		"the gateway needs at least 5s to send its 504"
+	if err == nil || !strings.Contains(out, want) {
+		t.Fatalf("err=%v, want the headroom refusal; output:\n%s", err, out)
+	}
+	if strings.Contains(out, "_URL not set") || strings.Contains(out, "must be less than HTTP_WRITE_TIMEOUT") {
+		t.Fatalf("the gateway reported another error; output:\n%s", out)
 	}
 }
 
