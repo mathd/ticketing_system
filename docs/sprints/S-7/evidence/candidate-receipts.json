@@ -1,0 +1,141 @@
+{
+  "candidate": "52378e267716a6e614341b191a629a0e07d3b88e",
+  "reviewedCandidate": "746f72a51d3dce34fdc05ad92772926ba551b01c",
+  "packetDigest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b",
+  "packetPath": "packet.md.gz",
+  "note": "Top-level receipts are from the reviewed candidate 746f72a5 (packet runs.json indexes them). final/ holds the fresh checks on the final candidate 52378e26 (S-7 correction record). final/gate.log.gz is the full .gate.log.",
+  "receipts": [
+    {
+      "path": "browser.log.gz",
+      "sha256Uncompressed": "02ee0dd2b78b23d998c359275bc7841f2099652fbe8e55be83c07cf664852548"
+    },
+    {
+      "path": "deps.log.gz",
+      "sha256Uncompressed": "599db88849291168da0b63b756b162c88a67d16b5c77a053c2656a550fd5170e"
+    },
+    {
+      "path": "effective-config.json.gz",
+      "sha256Uncompressed": "60781c221e1dcbb493c6008cbac22513620125c5d4e4586027d3f9de35f1b4de"
+    },
+    {
+      "path": "final/browser.log.gz",
+      "sha256Uncompressed": "30b91c5fdd3e3680b801dd83d52164c722e02a7ad7ef6006aa5f773f5b1b521b"
+    },
+    {
+      "path": "final/gate.log.gz",
+      "sha256Uncompressed": "d604c589dadd886ddb587d79fe899b3c18546eee2d54bbf7eca3513a68a3a09a"
+    },
+    {
+      "path": "final/gate.verdict.gz",
+      "sha256Uncompressed": "fe727ecf0f53d5d8fa8a2c508c6c101c3530bc607d819f7d345f36ba2000d8e7"
+    },
+    {
+      "path": "final/hermetic.log.gz",
+      "sha256Uncompressed": "9629398c3b211db28ba3da53e22a44b26fd042293ba14d69c596c5142afe8664"
+    },
+    {
+      "path": "final/hold-picker.log.gz",
+      "sha256Uncompressed": "3514ceefd785e50043dcb7399212cf80abd607b388e830a6fbc1216dc21c2266"
+    },
+    {
+      "path": "final/pinned.log.gz",
+      "sha256Uncompressed": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "final/preflight-browser.log.gz",
+      "sha256Uncompressed": "08feba8610ff6dcc0e57bc267d2c87a77b544842d9ea4b3baa7abdd1f58badc9"
+    },
+    {
+      "path": "final/preflight-gate.log.gz",
+      "sha256Uncompressed": "72bdee3d78774ba0c904c1ca5142189aaa5a5b434cf3512c5ed186a3bff4622c"
+    },
+    {
+      "path": "final/preflight-hermetic.log.gz",
+      "sha256Uncompressed": "e61b3c80d122fe0f147cb105189313843d6b5fd30c4f80200c5b99531413c163"
+    },
+    {
+      "path": "final/receipt-assert.log.gz",
+      "sha256Uncompressed": "1ed4bb0c0fa06b4a2795935ce2b009b715fa457c1961327f376dc557af5866ed"
+    },
+    {
+      "path": "final/s2-after.sha256.gz",
+      "sha256Uncompressed": "a0dc71db1230ab0dd9a9a81d93bec4c9c508a4ac1429453fb7a24c207886c5d6"
+    },
+    {
+      "path": "final/s2-before.sha256.gz",
+      "sha256Uncompressed": "a0dc71db1230ab0dd9a9a81d93bec4c9c508a4ac1429453fb7a24c207886c5d6"
+    },
+    {
+      "path": "final/self-check.log.gz",
+      "sha256Uncompressed": "29dd2931eb07fe93807745eb98cf06a6965f6665937cdff34952732d43d2c886"
+    },
+    {
+      "path": "final/steps.log.gz",
+      "sha256Uncompressed": "5b3259e421128d3d8fb8987c2a6cc65fc0a91112c892db506593e7dbbde01f1b"
+    },
+    {
+      "path": "gate.log.gz",
+      "sha256Uncompressed": "78c2f10947b4c8df7cc1aea53141a685de06f6b7036cf2d131023998bc572266"
+    },
+    {
+      "path": "gate.verdict.gz",
+      "sha256Uncompressed": "b34393cd1b96707c9d9e71bd61761e560137f17b5e6c2a22f33f6524fae07b85"
+    },
+    {
+      "path": "hermetic.log.gz",
+      "sha256Uncompressed": "d0e59e7049c8fb6b51154d39ff34ba91e04e0a806c5294e3863586e485aea64f"
+    },
+    {
+      "path": "hold-picker.log.gz",
+      "sha256Uncompressed": "5edfa429f98851246a63f8bb75a7a3f0e7d4e86efdc9bbd50a2ee376568ba48e"
+    },
+    {
+      "path": "metrics-at-cutoff.json.gz",
+      "sha256Uncompressed": "1ec3ebdc96516466ae1aeb98d0e6e330c7c5c11b647778118c227ba59100f3d1"
+    },
+    {
+      "path": "packet.md.gz",
+      "sha256Uncompressed": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+    },
+    {
+      "path": "preflight.log.gz",
+      "sha256Uncompressed": "505265e1cb06f78c5c2ee5c16e892fee269a11ea5e12568390e67a21684d0b16"
+    },
+    {
+      "path": "receipt_assert.py",
+      "sha256Uncompressed": "7a71d4594913d4b29c1a4ec6a607b5d429933def42a3e9955f1bb24820c0f699"
+    },
+    {
+      "path": "runs.json.gz",
+      "sha256Uncompressed": "523101053ff84afecabca4dfce0f4d660caa350ed80775bf3670251efafe555f"
+    },
+    {
+      "path": "scanner-receipt-assert.txt.gz",
+      "sha256Uncompressed": "4734e0299543344d74014dce597a03952f98e040c7a118c2b81e326c7e8b3488"
+    },
+    {
+      "path": "scanner-receipt-check.txt.gz",
+      "sha256Uncompressed": "4d05303541a87631f3e4342a1c7d038adbb3afefd3ba0c88e30df2c5eae04110"
+    },
+    {
+      "path": "scanner-self-check.log.gz",
+      "sha256Uncompressed": "3a5d9e509e038018543e77f1716896c29e449fba6b7b58c32f8b33704153f73b"
+    },
+    {
+      "path": "scanner-supplement-readback.json.gz",
+      "sha256Uncompressed": "0fff44b3b57d589f84ce93cc7a18c88e795e916857f7fd15fc81a68940e65828"
+    },
+    {
+      "path": "scanner-v1-sha256.txt.gz",
+      "sha256Uncompressed": "0e8ab02b2a495b12f3a061a9dd7a14a33fb94a67bd9323ab659120ddf11b48ed"
+    },
+    {
+      "path": "storefront-build.log.gz",
+      "sha256Uncompressed": "9bccadbab332b7087e7474e8400b80c6581e0982213b358b58c4f622af198873"
+    },
+    {
+      "path": "storefront-tsc.log.gz",
+      "sha256Uncompressed": "f943c60c536ac690e43eed5b570a9d74f7780751f7c945c9f1c6544f5e24d5ce"
+    }
+  ]
+}

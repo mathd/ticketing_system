@@ -1,0 +1,1926 @@
+{
+  "schemaVersion": 1,
+  "report": {
+    "id": "S-7-release",
+    "version": 1,
+    "language": "en",
+    "generatedAt": "2026-12-03T22:41:29Z",
+    "preparedBy": "claude-opus-5-5",
+    "packetDigest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b",
+    "fictional": false
+  },
+  "project": {
+    "key": "TKT",
+    "name": "Ticketing System"
+  },
+  "sprint": {
+    "vault": "sdlc",
+    "key": "S-7",
+    "name": "Sprint 7: reservation retry and scanner latency evidence",
+    "goal": "Let a buyer reserve the same selection again after a first hold arrives expired, and finish the local scanner latency evidence needed for the 500 ms acceptance profile.",
+    "state": "active",
+    "startDate": "2026-12-07T09:00:00-05:00",
+    "endDate": "2026-12-21T17:00:00-05:00",
+    "scopeDigest": "86ebe1264c77732b437d9e8a29195f7adfc178f7d49b24fd3a75a5673c7f8f97",
+    "closureTask": "TKT-642"
+  },
+  "release": {
+    "repository": "https://github.com/mathd/ticketing_system",
+    "base": {
+      "ref": null,
+      "sha": "e183a042164a1501ba0e0e373d571a600fd638e3"
+    },
+    "candidate": {
+      "sha": "52378e267716a6e614341b191a629a0e07d3b88e",
+      "url": "https://github.com/mathd/ticketing_system/commit/52378e267716a6e614341b191a629a0e07d3b88e"
+    },
+    "publishTag": false,
+    "tag": null
+  },
+  "outcome": {
+    "readiness": "ready",
+    "headline": "Sprint 7 lets a buyer reserve the same selection again after a first hold that arrives expired, and adds dated scanner latency evidence on the pinned source, with its documentation corrected to that limit. The four High harness findings are accepted by the owner and owned by TKT-647.",
+    "summary": "The four delivered members (TKT-289, TKT-492, TKT-641 and the added TKT-648) are in the final candidate 52378e26; the closure task TKT-642 publishes this report after it. The sprint review ran on 746f72a5. Its documentation audit found that the TKT-492 README and RESULTS still claimed more than amendment 1 allows, so the owner added the docs-only member TKT-648 (amendment 2). On 52378e26 the full gate, the hermetic smoke, 17 host Chrome specs with real submissions (including the expired-first reservation and TKT-566 mixed reconciliation), the 77-case HoldPicker suite and 78 receipt assertions passed again. The TKT-492 claim is limited to honest runs on the pinned source 036f776f; it is not proof against tampering, and its exact A/B notice is the pinned scanner's text, not the candidate's. The one production change is HoldPicker.tsx (+17/−5). The sprint review found no product defect and no Critical or High finding. Four sprint-review findings (Medium or Low) are deferred to TKT-647, which also owns the fourteen TKT-492 round 5 findings (four High accepted by the owner, ten listed below as residual risks); TKT-489 is blocked by TKT-647 before it reuses the scanner harness."
+  },
+  "scope": {
+    "summary": "Five members: four delivered work items and the closure task TKT-642, which validates the release and publishes this report. Four were planned; TKT-648 was added by brief amendment 2 after the sprint review found that the TKT-492 README and RESULTS claimed more than amendment 1 allows (DOC-A1). TKT-289 makes a buyer's first reservation response that is already expired show \"Hold expired\" at once and lets the same selection reserve again with a new key. TKT-492 adds a dated supplement to the September scanner latency evidence: seven honest runs on the pinned source 036f776f that keep the observed offline fields and check the operator conflict notice. TKT-641 removes 72 net test lines from the HoldPicker tests. TKT-648 corrects the TKT-492 README and RESULTS to the amendment 1 limits, documentation only. Production scanner optimization, the TKT-489 performance run and unknown-checkout recovery (TKT-505, outside TKT-289 D8) stay outside S-7. The only production change in the release is web/storefront/src/components/HoldPicker.tsx (+17/−5).",
+    "items": [
+      {
+        "key": "TKT-289",
+        "title": "A zero-duration reservation renders as held and its retry replays the same dead hold",
+        "origin": "planned",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "Scope narrowed by owner decision D8 to the first usable response that never exposed checkout. Unknown-checkout recovery stays with TKT-505. Ordinary countdown expiry, refused seats on an expired replay, the 402 retry case and a stale Reserve completion are follow-ups TKT-643 to TKT-646. PR #580."
+      },
+      {
+        "key": "TKT-492",
+        "title": "TKT-19 S6: Define and measure the local scan latency profile",
+        "origin": "planned",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "Spike. The September v1 runs keep their original receipts. The 2026-12-03 supplement is evidence from honest runs on the pinned source 036f776f, not tamper-resistant proof (brief amendment 1). Four High harness findings are accepted by the owner (D19); TKT-647 owns them. PR #581."
+      },
+      {
+        "key": "TKT-641",
+        "title": "Simplify the S-7 sprint diff",
+        "origin": "planned",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "One file, web/storefront/test/HoldPicker.test.tsx, +32/−104. No cut in the TKT-492 harness or evidence, which are pinned to their receipts (D1). PR #582."
+      },
+      {
+        "key": "TKT-648",
+        "title": "Correct the TKT-492 evidence README and RESULTS claims to the S-7 amendment 1 limits",
+        "origin": "added",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "Added by amendment 2 (owner: \"Add docs-only member (Recommended)\"). docs/evidence/TKT-492/README.md and RESULTS.md only (+39/−31 from 746f72a5); the pinned scripts, profile, runs and verification files are byte-identical. One AI-review round, six findings fixed. PR #583, merge 52378e26, the final candidate."
+      }
+    ]
+  },
+  "areas": {
+    "implementation": {
+      "status": "passed",
+      "decision": "HUMAN_REVIEW",
+      "round": 1,
+      "reviewers": [
+        "gpt-6.2-sol"
+      ],
+      "findings": {
+        "raised": 4,
+        "resolved": 2,
+        "deferred": 2
+      },
+      "summary": "Round 1 found no product defect. The HoldPicker change follows TKT-289 D8, D11 and D13, and the TKT-641 test cut keeps the mutation proofs. Four findings concern the TKT-492 evidence: IMPL-1 (the README and RESULTS call the archived v1 runs strict-valid passes), IMPL-2 (the baseline analyzer counts an unknown online 502 as a correctness failure), IMPL-A1 (TKT-489 did not carry the owner's reuse condition; fixed on the board) and IMPL-A2 (the current analyzer writes its reports before it exits on a harness mismatch; the report warns, the fix is in TKT-647). TKT-648 fixed IMPL-1 in the README and RESULTS (amendment 2, D15). IMPL-2 and the IMPL-A2 analyzer change are deferred to TKT-647 under D12.",
+      "evidence": [
+        {
+          "label": "S-7 review packet, round 1",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+          }
+        },
+        {
+          "label": "Initial lens result",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "49f8d1fe0b6602af2ff1b2b842dd928864d27eea922be217c3b7e88f0d709011"
+          }
+        },
+        {
+          "label": "Round 1 implementation record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "f52b2e0e55ab30a1e24b8a4b970d9df5e214b1b96f7f05b1bdd47584e497bca8"
+          }
+        }
+      ]
+    },
+    "verification": {
+      "status": "passed",
+      "decision": "HUMAN_REVIEW",
+      "round": 1,
+      "reviewers": [
+        "gpt-6.2-sol"
+      ],
+      "findings": {
+        "raised": 5,
+        "resolved": 4,
+        "deferred": 1
+      },
+      "summary": "Each release criterion has proof at the tier the plans chose: the component suite (77 cases) for the key and timer behavior, host Chrome for the two real submissions and the Pay control, and the seven supplement runs for the TKT-492 claim on the pinned source. VER-1 (the live 502 control proves capture, not the classification) is fixed in this report and, through TKT-648, in the README; VER-2 (an uncalled runner branch) is deferred; VER-3 (a redundant mutation) is noted. The audit added two Low findings (VER-A1 image pins, VER-A2 a single port preflight), both fixed in this report. An extra claude-sonnet-5-5 lens (TKT-642 D13, D14) found VER-S1: the exact A/B notice was observed only on the pinned scanner, and the candidate renders a different text. The audit confirmed it; this report states it, and TKT-647 owns the move.",
+      "evidence": [
+        {
+          "label": "S-7 review packet, round 1",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+          }
+        },
+        {
+          "label": "Initial lens result",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "da120ecd864b8046a895c0142fe92dbef63e3c74d895bc41523745e98aa115f8"
+          }
+        },
+        {
+          "label": "Extra Sonnet lens result",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "4f7f42ff5ee9ade3fcddc47097f9d576f8563dff90a6cd61804afcbed6f745de"
+          }
+        },
+        {
+          "label": "Round 1 verification record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "b5ab28a4b544f557c19b672481cf9d3c5725f8d19edc3c5ef94af61c19712572"
+          }
+        }
+      ]
+    },
+    "documentation": {
+      "status": "passed",
+      "decision": "HUMAN_REVIEW",
+      "round": 1,
+      "reviewers": [
+        "gpt-6.2-sol"
+      ],
+      "findings": {
+        "raised": 9,
+        "resolved": 9,
+        "deferred": 0
+      },
+      "summary": "The initial lens found DOC-1 to DOC-4 (all Medium): the TKT-492 README and RESULTS claimed more than the accepted runs show. The audit read the report draft and found DOC-A1 (D12 could not defer the correction of current release documentation), DOC-A2 (the lower-severity TKT-492 risks were missing), DOC-A3 (the analyzer warning was missing from C7), DOC-A4 (scope wording, TKT-505) and DOC-A5 (digest labels). The owner added the docs-only member TKT-648 (amendment 2), which corrected README and RESULTS; this report fixes the other four. All nine are fixed.",
+      "evidence": [
+        {
+          "label": "S-7 review packet, round 1",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+          }
+        },
+        {
+          "label": "Initial lens result",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "ee9b805ffc42382a487c2a2c751fdeac6447a96667079a3dbd2c3f61d7430c60"
+          }
+        },
+        {
+          "label": "Round 1 documentation record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "669c27bbf49e714ef542c0a1a45904d7587cf4e89cbe9f0bcf9474902e36b33d"
+          }
+        }
+      ]
+    },
+    "retrospective": {
+      "status": "passed",
+      "decision": "HUMAN_REVIEW",
+      "round": 1,
+      "reviewers": [
+        "gpt-6.2-sol"
+      ],
+      "findings": {
+        "raised": 6,
+        "resolved": 5,
+        "deferred": 1
+      },
+      "summary": "The retrospective found three record defects in the sprint data: the TKT-492 round 5 record marks all fourteen findings fixed (RETRO-1), the time data was not pinned to the cutoff (RETRO-2), and executable evidence scripts were counted as docs (RETRO-3). All three are fixed in the measurements. The audit added RETRO-A1 (fixed on the board), RETRO-A2 (TKT-492 D20 records the exception; the check is deferred to TKT-647) and RETRO-A3 (C7 states which checks need the local-only commits). Six candidates are below.",
+      "evidence": [
+        {
+          "label": "S-7 review packet, round 1",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+          }
+        },
+        {
+          "label": "Initial lens result",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "18d7e49ac74fa7a1bffbf1d114e80846baf1a68bced9308d32382a39d9e615b1"
+          }
+        },
+        {
+          "label": "Round 1 retrospective record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "309fa5490cdb4032a1244250c0727e77804a589cb3e54c4e034a9a3a79195109"
+          }
+        }
+      ]
+    }
+  },
+  "checks": [
+    {
+      "id": "C1",
+      "name": "Full local gate on the final candidate",
+      "kind": "gate",
+      "required": true,
+      "status": "passed",
+      "command": "make check",
+      "detail": "Exit 0, 20:52:32Z to 21:09:01Z on 2026-12-03. .gate.verdict: PASS exit=0 head=52378e267716a6e614341b191a629a0e07d3b88e tree=4385b1e73ac74371347eaa5e81aca1a86d170a5b. The value after tree= is the gate digest (scripts/gate.sh --digest), not the Git tree. Smoke ran on slot 2 with the parts services-inventory, services-rest, e2e and e2e-slow; the gate also built the storefront (astro sync, tsc --noEmit, astro build). The reviewed candidate 746f72a5 passed the same gate at 18:21:17Z to 18:38:08Z (gate digest 1e347386…). Environment: every Dockerfile and compose.yaml pins its base and service images by sha256 digest (Go, Node, nginx, distroless, PostgreSQL, NATS), and the hermetic BuildKit output shows the same references; the resolved platform image IDs were not captured. A Linux and Windows listener check ran before each stack on the final candidate (gate, hermetic and browser) and found all slot ports free; on the reviewed candidate one check ran at 18:19:48Z, before the gate only.",
+      "evidence": [
+        {
+          "label": "S-7 correction verification record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "0d1f4893b2b4ee74db1f6ce07261680e46a91fc937d37a24b2f2b4c0dbc3fe41"
+          }
+        },
+        {
+          "label": "Receipt in evidence/final/gate.verdict.gz, uncompressed sha256 fe727ecf0f53d5d8fa8a2c508c6c101c3530bc607d819f7d345f36ba2000d8e7",
+          "url": null
+        },
+        {
+          "label": "Receipt in evidence/final/gate.log.gz, uncompressed sha256 d604c589dadd886ddb587d79fe899b3c18546eee2d54bbf7eca3513a68a3a09a",
+          "url": null
+        },
+        {
+          "label": "Receipt in evidence/final/preflight-gate.log.gz, uncompressed sha256 72bdee3d78774ba0c904c1ca5142189aaa5a5b434cf3512c5ed186a3bff4622c",
+          "url": null
+        },
+        {
+          "label": "S-7 review packet, round 1 (S-7 sprint-review summary)",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+          }
+        },
+        {
+          "label": "Receipt in evidence/gate.verdict.gz (reviewed candidate), uncompressed sha256 b34393cd1b96707c9d9e71bd61761e560137f17b5e6c2a22f33f6524fae07b85",
+          "url": null
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "C2",
+      "name": "Hermetic smoke on Docker-built images",
+      "kind": "e2e",
+      "required": true,
+      "status": "passed",
+      "command": "STRIPE_SECRET_KEY=fake make smoke-hermetic",
+      "detail": "Exit 0 on the final candidate, 21:09:02Z to 21:17:40Z, slot 2. Parts e2e and e2e-slow. The fake payment provider; no paid call. The reviewed candidate also passed (18:38:17Z to 18:47:06Z).",
+      "evidence": [
+        {
+          "label": "S-7 correction verification record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "0d1f4893b2b4ee74db1f6ce07261680e46a91fc937d37a24b2f2b4c0dbc3fe41"
+          }
+        },
+        {
+          "label": "Receipt in evidence/final/hermetic.log.gz, uncompressed sha256 9629398c3b211db28ba3da53e22a44b26fd042293ba14d69c596c5142afe8664",
+          "url": null
+        },
+        {
+          "label": "Receipt in evidence/final/preflight-hermetic.log.gz, uncompressed sha256 e61b3c80d122fe0f147cb105189313843d6b5fd30c4f80200c5b99531413c163",
+          "url": null
+        },
+        {
+          "label": "Receipt in evidence/hermetic.log.gz (reviewed candidate), uncompressed sha256 d0e59e7049c8fb6b51154d39ff34ba91e04e0a806c5294e3863586e485aea64f",
+          "url": null
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "C3",
+      "name": "Maintained submitting browser suite in host Chrome",
+      "kind": "e2e",
+      "required": true,
+      "status": "passed",
+      "command": "STRIPE_SECRET_KEY=fake make browser",
+      "detail": "Exit 0 on the final candidate, 21:17:40Z to 21:21:56Z, slot 27, Google Chrome 158.0.8127.88, 17 spec entrypoints. expired-first-reserve.mjs: the first Reserve gets an injected expired 201 (a Playwright route, so it never reaches Commerce) and shows exactly \"Hold expired\" with no checkout form; the second Reserve reaches Commerce, returns 201 and shows a visible Pay control; exactly two reservation POSTs from one mount with identical terms and distinct, nonempty idempotency keys. checkout.mjs and checkout-fr.mjs: Pay posts through the storefront bridge, no checkout form returns after confirmation, and a released checkout answers the qualifying 408 and enables Reserve again. scanner.mjs: PASS TKT-566 mixed-reconciliation, which asserts the candidate scanner's exact aggregate notice for its own batch. The protected S-2 file had sha256 677c6e65… before the run; the run rewrote it; the pre-run bytes were restored and the hash after is the same. The reviewed candidate passed the same suite (18:47:23Z to 18:51:34Z).",
+      "evidence": [
+        {
+          "label": "S-7 correction verification record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "0d1f4893b2b4ee74db1f6ce07261680e46a91fc937d37a24b2f2b4c0dbc3fe41"
+          }
+        },
+        {
+          "label": "Receipt in evidence/final/browser.log.gz, uncompressed sha256 30b91c5fdd3e3680b801dd83d52164c722e02a7ad7ef6006aa5f773f5b1b521b",
+          "url": null
+        },
+        {
+          "label": "Receipt in evidence/final/preflight-browser.log.gz, uncompressed sha256 08feba8610ff6dcc0e57bc267d2c87a77b544842d9ea4b3baa7abdd1f58badc9",
+          "url": null
+        },
+        {
+          "label": "expired-first-reserve.mjs at the candidate",
+          "url": "https://github.com/mathd/ticketing_system/blob/52378e267716a6e614341b191a629a0e07d3b88e/test/browser/expired-first-reserve.mjs"
+        },
+        {
+          "label": "Receipt in evidence/browser.log.gz (reviewed candidate), uncompressed sha256 02ee0dd2b78b23d998c359275bc7841f2099652fbe8e55be83c07cf664852548",
+          "url": null
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "C4",
+      "name": "HoldPicker component suite",
+      "kind": "unit",
+      "required": true,
+      "status": "passed",
+      "command": "pnpm --filter storefront exec vitest run test/HoldPicker.test.tsx",
+      "detail": "77 of 77 passed on the final candidate (and on the reviewed candidate). This tier proves the lost-response key reuse, the kept key on an expired replay after an uncertain checkout, the disabled Reserve after confirmation, and the direct 250 ms timer registration with a live positive control, as the brief asks; the browser spec covers the two real submissions. TKT-641 mutations K1 to K10 on HoldPicker.tsx failed the same cases before and after its test edit; K10 reaches the later-replay key assertion after the status assertion passes. No fixture changed after those runs. One assertion (HoldPicker.test.tsx:1069, \"Held for\" after the first zero-duration replay) pins the later-replay behavior that TKT-289 D10 kept; TKT-643 will have to change it.",
+      "evidence": [
+        {
+          "label": "S-7 correction verification record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "0d1f4893b2b4ee74db1f6ce07261680e46a91fc937d37a24b2f2b4c0dbc3fe41"
+          }
+        },
+        {
+          "label": "Receipt in evidence/final/hold-picker.log.gz, uncompressed sha256 3514ceefd785e50043dcb7399212cf80abd607b388e830a6fbc1216dc21c2266",
+          "url": null
+        },
+        {
+          "label": "TKT-641 closeout",
+          "url": null,
+          "ref": {
+            "key": "TKT-641",
+            "digest": "8ba906b0d65d8c3c798389c83ae2fd85d32b826efd941eda3c44134ed63dda0f"
+          }
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "C5",
+      "name": "Storefront build and type check",
+      "kind": "other",
+      "required": true,
+      "status": "passed",
+      "command": "pnpm --filter storefront build (inside make check)",
+      "detail": "The final-candidate gate (C1) ran the storefront build script: astro sync, tsc --noEmit and astro build, all passed. On the reviewed candidate the same build ran on its own and passed, and a separate tsc --noEmit repeated the type check.",
+      "evidence": [
+        {
+          "label": "S-7 correction verification record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "0d1f4893b2b4ee74db1f6ce07261680e46a91fc937d37a24b2f2b4c0dbc3fe41"
+          }
+        },
+        {
+          "label": "Receipt in evidence/final/gate.log.gz, uncompressed sha256 d604c589dadd886ddb587d79fe899b3c18546eee2d54bbf7eca3513a68a3a09a",
+          "url": null
+        },
+        {
+          "label": "Receipt in evidence/storefront-build.log.gz (reviewed candidate), uncompressed sha256 9bccadbab332b7087e7474e8400b80c6581e0982213b358b58c4f622af198873",
+          "url": null
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "C6",
+      "name": "TKT-492 supplement read-back on the committed runs",
+      "kind": "integration",
+      "required": true,
+      "status": "passed",
+      "command": "node docs/evidence/TKT-492/analyze.mjs --self-check; node docs/evidence/TKT-492/analyze.mjs --supplement <run> (7 runs); python3 -I receipt_assert.py <checkout>",
+      "detail": "Self-check passed on the reviewed and the final candidate. receipt_assert.py ends with PASS after 78 assertions (exit 0) on both candidates: harness hashes, verdicts, the joined rows, the notice, the B-before-A order, the eight live mutations and the 12 v1 hashes. Two edits to its expected values (one v1 hash, one notice character) made it fail. Each of the seven committed supplement runs gave trusted: true and result: pass, equal to its committed verdict.json except run_dir. The three harness hashes equal the supplement receipt. Joined on fixture_alias and occurrence_id, all 35 rows keep equal offline_control, transport, error_classification, status and decision in captures.jsonl and samples.jsonl. Each run records B's committed redemption before A's first request (pre_a_check: zero A requests, responses and committed events) and the exact notice \"Synced 2 offline scan(s) — 1 conflict flagged for the operator.\" Eight live mutation receipts each end with analyzer exit 1 and the expected code. Limits: the live 502 control proves that transport and status are captured and kept; the independent unknown-transport classification comes from the pure analyzer case. The runs hold no live wrong-decision control; --self-check and the pure mutations 3a and 3b cover it, and their receipts give a change description and a failing case but no command or hash. For 5-hide, 5-total and 5-conflict, runner and analyzer each record exactly one correctness failure code, the notice code; that no earlier assertion failed first follows from that and from run.mjs control flow. Notice scope: the exact notice was observed on the pinned scanner 036f776f, which builds it from the batch size. The candidate scanner builds a different text (web/scanner/src/App.tsx:393, \"Synced N offline scan(s). X conflict(s) flagged for the operator.\" with a recorded-scan counter). The A/B notice was not observed again on the candidate; there the exact notice proof is the maintained TKT-566 mixed-reconciliation browser case (C3). TKT-647 must move the expected notice and the pinned source to the current scanner before TKT-489 reuses the harness. The read-back checks nine named manifest paths and their format; it does not recompute binary hashes.",
+      "evidence": [
+        {
+          "label": "S-7 review packet, round 1 (S-7 sprint-review summary)",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+          }
+        },
+        {
+          "label": "Receipt in evidence/scanner-supplement-readback.json.gz, uncompressed sha256 0fff44b3b57d589f84ce93cc7a18c88e795e916857f7fd15fc81a68940e65828",
+          "url": null
+        },
+        {
+          "label": "Receipt in evidence/scanner-receipt-assert.txt.gz, uncompressed sha256 4734e0299543344d74014dce597a03952f98e040c7a118c2b81e326c7e8b3488",
+          "url": null
+        },
+        {
+          "label": "Receipt in evidence/final/receipt-assert.log.gz, uncompressed sha256 1ed4bb0c0fa06b4a2795935ce2b009b715fa457c1961327f376dc557af5866ed",
+          "url": null
+        },
+        {
+          "label": "Receipt in evidence/receipt_assert.py, sha256 7a71d4594913d4b29c1a4ec6a607b5d429933def42a3e9955f1bb24820c0f699",
+          "url": null
+        },
+        {
+          "label": "Receipt in evidence/scanner-receipt-check.txt.gz (first exploratory pass; lines 31 to 45 use a wrong join and lines 54 to 61 read the wrong JSON level; lines 46 to 53 and 62 to 69 supersede them), uncompressed sha256 4d05303541a87631f3e4342a1c7d038adbb3afefd3ba0c88e30df2c5eae04110",
+          "url": null
+        },
+        {
+          "label": "Receipt in evidence/scanner-self-check.log.gz, uncompressed sha256 3a5d9e509e038018543e77f1716896c29e449fba6b7b58c32f8b33704153f73b",
+          "url": null
+        },
+        {
+          "label": "Supplement receipt at the candidate",
+          "url": "https://github.com/mathd/ticketing_system/blob/52378e267716a6e614341b191a629a0e07d3b88e/docs/evidence/TKT-492/verification/supplement-2026-12-03.json"
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "C7",
+      "name": "TKT-492 original v1 receipts and pinned files kept intact",
+      "kind": "integration",
+      "required": true,
+      "status": "passed",
+      "command": "sha256sum of the six files of each v1 run; git diff --exit-code 79706c2f -- <run dirs and runs/analysis.*>",
+      "detail": "Ten data-file hashes match metadata.json evidence_sha256 in the two runs; the two metadata files match their recorded hashes. The SHA-256 values, by 8-character prefix (the full values are in the TKT-642 plan, b9c17a7d…, and in evidence/receipt_assert.py, which asserts them): baseline-01/run-20260927T234917112Z-9db69da7 samples.jsonl 1427f4a2…, warmups.jsonl 6af1d530…, health.jsonl 5b2b4ec4…, fixtures.json 7f7bd8b1…, correctness.json 910bc790…, metadata.json c09c62a5…; baseline-02/run-20260928T000044752Z-f83a75d0 samples.jsonl 4093ac10…, warmups.jsonl 0821aa07…, health.jsonl c6f4612e…, fixtures.json 7f7bd8b1…, correctness.json f0d6a6e0…, metadata.json ca57d2f0…. Both run directories and runs/analysis.json and runs/analysis.md are byte-identical to 79706c2f. On the final candidate, run.mjs, analyze.mjs, offline-evidence.mjs, profile.json, runs/ and verification/ are byte-identical to the reviewed candidate (git diff --exit-code, exit 0), so the recorded harness hashes stay valid after TKT-648. Limit: 79706c2f and the v1 analyzer revision fbcac39a are reachable only through the local branch TKT-492-scanner-latency-spike; a fresh clone can check the file hashes (prefixes above; full values asserted by evidence/receipt_assert.py) but cannot repeat the Git comparison. Warning: do not run the current analyzer's baseline modes on these archived runs. On a harness mismatch, analyze.mjs (lines 1279 to 1309 at the candidate) writes the combined or per-run analysis files before it exits with failure, so it overwrites the reports this check protects. Re-analyze v1 only with the historical analyzer revision fbcac39a (TKT-492 D18), and run current baseline analysis only in a disposable copy of the run tree. The TKT-489 comment 3b130a9e… carries the same warning; TKT-647 owns the analyzer fix. The archived v1 verdict both_repetitions_meet_target is a historical analyzer result: the v1 runner overwrote the observed offline fields, so the transport validity of those offline rows cannot be recovered.",
+      "evidence": [
+        {
+          "label": "TKT-489 reuse condition and analyzer warning",
+          "url": null,
+          "ref": {
+            "key": "TKT-489",
+            "digest": "3b130a9e23381b747a8710e1ac3b6b862c5778511753aa75dd0fa175adbe0a28"
+          }
+        },
+        {
+          "label": "Receipt in evidence/scanner-v1-sha256.txt.gz, uncompressed sha256 0e8ab02b2a495b12f3a061a9dd7a14a33fb94a67bd9323ab659120ddf11b48ed",
+          "url": null
+        },
+        {
+          "label": "RESULTS.md at the candidate",
+          "url": "https://github.com/mathd/ticketing_system/blob/52378e267716a6e614341b191a629a0e07d3b88e/docs/evidence/TKT-492/RESULTS.md"
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "C8",
+      "name": "Four-area sprint review, round 1",
+      "kind": "manual",
+      "required": true,
+      "status": "passed",
+      "command": null,
+      "detail": "Round 1. Four areas, each with an initial lens and a decision audit by gpt-6.2-sol (codex, effort high), independent of the authors gemini-4-neon, claude-opus-5-5, gpt-6-luna and claude-unrecorded-tkt492-2026-09. review_round.py gave HUMAN_REVIEW for each area and for the sprint round. No Critical or High finding. 24 findings: 20 fixed or noted, 4 deferred to TKT-647. A Codex usage limit stopped the verification audit once; an extra claude-sonnet-5-5 initial lens ran (TKT-642 D13), then the area went back to gpt-6.2-sol (D14). DOC-A1 led to the correction member TKT-648; its merge 52378e26 is the final candidate, verified by fresh checks without a new round (correction record).",
+      "evidence": [
+        {
+          "label": "S-7 review packet, round 1",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+          }
+        },
+        {
+          "label": "Round 1 implementation record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "f52b2e0e55ab30a1e24b8a4b970d9df5e214b1b96f7f05b1bdd47584e497bca8"
+          }
+        },
+        {
+          "label": "Round 1 verification record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "b5ab28a4b544f557c19b672481cf9d3c5725f8d19edc3c5ef94af61c19712572"
+          }
+        },
+        {
+          "label": "Round 1 documentation record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "669c27bbf49e714ef542c0a1a45904d7587cf4e89cbe9f0bcf9474902e36b33d"
+          }
+        },
+        {
+          "label": "Round 1 retrospective record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "309fa5490cdb4032a1244250c0727e77804a589cb3e54c4e034a9a3a79195109"
+          }
+        },
+        {
+          "label": "Correction verification record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "0d1f4893b2b4ee74db1f6ce07261680e46a91fc937d37a24b2f2b4c0dbc3fe41"
+          }
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "C9",
+      "name": "Current-source scanner latency",
+      "kind": "other",
+      "required": false,
+      "status": "not_run",
+      "command": null,
+      "detail": "Out of S-7 scope. TKT-489 owns the performance run and is blocked by TKT-647.",
+      "evidence": [],
+      "cost": null
+    },
+    {
+      "id": "C10",
+      "name": "LLM product evaluation",
+      "kind": "llm_eval",
+      "required": false,
+      "status": "not_applicable",
+      "command": null,
+      "detail": "No LLM product behavior is in the sprint scope. Zero paid calls.",
+      "evidence": [],
+      "cost": null
+    }
+  ],
+  "measurements": [
+    {
+      "metric": "Release diff by class",
+      "scope": "e183a042..52378e26, 274 files",
+      "baseline": null,
+      "candidate": "+111,555/−42",
+      "tool": "git diff --numstat",
+      "observation": "Product code +17/−5 (1 file, HoldPicker.tsx). Tests +485/−17 (2 files). Executable evidence scripts +3,911/−0 (run.mjs 2,373, analyze.mjs 1,309, offline-evidence.mjs 229). Other docs +1,430/−20 (18 files, ADR-024 included; TKT-648 rewrote sentences in README.md and RESULTS.md, +39/−31 from 746f72a5). Raw evidence runs +105,712/−0 (250 files). TKT-492 brings its September spike to main for the first time in this squash (270 files); the supplement alone, from 79706c2f, is +7,855/−193 (62 files). Raw line counts, comments and blank lines included."
+    },
+    {
+      "metric": "Sprint diff size (TKT-641 simplification)",
+      "scope": "e183a042..c53006ed (before) and e183a042..746f72a5 (after)",
+      "baseline": "+111,619/−42",
+      "candidate": "+111,547/−42",
+      "tool": "git diff --shortstat and --numstat",
+      "observation": "The pass changed one file: tests moved from +557/−17 to +485/−17 in the storefront. Product code (+17/−5) and the executable evidence scripts (+3,911) did not change; the scripts and receipts are pinned to their hashes (TKT-641 D1)."
+    },
+    {
+      "metric": "Plan-review convergence",
+      "scope": "TKT-289, TKT-492, TKT-641 in S-7",
+      "baseline": null,
+      "candidate": "3, 2, 1 rounds",
+      "tool": "kind=review records on each ticket",
+      "observation": "16 findings, all fixed (12 below High). TKT-289 noted two Low findings in round 1 after the cost test and fixed their recurrences in round 2 inside a revision that another finding already required. The fixed share alone does not show whether the cost test ran."
+    },
+    {
+      "metric": "AI-review convergence",
+      "scope": "S-7 rounds of TKT-289, TKT-492, TKT-641",
+      "baseline": null,
+      "candidate": "21 findings",
+      "tool": "kind=review records, D19, TKT-647",
+      "observation": "Last rounds: TKT-289 round 5 HUMAN_REVIEW; TKT-492 round 5 STOP, then owner acceptance D19; TKT-641 round 1 HUMAN_REVIEW. 21 findings across the three tickets. Final dispositions: 4 fixed, 2 noted, 0 rejected, 15 deferred (TKT-646 for TKT-289 R5-1; TKT-647 for the fourteen TKT-492 findings). 4 of 17 below High fully fixed. TKT-492's round 5 record marks all fourteen findings fixed, but the fixes never ran: D19 accepted them and only the R5-8 archive paths and part of the R5-7 prose changed (157d9cdc). Rounds 1 to 4 of TKT-289 and TKT-492 ran before the record format; their finding-level totals are unknown. rejected does not separate a wrong finding from a deliberate choice; deferred does not mean the finding did not matter."
+    },
+    {
+      "metric": "Board time per member at the data cutoff",
+      "scope": "S-7 membership 2026-12-03T02:35:42Z to 18:52:27Z (58,605 s per ticket)",
+      "baseline": null,
+      "candidate": "see observation",
+      "tool": "GET /metrics?sprint=S-7 at the cutoff (metrics-at-cutoff.json)",
+      "observation": "Board status time, not active work. TKT-289: Planning 4,485 s, Building 4,499 s, PO Review 1,067 s, Done 48,554 s. TKT-492: Planning 13,876 s, Building 9,317 s, BLOCKED 18,092 s, PO Review 1,031 s, Done 16,289 s. TKT-641: Backlog 42,401 s, Ready 13 s, Planning 1,724 s, Building 2,339 s, PO Review 1,006 s, Done 11,122 s. TKT-642: Backlog 47,565 s, Ready 1 s, Planning 9,071 s, Building 1,968 s. Active work from the closeouts: TKT-289 about 72 min replan and plan review and 67 min building and review; TKT-492 about 62 min plan, 103 min implementation including a 58 min Gemini quota stop, about 4 h 36 min owner wait for D19; TKT-641 about 68 min claim to merge, including about 8 min lost to a host port clash. CI wait and idle time: n/a. membershipComplete true, historyGaps empty. TKT-648 joined after the cutoff (amendment 2, 19:55:45Z) and is not in this snapshot; the board created it at 19:55:24Z (GET /metrics, created) and PR #583 merged at 20:51:40Z (52378e26), about 56 min, including two 17-min gates."
+    },
+    {
+      "metric": "Instrumented coverage and complexity",
+      "scope": "Release diff",
+      "baseline": null,
+      "candidate": null,
+      "tool": null,
+      "observation": "Not measured. No coverage tool (such as go test -cover or vitest --coverage) and no complexity tool ran for this release, and the S-7 plans did not ask for them."
+    }
+  ],
+  "risks": [
+    {
+      "id": "TKT-492-R5-1",
+      "severity": "High",
+      "area": "implementation",
+      "title": "The analyzer accepts an offline scan row whose saved class or heading disagrees with the captured screen",
+      "status": "resolved",
+      "blocking": false,
+      "resolution": "Resolved by owner acceptance, not by a code fix. The owner accepted the four High harness findings and closed the spike (D19). Brief amendment 1 limits the TKT-492 claim to evidence from honest runs on the pinned source 036f776f; the report makes no tamper-resistance claim. The scanner code is not affected. TKT-647 owns the fix, and TKT-489 is blocked by TKT-647 before it reuses the harness.",
+      "followup": "TKT-647",
+      "evidence": [
+        {
+          "label": "TKT-492 D19, owner acceptance",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "6a177a01f7b985889be4852aa72d59be23e5fcadaa8162294b8e7e168aaade08"
+          }
+        },
+        {
+          "label": "TKT-492 ai-review round 5",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "232bafb145418453a67e1e9463deaffcf2710483d2616b7f1a2e50e4aa39f679"
+          }
+        },
+        {
+          "label": "S-7 brief amendment 2 (includes amendment 1)",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "8d89f6541bdd0c858ce666ada82550186b270a1acea97db94f4cdc63ed288362"
+          }
+        }
+      ]
+    },
+    {
+      "id": "TKT-492-R5-2",
+      "severity": "High",
+      "area": "implementation",
+      "title": "A failed B fetch is reported as a database response and commit mismatch instead of a transport failure",
+      "status": "resolved",
+      "blocking": false,
+      "resolution": "Resolved by owner acceptance, not by a code fix. The owner accepted the four High harness findings and closed the spike (D19). Brief amendment 1 limits the TKT-492 claim to evidence from honest runs on the pinned source 036f776f; the report makes no tamper-resistance claim. The scanner code is not affected. TKT-647 owns the fix, and TKT-489 is blocked by TKT-647 before it reuses the harness.",
+      "followup": "TKT-647",
+      "evidence": [
+        {
+          "label": "TKT-492 D19, owner acceptance",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "6a177a01f7b985889be4852aa72d59be23e5fcadaa8162294b8e7e168aaade08"
+          }
+        },
+        {
+          "label": "TKT-492 ai-review round 5",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "232bafb145418453a67e1e9463deaffcf2710483d2616b7f1a2e50e4aa39f679"
+          }
+        },
+        {
+          "label": "S-7 brief amendment 2 (includes amendment 1)",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "8d89f6541bdd0c858ce666ada82550186b270a1acea97db94f4cdc63ed288362"
+          }
+        }
+      ]
+    },
+    {
+      "id": "TKT-492-R5-3",
+      "severity": "High",
+      "area": "implementation",
+      "title": "The notice check can be satisfied by a notice inserted before A's response",
+      "status": "resolved",
+      "blocking": false,
+      "resolution": "Resolved by owner acceptance, not by a code fix. The owner accepted the four High harness findings and closed the spike (D19). Brief amendment 1 limits the TKT-492 claim to evidence from honest runs on the pinned source 036f776f; the report makes no tamper-resistance claim. The scanner code is not affected. TKT-647 owns the fix, and TKT-489 is blocked by TKT-647 before it reuses the harness.",
+      "followup": "TKT-647",
+      "evidence": [
+        {
+          "label": "TKT-492 D19, owner acceptance",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "6a177a01f7b985889be4852aa72d59be23e5fcadaa8162294b8e7e168aaade08"
+          }
+        },
+        {
+          "label": "TKT-492 ai-review round 5",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "232bafb145418453a67e1e9463deaffcf2710483d2616b7f1a2e50e4aa39f679"
+          }
+        },
+        {
+          "label": "S-7 brief amendment 2 (includes amendment 1)",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "8d89f6541bdd0c858ce666ada82550186b270a1acea97db94f4cdc63ed288362"
+          }
+        }
+      ]
+    },
+    {
+      "id": "TKT-492-A5-1",
+      "severity": "High",
+      "area": "implementation",
+      "title": "A supplement run can pass without proof that the operator saw fresh queued results",
+      "status": "resolved",
+      "blocking": false,
+      "resolution": "Resolved by owner acceptance, not by a code fix. The owner accepted the four High harness findings and closed the spike (D19). Brief amendment 1 limits the TKT-492 claim to evidence from honest runs on the pinned source 036f776f; the report makes no tamper-resistance claim. The scanner code is not affected. TKT-647 owns the fix, and TKT-489 is blocked by TKT-647 before it reuses the harness.",
+      "followup": "TKT-647",
+      "evidence": [
+        {
+          "label": "TKT-492 D19, owner acceptance",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "6a177a01f7b985889be4852aa72d59be23e5fcadaa8162294b8e7e168aaade08"
+          }
+        },
+        {
+          "label": "TKT-492 ai-review round 5",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "232bafb145418453a67e1e9463deaffcf2710483d2616b7f1a2e50e4aa39f679"
+          }
+        },
+        {
+          "label": "S-7 brief amendment 2 (includes amendment 1)",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "8d89f6541bdd0c858ce666ada82550186b270a1acea97db94f4cdc63ed288362"
+          }
+        }
+      ]
+    },
+    {
+      "id": "TKT-492-R5-4",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "Read-back does not require the pre-A B event to equal B's committed redemption, nor check the B-response, gate and A-request order",
+      "status": "deferred",
+      "blocking": false,
+      "resolution": "Residual risk accepted by the owner with the TKT-492 closure (D19) and limited by brief amendment 1; not a sprint-review finding. TKT-647 owns the fix.",
+      "followup": "TKT-647",
+      "evidence": [
+        {
+          "label": "TKT-492 D19, owner acceptance",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "6a177a01f7b985889be4852aa72d59be23e5fcadaa8162294b8e7e168aaade08"
+          }
+        },
+        {
+          "label": "TKT-492 ai-review round 5",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "232bafb145418453a67e1e9463deaffcf2710483d2616b7f1a2e50e4aa39f679"
+          }
+        }
+      ]
+    },
+    {
+      "id": "TKT-492-R5-5",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "An inventoried failure.json does not veto a pass when metadata says complete",
+      "status": "deferred",
+      "blocking": false,
+      "resolution": "Residual risk accepted by the owner with the TKT-492 closure (D19) and limited by brief amendment 1; not a sprint-review finding. TKT-647 owns the fix.",
+      "followup": "TKT-647",
+      "evidence": [
+        {
+          "label": "TKT-492 D19, owner acceptance",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "6a177a01f7b985889be4852aa72d59be23e5fcadaa8162294b8e7e168aaade08"
+          }
+        },
+        {
+          "label": "TKT-492 ai-review round 5",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "232bafb145418453a67e1e9463deaffcf2710483d2616b7f1a2e50e4aa39f679"
+          }
+        }
+      ]
+    },
+    {
+      "id": "TKT-492-R5-6",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "The analyzer reads each file twice (hash, then parse), and a malformed collection throws outside the verdict handler",
+      "status": "deferred",
+      "blocking": false,
+      "resolution": "Residual risk accepted by the owner with the TKT-492 closure (D19) and limited by brief amendment 1; not a sprint-review finding. TKT-647 owns the fix.",
+      "followup": "TKT-647",
+      "evidence": [
+        {
+          "label": "TKT-492 D19, owner acceptance",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "6a177a01f7b985889be4852aa72d59be23e5fcadaa8162294b8e7e168aaade08"
+          }
+        },
+        {
+          "label": "TKT-492 ai-review round 5",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "232bafb145418453a67e1e9463deaffcf2710483d2616b7f1a2e50e4aa39f679"
+          }
+        }
+      ]
+    },
+    {
+      "id": "TKT-492-R5-7",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "Host, browser and topology provenance are not required for a supplement pass",
+      "status": "deferred",
+      "blocking": false,
+      "resolution": "Residual risk accepted by the owner with the TKT-492 closure (D19) and limited by brief amendment 1; not a sprint-review finding. TKT-647 owns the fix.",
+      "followup": "TKT-647",
+      "evidence": [
+        {
+          "label": "TKT-492 D19, owner acceptance",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "6a177a01f7b985889be4852aa72d59be23e5fcadaa8162294b8e7e168aaade08"
+          }
+        },
+        {
+          "label": "TKT-492 ai-review round 5",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "232bafb145418453a67e1e9463deaffcf2710483d2616b7f1a2e50e4aa39f679"
+          }
+        }
+      ]
+    },
+    {
+      "id": "TKT-492-R5-8",
+      "severity": "Low",
+      "area": "implementation",
+      "title": "analyze.mjs --supplement writes the absolute run_dir into its verdict",
+      "status": "deferred",
+      "blocking": false,
+      "resolution": "Partly fixed before the TKT-492 merge: the seven archived verdicts no longer hold the absolute path (157d9cdc). The analyzer still writes it; TKT-647 owns that fix (D19).",
+      "followup": "TKT-647",
+      "evidence": [
+        {
+          "label": "TKT-492 D19, owner acceptance",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "6a177a01f7b985889be4852aa72d59be23e5fcadaa8162294b8e7e168aaade08"
+          }
+        },
+        {
+          "label": "TKT-492 ai-review round 5",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "232bafb145418453a67e1e9463deaffcf2710483d2616b7f1a2e50e4aa39f679"
+          }
+        }
+      ]
+    },
+    {
+      "id": "TKT-492-A5-2",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "Read-back passes without the independent fixtures.json supplement object and with a contradictory queued occurrence",
+      "status": "deferred",
+      "blocking": false,
+      "resolution": "Residual risk accepted by the owner with the TKT-492 closure (D19) and limited by brief amendment 1; not a sprint-review finding. TKT-647 owns the fix.",
+      "followup": "TKT-647",
+      "evidence": [
+        {
+          "label": "TKT-492 D19, owner acceptance",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "6a177a01f7b985889be4852aa72d59be23e5fcadaa8162294b8e7e168aaade08"
+          }
+        },
+        {
+          "label": "TKT-492 ai-review round 5",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "232bafb145418453a67e1e9463deaffcf2710483d2616b7f1a2e50e4aa39f679"
+          }
+        }
+      ]
+    },
+    {
+      "id": "TKT-492-A5-3",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "The nine pure-mutation receipts lack exact patches, commands, mutant and restored hashes and output",
+      "status": "deferred",
+      "blocking": false,
+      "resolution": "Residual risk accepted by the owner with the TKT-492 closure (D19) and limited by brief amendment 1; not a sprint-review finding. TKT-647 owns the fix.",
+      "followup": "TKT-647",
+      "evidence": [
+        {
+          "label": "TKT-492 D19, owner acceptance",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "6a177a01f7b985889be4852aa72d59be23e5fcadaa8162294b8e7e168aaade08"
+          }
+        },
+        {
+          "label": "TKT-492 ai-review round 5",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "232bafb145418453a67e1e9463deaffcf2710483d2616b7f1a2e50e4aa39f679"
+          }
+        }
+      ]
+    },
+    {
+      "id": "TKT-492-A5-4",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "The offline maximum-lag self-check is masked by the p99 gate and cannot fail",
+      "status": "deferred",
+      "blocking": false,
+      "resolution": "Residual risk accepted by the owner with the TKT-492 closure (D19) and limited by brief amendment 1; not a sprint-review finding. TKT-647 owns the fix.",
+      "followup": "TKT-647",
+      "evidence": [
+        {
+          "label": "TKT-492 D19, owner acceptance",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "6a177a01f7b985889be4852aa72d59be23e5fcadaa8162294b8e7e168aaade08"
+          }
+        },
+        {
+          "label": "TKT-492 ai-review round 5",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "232bafb145418453a67e1e9463deaffcf2710483d2616b7f1a2e50e4aa39f679"
+          }
+        }
+      ]
+    },
+    {
+      "id": "TKT-492-A5-5",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "The build-toolchain validator accepts any nonblank versions",
+      "status": "deferred",
+      "blocking": false,
+      "resolution": "Residual risk accepted by the owner with the TKT-492 closure (D19) and limited by brief amendment 1; not a sprint-review finding. TKT-647 owns the fix.",
+      "followup": "TKT-647",
+      "evidence": [
+        {
+          "label": "TKT-492 D19, owner acceptance",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "6a177a01f7b985889be4852aa72d59be23e5fcadaa8162294b8e7e168aaade08"
+          }
+        },
+        {
+          "label": "TKT-492 ai-review round 5",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "232bafb145418453a67e1e9463deaffcf2710483d2616b7f1a2e50e4aa39f679"
+          }
+        }
+      ]
+    },
+    {
+      "id": "TKT-492-A5-6",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "Each supplement reconciliation gets two separate 60 s waits instead of one deadline",
+      "status": "deferred",
+      "blocking": false,
+      "resolution": "Residual risk accepted by the owner with the TKT-492 closure (D19) and limited by brief amendment 1; not a sprint-review finding. TKT-647 owns the fix.",
+      "followup": "TKT-647",
+      "evidence": [
+        {
+          "label": "TKT-492 D19, owner acceptance",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "6a177a01f7b985889be4852aa72d59be23e5fcadaa8162294b8e7e168aaade08"
+          }
+        },
+        {
+          "label": "TKT-492 ai-review round 5",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "232bafb145418453a67e1e9463deaffcf2710483d2616b7f1a2e50e4aa39f679"
+          }
+        }
+      ]
+    },
+    {
+      "id": "IMPL-2",
+      "severity": "Low",
+      "area": "implementation",
+      "title": "The baseline analyzer counts an unknown online 502 as a correctness failure",
+      "status": "deferred",
+      "blocking": false,
+      "resolution": "Deferred to TKT-647 (D12). The seven supplement verdicts use the offline branch and are not affected.",
+      "followup": "TKT-647",
+      "evidence": [
+        {
+          "label": "TKT-642 D12",
+          "url": null,
+          "ref": {
+            "key": "TKT-642",
+            "digest": "cafc76327204adb3dd8face09aa0e661d59c4fa843f101724caf6755e240e7c2"
+          }
+        },
+        {
+          "label": "TKT-647 deferred sprint-review findings",
+          "url": null,
+          "ref": {
+            "key": "TKT-647",
+            "digest": "acefbe2a3fab26c3e2a30993a1a261f8a2f73063d88e885081784aee070d2e1e"
+          }
+        }
+      ]
+    },
+    {
+      "id": "IMPL-A2",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "The current analyzer writes its reports before it exits on a harness mismatch, so it can overwrite archived v1 reports",
+      "status": "deferred",
+      "blocking": false,
+      "resolution": "Analyzer fix deferred to TKT-647 (D12). The report (C7) and the TKT-489 comment warn that the baseline modes need a fresh, disposable run tree. The archived receipts are intact (C7).",
+      "followup": "TKT-647",
+      "evidence": [
+        {
+          "label": "TKT-642 D12",
+          "url": null,
+          "ref": {
+            "key": "TKT-642",
+            "digest": "cafc76327204adb3dd8face09aa0e661d59c4fa843f101724caf6755e240e7c2"
+          }
+        },
+        {
+          "label": "TKT-647 deferred sprint-review findings",
+          "url": null,
+          "ref": {
+            "key": "TKT-647",
+            "digest": "acefbe2a3fab26c3e2a30993a1a261f8a2f73063d88e885081784aee070d2e1e"
+          }
+        }
+      ]
+    },
+    {
+      "id": "VER-2",
+      "severity": "Low",
+      "area": "verification",
+      "title": "The pinned runner holds an offline scanOne branch that no caller uses",
+      "status": "deferred",
+      "blocking": false,
+      "resolution": "Deferred to TKT-647 (D12). The released script bytes stay with their receipts.",
+      "followup": "TKT-647",
+      "evidence": [
+        {
+          "label": "TKT-642 D12",
+          "url": null,
+          "ref": {
+            "key": "TKT-642",
+            "digest": "cafc76327204adb3dd8face09aa0e661d59c4fa843f101724caf6755e240e7c2"
+          }
+        },
+        {
+          "label": "TKT-647 deferred sprint-review findings",
+          "url": null,
+          "ref": {
+            "key": "TKT-647",
+            "digest": "acefbe2a3fab26c3e2a30993a1a261f8a2f73063d88e885081784aee070d2e1e"
+          }
+        }
+      ]
+    },
+    {
+      "id": "RETRO-A2",
+      "severity": "Low",
+      "area": "retrospective",
+      "title": "The supplement fixture waits for Inventory only, against TKT-492 D9's projected Access policy check",
+      "status": "deferred",
+      "blocking": false,
+      "resolution": "TKT-492 D20 records the single-entry exception on the pinned source. The explicit projection check for other fixtures is deferred to TKT-647.",
+      "followup": "TKT-647",
+      "evidence": [
+        {
+          "label": "TKT-642 D12",
+          "url": null,
+          "ref": {
+            "key": "TKT-642",
+            "digest": "cafc76327204adb3dd8face09aa0e661d59c4fa843f101724caf6755e240e7c2"
+          }
+        },
+        {
+          "label": "TKT-647 deferred sprint-review findings",
+          "url": null,
+          "ref": {
+            "key": "TKT-647",
+            "digest": "acefbe2a3fab26c3e2a30993a1a261f8a2f73063d88e885081784aee070d2e1e"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "IMPL-1",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "README.md and RESULTS.md called the archived v1 latency runs strict-valid passes",
+      "resolution": "Fixed by TKT-648 (amendment 2, TKT-642 D15): both files describe the v1 result as the archived analyzer verdict, with the offline transport limit. C7 states the same.",
+      "evidence": [
+        {
+          "label": "TKT-648 closeout",
+          "url": null,
+          "ref": {
+            "key": "TKT-648",
+            "digest": "69ee6065df89ad1d8bb804bc0d01db997af61c981ed0c2238d2018c53a209fb8"
+          }
+        },
+        {
+          "label": "S-7 correction verification record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "0d1f4893b2b4ee74db1f6ce07261680e46a91fc937d37a24b2f2b4c0dbc3fe41"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "VER-1",
+      "severity": "Medium",
+      "area": "verification",
+      "title": "The README presented the live 502 control as proof of the unknown-transport classification",
+      "resolution": "Fixed in this report (C6) and by TKT-648 in the README: the live 502 control proves capture and preservation; the pure case (analyze.mjs:266) proves the classification.",
+      "evidence": [
+        {
+          "label": "TKT-648 closeout",
+          "url": null,
+          "ref": {
+            "key": "TKT-648",
+            "digest": "69ee6065df89ad1d8bb804bc0d01db997af61c981ed0c2238d2018c53a209fb8"
+          }
+        },
+        {
+          "label": "S-7 correction verification record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "0d1f4893b2b4ee74db1f6ce07261680e46a91fc937d37a24b2f2b4c0dbc3fe41"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "DOC-1",
+      "severity": "Medium",
+      "area": "documentation",
+      "title": "The README said the supplement closes both evidence gaps, without the accepted exceptions",
+      "resolution": "Fixed by TKT-648: README and RESULTS state the amendment 1 claim, the observed control classifications and the accepted limits, and that read-back is not tamper-resistant proof.",
+      "evidence": [
+        {
+          "label": "TKT-648 closeout",
+          "url": null,
+          "ref": {
+            "key": "TKT-648",
+            "digest": "69ee6065df89ad1d8bb804bc0d01db997af61c981ed0c2238d2018c53a209fb8"
+          }
+        },
+        {
+          "label": "S-7 correction verification record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "0d1f4893b2b4ee74db1f6ce07261680e46a91fc937d37a24b2f2b4c0dbc3fe41"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "DOC-2",
+      "severity": "Medium",
+      "area": "documentation",
+      "title": "The README told a reader to copy build-provenance.json, which the candidate does not ship",
+      "resolution": "Fixed by TKT-648: the Reproduction section explains how to record build-provenance.json for a new pinned-source build and lists every prerequisite.",
+      "evidence": [
+        {
+          "label": "TKT-648 closeout",
+          "url": null,
+          "ref": {
+            "key": "TKT-648",
+            "digest": "69ee6065df89ad1d8bb804bc0d01db997af61c981ed0c2238d2018c53a209fb8"
+          }
+        },
+        {
+          "label": "S-7 correction verification record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "0d1f4893b2b4ee74db1f6ce07261680e46a91fc937d37a24b2f2b4c0dbc3fe41"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "DOC-3",
+      "severity": "Medium",
+      "area": "documentation",
+      "title": "The README said every mutation receipt gives a command and a harness hash",
+      "resolution": "Fixed by TKT-648: the README separates the eight live receipts from the nine pure mutation summaries.",
+      "evidence": [
+        {
+          "label": "TKT-648 closeout",
+          "url": null,
+          "ref": {
+            "key": "TKT-648",
+            "digest": "69ee6065df89ad1d8bb804bc0d01db997af61c981ed0c2238d2018c53a209fb8"
+          }
+        },
+        {
+          "label": "S-7 correction verification record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "0d1f4893b2b4ee74db1f6ce07261680e46a91fc937d37a24b2f2b4c0dbc3fe41"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "DOC-4",
+      "severity": "Medium",
+      "area": "documentation",
+      "title": "The README said read-back checks that the artifact manifest is complete",
+      "resolution": "Fixed by TKT-648: read-back checks only the metadata hash entries and reads no build file.",
+      "evidence": [
+        {
+          "label": "TKT-648 closeout",
+          "url": null,
+          "ref": {
+            "key": "TKT-648",
+            "digest": "69ee6065df89ad1d8bb804bc0d01db997af61c981ed0c2238d2018c53a209fb8"
+          }
+        },
+        {
+          "label": "S-7 correction verification record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "0d1f4893b2b4ee74db1f6ce07261680e46a91fc937d37a24b2f2b4c0dbc3fe41"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "DOC-A1",
+      "severity": "Medium",
+      "area": "documentation",
+      "title": "TKT-642 D12 deferred the correction of current release documentation",
+      "resolution": "Fixed: the owner chose a docs-only member (amendment 2). TKT-648 corrected README.md and RESULTS.md; D15 supersedes D12 for that text. The final candidate 52378e26 passed fresh checks (correction record).",
+      "evidence": [
+        {
+          "label": "S-7 brief amendment 2",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "8d89f6541bdd0c858ce666ada82550186b270a1acea97db94f4cdc63ed288362"
+          }
+        },
+        {
+          "label": "TKT-648 closeout",
+          "url": null,
+          "ref": {
+            "key": "TKT-648",
+            "digest": "69ee6065df89ad1d8bb804bc0d01db997af61c981ed0c2238d2018c53a209fb8"
+          }
+        },
+        {
+          "label": "S-7 correction verification record",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "0d1f4893b2b4ee74db1f6ce07261680e46a91fc937d37a24b2f2b4c0dbc3fe41"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "DOC-A2",
+      "severity": "Medium",
+      "area": "documentation",
+      "title": "The draft report omitted the ten lower-severity TKT-492 residual risks",
+      "resolution": "Fixed: the risks list R5-4 to R5-8 and A5-2 to A5-6 with their severities and destination TKT-647.",
+      "evidence": [
+        {
+          "label": "S-7 review packet, round 1",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "DOC-A3",
+      "severity": "Medium",
+      "area": "documentation",
+      "title": "The analyzer report-write warning was missing from C7",
+      "resolution": "Fixed: C7 carries the warning, fbcac39a for v1 re-analysis and the disposable-tree rule.",
+      "evidence": [
+        {
+          "label": "TKT-489 reuse condition",
+          "url": null,
+          "ref": {
+            "key": "TKT-489",
+            "digest": "3b130a9e23381b747a8710e1ac3b6b862c5778511753aa75dd0fa175adbe0a28"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "DOC-A4",
+      "severity": "Low",
+      "area": "documentation",
+      "title": "The draft said all four members were in the candidate and omitted TKT-505",
+      "resolution": "Fixed: the outcome names the functional members in the candidate, and TKT-505 is in the scope note and follow-ups.",
+      "evidence": [
+        {
+          "label": "S-7 review packet, round 1",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "DOC-A5",
+      "severity": "Low",
+      "area": "documentation",
+      "title": "Receipt digest labels mixed compressed and uncompressed hashes",
+      "resolution": "Fixed: every receipt digest is the uncompressed sha256 and matches its receipt file.",
+      "evidence": [
+        {
+          "label": "S-7 review packet, round 1",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "RETRO-1",
+      "severity": "Medium",
+      "area": "retrospective",
+      "title": "The TKT-492 round 5 record marks all fourteen findings fixed, and the closeout mislabels two IDs",
+      "resolution": "Fixed in this report: the AI-review convergence measurement counts final dispositions from D19, 157d9cdc and TKT-647 (4 fixed, 2 noted, 0 rejected, 15 deferred) and names the record defect. The board record stays as written; it is append-only history.",
+      "evidence": [
+        {
+          "label": "S-7 review packet, round 1",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+          }
+        },
+        {
+          "label": "TKT-492 D19",
+          "url": null,
+          "ref": {
+            "key": "TKT-492",
+            "digest": "6a177a01f7b985889be4852aa72d59be23e5fcadaa8162294b8e7e168aaade08"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "RETRO-2",
+      "severity": "Medium",
+      "area": "retrospective",
+      "title": "Sprint time data was not pinned to the review cutoff",
+      "resolution": "Fixed: metrics-at-cutoff.json snapshots GET /metrics at 18:52:27Z. The board-time measurement keeps active work, owner wait and status time apart.",
+      "evidence": [
+        {
+          "label": "S-7 review packet, round 1",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+          }
+        },
+        {
+          "label": "Receipt in evidence/metrics-at-cutoff.json.gz, uncompressed sha256 1ec3ebdc96516466ae1aeb98d0e6e330c7c5c11b647778118c227ba59100f3d1",
+          "url": null
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "RETRO-3",
+      "severity": "Medium",
+      "area": "retrospective",
+      "title": "The diff measurement counts 3,911 executable evidence-script lines as docs",
+      "resolution": "Fixed: the release diff measurement has a separate executable evidence-script class.",
+      "evidence": [
+        {
+          "label": "S-7 review packet, round 1",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "RETRO-A1",
+      "severity": "Medium",
+      "area": "retrospective",
+      "title": "TKT-489 did not carry the owner's harness reuse condition (same as IMPL-A1)",
+      "resolution": "Fixed on the board: TKT-489 is blocked by TKT-647, and a TKT-489 comment states the reuse condition and the analyzer-write warning.",
+      "evidence": [
+        {
+          "label": "TKT-489 reuse condition",
+          "url": null,
+          "ref": {
+            "key": "TKT-489",
+            "digest": "3b130a9e23381b747a8710e1ac3b6b862c5778511753aa75dd0fa175adbe0a28"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "IMPL-A1",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "TKT-489 did not carry the owner's harness reuse condition (same as RETRO-A1)",
+      "resolution": "Fixed with RETRO-A1.",
+      "evidence": [
+        {
+          "label": "TKT-489 reuse condition",
+          "url": null,
+          "ref": {
+            "key": "TKT-489",
+            "digest": "3b130a9e23381b747a8710e1ac3b6b862c5778511753aa75dd0fa175adbe0a28"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "RETRO-A3",
+      "severity": "Low",
+      "area": "retrospective",
+      "title": "The v1 comparison commits 79706c2f and fbcac39a exist only on a local branch",
+      "resolution": "Fixed in this report: C7 says which check used the local branch and which hashes a fresh clone can verify. Retrospective candidate P5 proposes a trial.",
+      "evidence": [
+        {
+          "label": "S-7 review packet, round 1",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "VER-S1",
+      "severity": "Medium",
+      "area": "verification",
+      "title": "The supplement notice proof comes from the pinned scanner, whose notice text differs from the candidate's",
+      "resolution": "Fixed in this report: C6 states that the exact A/B notice was observed on 036f776f only, gives the candidate text (App.tsx:393) and names the candidate-tier proof (C3, TKT-566). From the extra claude-sonnet-5-5 lens (TKT-642 D13, D14); the gpt-6.2-sol audit confirmed it. TKT-647 owns the move of the expected notice to the current scanner.",
+      "evidence": [
+        {
+          "label": "S-7 review packet, round 1",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+          }
+        },
+        {
+          "label": "TKT-642 D14",
+          "url": null,
+          "ref": {
+            "key": "TKT-642",
+            "digest": "a9a7e9e8414ee3974a5804f9fd84c9fc1cb956b752cf5044aecc6e2d2a0874b4"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "VER-S2",
+      "severity": "Low",
+      "area": "verification",
+      "title": "The 12 v1 hashes were not in the repository outside the run directories",
+      "resolution": "Fixed: C7 lists the 12 SHA-256 values by 8-character prefix, and evidence/receipt_assert.py holds and asserts the full values. The TKT-642 plan on the board also records them (the audit partly refuted the finding on that basis).",
+      "evidence": [
+        {
+          "label": "S-7 review packet, round 1",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "VER-S3",
+      "severity": "Low",
+      "area": "verification",
+      "title": "The scanner receipt check had superseded sections and no assertion",
+      "resolution": "Fixed: evidence/receipt_assert.py makes 78 assertions and ends with PASS; two edits to expected values made it fail. C6 labels the superseded lines of the first receipt.",
+      "evidence": [
+        {
+          "label": "S-7 review packet, round 1",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "VER-A1",
+      "severity": "Low",
+      "area": "verification",
+      "title": "The packet called the Docker image inputs unpinned",
+      "resolution": "Fixed in this report: C1 states the sha256 pins in every Dockerfile and compose.yaml and that the resolved platform image IDs were not captured.",
+      "evidence": [
+        {
+          "label": "S-7 review packet, round 1",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+          }
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "VER-A2",
+      "severity": "Low",
+      "area": "verification",
+      "title": "Only one port preflight is recorded, not one before each stack (TKT-642 D2)",
+      "resolution": "Fixed in this report: C1 records the single check at 18:19:48Z and that the later stacks bound their ports and passed.",
+      "evidence": [
+        {
+          "label": "S-7 review packet, round 1",
+          "url": null,
+          "ref": {
+            "key": "S-7",
+            "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+          }
+        },
+        {
+          "label": "Receipt in evidence/preflight.log.gz",
+          "url": null
+        }
+      ]
+    },
+    {
+      "status": "resolved",
+      "blocking": false,
+      "followup": null,
+      "id": "VER-3",
+      "severity": "Low",
+      "area": "verification",
+      "title": "The combined K6 mutation adds no rejection beyond K7 and K10",
+      "resolution": "Noted (Low, cost test): the historical K6 receipt stays; a repeat uses K7 and K10.",
+      "evidence": [
+        {
+          "label": "TKT-641 closeout",
+          "url": null,
+          "ref": {
+            "key": "TKT-641",
+            "digest": "8ba906b0d65d8c3c798389c83ae2fd85d32b826efd941eda3c44134ed63dda0f"
+          }
+        }
+      ]
+    }
+  ],
+  "followups": [
+    {
+      "key": "TKT-647",
+      "title": "Close the TKT-492 supplement evidence-harness gaps before TKT-489 reuses the harness",
+      "reason": "Owns the four owner-accepted High harness findings and the ten Medium and Low round 5 findings, and the S-7 review findings that D12 defers. TKT-489 is blocked by it."
+    },
+    {
+      "key": "TKT-489",
+      "title": "TKT-19 S5: Keep local scan decisions below 500 ms",
+      "reason": "The current-source latency run. Blocked by TKT-647 when it reuses the TKT-492 scripts (S-7 amendment 1)."
+    },
+    {
+      "key": "TKT-643",
+      "title": "Same-selection Reserve after an ordinary countdown expiry replays the dead hold",
+      "reason": "Outside TKT-289 D8."
+    },
+    {
+      "key": "TKT-644",
+      "title": "Seats refused on an expired replay leave the buyer without a same-selection retry",
+      "reason": "Outside TKT-289 D8."
+    },
+    {
+      "key": "TKT-645",
+      "title": "Same-selection Reserve after a 402 decline replays the released claim",
+      "reason": "Outside TKT-289 D8."
+    },
+    {
+      "key": "TKT-505",
+      "title": "A buyer can take a second hold while their first checkout's outcome is still unknown (TKT-289 incidental)",
+      "reason": "Outside TKT-289 D8; the existing owner of unknown-checkout recovery."
+    },
+    {
+      "key": "TKT-646",
+      "title": "A stale Reserve completion overwrites a newer hold and re-enables Reserve early",
+      "reason": "TKT-289 ai-review R5-1 (Medium, pre-existing)."
+    }
+  ],
+  "retrospective": {
+    "summary": "Three members passed review; TKT-492 needed an owner acceptance after five AI-review rounds (9, 4, 2, 2 and 14 findings). The repeated causes were assertions that a mutation could not reach, command or receipt references that did not exist when plan review read them, and an evidence standard chosen after the work started. The board history is complete (no historyGaps); member time is board status time, not active work. Every candidate below is a proposal; the owner selects.",
+    "candidates": [
+      {
+        "id": "P1",
+        "type": "skill",
+        "observation": "TKT-641 ai-review A1: K6 failed on the status before it reached the key assertion. TKT-492 plan-review P3: an earlier guard would mask the proposed B mutation; A5-4: the p99 gate masks the maximum-lag self-check.",
+        "proposal": "In simplification and evidence-spike plans, give each mutation the assertion it must reach and fail, and record the failing line in the receipt. Measure how many mutation findings reach ai-review.",
+        "recommendation": "trial",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "S-7 review packet, round 1",
+            "url": null,
+            "ref": {
+              "key": "S-7",
+              "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P2",
+        "type": "process",
+        "observation": "TKT-289 P2/Q1 relied on a browser invocation seam that did not exist. TKT-641 R1/A1 relied on mutation IDs without reusable recipes.",
+        "proposal": "Before plan review, run each cited command and resolve each cited path. Put one runnable single-spec browser command in docs/testing.md. Record mutation ID, patch location and expected red assertion in the closeout. Count repeated reference findings.",
+        "recommendation": "trial",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "S-7 review packet, round 1",
+            "url": null,
+            "ref": {
+              "key": "S-7",
+              "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P3",
+        "type": "skill",
+        "observation": "TKT-289 broad key retirement produced new High findings during fixes until D8 narrowed it. TKT-492 reached 9, 4, 2, 2 and 14 findings before D19 and amendment 1 bounded the claim to honest runs.",
+        "proposal": "In ticket planning guidance, choose the evidence standard (honest runs or tamper resistance) in the plan, and revisit the approach when a fix round reopens the same class. Check the rounds to pass on the next spike.",
+        "recommendation": "trial",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "S-7 review packet, round 1",
+            "url": null,
+            "ref": {
+              "key": "S-7",
+              "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+            }
+          },
+          {
+            "label": "TKT-492 D19",
+            "url": null,
+            "ref": {
+              "key": "TKT-492",
+              "digest": "6a177a01f7b985889be4852aa72d59be23e5fcadaa8162294b8e7e168aaade08"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P4",
+        "type": "process",
+        "observation": "TKT-641 lost about eight minutes to two failed gate attempts on a slot that Windows Dropbox blocked. TKT-642 checked the listeners first and its first gate passed.",
+        "proposal": "Put the slot preflight in the gate runbook. Track port-related failed starts before any slot override.",
+        "recommendation": "trial",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "S-7 review packet, round 1",
+            "url": null,
+            "ref": {
+              "key": "S-7",
+              "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P5",
+        "type": "process",
+        "observation": "TKT-492's squash merge left the v1 comparison commit 79706c2f and analyzer fbcac39a reachable only through a local branch (RETRO-A3).",
+        "proposal": "In evidence-spike closeout guidance, keep a retrievable reviewed baseline (a pushed ref or archived bundle) before the first squash.",
+        "recommendation": "trial",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "S-7 review packet, round 1",
+            "url": null,
+            "ref": {
+              "key": "S-7",
+              "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P7",
+        "type": "process",
+        "observation": "TKT-648's plan (gpt-6.2-sol) gave quoted replacement text that the implementation applied; the configured roles then put AI review on the same model, so it partly reviewed its own prose. It still found six defects, three in reproduction steps that nobody had run (missing zbarimg, a shell block that did not parse, a backup that breaks the runner preflight).",
+        "proposal": "When a plan supplies final text, put aiReview on a different model than plan, or record the overlap at plan time. Check documentation reproduction steps with an executable test (bash -n, the prerequisite list against the scripts the runner calls).",
+        "recommendation": "trial",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "TKT-648 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-648",
+              "digest": "69ee6065df89ad1d8bb804bc0d01db997af61c981ed0c2238d2018c53a209fb8"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P6",
+        "type": "process",
+        "observation": "The S-7 board record became active at 02:35:42Z without a recorded start approval; the 02:37:28Z run request authorized the continuation.",
+        "proposal": "No change. Record the exception here; the sdlc-sprint start rule already requires the approval.",
+        "recommendation": "no_action",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "S-7 review packet, round 1",
+            "url": null,
+            "ref": {
+              "key": "S-7",
+              "digest": "77852a9b201ef9a388954513eb2614e85ca014f9af5e54d7b12ce654638e968b"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "decision": {
+    "approval": {
+      "status": "pending",
+      "approver": null,
+      "decidedAt": null,
+      "ref": null,
+      "sprint": null,
+      "scopeDigest": null,
+      "candidate": null,
+      "reportDigest": null,
+      "reportUrl": null,
+      "tag": null,
+      "note": "The owner approves the exact sprint (S-7), approved brief (amendment 2, sha256 8d89f654…; full digest in the evidence lists), scope digest, candidate and report HTML digest after publication. No tag is planned."
+    },
+    "tagPublication": {
+      "status": "not_required",
+      "tag": null,
+      "candidate": null,
+      "object": null,
+      "verifiedAt": null,
+      "evidence": []
+    }
+  }
+}
