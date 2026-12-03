@@ -547,15 +547,16 @@ describe('a confirmed checkout stays confirmed', () => {
   } as const;
   const COMPLETED = { order_id: ORDER, guest_order_ref: GUEST_ORDER_REF, status: 'completed' };
 
+  // Contract-valid reservation (Commerce answers 201 and declares no `status` field).
   function shortHold() {
     const serverTime = Date.parse('2026-08-03T12:00:00Z');
-    return heldReservation({ expires_at: new Date(serverTime + HOLD_MS).toISOString() });
+    return heldReservation({ status: undefined, expires_at: new Date(serverTime + HOLD_MS).toISOString() });
   }
 
   function purchaseFetch(checkoutResponse: () => Response | Promise<Response>): ReturnType<typeof vi.fn> {
     return vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.includes('/reservations')) return new Response(JSON.stringify(shortHold()), { status: 200 });
+      if (url.includes('/reservations')) return new Response(JSON.stringify(shortHold()), { status: 201 });
       if (url.includes('/checkout')) return checkoutResponse();
       throw new Error(`unexpected fetch ${url}`);
     });
@@ -671,14 +672,15 @@ describe('a released checkout says the order was not completed', () => {
   const RELEASED = { order_id: ORDER, status: 'timeout', replay: false, error: 'payment timed out' };
   const HOLD_MS = 1_000;
 
+  // Contract-valid reservations (no `status` field; Commerce declares none).
   function shortHold() {
     const serverTime = Date.parse('2026-08-03T12:00:00Z');
-    return heldReservation({ expires_at: new Date(serverTime + HOLD_MS).toISOString() });
+    return heldReservation({ status: undefined, expires_at: new Date(serverTime + HOLD_MS).toISOString() });
   }
 
   function purchaseFetch(
     checkout: () => Response | Promise<Response>,
-    hold: () => Record<string, unknown> = () => heldReservation(),
+    hold: () => Record<string, unknown> = () => heldReservation({ status: undefined }),
   ): ReturnType<typeof vi.fn> {
     return vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -819,7 +821,7 @@ describe('a released checkout says the order was not completed', () => {
         holds += 1;
         const serverTime = Date.parse('2026-08-03T12:00:00Z');
         const ms = holds === 1 ? HOLD_MS : NEXT_HOLD_MS;
-        return heldReservation({ expires_at: new Date(serverTime + ms).toISOString() });
+        return heldReservation({ status: undefined, expires_at: new Date(serverTime + ms).toISOString() });
       },
     );
     mountGA(stub);
@@ -1120,6 +1122,8 @@ describe('expired first reservation response', () => {
         () => keysFor(stub, '/reservations').length === 2 && !reserveButton().disabled,
         'the first zero-duration replay',
       );
+      // D10: a later zero-duration replay stays on the existing response path.
+      expect(liveText(), 'status after the first zero-duration replay').toBe('Held for');
 
       // Second zero-duration replay: must STILL carry the original key.
       await act(async () => { fireEvent.click(reserveButton()); });

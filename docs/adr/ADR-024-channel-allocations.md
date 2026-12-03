@@ -242,9 +242,10 @@ We adopt allocation rows with derived usage. Specifics:
       attempt, not a guaranteed hold: the retry still depends on current capacity and can be
       refused (for example, a public GA `sold_out` 409; see
       [ADR-082](./ADR-082-ga-sellout-refusal-code.md#decision)). Later zero-duration replays of a
-      key that already exposed checkout keep that key and stay on the existing response path so a
-      retry cannot mask an in-flight or completed checkout, and seated expiry refusals never reach
-      the decoded-success branch. This remains the weakest part of the replay-admission rule and is
+      key that already exposed checkout keep that key and stay on the existing response path, so a
+      same-selection retry replays that key. This retains the key only: it does not preserve or
+      recover a checkout outcome, which TKT-505 owns. Seated expiry refusals never reach the
+      decoded-success branch. This remains the weakest part of the replay-admission rule and is
       recorded as such, not blessed.
       **Pinned by test, in the manner of ADR-021's rollback-gap test — but unevenly, and the gap
       is named rather than papered over.** Both live in
