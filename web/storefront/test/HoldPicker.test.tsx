@@ -865,26 +865,24 @@ describe('expired first reservation response', () => {
   const RESERVATION_2 = '00000000-0000-0000-0000-000000000015';
   const HOLD_2 = '00000000-0000-0000-0000-000000000016';
   const HOLD_MS = 1_000;
+  const SERVER_TIME = '2026-08-03T12:00:00.000Z';
+  const PAST_EXPIRY = '2026-08-03T11:59:55.000Z';
 
-  // Contract-valid GA Reservation body (ADR-028: omits `status` and `seats`).
-  function gaReservation(fields: {
-    reservation_id?: string;
-    hold_id?: string;
-    buyer_id?: string;
-    amount?: number;
-    currency?: string;
-    expires_at: string;
-    server_time: string;
-  }) {
-    return {
-      reservation_id: RESERVATION,
-      hold_id: HOLD,
-      buyer_id: BUYER,
-      amount: 2500,
-      currency: 'EUR',
-      ...fields,
-    };
+  // Contract-valid GA Reservation 201 response (ADR-028: omits `status` and `seats`).
+  function reservationCreated(
+    expiresAt: string,
+    overrides: { server_time?: string; reservation_id?: string; hold_id?: string } = {},
+  ) {
+    return new Response(
+      JSON.stringify(heldReservation({ status: undefined, server_time: SERVER_TIME, expires_at: expiresAt, ...overrides })),
+      { status: 201 },
+    );
   }
+
+  const nextReservation = () => reservationCreated('2026-08-03T12:10:00.000Z', {
+    reservation_id: RESERVATION_2,
+    hold_id: HOLD_2,
+  });
 
   const reserveButton = () => screen.getByRole('button', { name: 'Reserve' }) as HTMLButtonElement;
   const realTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -899,18 +897,15 @@ describe('expired first reservation response', () => {
   });
 
   it.each([
-    ['equal timestamps', '2026-08-03T12:00:00.000Z', '2026-08-03T12:00:00.000Z'],
-    ['strictly past expiry', '2026-08-03T11:59:55.000Z', '2026-08-03T12:00:00.000Z'],
+    ['equal timestamps', SERVER_TIME],
+    ['strictly past expiry', PAST_EXPIRY],
   ])(
     'shows Hold expired before any clock advance with no Pay form and zero 250 ms intervals on an expired first 201 (%s)',
-    async (_label, expiresAt, serverTime) => {
+    async (_label, expiresAt) => {
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
       const setIntervalSpy = vi.spyOn(window, 'setInterval');
       try {
-        const stub = vi.fn(async () => new Response(
-          JSON.stringify(gaReservation({ expires_at: expiresAt, server_time: serverTime })),
-          { status: 201 },
-        ));
+        const stub = vi.fn(async () => reservationCreated(expiresAt));
         mountGA(stub);
 
         await act(async () => { fireEvent.click(reserveButton()); });
@@ -934,13 +929,7 @@ describe('expired first reservation response', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
     const setIntervalSpy = vi.spyOn(window, 'setInterval');
     try {
-      const stub = vi.fn(async () => new Response(
-        JSON.stringify(gaReservation({
-          expires_at: '2026-08-03T12:00:10.000Z',
-          server_time: '2026-08-03T12:00:00.000Z',
-        })),
-        { status: 201 },
-      ));
+      const stub = vi.fn(async () => reservationCreated('2026-08-03T12:00:10.000Z'));
       mountGA(stub);
 
       await act(async () => { fireEvent.click(reserveButton()); });
@@ -958,24 +947,7 @@ describe('expired first reservation response', () => {
     let attempts = 0;
     const stub = vi.fn(async () => {
       attempts += 1;
-      if (attempts === 1) {
-        return new Response(
-          JSON.stringify(gaReservation({
-            expires_at: '2026-08-03T11:59:55.000Z',
-            server_time: '2026-08-03T12:00:00.000Z',
-          })),
-          { status: 201 },
-        );
-      }
-      return new Response(
-        JSON.stringify(gaReservation({
-          reservation_id: RESERVATION_2,
-          hold_id: HOLD_2,
-          expires_at: '2026-08-03T12:10:00.000Z',
-          server_time: '2026-08-03T12:00:00.000Z',
-        })),
-        { status: 201 },
-      );
+      return attempts === 1 ? reservationCreated(PAST_EXPIRY) : nextReservation();
     });
     mountGA(stub);
 
@@ -1011,24 +983,7 @@ describe('expired first reservation response', () => {
       const stub = vi.fn(async () => {
         attempts += 1;
         if (attempts === 1) return firstAnswer();
-        if (attempts === 2) {
-          return new Response(
-            JSON.stringify(gaReservation({
-              expires_at: '2026-08-03T12:00:00.000Z',
-              server_time: '2026-08-03T12:00:00.000Z',
-            })),
-            { status: 201 },
-          );
-        }
-        return new Response(
-          JSON.stringify(gaReservation({
-            reservation_id: RESERVATION_2,
-            hold_id: HOLD_2,
-            expires_at: '2026-08-03T12:10:00.000Z',
-            server_time: '2026-08-03T12:00:00.000Z',
-          })),
-          { status: 201 },
-        );
+        return attempts === 2 ? reservationCreated(SERVER_TIME) : nextReservation();
       });
       mountGA(stub);
 
@@ -1062,7 +1017,7 @@ describe('expired first reservation response', () => {
     'keeps the reserve key across later zero-duration replays once a live hold exposed checkout (%s)',
     async (_label, attemptUncertainPay) => {
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
-      const baseTime = Date.parse('2026-08-03T12:00:00.000Z');
+      const baseTime = Date.parse(SERVER_TIME);
       const originalExpiry = new Date(baseTime + HOLD_MS).toISOString();
       let reserveCalls = 0;
 
@@ -1070,23 +1025,11 @@ describe('expired first reservation response', () => {
         const url = String(input);
         if (url.includes('/reservations')) {
           reserveCalls += 1;
-          if (reserveCalls === 1) {
-            return new Response(
-              JSON.stringify(gaReservation({
-                expires_at: originalExpiry,
-                server_time: new Date(baseTime).toISOString(),
-              })),
-              { status: 201 },
-            );
-          }
-          // Strictly advancing server_time past the original expiry on each replay.
-          return new Response(
-            JSON.stringify(gaReservation({
-              expires_at: originalExpiry,
-              server_time: new Date(baseTime + reserveCalls * 1_000).toISOString(),
-            })),
-            { status: 201 },
-          );
+          // Keep the original expiry; strictly advance server_time past it on each replay.
+          const serverTime = reserveCalls === 1
+            ? SERVER_TIME
+            : new Date(baseTime + reserveCalls * 1_000).toISOString();
+          return reservationCreated(originalExpiry, { server_time: serverTime });
         }
         if (url.includes('/checkout')) {
           return new Response('gateway unavailable', { status: 503 });
@@ -1158,15 +1101,7 @@ describe('expired first reservation response', () => {
       if (calls === 1) return firstPending;
       if (calls === 2) return secondPending;
       if (calls === 3) throw new TypeError('network');
-      return new Response(
-        JSON.stringify(gaReservation({
-          reservation_id: RESERVATION_2,
-          hold_id: HOLD_2,
-          expires_at: '2026-08-03T12:10:00.000Z',
-          server_time: '2026-08-03T12:00:00.000Z',
-        })),
-        { status: 201 },
-      );
+      return nextReservation();
     });
     mountGA(stub);
 
@@ -1201,17 +1136,10 @@ describe('expired first reservation response', () => {
 
     // Stale second call (capturing entry #1) now settles with an expired 201.
     await act(async () => {
-      resolveSecond(new Response(
-        JSON.stringify(gaReservation({
-          expires_at: '2026-08-03T11:59:55.000Z',
-          server_time: '2026-08-03T12:00:00.000Z',
-        })),
-        { status: 201 },
-      ));
+      resolveSecond(reservationCreated(PAST_EXPIRY));
       for (let turn = 0; turn < 3; turn += 1) await realTurn();
     });
 
-    expect.soft(liveText(), 'stale expired 201 must not show Hold expired').not.toBe('Hold expired');
     expect.soft(liveText(), 'stale expired 201 must keep the newer status intact').toBe('Service unavailable');
     expect(reserveButton().disabled).toBe(false);
 
