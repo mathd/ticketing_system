@@ -2,7 +2,7 @@
 
 ## Decision
 
-Both strict-valid v1 repetitions meet the fixed profile. The combined analyzer result is `both_repetitions_meet_target`, and the analyzer exited 0. Each run had 2,000 measured samples, zero samples at or above 500 ms, valid scheduling and transport, and passing correctness checks. These are historical observations at source `036f776f`. Two limits apply to them; the [supplement](#supplement-2026-12-03) addresses both.
+Both strict-valid v1 repetitions meet the fixed profile. The combined analyzer result is `both_repetitions_meet_target`, and the analyzer exited 0. Each run had 2,000 measured samples, zero samples at or above 500 ms, and an archived analyzer verdict of valid scheduling and transport and passing correctness. The offline transport fields that verdict used were overwritten (see the limits below). These are historical observations at source `036f776f`. Two limits apply to them; the [supplement](#supplement-2026-12-03) addresses both.
 
 | Run | Samples | p50 | p95 | p99 | Maximum | Scheduler lag p99 / max |
 |---|---:|---:|---:|---:|---:|---:|
@@ -70,7 +70,7 @@ Owner decision D14 approved a focused supplement for the two limits. It ran on t
 | [run-20261203T082414985Z-d51cd457](runs/supplement-2026-12-03/run-20261203T082414985Z-d51cd457/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
 | [run-20261203T082514710Z-76a67479](runs/supplement-2026-12-03/run-20261203T082514710Z-76a67479/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
 
-The first run preceded the mutations as a scenario check; the other six followed the last mutation. Each run's `verdict.json` comes from `analyze.mjs --supplement`; a re-run in this repository gave the same verdict except for the absolute run directory.
+The first run preceded the mutations as a scenario check; the other six followed the last mutation. Each run's `verdict.json` comes from `analyze.mjs --supplement`; a re-run in this repository gave the same verdict. The archived `run_dir` values were changed to repository paths after the run; nothing else in the verdicts changed.
 
 Eight live mutations, each in a scratch directory outside `runs/`, failed as expected:
 
@@ -81,6 +81,17 @@ Eight live mutations, each in a scratch directory outside `runs/`, failed as exp
 - A visible notice inserted before A reconnects: `supplement_notice_stale`, with zero A requests.
 
 The supplement proves capture, classification and the operator notice on the pinned source. It gives no latency verdict.
+
+## Accepted limits of the supplement
+
+The last authorized AI review (round 5) found gaps in the supplement harness, not in the scanner. The owner accepted them and closed the spike (decision D19 on TKT-492). They are filed as TKT-647, linked to TKT-489. In particular:
+
+- A sync request that gets no response is reported as a database failure, not as inconclusive.
+- The offline result check reads the page visibility, not the visibility of the result element, so a hidden result counts as visible.
+- The notice check reads the page after A's checks; it does not bind the first appearance of the notice to A's response.
+- The analyzer does not re-check the class and render inputs of saved rows against the capture, and it does not require the fixture file, the provenance fields or the absence of an abort record for a pass.
+
+Treat the supplement as evidence from honest runs on the pinned source, not as tamper-resistant proof.
 
 ## Status
 

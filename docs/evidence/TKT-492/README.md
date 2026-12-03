@@ -48,7 +48,7 @@ Each supplement run uses four fresh tickets and four fresh Chrome contexts:
 
 Result: seven unmutated runs, all `pass`, none aborted. Eight live mutations each failed with the expected code: the restored overwrite and the restored status mask (`capture_fields_mismatch`), a wrong expected B occurrence and a wrong expected B ticket, a hidden notice, a wrong batch total, a wrong conflict count, and a stale notice. Nine pure mutations of the shared rules each failed a self-check case. The receipt lists each change, command, harness hash and result.
 
-The supplement proves capture, classification and the operator notice. It does not give a new latency verdict. TKT-489 owns current-source latency measurements and any new performance claim.
+The supplement shows capture, classification and the operator notice on honest runs. It does not give a new latency verdict. Review round 5 found gaps in the supplement harness that the owner accepted (decision D19); see [RESULTS.md](RESULTS.md#accepted-limits-of-the-supplement). TKT-489 owns current-source latency measurements and any new performance claim.
 
 ## Reproduction
 
@@ -61,7 +61,7 @@ node docs/evidence/TKT-492/run.mjs --mode supplement
 node docs/evidence/TKT-492/analyze.mjs --supplement <run-dir printed by the runner>
 ```
 
-`analyze.mjs --supplement` also runs in this repository on the copied runs: it checks the artifact hashes from the run metadata and does not read the binaries.
+`analyze.mjs --supplement` also runs in this repository on the copied runs: it checks that the artifact manifest in the run metadata is complete and well formed. It does not read the binaries or recompute their hashes.
 
 Re-analysis of the v1 receipts: the current scripts have new harness hashes, so they refuse the v1 runs. Use the historical harness revision `fbcac39a2c0374dfa383d5a4b617cded50b7c724` in a disposable copy, with the original artifacts, and verify the artifact hashes first. If those artifacts are not available, the archived verdict is the record and replay of the analysis is not available. The current `--mode controls`, `--mode baseline` and `--all-attempts` paths apply to a fresh v1-profile reproduction with the current harness hashes.
 
