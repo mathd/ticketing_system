@@ -1,0 +1,118 @@
+{
+  "mode": "supplement",
+  "run_dir": "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082414985Z-d51cd457",
+  "trusted": true,
+  "run_status": "complete",
+  "result": "pass",
+  "diagnostic": null,
+  "missing_required_files": [],
+  "capture_mismatches": [],
+  "controls": {
+    "control-online": {
+      "present": true,
+      "context_ok": true,
+      "expected_values_match": true,
+      "mismatched_fields": [],
+      "observed": {
+        "offline_control": "disabled",
+        "transport": "response",
+        "error_classification": null,
+        "status": 200,
+        "decision": "accepted"
+      },
+      "classification": {
+        "generator": "invalid",
+        "correctness": "inconclusive",
+        "latency": "not_applicable",
+        "outcome": "inconclusive_generator"
+      },
+      "passed": true
+    },
+    "control-502": {
+      "present": true,
+      "context_ok": true,
+      "expected_values_match": true,
+      "mismatched_fields": [],
+      "observed": {
+        "offline_control": "disabled",
+        "transport": "response",
+        "error_classification": "unknown_transport",
+        "status": 502,
+        "decision": null
+      },
+      "classification": {
+        "generator": "invalid",
+        "correctness": "inconclusive",
+        "latency": "not_applicable",
+        "outcome": "inconclusive_generator"
+      },
+      "passed": true
+    }
+  },
+  "ab_set": {
+    "row_count": 3,
+    "expected_observed_ok": true,
+    "durable_queue_ok": true,
+    "reconciliation_sections_complete": true,
+    "health_ok": true,
+    "page_faults_ok": true,
+    "classification": {
+      "generator": "valid",
+      "correctness": "pass",
+      "latency": "not_applicable",
+      "outcome": "pass"
+    },
+    "pre_a_check": {
+      "b_committed_event": {
+        "id": "c02f2b26-f8bc-4b91-bcdc-b7f59d172fa2",
+        "ticket_id": "6f8e543d-248c-5693-9e1d-13fa9798686d",
+        "event_type": "redeemed",
+        "occurred_at": "2026-12-03T08:25:03.131000Z",
+        "sequence": 3
+      },
+      "expected_b_occurrence_id": "c02f2b26-f8bc-4b91-bcdc-b7f59d172fa2",
+      "expected_b_ticket_id": "6f8e543d-248c-5693-9e1d-13fa9798686d",
+      "a_request_count": 0,
+      "a_response_count": 0,
+      "a_committed_events": [],
+      "evaluated_at": "2026-12-03T08:25:03.466Z"
+    },
+    "operator_notice": {
+      "pre_reconnect_present": false,
+      "status_node_count": 1,
+      "visible": true,
+      "text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+      "expected_text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+      "observed_at": "2026-12-03T08:25:03.746Z",
+      "batch_occurrence_ids": [
+        "6fad27e5-8c37-4a67-b2d3-eab72199e105",
+        "7ef42bfb-1237-4048-b332-3930eef53f2e"
+      ]
+    }
+  },
+  "correctness_failures": [],
+  "evidence_hashes": {
+    "captures.jsonl": "eb39cb7729043c6392bfe3745388699c19953c8b90bdf2c928d1836955333ce1",
+    "samples.jsonl": "17168d50c768243ac9baab2d54d3eb0d0a0cc5308bb3ad0d89ae9671bbd8c627",
+    "warmups.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "health.jsonl": "69b315cf241fe02e232526fca9d64caec46ac73df60446357c2df56de471f44e",
+    "fixtures.json": "679a560c513f1178f5d03cd38b7f54242c720295516d8a2530a556682bb7668c",
+    "correctness.json": "28610450346762bf8c99cb9e341538e04cdd07111847012e909402dc45a49eee"
+  },
+  "harness_sha256": {
+    "runner": "8ee95434b53b848b6bc3c2c72f2349d52e1c105bc471f79ac92edb17efe1adfb",
+    "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+    "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+  },
+  "build_toolchain": {
+    "original_package_manager": "pnpm@11.12.0",
+    "effective_package_manager": "pnpm@11.13.1",
+    "original_manifest_sha256": "f76b7632e5f3986b9d4a1ba29987b9db839879237a4e108c96d6c5e16a4d1b7c",
+    "effective_manifest_sha256": "3321c5b38d216a9a4d4abd5a3ffe421073a2b45fe1439d19982fb1910cb89e9d",
+    "lockfile_sha256": "d7e5a334d3aafbc2b5ba965160e4b7f3bb6ace5cb5c21b88bb85ff7b9c3e01cb",
+    "pnpm_version": "11.13.1",
+    "node_version": "v24.11.1",
+    "go_version": "go version go1.27.0 linux/amd64"
+  },
+  "artifact_count": 12
+}
