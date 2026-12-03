@@ -91,6 +91,13 @@ function keysFor(stub: ReturnType<typeof vi.fn>, path: string): string[] {
     .map(([, init]) => new Headers((init as RequestInit).headers).get('Idempotency-Key') ?? '');
 }
 
+/** Every request body sent to a given path, in order. */
+function bodiesFor(stub: ReturnType<typeof vi.fn>, path: string): string[] {
+  return stub.mock.calls
+    .filter(([url]) => String(url).includes(path))
+    .map(([, init]) => String((init as RequestInit).body));
+}
+
 function mountGA(stub: ReturnType<typeof vi.fn>) {
   vi.stubGlobal('fetch', stub);
   // No slotId/seatMapId: the GA path, so the seat map never mounts and the only thing
@@ -540,15 +547,16 @@ describe('a confirmed checkout stays confirmed', () => {
   } as const;
   const COMPLETED = { order_id: ORDER, guest_order_ref: GUEST_ORDER_REF, status: 'completed' };
 
+  // Contract-valid reservation (Commerce answers 201 and declares no `status` field).
   function shortHold() {
     const serverTime = Date.parse('2026-08-03T12:00:00Z');
-    return heldReservation({ expires_at: new Date(serverTime + HOLD_MS).toISOString() });
+    return heldReservation({ status: undefined, expires_at: new Date(serverTime + HOLD_MS).toISOString() });
   }
 
   function purchaseFetch(checkoutResponse: () => Response | Promise<Response>): ReturnType<typeof vi.fn> {
     return vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.includes('/reservations')) return new Response(JSON.stringify(shortHold()), { status: 200 });
+      if (url.includes('/reservations')) return new Response(JSON.stringify(shortHold()), { status: 201 });
       if (url.includes('/checkout')) return checkoutResponse();
       throw new Error(`unexpected fetch ${url}`);
     });
@@ -559,21 +567,23 @@ describe('a confirmed checkout stays confirmed', () => {
   // Fake the clocks BEFORE Reserve: the component sets its deadline from performance.now().
   async function reserveAndPay(locale: 'en' | 'fr', checkoutResponse: () => Response | Promise<Response>) {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
-    vi.stubGlobal('fetch', purchaseFetch(checkoutResponse));
+    const stub = purchaseFetch(checkoutResponse);
+    vi.stubGlobal('fetch', stub);
     render(<HoldPicker organizerId={ORG} ticketTypeId={TT} locale={locale} />);
     const labels = LABELS[locale];
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: labels.reserve })); });
     await until(() => screen.queryByRole('button', { name: labels.pay }) !== null, 'the Pay button');
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: labels.pay })); });
+    return stub;
   }
 
   async function confirmed(locale: 'en' | 'fr') {
     const labels = LABELS[locale];
-    await reserveAndPay(locale, () => new Response(JSON.stringify(COMPLETED), { status: 200 }));
+    const stub = await reserveAndPay(locale, () => new Response(JSON.stringify(COMPLETED), { status: 200 }));
     await until(() => screen.queryByRole('link', { name: labels.tickets }) !== null, 'the ticket link');
     expect(liveText()).toBe(labels.confirmed);
     expect(checkoutForms()).toBe(0);
-    return labels;
+    return { labels, stub };
   }
 
   afterEach(() => {
@@ -585,7 +595,7 @@ describe('a confirmed checkout stays confirmed', () => {
   it.each(['en', 'fr'] as const)(
     'keeps the exact confirmation and no checkout form past countdown ticks and the old deadline (%s)',
     async (locale) => {
-      const labels = await confirmed(locale);
+      const { labels } = await confirmed(locale);
       // Dropping the hold stops the countdown. The ref guard alone would hide the
       // ticks but leave the interval running for the life of the page.
       expect.soft(vi.getTimerCount(), 'countdown intervals after confirmation').toBe(0);
@@ -604,12 +614,28 @@ describe('a confirmed checkout stays confirmed', () => {
   );
 
   it('keeps Reserve disabled after confirmation until the page reloads (D1)', async () => {
-    await confirmed('en');
+    const { stub } = await confirmed('en');
     const reserve = () => screen.getByRole('button', { name: 'Reserve' }) as HTMLButtonElement;
     expect.soft(reserve().disabled, 'Reserve right after confirmation').toBe(true);
+    await act(async () => {
+      fireEvent.click(reserve());
+      for (let turn = 0; turn < 3; turn += 1) await realTurn();
+    });
+    expect.soft(
+      keysFor(stub, '/reservations').length,
+      'reservation POSTs after clicking Reserve before the old deadline',
+    ).toBe(1);
 
     await advance(1_250);
     expect.soft(reserve().disabled, 'Reserve past the old hold deadline').toBe(true);
+    await act(async () => {
+      fireEvent.click(reserve());
+      for (let turn = 0; turn < 3; turn += 1) await realTurn();
+    });
+    expect.soft(
+      keysFor(stub, '/reservations').length,
+      'reservation POSTs after clicking Reserve past the old deadline',
+    ).toBe(1);
 
     cleanup();
     render(<HoldPicker organizerId={ORG} ticketTypeId={TT} locale="en" />);
@@ -646,14 +672,15 @@ describe('a released checkout says the order was not completed', () => {
   const RELEASED = { order_id: ORDER, status: 'timeout', replay: false, error: 'payment timed out' };
   const HOLD_MS = 1_000;
 
+  // Contract-valid reservations (no `status` field; Commerce declares none).
   function shortHold() {
     const serverTime = Date.parse('2026-08-03T12:00:00Z');
-    return heldReservation({ expires_at: new Date(serverTime + HOLD_MS).toISOString() });
+    return heldReservation({ status: undefined, expires_at: new Date(serverTime + HOLD_MS).toISOString() });
   }
 
   function purchaseFetch(
     checkout: () => Response | Promise<Response>,
-    hold: () => Record<string, unknown> = () => heldReservation(),
+    hold: () => Record<string, unknown> = () => heldReservation({ status: undefined }),
   ): ReturnType<typeof vi.fn> {
     return vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -661,13 +688,6 @@ describe('a released checkout says the order was not completed', () => {
       if (url.includes('/checkout')) return checkout();
       throw new Error(`unexpected fetch ${url}`);
     });
-  }
-
-  /** Every request body sent to a given path, in order. */
-  function bodiesFor(stub: ReturnType<typeof vi.fn>, path: string): string[] {
-    return stub.mock.calls
-      .filter(([url]) => String(url).includes(path))
-      .map(([, init]) => String((init as RequestInit).body));
   }
 
   const reserveButton = () => screen.getByRole('button', { name: 'Reserve' }) as HTMLButtonElement;
@@ -801,7 +821,7 @@ describe('a released checkout says the order was not completed', () => {
         holds += 1;
         const serverTime = Date.parse('2026-08-03T12:00:00Z');
         const ms = holds === 1 ? HOLD_MS : NEXT_HOLD_MS;
-        return heldReservation({ expires_at: new Date(serverTime + ms).toISOString() });
+        return heldReservation({ status: undefined, expires_at: new Date(serverTime + ms).toISOString() });
       },
     );
     mountGA(stub);
@@ -832,5 +852,375 @@ describe('a released checkout says the order was not completed', () => {
     await waitFor(() => expect(liveText()).toBe('Payment declined — try again'));
     expect(screen.queryByText(NOT_COMPLETED)).toBeNull();
     expect(checkoutForms()).toBe(0);
+  });
+});
+
+// TKT-289 (D8/D13). When the first usable reservation response for a reserve-key entry
+// arrives already expired (duration === 0), HoldPicker shows `Hold expired` immediately,
+// installs no hold or 250 ms interval, and clears only that unexposed key entry so the
+// next same-selection Reserve mints a fresh key. Transport/decode failures do not consume
+// the entry, and once a live response exposes checkout, later zero-duration replays keep
+// the key.
+describe('expired first reservation response', () => {
+  const RESERVATION_2 = '00000000-0000-0000-0000-000000000015';
+  const HOLD_2 = '00000000-0000-0000-0000-000000000016';
+  const HOLD_MS = 1_000;
+
+  // Contract-valid GA Reservation body (ADR-028: omits `status` and `seats`).
+  function gaReservation(fields: {
+    reservation_id?: string;
+    hold_id?: string;
+    buyer_id?: string;
+    amount?: number;
+    currency?: string;
+    expires_at: string;
+    server_time: string;
+  }) {
+    return {
+      reservation_id: RESERVATION,
+      hold_id: HOLD,
+      buyer_id: BUYER,
+      amount: 2500,
+      currency: 'EUR',
+      ...fields,
+    };
+  }
+
+  const reserveButton = () => screen.getByRole('button', { name: 'Reserve' }) as HTMLButtonElement;
+  const realTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+  function countdownRegistrations(spy: { mock: { calls: readonly unknown[][] } }): number {
+    return spy.mock.calls.filter(([cb, delay]) => typeof cb === 'function' && delay === 250).length;
+  }
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['equal timestamps', '2026-08-03T12:00:00.000Z', '2026-08-03T12:00:00.000Z'],
+    ['strictly past expiry', '2026-08-03T11:59:55.000Z', '2026-08-03T12:00:00.000Z'],
+  ])(
+    'shows Hold expired before any clock advance with no Pay form and zero 250 ms intervals on an expired first 201 (%s)',
+    async (_label, expiresAt, serverTime) => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+      const setIntervalSpy = vi.spyOn(window, 'setInterval');
+      try {
+        const stub = vi.fn(async () => new Response(
+          JSON.stringify(gaReservation({ expires_at: expiresAt, server_time: serverTime })),
+          { status: 201 },
+        ));
+        mountGA(stub);
+
+        await act(async () => { fireEvent.click(reserveButton()); });
+        await until(
+          () => keysFor(stub, '/reservations').length === 1 && !reserveButton().disabled,
+          'the expired reservation response to settle',
+        );
+
+        expect.soft(liveText(), 'status before any clock advance').toBe('Hold expired');
+        expect.soft(checkoutForms(), 'checkout forms on expired first response').toBe(0);
+        expect.soft(screen.queryByRole('button', { name: /^Pay / }), 'Pay button on expired first response').toBeNull();
+        expect.soft(reserveButton().disabled, 'Reserve button on expired first response').toBe(false);
+        expect(countdownRegistrations(setIntervalSpy), '250 ms setInterval registrations before advancing time').toBe(0);
+      } finally {
+        setIntervalSpy.mockRestore();
+      }
+    },
+  );
+
+  it('registers one 250 ms interval and renders checkout on a live first 201 (positive control)', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    const setIntervalSpy = vi.spyOn(window, 'setInterval');
+    try {
+      const stub = vi.fn(async () => new Response(
+        JSON.stringify(gaReservation({
+          expires_at: '2026-08-03T12:00:10.000Z',
+          server_time: '2026-08-03T12:00:00.000Z',
+        })),
+        { status: 201 },
+      ));
+      mountGA(stub);
+
+      await act(async () => { fireEvent.click(reserveButton()); });
+      await until(() => checkoutForms() === 1, 'the live reservation checkout form');
+
+      expect.soft(liveText(), 'live hold status before advancing time').toBe('Held for 10s');
+      expect.soft(screen.queryByRole('button', { name: /^Pay / }), 'Pay button on live response').not.toBeNull();
+      expect(countdownRegistrations(setIntervalSpy), '250 ms setInterval registrations on live hold').toBe(1);
+    } finally {
+      setIntervalSpy.mockRestore();
+    }
+  });
+
+  it('rotates the reserve key on a same-selection retry after an expired first 201 and renders checkout', async () => {
+    let attempts = 0;
+    const stub = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        return new Response(
+          JSON.stringify(gaReservation({
+            expires_at: '2026-08-03T11:59:55.000Z',
+            server_time: '2026-08-03T12:00:00.000Z',
+          })),
+          { status: 201 },
+        );
+      }
+      return new Response(
+        JSON.stringify(gaReservation({
+          reservation_id: RESERVATION_2,
+          hold_id: HOLD_2,
+          expires_at: '2026-08-03T12:10:00.000Z',
+          server_time: '2026-08-03T12:00:00.000Z',
+        })),
+        { status: 201 },
+      );
+    });
+    mountGA(stub);
+
+    fireEvent.click(reserveButton());
+    await waitFor(() => {
+      expect(keysFor(stub, '/reservations').length).toBe(1);
+      expect(reserveButton().disabled).toBe(false);
+    });
+    expect.soft(liveText(), 'status after expired first 201').toBe('Hold expired');
+    expect.soft(checkoutForms(), 'checkout forms after expired first 201').toBe(0);
+
+    fireEvent.click(reserveButton());
+    await screen.findByRole('button', { name: /^Pay / });
+
+    const bodies = bodiesFor(stub, '/reservations');
+    expect(bodies.length).toBe(2);
+    expect(bodies[1], 'same-selection retry sends identical terms').toBe(bodies[0]);
+
+    const [firstKey, secondKey] = keysFor(stub, '/reservations');
+    expect(firstKey).not.toBe('');
+    expect(secondKey).not.toBe('');
+    expect(secondKey, 'expired first response must rotate the reserve key').not.toBe(firstKey);
+    expect(checkoutForms()).toBe(1);
+  });
+
+  it.each([
+    ['a transport failure', async () => { throw new TypeError('network'); }],
+    ['an unusable 201 body', async () => new Response(JSON.stringify({ invalid: true }), { status: 201 })],
+  ])(
+    'keeps the reserve key across %s and rotates it once the first usable 201 arrives expired',
+    async (_label, firstAnswer) => {
+      let attempts = 0;
+      const stub = vi.fn(async () => {
+        attempts += 1;
+        if (attempts === 1) return firstAnswer();
+        if (attempts === 2) {
+          return new Response(
+            JSON.stringify(gaReservation({
+              expires_at: '2026-08-03T12:00:00.000Z',
+              server_time: '2026-08-03T12:00:00.000Z',
+            })),
+            { status: 201 },
+          );
+        }
+        return new Response(
+          JSON.stringify(gaReservation({
+            reservation_id: RESERVATION_2,
+            hold_id: HOLD_2,
+            expires_at: '2026-08-03T12:10:00.000Z',
+            server_time: '2026-08-03T12:00:00.000Z',
+          })),
+          { status: 201 },
+        );
+      });
+      mountGA(stub);
+
+      fireEvent.click(reserveButton());
+      await screen.findByText('Service unavailable');
+      await waitFor(() => expect(reserveButton().disabled).toBe(false));
+
+      fireEvent.click(reserveButton());
+      await waitFor(() => {
+        expect(keysFor(stub, '/reservations').length).toBe(2);
+        expect(reserveButton().disabled).toBe(false);
+      });
+      expect.soft(liveText(), 'status after first usable expired 201').toBe('Hold expired');
+      expect.soft(checkoutForms(), 'checkout forms after expired 201').toBe(0);
+
+      fireEvent.click(reserveButton());
+      await screen.findByRole('button', { name: /^Pay / });
+
+      const [firstKey, secondKey, thirdKey] = keysFor(stub, '/reservations');
+      expect(firstKey).not.toBe('');
+      expect(secondKey, 'retry after failure must reuse the original key').toBe(firstKey);
+      expect(thirdKey).not.toBe('');
+      expect(thirdKey, 'submit after first usable expired 201 must mint a fresh key').not.toBe(secondKey);
+    },
+  );
+
+  it.each([
+    ['after an uncertain Pay', true],
+    ['without Pay (exposure alone is sufficient)', false],
+  ])(
+    'keeps the reserve key across later zero-duration replays once a live hold exposed checkout (%s)',
+    async (_label, attemptUncertainPay) => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+      const baseTime = Date.parse('2026-08-03T12:00:00.000Z');
+      const originalExpiry = new Date(baseTime + HOLD_MS).toISOString();
+      let reserveCalls = 0;
+
+      const stub = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/reservations')) {
+          reserveCalls += 1;
+          if (reserveCalls === 1) {
+            return new Response(
+              JSON.stringify(gaReservation({
+                expires_at: originalExpiry,
+                server_time: new Date(baseTime).toISOString(),
+              })),
+              { status: 201 },
+            );
+          }
+          // Strictly advancing server_time past the original expiry on each replay.
+          return new Response(
+            JSON.stringify(gaReservation({
+              expires_at: originalExpiry,
+              server_time: new Date(baseTime + reserveCalls * 1_000).toISOString(),
+            })),
+            { status: 201 },
+          );
+        }
+        if (url.includes('/checkout')) {
+          return new Response('gateway unavailable', { status: 503 });
+        }
+        throw new Error(`unexpected fetch ${url}`);
+      });
+      mountGA(stub);
+
+      await act(async () => { fireEvent.click(reserveButton()); });
+      await until(() => screen.queryByRole('button', { name: /^Pay / }) !== null, 'the Pay button');
+
+      if (attemptUncertainPay) {
+        const payButton = () => screen.getByRole('button', { name: /^Pay / }) as HTMLButtonElement;
+        await act(async () => { fireEvent.click(payButton()); });
+        await until(
+          () => keysFor(stub, '/checkout').length === 1 && !payButton().disabled,
+          'the uncertain checkout response',
+        );
+        expect(liveText(), 'uncertain checkout status while hold is live').toMatch(
+          /^Payment status is being checked \d+s$/,
+        );
+      }
+
+      // Advance both clocks past the 1,000 ms deadline so the countdown expires and Reserve re-enables.
+      await advance(HOLD_MS + 250);
+      expect(liveText(), 'status after countdown expiry').toBe('Hold expired');
+      expect(checkoutForms(), 'checkout forms after countdown expiry').toBe(0);
+      expect(reserveButton().disabled, 'Reserve enabled after countdown expiry').toBe(false);
+
+      // First zero-duration replay.
+      await act(async () => { fireEvent.click(reserveButton()); });
+      await until(
+        () => keysFor(stub, '/reservations').length === 2 && !reserveButton().disabled,
+        'the first zero-duration replay',
+      );
+      // D10: a later zero-duration replay stays on the existing response path.
+      expect(liveText(), 'status after the first zero-duration replay').toBe('Held for');
+
+      // Second zero-duration replay: must STILL carry the original key.
+      await act(async () => { fireEvent.click(reserveButton()); });
+      await until(
+        () => keysFor(stub, '/reservations').length === 3 && !reserveButton().disabled,
+        'the second zero-duration replay',
+      );
+
+      const [firstKey, secondKey, thirdKey] = keysFor(stub, '/reservations');
+      expect(firstKey).not.toBe('');
+      expect(secondKey, 'first replay after live hold keeps the key').toBe(firstKey);
+      expect(thirdKey, 'second replay after zero-duration replay keeps the key').toBe(firstKey);
+
+      const bodies = bodiesFor(stub, '/reservations');
+      expect(bodies[1]).toBe(bodies[0]);
+      expect(bodies[2]).toBe(bodies[0]);
+    },
+  );
+
+  // D13. Two clicks in one act before React commits busy=true capture the same entry.
+  // If a newer entry is later minted, the stale expired 201 must neither retire the newer
+  // key nor overwrite its status with `Hold expired`.
+  it('ignores a stale expired 201 after a newer key entry has been minted (D13)', async () => {
+    let rejectFirst: (err: Error) => void = () => {};
+    let resolveSecond: (response: Response) => void = () => {};
+    const firstPending = new Promise<Response>((_resolve, reject) => { rejectFirst = reject; });
+    const secondPending = new Promise<Response>((resolve) => { resolveSecond = resolve; });
+
+    let calls = 0;
+    const stub = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return firstPending;
+      if (calls === 2) return secondPending;
+      if (calls === 3) throw new TypeError('network');
+      return new Response(
+        JSON.stringify(gaReservation({
+          reservation_id: RESERVATION_2,
+          hold_id: HOLD_2,
+          expires_at: '2026-08-03T12:10:00.000Z',
+          server_time: '2026-08-03T12:00:00.000Z',
+        })),
+        { status: 201 },
+      );
+    });
+    mountGA(stub);
+
+    await act(async () => {
+      fireEvent.click(reserveButton());
+      fireEvent.click(reserveButton());
+    });
+    expect(keysFor(stub, '/reservations').length).toBe(2);
+    const [k1a, k1b] = keysFor(stub, '/reservations');
+    expect(k1a).not.toBe('');
+    expect(k1b).toBe(k1a);
+
+    // First overlapping call fails so Reserve becomes clickable again.
+    await act(async () => {
+      rejectFirst(new TypeError('network'));
+      for (let turn = 0; turn < 3; turn += 1) await realTurn();
+    });
+    expect(liveText()).toBe('Service unavailable');
+    expect(reserveButton().disabled).toBe(false);
+
+    // Change quantity and click Reserve to mint a newer entry; keep call #3 failing so Reserve stays clickable.
+    fireEvent.change(screen.getByLabelText('Quantity'), { target: { value: '2' } });
+    fireEvent.click(reserveButton());
+    await waitFor(() => {
+      expect(keysFor(stub, '/reservations').length).toBe(3);
+      expect(reserveButton().disabled).toBe(false);
+    });
+    expect(liveText()).toBe('Service unavailable');
+    const k2 = keysFor(stub, '/reservations')[2];
+    expect(k2).not.toBe('');
+    expect(k2).not.toBe(k1a);
+
+    // Stale second call (capturing entry #1) now settles with an expired 201.
+    await act(async () => {
+      resolveSecond(new Response(
+        JSON.stringify(gaReservation({
+          expires_at: '2026-08-03T11:59:55.000Z',
+          server_time: '2026-08-03T12:00:00.000Z',
+        })),
+        { status: 201 },
+      ));
+      for (let turn = 0; turn < 3; turn += 1) await realTurn();
+    });
+
+    expect.soft(liveText(), 'stale expired 201 must not show Hold expired').not.toBe('Hold expired');
+    expect.soft(liveText(), 'stale expired 201 must keep the newer status intact').toBe('Service unavailable');
+    expect(reserveButton().disabled).toBe(false);
+
+    // Next submit with the same newer terms (qty:2) must reuse k2.
+    fireEvent.click(reserveButton());
+    await screen.findByRole('button', { name: /^Pay / });
+
+    const keys = keysFor(stub, '/reservations');
+    expect(keys.length).toBe(4);
+    expect(keys[3], 'stale expired 201 must not retire the newer entry key').toBe(k2);
   });
 });

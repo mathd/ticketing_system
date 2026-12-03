@@ -234,14 +234,14 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
   // So the key is bound to the TERMS, not to the click: the same request replays under
   // the same key, and changing the selection mints a new one (reusing it there is what
   // commerce answers with "idempotency key reused with different terms").
-  const reserveKey = useRef<{ terms: string; key: string } | null>(null);
+  const reserveKey = useRef<{ terms: string; key: string; hasUsableResponse: boolean } | null>(null);
   const checkoutKeys = useRef(new Map<string, string>());
 
-  function keyForTerms(terms: string): string {
+  function keyForTerms(terms: string) {
     if (reserveKey.current?.terms !== terms) {
-      reserveKey.current = { terms, key: crypto.randomUUID() };
+      reserveKey.current = { terms, key: crypto.randomUUID(), hasUsableResponse: false };
     }
-    return reserveKey.current.key;
+    return reserveKey.current;
   }
 
   function keyForReservation(reservationId: string): string {
@@ -275,11 +275,12 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
       const claim = seated
         ? { organizer_id: organizerId, ticket_type_id: ticketTypeId, seat_identities: requestedSeats }
         : { organizer_id: organizerId, ticket_type_id: ticketTypeId, quantity };
+      const entry = keyForTerms(reservationTerms(seated, selection.seats, quantity));
       const response = await fetch('/api/commerce/reservations', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Idempotency-Key': keyForTerms(reservationTerms(seated, selection.seats, quantity)),
+          'Idempotency-Key': entry.key,
         },
         body: JSON.stringify(claim),
       });
@@ -322,6 +323,17 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
       }
       const hold = decodeReservation(await response.json(), requestedSeats);
       const duration = remainingMilliseconds(hold);
+      // TKT-289 (D8/D13): when the first usable response for an unexposed reserve key
+      // arrives already expired, show `Hold expired` immediately without installing a hold
+      // or countdown interval, and clear only that entry if it is still current.
+      if (duration === 0 && !entry.hasUsableResponse) {
+        if (reserveKey.current === entry) {
+          reserveKey.current = null;
+          setStatus(t.holdExpired);
+        }
+        return;
+      }
+      entry.hasUsableResponse = true;
       deadline.current = performance.now() + duration;
       holdEnded.current = false;
       setRemaining(duration); setHoldId(hold.hold_id); setReservation(hold); setStatus(t.heldFor);
