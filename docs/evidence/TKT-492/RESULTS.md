@@ -2,18 +2,18 @@
 
 ## Decision
 
-Both strict-valid v1 repetitions meet the fixed profile. The combined analyzer result is `both_repetitions_meet_target`, and the analyzer exited 0. Each run had 2,000 measured samples, zero samples at or above 500 ms, and an archived analyzer verdict of valid scheduling and transport and passing correctness. The offline transport fields that verdict used were overwritten (see the limits below). These are historical observations at source `036f776f`. Two limits apply to them; the [supplement](#supplement-2026-12-03) addresses both.
+The archived v1 analyzer reported `both_repetitions_meet_target` for the two runs on `036f776f`. It reported valid scheduling and transport, passing correctness, and 2,000 measured samples per run. It reported zero samples at or above 500 ms. The maxima were 74.3 ms and 253.2 ms. The v1 runner replaced the observed offline transport fields before it saved the rows. The archived verdict therefore cannot establish transport validity for those offline samples. The December supplement used separate runs for the capture and notice checks.
 
 | Run | Samples | p50 | p95 | p99 | Maximum | Scheduler lag p99 / max |
 |---|---:|---:|---:|---:|---:|---:|
 | [Baseline 01](runs/baseline-01/run-20260927T234917112Z-9db69da7/) | 2,000 | 40.0 ms | 53.2 ms | 59.6 ms | 74.3 ms | 0.400 / 6.1 ms |
 | [Baseline 02](runs/baseline-02/run-20260928T000044752Z-f83a75d0/) | 2,000 | 41.7 ms | 58.0 ms | 74.1 ms | 253.2 ms | 2.400 / 11.9 ms |
 
-The maximum decides the 500 ms target. Both maxima are below it. Percentiles describe the distribution; they do not decide acceptance.
+The profile requires each measured latency to be below 500 ms. Both recorded maxima are below that threshold. Percentiles describe the distribution.
 
 ## Results by class
 
-The following figures combine the two strict-valid runs. Each class has 800 online samples or 400 offline samples. The analyzer's quantile method produced the percentiles. The 500 ms test applies to every sample, including each class maximum.
+The following figures combine the two archived v1 runs. Each class has 800 online samples or 400 offline samples. The analyzer's quantile method produced the percentiles. The 500 ms test applies to every sample, including each class maximum.
 
 ### Accepted online
 
@@ -36,13 +36,13 @@ The following figures combine the two strict-valid runs. Each class has 800 onli
 | Single-entry queue | 400 | 37.8 ms | 57.8 ms | 68.8 ms | 79.7 ms |
 | Pass queue | 400 | 36.4 ms | 60.3 ms | 71.9 ms | 125.6 ms |
 
-Each run included exactly 400 samples in each of the four online classes and 400 offline queued samples. Neither run recorded a missed arrival, overlapping scan, unknown transport failure, or latency violation.
+Each run included exactly 400 samples in each of the four online classes and 400 offline queued samples. The archived analyzer reported zero missed arrivals, overlaps, unknown transport failures, and latency violations. Its offline transport count used the overwritten fields.
 
 ## Correctness evidence
 
 Both `correctness.json` files report `passed`, six passing correctness sequences, no failures, a passing lifecycle verifier, and a passing four-context single-entry race. Each race observed one accepted scan and three `already_redeemed` refusals while all four request intervals overlapped.
 
-Each run also checked the persisted admission and reconciliation state. The assertions found 800 accepted online decisions, 800 online refusals, 350 recorded offline decisions, 50 offline conflicts, no pass-policy conflicts, and 50 admission conflict alarms. The six sequences covered single acceptance, duplicate refusal, multi-entry pass admission and exit policy, offline queueing, and offline reconciliation. These checks establish correctness separately from the latency classification.
+Each run also checked the persisted admission and reconciliation state. The assertions found 800 accepted online decisions, 800 online refusals, 350 recorded offline decisions, 50 offline conflicts, no pass-policy conflicts, and 50 admission conflict alarms. The six sequences covered single acceptance, duplicate refusal, multi-entry pass admission and exit policy, offline queueing, and offline reconciliation. These assertions report the persisted outcomes for the recorded cases. The runs checked those outcomes outside the latency interval.
 
 ## Environment and limits
 
@@ -58,9 +58,9 @@ The v1 runner overwrote the observed offline control, transport and error fields
 
 ## Supplement 2026-12-03
 
-Owner decision D14 approved a focused supplement for the two limits. It ran on the pinned source `036f776f`, rebuilt in a separate worktree, with host Chrome `158.0.8127.88`, Playwright `1.62.1` and Node `v24.11.1` on the same host. Harness SHA-256: runner `8ee95434…`, analyzer `18fa3eaa…`, offline evidence `2cb07eb1…`. The full hashes, build toolchain receipt and all mutation records are in [verification/supplement-2026-12-03.json](verification/supplement-2026-12-03.json).
+Owner decision D14 approved a focused supplement for the two limits. It ran on the pinned source `036f776f`, rebuilt in a separate worktree, with host Chrome `158.0.8127.88`, Playwright `1.62.1` and Node `v24.11.1` on the same host. Harness SHA-256: runner `8ee95434…`, analyzer `18fa3eaa…`, offline evidence `2cb07eb1…`. The full hashes, build toolchain receipt and eight live mutation records and nine pure mutation summaries are in [verification/supplement-2026-12-03.json](verification/supplement-2026-12-03.json).
 
-| Run | Result | `control-online` | `control-502` | A/B set | A requests before B check | Notice |
+| Run | Result | `control-online` | `control-502` | A/B set | A sync requests at pre-A check | Notice sampled after A's checks |
 |---|---|---|---|---|---:|---|
 | [run-20261203T081004646Z-09959181](runs/supplement-2026-12-03/run-20261203T081004646Z-09959181/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
 | [run-20261203T082007371Z-0d1359e9](runs/supplement-2026-12-03/run-20261203T082007371Z-0d1359e9/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
@@ -70,7 +70,7 @@ Owner decision D14 approved a focused supplement for the two limits. It ran on t
 | [run-20261203T082414985Z-d51cd457](runs/supplement-2026-12-03/run-20261203T082414985Z-d51cd457/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
 | [run-20261203T082514710Z-76a67479](runs/supplement-2026-12-03/run-20261203T082514710Z-76a67479/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
 
-The first run preceded the mutations as a scenario check; the other six followed the last mutation. Each run's `verdict.json` comes from `analyze.mjs --supplement`; a re-run in this repository gave the same verdict. The archived `run_dir` values were changed to repository paths after the run; nothing else in the verdicts changed.
+The first run preceded the mutations as a scenario check; the other six followed the last mutation. Each run's `verdict.json` comes from `analyze.mjs --supplement`. Read-back of the saved files in the ticket checkout gave the same verdict. The archived `run_dir` values were changed to repository paths after the run; nothing else in the verdicts changed.
 
 Eight live mutations, each in a scratch directory outside `runs/`, failed as expected:
 
@@ -80,21 +80,21 @@ Eight live mutations, each in a scratch directory outside `runs/`, failed as exp
 - Hidden notice, batch total 2 changed to 3, conflict count 1 changed to 2: `supplement_notice_visibility_timeout` or `supplement_notice_text_mismatch`. Each run passed the request, response, local state, lifecycle and alarm checks first.
 - A visible notice inserted before A reconnects: `supplement_notice_stale`, with zero A requests.
 
-The supplement proves capture, classification and the operator notice on the pinned source. It gives no latency verdict.
+Under S-7 amendment 1, these seven honest runs record observations on the pinned source `036f776f`. Both online scan controls classified as `inconclusive_generator` at the offline-control check. The runner sampled `Synced 2 offline scan(s) — 1 conflict flagged for the operator.` after A's checks. The scanner at `746f72a5` uses the recorded count and a period before the conflict sentence. The maintained TKT-566 browser case checks that format for its own mixed batch. The A/B observation applies to the pinned build. The supplement gives no latency verdict. The accepted harness limits apply to these results.
 
 ## Accepted limits of the supplement
 
-The last authorized AI review (round 5) found gaps in the supplement harness, not in the scanner. The owner accepted them and closed the spike (decision D19 on TKT-492). They are filed as TKT-647, linked to TKT-489. In particular:
+Round 5 found four High limits in the evidence harness. The owner accepted them under TKT-492 D19 and S-7 amendment 1. TKT-647 owns the fixes and must close the gaps before TKT-489 reuses the harness.
 
-- A sync request that gets no response is reported as a database failure, not as inconclusive.
-- The offline result check reads the page visibility, not the visibility of the result element, so a hidden result counts as visible.
-- The notice check reads the page after A's checks; it does not bind the first appearance of the notice to A's response.
-- The analyzer does not re-check the class and render inputs of saved rows against the capture, and it does not require the fixture file, the provenance fields or the absence of an abort record for a pass.
+- R5-2. The harness can report a reconciliation request with no response as a database correctness failure.
+- A5-1. The offline render check uses page visibility. A hidden result element can pass that check.
+- R5-3. The runner samples the notice after A's checks. The time of its first appearance relative to A's matched response is unverified.
+- R5-1. Read-back compares the occurrence ID and the five observed scan fields. It uses the saved class, heading, text prefix, and freshness data without deriving them from the capture.
 
-Treat the supplement as evidence from honest runs on the pinned source, not as tamper-resistant proof.
+Read-back requires `fixtures.json`. A pass can lack the independent fixture object or the host, browser, and topology provenance. A pass can also include an inventoried abort record when the metadata says the run is complete.
 
 ## Status
 
-The retained evidence inventory has 22 controls attempts: 15 passed and 7 aborted. Five baseline invocations remain: two aborted before measurement, one complete attempt with an original analysis invalidated by signed-versus-clamped lag handling, and the two valid repetitions above. The superseded 77.2 ms observation is not part of these results. The two warm-up reconciliation aborts were measurement-script asynchronous wait races; they do not prove an Access defect. All retained raw files remain unchanged. The supplement adds seven runs, all passed.
+The retained evidence inventory has 22 controls attempts: 15 passed and 7 aborted. Five baseline invocations remain: two aborted before measurement, one complete attempt with an original analysis invalidated by signed-versus-clamped lag handling, and the two repetitions with archived `profile_meets_target` verdicts. The superseded 77.2 ms observation is not part of these results. The two warm-up reconciliation aborts were measurement-script asynchronous wait races; they do not prove an Access defect. All retained raw files remain unchanged. The supplement analyzer reported seven `pass` verdicts for the pinned-source runs.
 
 TKT-489 read-back on 2026-12-03: description SHA-256 `c8afef36fb440a699c65fcd7944b429de51f8c1e8c4d2a445194b0fdcb9b77be`, status `Backlog`, blocked by TKT-492. The owner updated its description on the board; [TKT-489-amendment.md](TKT-489-amendment.md) is the superseded September draft.
