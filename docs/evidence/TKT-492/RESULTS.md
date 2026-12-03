@@ -80,7 +80,7 @@ Eight live mutations, each in a scratch directory outside `runs/`, failed as exp
 - Hidden notice, batch total 2 changed to 3, conflict count 1 changed to 2: `supplement_notice_visibility_timeout` or `supplement_notice_text_mismatch`. Each run passed the request, response, local state, lifecycle and alarm checks first.
 - A visible notice inserted before A reconnects: `supplement_notice_stale`, with zero A requests.
 
-Under S-7 amendment 1, these seven honest runs record observations on the pinned source `036f776f`. Both online scan controls classified as `inconclusive_generator` at the offline-control check. The runner sampled `Synced 2 offline scan(s) — 1 conflict flagged for the operator.` after A's checks. The scanner at `746f72a5` uses the recorded count and a period before the conflict sentence. The maintained TKT-566 browser case checks that format for its own mixed batch. The A/B observation applies to the pinned build. The supplement gives no latency verdict. The accepted harness limits apply to these results.
+Under S-7 amendment 1, these seven honest runs record observations on the pinned source `036f776f`. Both online scan controls classified as `inconclusive_generator` at the offline-control check. The runner sampled `Synced 2 offline scan(s) — 1 conflict flagged for the operator.` after A's checks. The scanner at `746f72a5` uses the recorded count and a period before the conflict sentence ([App.tsx:393](../../../web/scanner/src/App.tsx#L393)). The maintained TKT-566 browser case checks that format for its own mixed batch ([scanner-mixed.mjs:203](../../../test/browser/lib/scanner-mixed.mjs#L203)) (S-7 findings DOC-1 and VER-S1). The A/B observation applies to the pinned build. The supplement gives no latency verdict. The accepted harness limits apply to these results.
 
 ## Accepted limits of the supplement
 
@@ -92,6 +92,8 @@ Round 5 found four High limits in the evidence harness. The owner accepted them 
 - R5-1. Read-back compares the occurrence ID and the five observed scan fields. It uses the saved class, heading, text prefix, and freshness data without deriving them from the capture.
 
 Read-back requires `fixtures.json`. A pass can lack the independent fixture object or the host, browser, and topology provenance. A pass can also include an inventoried abort record when the metadata says the run is complete.
+
+Read-back checks the consistency of the saved files against their recorded hashes. It cannot authenticate the evidence that it reads. `trusted: true` in a verdict means that these checks passed, not that the run is authentic. Treat the supplement as evidence from honest runs on the pinned source, not as tamper-resistant proof.
 
 ## Status
 
