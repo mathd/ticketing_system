@@ -1,0 +1,779 @@
+{
+ "ticket": "TKT-492",
+ "supplement_date": "2026-12-03",
+ "plan_sha256": "da4c03ddb54c76e0eacc0118338c8d87808995d30aa24f5067cddf4d8b961b5b",
+ "source": "036f776f32656cf978b8a397ff51787b7f834de6",
+ "harness_sha256": {
+  "runner": "8ee95434b53b848b6bc3c2c72f2349d52e1c105bc471f79ac92edb17efe1adfb",
+  "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+  "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+ },
+ "profile_sha256": "497f6069cd79e344bf1605d7f531cbc2a971b7241e9aab8a7414beafd6746813",
+ "build_toolchain": {
+  "original_package_manager": "pnpm@11.12.0",
+  "effective_package_manager": "pnpm@11.13.1",
+  "original_manifest_sha256": "f76b7632e5f3986b9d4a1ba29987b9db839879237a4e108c96d6c5e16a4d1b7c",
+  "effective_manifest_sha256": "3321c5b38d216a9a4d4abd5a3ffe421073a2b45fe1439d19982fb1910cb89e9d",
+  "lockfile_sha256": "d7e5a334d3aafbc2b5ba965160e4b7f3bb6ace5cb5c21b88bb85ff7b9c3e01cb",
+  "pnpm_version": "11.13.1",
+  "node_version": "v24.11.1",
+  "go_version": "go version go1.27.0 linux/amd64"
+ },
+ "build_note": "Built in a separate wt worktree at the pinned source. package.json was changed from pnpm@11.12.0 to pnpm@11.13.1 for the build only and restored before the runner started; the tracked tree was clean after the build. Go selected go1.27.0 from the pinned go.work toolchain line.",
+ "pure_checks": {
+  "author": "gemini-4-neon (implementer report); orchestrator re-ran 2b",
+  "mutations": [
+   {
+    "id": "2a",
+    "change": "offline-evidence.mjs evaluateOfflineRow: remove the hasValidOfflineControl guard",
+    "failing_case": "table_row2_invalid_or_unobserved_offline_control",
+    "restored": true
+   },
+   {
+    "id": "2b",
+    "change": "offline-evidence.mjs evaluateOfflineRow: remove the hasKnownOfflineTransport guard",
+    "failing_case": "table_row1_db_violation_precedence_over_unknown_transport; table_row3_missing_unknown_or_inconsistent_transport (2/14)",
+    "restored": true,
+    "orchestrator_rerun": "red, same 2/14 cases; restored to 2cb07eb1"
+   },
+   {
+    "id": "2c",
+    "change": "offline-evidence.mjs evaluateOfflineRow: return correctness_failure for a missing or unbound render",
+    "failing_case": "table_row4_missing_or_unbound_render",
+    "restored": true
+   },
+   {
+    "id": "3a-all",
+    "change": "remove the hasExactQueuedRender branch",
+    "failing_case": "table_row5a/5b/5c (3/14)",
+    "restored": true
+   },
+   {
+    "id": "3a-class",
+    "change": "hasExactQueuedRender: rendered_class check -> true",
+    "failing_case": "table_row5a_fresh_wrong_render_class",
+    "restored": true
+   },
+   {
+    "id": "3a-heading",
+    "change": "hasExactQueuedRender: rendered_heading check -> true",
+    "failing_case": "table_row5b_fresh_wrong_render_heading",
+    "restored": true
+   },
+   {
+    "id": "3a-prefix",
+    "change": "hasExactQueuedRender: rendered_body_prefix check -> true",
+    "failing_case": "table_row5c_fresh_wrong_render_prefix",
+    "restored": true
+   },
+   {
+    "id": "3b-global",
+    "change": "analyze.mjs classifyOutcome: swap the correctness and generator arms",
+    "failing_case": "baseline precedence check: delivered wrong result was hidden by invalid generator",
+    "restored": true
+   },
+   {
+    "id": "3b-supplement",
+    "change": "analyze.mjs classifyOutcome: inconclusive before correctness when baseline gates are off",
+    "failing_case": "table_row1_db_violation_precedence_over_unknown_transport",
+    "restored": true
+   }
+  ],
+  "restored_self_check_runs": {
+   "passed": 6,
+   "of": 6
+  },
+  "red_on_original": "New classification, capture, CLI and aborted-run cases fail or have no entry point on the HEAD 79706c2f scripts (implementer report, red table)."
+ },
+ "live_mutations": {
+  "runner": "orchestrator (claude-opus-5-5)",
+  "note": "Each mutant ran under its own TKT492_MUTANT_ROOT scratch directory outside runs/, was analyzed before restore, and run.mjs was restored to its exact hash after each.",
+  "results": [
+   {
+    "mutant": "1a",
+    "patch": {
+     "old": "  const working = structuredClone(rawEval);\n",
+     "new": "  const working = structuredClone(rawEval);\n  working.transport = 'failed_offline'; working.error_classification = 'intentional_offline'; working.offline_control = 'enabled';\n"
+    },
+    "command": "TKT492_MUTANT_ROOT=/tmp/tkt492-mut-1a-a10i6vri node docs/evidence/TKT-492/run.mjs --mode supplement",
+    "node_check": 0,
+    "mutant_harness_sha256": {
+     "runner": "17e055a6818a9cda1b161623b0ef23140c24ed5659ced155e98f291774d559a1",
+     "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+     "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+    },
+    "started_at": "2026-12-03T08:12:01.528773+00:00",
+    "runner_exit": 0,
+    "run_dir": "/tmp/tkt492-mut-1a-a10i6vri/run-20261203T081201564Z-35b33ba7",
+    "analyzer_exit": 1,
+    "verdict_result": "capture_fields_mismatch",
+    "correctness_failures": [],
+    "capture_mismatches": [
+     {
+      "code": "capture_fields_mismatch",
+      "context": "control-online",
+      "fixture_alias": "control-online",
+      "changed_fields": [
+       "offline_control",
+       "transport",
+       "error_classification"
+      ],
+      "captured": {
+       "occurrence_id": "436737eb-5fae-4e94-953d-5cfa43b1456a",
+       "offline_control": "disabled",
+       "transport": "response",
+       "error_classification": null,
+       "status": 200,
+       "decision": "accepted"
+      },
+      "normalized": {
+       "occurrence_id": "436737eb-5fae-4e94-953d-5cfa43b1456a",
+       "offline_control": "enabled",
+       "transport": "failed_offline",
+       "error_classification": "intentional_offline",
+       "status": 200,
+       "decision": "accepted"
+      }
+     },
+     {
+      "code": "capture_fields_mismatch",
+      "context": "control-502",
+      "fixture_alias": "control-502",
+      "changed_fields": [
+       "offline_control",
+       "transport",
+       "error_classification"
+      ],
+      "captured": {
+       "occurrence_id": "3678e93f-ac3e-4d81-baf2-6520f0df1d31",
+       "offline_control": "disabled",
+       "transport": "response",
+       "error_classification": "unknown_transport",
+       "status": 502,
+       "decision": null
+      },
+      "normalized": {
+       "occurrence_id": "3678e93f-ac3e-4d81-baf2-6520f0df1d31",
+       "offline_control": "enabled",
+       "transport": "failed_offline",
+       "error_classification": "intentional_offline",
+       "status": 502,
+       "decision": null
+      }
+     }
+    ],
+    "pre_a_check": {
+     "b_committed_event": {
+      "id": "77442f63-3b49-456e-bc50-b59532fc392c",
+      "ticket_id": "e76eacf6-6512-524f-93eb-2dc7f68a57d6",
+      "event_type": "redeemed",
+      "occurred_at": "2026-12-03T08:12:48.665000Z",
+      "sequence": 3
+     },
+     "expected_b_occurrence_id": "77442f63-3b49-456e-bc50-b59532fc392c",
+     "expected_b_ticket_id": "e76eacf6-6512-524f-93eb-2dc7f68a57d6",
+     "a_request_count": 0,
+     "a_response_count": 0,
+     "a_committed_events": [],
+     "evaluated_at": "2026-12-03T08:12:49.019Z"
+    },
+    "operator_notice": {
+     "pre_reconnect_present": false,
+     "status_node_count": 1,
+     "visible": true,
+     "text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+     "expected_text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+     "observed_at": "2026-12-03T08:12:49.361Z",
+     "batch_occurrence_ids": [
+      "c4a9b4ab-3d5c-424a-9a44-20eb71499e3e",
+      "dea584fd-fe29-496f-9530-e03daf45b7f7"
+     ]
+    },
+    "expected_failure": "capture_fields_mismatch on both controls",
+    "restored_harness_sha256": {
+     "runner": "8ee95434b53b848b6bc3c2c72f2349d52e1c105bc471f79ac92edb17efe1adfb",
+     "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+     "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+    }
+   },
+   {
+    "mutant": "1b",
+    "patch": {
+     "old": "    status: row.status ?? null, decision: row.decision ?? null, reason: row.reason ?? null,",
+     "new": "    status: offline ? null : (row.status ?? null), decision: offline ? null : (row.decision ?? null), reason: row.reason ?? null,"
+    },
+    "command": "TKT492_MUTANT_ROOT=/tmp/tkt492-mut-1b-n0uykprm node docs/evidence/TKT-492/run.mjs --mode supplement",
+    "node_check": 0,
+    "mutant_harness_sha256": {
+     "runner": "9fb48f06255037382f33288ab7fed680bd7c40a1acbeb7161a94ce8ddfecfa3d",
+     "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+     "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+    },
+    "started_at": "2026-12-03T08:13:00.615365+00:00",
+    "runner_exit": 0,
+    "run_dir": "/tmp/tkt492-mut-1b-n0uykprm/run-20261203T081300659Z-242fd9d6",
+    "analyzer_exit": 1,
+    "verdict_result": "capture_fields_mismatch",
+    "correctness_failures": [],
+    "capture_mismatches": [
+     {
+      "code": "capture_fields_mismatch",
+      "context": "control-online",
+      "fixture_alias": "control-online",
+      "changed_fields": [
+       "status",
+       "decision"
+      ],
+      "captured": {
+       "occurrence_id": "26bd3a1e-fe22-45fc-8b23-c1ded9fcd073",
+       "offline_control": "disabled",
+       "transport": "response",
+       "error_classification": null,
+       "status": 200,
+       "decision": "accepted"
+      },
+      "normalized": {
+       "occurrence_id": "26bd3a1e-fe22-45fc-8b23-c1ded9fcd073",
+       "offline_control": "disabled",
+       "transport": "response",
+       "error_classification": null,
+       "status": null,
+       "decision": null
+      }
+     },
+     {
+      "code": "capture_fields_mismatch",
+      "context": "control-502",
+      "fixture_alias": "control-502",
+      "changed_fields": [
+       "status"
+      ],
+      "captured": {
+       "occurrence_id": "9d9bdef2-6d1d-4fbf-ad25-5105ef7a07c1",
+       "offline_control": "disabled",
+       "transport": "response",
+       "error_classification": "unknown_transport",
+       "status": 502,
+       "decision": null
+      },
+      "normalized": {
+       "occurrence_id": "9d9bdef2-6d1d-4fbf-ad25-5105ef7a07c1",
+       "offline_control": "disabled",
+       "transport": "response",
+       "error_classification": "unknown_transport",
+       "status": null,
+       "decision": null
+      }
+     }
+    ],
+    "pre_a_check": {
+     "b_committed_event": {
+      "id": "e2027be1-8197-4df8-a379-0afe23250028",
+      "ticket_id": "801c95ef-9809-516e-bc40-7f26e179c6a9",
+      "event_type": "redeemed",
+      "occurred_at": "2026-12-03T08:13:48.297000Z",
+      "sequence": 3
+     },
+     "expected_b_occurrence_id": "e2027be1-8197-4df8-a379-0afe23250028",
+     "expected_b_ticket_id": "801c95ef-9809-516e-bc40-7f26e179c6a9",
+     "a_request_count": 0,
+     "a_response_count": 0,
+     "a_committed_events": [],
+     "evaluated_at": "2026-12-03T08:13:48.649Z"
+    },
+    "operator_notice": {
+     "pre_reconnect_present": false,
+     "status_node_count": 1,
+     "visible": true,
+     "text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+     "expected_text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+     "observed_at": "2026-12-03T08:13:48.981Z",
+     "batch_occurrence_ids": [
+      "52cb40cb-45d9-45c3-92c7-ed772aec30ad",
+      "d7e52575-328b-4e57-9ed6-fe1a378898a0"
+     ]
+    },
+    "expected_failure": "capture_fields_mismatch status/decision on controls",
+    "restored_harness_sha256": {
+     "runner": "8ee95434b53b848b6bc3c2c72f2349d52e1c105bc471f79ac92edb17efe1adfb",
+     "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+     "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+    }
+   },
+   {
+    "mutant": "4-occurrence",
+    "patch": {
+     "old": "  const expectedBOccurrenceID = bShared.row.occurrence_id;",
+     "new": "  const expectedBOccurrenceID = aShared.row.occurrence_id;"
+    },
+    "command": "TKT492_MUTANT_ROOT=/tmp/tkt492-mut-4-occurrence-v4rgksj1 node docs/evidence/TKT-492/run.mjs --mode supplement",
+    "node_check": 0,
+    "mutant_harness_sha256": {
+     "runner": "5bc533d9bba8c44a25f651a1fd2b4d30149428456f531025277a5a5924dcd8a2",
+     "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+     "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+    },
+    "started_at": "2026-12-03T08:14:00.831665+00:00",
+    "runner_exit": 1,
+    "run_dir": "/tmp/tkt492-mut-4-occurrence-v4rgksj1/run-20261203T081400880Z-0e05ad97",
+    "analyzer_exit": 1,
+    "verdict_result": "correctness_failure",
+    "correctness_failures": [
+     {
+      "source": "runner",
+      "category": "database",
+      "code": "supplement_b_shared_occurrence_mismatch"
+     },
+     {
+      "source": "analyzer",
+      "category": "database",
+      "code": "supplement_b_shared_occurrence_mismatch"
+     }
+    ],
+    "capture_mismatches": [],
+    "pre_a_check": {
+     "b_committed_event": {
+      "id": "733169a0-73d0-4e16-809e-9ee1db15c450",
+      "ticket_id": "a7c474a2-8bb5-52fa-859d-38fd566a496a",
+      "event_type": "redeemed",
+      "occurred_at": "2026-12-03T08:14:48.659000Z",
+      "sequence": 3
+     },
+     "expected_b_occurrence_id": "76a75c8b-5042-4c75-ad27-65d516ec1d9c",
+     "expected_b_ticket_id": "a7c474a2-8bb5-52fa-859d-38fd566a496a",
+     "a_request_count": 0,
+     "a_response_count": 0,
+     "a_committed_events": [],
+     "evaluated_at": "2026-12-03T08:14:49.041Z"
+    },
+    "operator_notice": null,
+    "expected_failure": "supplement_b_shared_occurrence_mismatch, zero A requests",
+    "restored_harness_sha256": {
+     "runner": "8ee95434b53b848b6bc3c2c72f2349d52e1c105bc471f79ac92edb17efe1adfb",
+     "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+     "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+    }
+   },
+   {
+    "mutant": "4-ticket",
+    "patch": {
+     "old": "  const expectedBTicketID = sharedTicketID;",
+     "new": "  const expectedBTicketID = uniqueTicketID;"
+    },
+    "command": "TKT492_MUTANT_ROOT=/tmp/tkt492-mut-4-ticket-nt79htle node docs/evidence/TKT-492/run.mjs --mode supplement",
+    "node_check": 0,
+    "mutant_harness_sha256": {
+     "runner": "4e552db0d0fe16c4a3a6d1dff28cb2caadd1e601cd75f6e696c914208b2fa43b",
+     "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+     "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+    },
+    "started_at": "2026-12-03T08:14:57.759825+00:00",
+    "runner_exit": 1,
+    "run_dir": "/tmp/tkt492-mut-4-ticket-nt79htle/run-20261203T081457801Z-78b69c0e",
+    "analyzer_exit": 1,
+    "verdict_result": "correctness_failure",
+    "correctness_failures": [
+     {
+      "source": "runner",
+      "category": "database",
+      "code": "supplement_b_shared_ticket_mismatch"
+     },
+     {
+      "source": "analyzer",
+      "category": "database",
+      "code": "supplement_b_shared_ticket_mismatch"
+     }
+    ],
+    "capture_mismatches": [],
+    "pre_a_check": {
+     "b_committed_event": {
+      "id": "d62ab1e6-d034-4e5c-87c0-6e05c2f8f48d",
+      "ticket_id": "f4093df3-7eb6-56bc-b9e4-cc4f219e5563",
+      "event_type": "redeemed",
+      "occurred_at": "2026-12-03T08:15:46.088000Z",
+      "sequence": 3
+     },
+     "expected_b_occurrence_id": "d62ab1e6-d034-4e5c-87c0-6e05c2f8f48d",
+     "expected_b_ticket_id": "beb36f53-23dc-502e-88d4-4f51c4318e98",
+     "a_request_count": 0,
+     "a_response_count": 0,
+     "a_committed_events": [],
+     "evaluated_at": "2026-12-03T08:15:46.471Z"
+    },
+    "operator_notice": null,
+    "expected_failure": "supplement_b_shared_ticket_mismatch, zero A requests",
+    "restored_harness_sha256": {
+     "runner": "8ee95434b53b848b6bc3c2c72f2349d52e1c105bc471f79ac92edb17efe1adfb",
+     "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+     "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+    }
+   },
+   {
+    "mutant": "5-hide",
+    "patch": {
+     "old": "  const aRec = await reconcileSupplementPage(pageA, [",
+     "new": "  await pageA.evaluate(() => { const mo = new MutationObserver(() => { const n = document.querySelector('.sync-note[role=\"status\"]'); if (n) n.style.display = 'none'; }); mo.observe(document.body, { subtree: true, childList: true }); });\n  const aRec = await reconcileSupplementPage(pageA, ["
+    },
+    "command": "TKT492_MUTANT_ROOT=/tmp/tkt492-mut-5-hide-xrtssp51 node docs/evidence/TKT-492/run.mjs --mode supplement",
+    "node_check": 0,
+    "mutant_harness_sha256": {
+     "runner": "7209f317b9fe3940a63ef52dbd2b119f0d4cd800d27f4776981bc3a5fdcab868",
+     "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+     "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+    },
+    "started_at": "2026-12-03T08:15:55.700809+00:00",
+    "runner_exit": 1,
+    "run_dir": "/tmp/tkt492-mut-5-hide-xrtssp51/run-20261203T081555747Z-1265261b",
+    "analyzer_exit": 1,
+    "verdict_result": "correctness_failure",
+    "correctness_failures": [
+     {
+      "source": "runner",
+      "category": "scanner",
+      "code": "supplement_notice_visibility_timeout"
+     },
+     {
+      "source": "analyzer",
+      "category": "scanner",
+      "code": "supplement_notice_visibility_timeout"
+     }
+    ],
+    "capture_mismatches": [],
+    "pre_a_check": {
+     "b_committed_event": {
+      "id": "f4340048-da2f-4e76-83a0-a9510c110772",
+      "ticket_id": "1faa2cd5-9ee9-5b93-a6b6-174e60f8fbc8",
+      "event_type": "redeemed",
+      "occurred_at": "2026-12-03T08:16:43.350000Z",
+      "sequence": 3
+     },
+     "expected_b_occurrence_id": "f4340048-da2f-4e76-83a0-a9510c110772",
+     "expected_b_ticket_id": "1faa2cd5-9ee9-5b93-a6b6-174e60f8fbc8",
+     "a_request_count": 0,
+     "a_response_count": 0,
+     "a_committed_events": [],
+     "evaluated_at": "2026-12-03T08:16:43.702Z"
+    },
+    "operator_notice": {
+     "pre_reconnect_present": false,
+     "status_node_count": 1,
+     "visible": false,
+     "text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+     "expected_text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+     "observed_at": "2026-12-03T08:16:49.014Z",
+     "batch_occurrence_ids": [
+      "fa857764-6cbd-43af-a217-c70a214862ff",
+      "a095fc53-85f5-4397-a61e-243555aa8739"
+     ]
+    },
+    "expected_failure": "supplement_notice_visibility_timeout",
+    "restored_harness_sha256": {
+     "runner": "8ee95434b53b848b6bc3c2c72f2349d52e1c105bc471f79ac92edb17efe1adfb",
+     "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+     "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+    }
+   },
+   {
+    "mutant": "5-total",
+    "patch": {
+     "old": "  const aRec = await reconcileSupplementPage(pageA, [",
+     "new": "  await pageA.evaluate(() => { const mo = new MutationObserver(() => { const n = document.querySelector('.sync-note[role=\"status\"]'); if (n && n.textContent?.includes('Synced 2 ')) n.textContent = n.textContent.replace('Synced 2 ', 'Synced 3 '); }); mo.observe(document.body, { subtree: true, childList: true, characterData: true }); });\n  const aRec = await reconcileSupplementPage(pageA, ["
+    },
+    "command": "TKT492_MUTANT_ROOT=/tmp/tkt492-mut-5-total-22yvztk4 node docs/evidence/TKT-492/run.mjs --mode supplement",
+    "node_check": 0,
+    "mutant_harness_sha256": {
+     "runner": "9f4dc58a1ea5070d75dd96c5f0955f452b7d7e00da739a8a53b7d2fd68c14a4d",
+     "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+     "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+    },
+    "started_at": "2026-12-03T08:16:57.061601+00:00",
+    "runner_exit": 1,
+    "run_dir": "/tmp/tkt492-mut-5-total-22yvztk4/run-20261203T081657103Z-d9e53e80",
+    "analyzer_exit": 1,
+    "verdict_result": "correctness_failure",
+    "correctness_failures": [
+     {
+      "source": "runner",
+      "category": "scanner",
+      "code": "supplement_notice_text_mismatch"
+     },
+     {
+      "source": "analyzer",
+      "category": "scanner",
+      "code": "supplement_notice_text_mismatch"
+     }
+    ],
+    "capture_mismatches": [],
+    "pre_a_check": {
+     "b_committed_event": {
+      "id": "eadaa993-0b91-4968-a2c1-da4825853750",
+      "ticket_id": "ed11a8c6-54f3-54b6-a612-7f89e731537a",
+      "event_type": "redeemed",
+      "occurred_at": "2026-12-03T08:17:45.599000Z",
+      "sequence": 3
+     },
+     "expected_b_occurrence_id": "eadaa993-0b91-4968-a2c1-da4825853750",
+     "expected_b_ticket_id": "ed11a8c6-54f3-54b6-a612-7f89e731537a",
+     "a_request_count": 0,
+     "a_response_count": 0,
+     "a_committed_events": [],
+     "evaluated_at": "2026-12-03T08:17:45.925Z"
+    },
+    "operator_notice": {
+     "pre_reconnect_present": false,
+     "status_node_count": 1,
+     "visible": true,
+     "text": "Synced 3 offline scan(s) — 1 conflict flagged for the operator.",
+     "expected_text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+     "observed_at": "2026-12-03T08:17:46.227Z",
+     "batch_occurrence_ids": [
+      "ca2e25da-a5b0-4270-8bbb-791c97ce6e5c",
+      "9c62705b-141b-4c5e-a27b-96b3cbc83b0b"
+     ]
+    },
+    "expected_failure": "supplement_notice_text_mismatch (Synced 3)",
+    "restored_harness_sha256": {
+     "runner": "8ee95434b53b848b6bc3c2c72f2349d52e1c105bc471f79ac92edb17efe1adfb",
+     "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+     "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+    }
+   },
+   {
+    "mutant": "5-conflict",
+    "patch": {
+     "old": "  const aRec = await reconcileSupplementPage(pageA, [",
+     "new": "  await pageA.evaluate(() => { const mo = new MutationObserver(() => { const n = document.querySelector('.sync-note[role=\"status\"]'); if (n && n.textContent?.includes('1 conflict')) n.textContent = n.textContent.replace('1 conflict', '2 conflict'); }); mo.observe(document.body, { subtree: true, childList: true, characterData: true }); });\n  const aRec = await reconcileSupplementPage(pageA, ["
+    },
+    "command": "TKT492_MUTANT_ROOT=/tmp/tkt492-mut-5-conflict-1kqkvcm3 node docs/evidence/TKT-492/run.mjs --mode supplement",
+    "node_check": 0,
+    "mutant_harness_sha256": {
+     "runner": "a50e12d462218f9f9f1ed9fecdeacc6cf1c1ea3884c57ac47e1ec5815db119a9",
+     "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+     "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+    },
+    "started_at": "2026-12-03T08:17:54.586639+00:00",
+    "runner_exit": 1,
+    "run_dir": "/tmp/tkt492-mut-5-conflict-1kqkvcm3/run-20261203T081754636Z-aaf7e1dd",
+    "analyzer_exit": 1,
+    "verdict_result": "correctness_failure",
+    "correctness_failures": [
+     {
+      "source": "runner",
+      "category": "scanner",
+      "code": "supplement_notice_text_mismatch"
+     },
+     {
+      "source": "analyzer",
+      "category": "scanner",
+      "code": "supplement_notice_text_mismatch"
+     }
+    ],
+    "capture_mismatches": [],
+    "pre_a_check": {
+     "b_committed_event": {
+      "id": "47995e5a-63b6-4f57-a656-b235339f1f17",
+      "ticket_id": "87cc7535-6b78-52e5-83da-f7a2e3f82f52",
+      "event_type": "redeemed",
+      "occurred_at": "2026-12-03T08:18:43.178000Z",
+      "sequence": 3
+     },
+     "expected_b_occurrence_id": "47995e5a-63b6-4f57-a656-b235339f1f17",
+     "expected_b_ticket_id": "87cc7535-6b78-52e5-83da-f7a2e3f82f52",
+     "a_request_count": 0,
+     "a_response_count": 0,
+     "a_committed_events": [],
+     "evaluated_at": "2026-12-03T08:18:43.550Z"
+    },
+    "operator_notice": {
+     "pre_reconnect_present": false,
+     "status_node_count": 1,
+     "visible": true,
+     "text": "Synced 2 offline scan(s) — 2 conflict flagged for the operator.",
+     "expected_text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+     "observed_at": "2026-12-03T08:18:43.880Z",
+     "batch_occurrence_ids": [
+      "7c01d1f7-c571-4977-b6d7-ab182a8b1546",
+      "41dbf3c7-e3cb-4602-818c-a7e9af02bbba"
+     ]
+    },
+    "expected_failure": "supplement_notice_text_mismatch (2 conflict)",
+    "restored_harness_sha256": {
+     "runner": "8ee95434b53b848b6bc3c2c72f2349d52e1c105bc471f79ac92edb17efe1adfb",
+     "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+     "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+    }
+   },
+   {
+    "mutant": "6-stale",
+    "patch": {
+     "old": "  const statusLocator = pageA.locator('.sync-note[role=\"status\"]');",
+     "new": "  await pageA.evaluate((t) => { const p = document.createElement('p'); p.className = 'sync-note'; p.setAttribute('role', 'status'); p.textContent = t; document.querySelector('main')?.appendChild(p); }, EXPECTED_SUPPLEMENT_NOTICE);\n  const statusLocator = pageA.locator('.sync-note[role=\"status\"]');"
+    },
+    "command": "TKT492_MUTANT_ROOT=/tmp/tkt492-mut-6-stale-0dvgs7zq node docs/evidence/TKT-492/run.mjs --mode supplement",
+    "node_check": 0,
+    "mutant_harness_sha256": {
+     "runner": "ba28df868f6d759bbf25fe022178bf3090de7f1f8853253626d32c9e7c5a1c83",
+     "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+     "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+    },
+    "started_at": "2026-12-03T08:18:52.560054+00:00",
+    "runner_exit": 1,
+    "run_dir": "/tmp/tkt492-mut-6-stale-0dvgs7zq/run-20261203T081852604Z-1df38f14",
+    "analyzer_exit": 1,
+    "verdict_result": "correctness_failure",
+    "correctness_failures": [
+     {
+      "source": "runner",
+      "category": "scanner",
+      "code": "supplement_notice_stale"
+     },
+     {
+      "source": "analyzer",
+      "category": "scanner",
+      "code": "supplement_notice_stale"
+     }
+    ],
+    "capture_mismatches": [],
+    "pre_a_check": {
+     "b_committed_event": {
+      "id": "1b781d8b-bdb3-4706-a149-93d3bfa146be",
+      "ticket_id": "f9d27718-d3a8-5bc6-ab8b-96945540225f",
+      "event_type": "redeemed",
+      "occurred_at": "2026-12-03T08:19:43.156000Z",
+      "sequence": 3
+     },
+     "expected_b_occurrence_id": "1b781d8b-bdb3-4706-a149-93d3bfa146be",
+     "expected_b_ticket_id": "f9d27718-d3a8-5bc6-ab8b-96945540225f",
+     "a_request_count": 0,
+     "a_response_count": 0,
+     "a_committed_events": [],
+     "evaluated_at": "2026-12-03T08:19:43.487Z"
+    },
+    "operator_notice": {
+     "pre_reconnect_present": true,
+     "status_node_count": 1,
+     "visible": true,
+     "text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+     "expected_text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+     "observed_at": "2026-12-03T08:19:43.495Z",
+     "batch_occurrence_ids": [
+      "2a47f643-0624-49ca-b66d-74587d75fc18",
+      "b0d66544-2771-4c42-9dd7-66d70f8df51e"
+     ]
+    },
+    "expected_failure": "supplement_notice_stale, zero A requests",
+    "restored_harness_sha256": {
+     "runner": "8ee95434b53b848b6bc3c2c72f2349d52e1c105bc471f79ac92edb17efe1adfb",
+     "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+     "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+    }
+   }
+  ]
+ },
+ "clean_runs": {
+  "count": 7,
+  "passed": 7,
+  "aborted": 0,
+  "note": "The first clean run preceded the mutations as a scenario check; the next six followed the last mutation. All are kept.",
+  "runs": [
+   {
+    "run": "run-20261203T081004646Z-09959181",
+    "status": "complete",
+    "result": "pass",
+    "analyzer_exit_source_worktree": 0,
+    "analyzer_exit_ticket_worktree": 0,
+    "ticket_worktree_verdict_equal_except_run_dir": true,
+    "notice_text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+    "a_requests_before_b_gate": 0
+   },
+   {
+    "run": "run-20261203T082007371Z-0d1359e9",
+    "status": "complete",
+    "result": "pass",
+    "analyzer_exit_source_worktree": 0,
+    "analyzer_exit_ticket_worktree": 0,
+    "ticket_worktree_verdict_equal_except_run_dir": true,
+    "notice_text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+    "a_requests_before_b_gate": 0
+   },
+   {
+    "run": "run-20261203T082107728Z-3eea5e3d",
+    "status": "complete",
+    "result": "pass",
+    "analyzer_exit_source_worktree": 0,
+    "analyzer_exit_ticket_worktree": 0,
+    "ticket_worktree_verdict_equal_except_run_dir": true,
+    "notice_text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+    "a_requests_before_b_gate": 0
+   },
+   {
+    "run": "run-20261203T082206499Z-6c4b8171",
+    "status": "complete",
+    "result": "pass",
+    "analyzer_exit_source_worktree": 0,
+    "analyzer_exit_ticket_worktree": 0,
+    "ticket_worktree_verdict_equal_except_run_dir": true,
+    "notice_text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+    "a_requests_before_b_gate": 0
+   },
+   {
+    "run": "run-20261203T082314248Z-98df8507",
+    "status": "complete",
+    "result": "pass",
+    "analyzer_exit_source_worktree": 0,
+    "analyzer_exit_ticket_worktree": 0,
+    "ticket_worktree_verdict_equal_except_run_dir": true,
+    "notice_text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+    "a_requests_before_b_gate": 0
+   },
+   {
+    "run": "run-20261203T082414985Z-d51cd457",
+    "status": "complete",
+    "result": "pass",
+    "analyzer_exit_source_worktree": 0,
+    "analyzer_exit_ticket_worktree": 0,
+    "ticket_worktree_verdict_equal_except_run_dir": true,
+    "notice_text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+    "a_requests_before_b_gate": 0
+   },
+   {
+    "run": "run-20261203T082514710Z-76a67479",
+    "status": "complete",
+    "result": "pass",
+    "analyzer_exit_source_worktree": 0,
+    "analyzer_exit_ticket_worktree": 0,
+    "ticket_worktree_verdict_equal_except_run_dir": true,
+    "notice_text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+    "a_requests_before_b_gate": 0
+   }
+  ]
+ },
+ "frozen_v1_receipts": {
+  "runs/baseline-01/run-20260927T234917112Z-9db69da7": {
+   "files": 5,
+   "all_match": true
+  },
+  "runs/baseline-02/run-20260928T000044752Z-f83a75d0": {
+   "files": 5,
+   "all_match": true
+  }
+ },
+ "frozen_paths_note": "git diff 79706c2f changes only run.mjs, analyze.mjs and adds offline-evidence.mjs plus this dated evidence; profile.json, artifact-provenance.json and all earlier runs are unchanged.",
+ "protected_file": {
+  "path": "docs/sprints/S-2/evidence/TKT-559-strict-commits.json",
+  "sha256_before": "677c6e65fea1b00e548aaef10242c5187fd0fcef9ff1a5e428c5381863dfa642",
+  "note": "Absent at 036f776f; no browser run used the ticket worktree."
+ },
+ "tkt489_readback": {
+  "at": "2026-12-03T08:27:06+00:00",
+  "description_sha256": "c8afef36fb440a699c65fcd7944b429de51f8c1e8c4d2a445194b0fdcb9b77be",
+  "status": "Backlog",
+  "links": [
+   {
+    "key": "TKT-492",
+    "type": "blocked-by"
+   }
+  ]
+ },
+ "gate": "Recorded outside this file (TKT-492 board thread and PR review guide), because the gate runs on the tree that contains this file."
+}

@@ -1,0 +1,23 @@
+{
+  "alias_count": 4,
+  "class_counts": {
+    "supplement-control-online-b1": 1,
+    "supplement-control-502-b1": 1,
+    "supplement-ab-shared-b1": 1,
+    "supplement-ab-unique-b1": 1
+  },
+  "offer_classes": {
+    "single": {
+      "offer_alias": "single",
+      "policy": "single"
+    }
+  },
+  "credentials_written": false,
+  "guest_references_written": false,
+  "supplement": {
+    "control_online_ticket_id": "82309714-4e0d-5310-93c1-c4d61f295eac",
+    "control_502_ticket_id": "297008e8-f53c-57d9-a6f1-8d5bbe64eb5b",
+    "shared_ticket_id": "7dd213f3-7bbb-5c2e-a4a6-6730f81580b6",
+    "unique_ticket_id": "1faf8d33-5494-5627-b28e-a37bc016eafc"
+  }
+}

@@ -1,0 +1,372 @@
+{
+  "schema_version": 1,
+  "ticket": "TKT-492",
+  "profile_id": "tkt492-local-scanner-v1",
+  "mode": "supplement",
+  "attempt": null,
+  "started_at": "2026-12-03T08:25:14.710Z",
+  "status": "complete",
+  "source_head_expected": "036f776f32656cf978b8a397ff51787b7f834de6",
+  "browser": {
+    "channel": "chrome",
+    "playwright_core": "1.62.1",
+    "node": "v24.11.1",
+    "chrome_version": "158.0.8127.88"
+  },
+  "host": {
+    "platform": "linux",
+    "arch": "x64",
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "cpu_model": "12th Gen Intel(R) Core(TM) i5-12600K",
+    "cpus": 16,
+    "total_memory_bytes": 67427442688
+  },
+  "result": "evidence_complete_pending_analysis",
+  "source_head": "036f776f32656cf978b8a397ff51787b7f834de6",
+  "source_dirty_paths": [
+    "docs/evidence/TKT-492/analyze.mjs",
+    "docs/evidence/TKT-492/build-provenance.json",
+    "docs/evidence/TKT-492/offline-evidence.mjs",
+    "docs/evidence/TKT-492/profile.json",
+    "docs/evidence/TKT-492/run.mjs",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T081004646Z-09959181/captures.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T081004646Z-09959181/correctness.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T081004646Z-09959181/fixtures.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T081004646Z-09959181/health.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T081004646Z-09959181/metadata.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T081004646Z-09959181/samples.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T081004646Z-09959181/verdict.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T081004646Z-09959181/warmups.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082007371Z-0d1359e9/captures.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082007371Z-0d1359e9/correctness.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082007371Z-0d1359e9/fixtures.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082007371Z-0d1359e9/health.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082007371Z-0d1359e9/metadata.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082007371Z-0d1359e9/samples.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082007371Z-0d1359e9/verdict.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082007371Z-0d1359e9/warmups.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082107728Z-3eea5e3d/captures.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082107728Z-3eea5e3d/correctness.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082107728Z-3eea5e3d/fixtures.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082107728Z-3eea5e3d/health.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082107728Z-3eea5e3d/metadata.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082107728Z-3eea5e3d/samples.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082107728Z-3eea5e3d/verdict.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082107728Z-3eea5e3d/warmups.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082206499Z-6c4b8171/captures.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082206499Z-6c4b8171/correctness.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082206499Z-6c4b8171/fixtures.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082206499Z-6c4b8171/health.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082206499Z-6c4b8171/metadata.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082206499Z-6c4b8171/samples.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082206499Z-6c4b8171/verdict.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082206499Z-6c4b8171/warmups.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082314248Z-98df8507/captures.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082314248Z-98df8507/correctness.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082314248Z-98df8507/fixtures.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082314248Z-98df8507/health.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082314248Z-98df8507/metadata.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082314248Z-98df8507/samples.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082314248Z-98df8507/verdict.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082314248Z-98df8507/warmups.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082414985Z-d51cd457/captures.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082414985Z-d51cd457/correctness.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082414985Z-d51cd457/fixtures.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082414985Z-d51cd457/health.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082414985Z-d51cd457/metadata.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082414985Z-d51cd457/samples.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082414985Z-d51cd457/verdict.json",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082414985Z-d51cd457/warmups.jsonl",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082514710Z-76a67479/metadata.json"
+  ],
+  "artifact_sha256": {
+    "bin/gate/catalog": "15f4a2ff041f96e1d20bd87fec349da20c56556b1aca4a19ff0f022e642648b6",
+    "bin/gate/inventory": "a490930aba9d1bf895583e7eed88c29b6859a607b7280a2b101fcb8dd18e669c",
+    "bin/gate/commerce": "dd8208561805ad0315366c1fc94125cf70288efc221651a78d012e84d55bb538",
+    "bin/gate/payments": "9eb40632b617433b11f905ec382be207d01b18bd5c3790dbbb19995813092ee3",
+    "bin/gate/access": "10ef52b33cf9cabb1836ff80ef997a5cc3ce0b62d14ad46ea638b47b70a357e0",
+    "bin/gate/gateway": "0cb04a286564933e9a3d6dc032c946e6393661ce967b247f6c9d46518e3feea8",
+    "web/storefront/dist/server/entry.mjs": "e120d5aca4e188e0cef0dbe908cf155d75b898238aaf2b5573025d14bcc748c5",
+    "web/backoffice/dist/server/entry.mjs": "c45b19696f37378292482ce67340565e4aa0280e9c2d34d9a6fc817bf7f2c4c4",
+    "web/scanner/dist/assets/index-Bg3KvOvM.js": "5c06735128939df5d3575c6abc2a09fc36d08b9e8861443fd8f42f4239508bb8",
+    "web/scanner/dist/assets/index-YSOJujVX.css": "16cab488e3e74ae7d9896329a369222dd4e354e7527b7f6eda52d4f4ba3ba8ac",
+    "web/scanner/dist/favicon.svg": "61bc9a161de58248288e6905425d7180f0624c2865007b97d763fdac12043a66",
+    "web/scanner/dist/index.html": "13b670fde043a81bebdfca34fb7991449b4d0d60822a2c509f0f261e33e7a472"
+  },
+  "profile_sha256": "497f6069cd79e344bf1605d7f531cbc2a971b7241e9aab8a7414beafd6746813",
+  "harness_sha256": {
+    "runner": "8ee95434b53b848b6bc3c2c72f2349d52e1c105bc471f79ac92edb17efe1adfb",
+    "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+    "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+  },
+  "build_toolchain": {
+    "original_package_manager": "pnpm@11.12.0",
+    "effective_package_manager": "pnpm@11.13.1",
+    "original_manifest_sha256": "f76b7632e5f3986b9d4a1ba29987b9db839879237a4e108c96d6c5e16a4d1b7c",
+    "effective_manifest_sha256": "3321c5b38d216a9a4d4abd5a3ffe421073a2b45fe1439d19982fb1910cb89e9d",
+    "lockfile_sha256": "d7e5a334d3aafbc2b5ba965160e4b7f3bb6ace5cb5c21b88bb85ff7b9c3e01cb",
+    "pnpm_version": "11.13.1",
+    "node_version": "v24.11.1",
+    "go_version": "go version go1.27.0 linux/amd64"
+  },
+  "root_gate_verdict_present": false,
+  "topology": {
+    "compose_files": [
+      "compose.yaml",
+      "compose.direct-ports.yaml",
+      "compose.onsale-load.yaml",
+      "compose.smoke-cadence.yaml",
+      "compose.smoke.yaml"
+    ],
+    "project_alias": "owned-tkt492-project",
+    "service_count": 19,
+    "port_slot": 32,
+    "worker_cadence": {
+      "access_lifecycle_checkpoint": "1s",
+      "access_event_retry_backoff": [
+        "100ms",
+        "200ms",
+        "400ms",
+        "800ms",
+        "1s",
+        "1s"
+      ],
+      "commerce_recovery": "2s",
+      "refund_reversal": "2s",
+      "healthcheck": "5s",
+      "otel_metric_export": "5s"
+    },
+    "database_pool_defaults": {
+      "max_open_connections": 25,
+      "max_idle_connections": 10,
+      "connection_max_lifetime": "30m",
+      "connection_max_idle_time": "5m"
+    }
+  },
+  "images": {
+    "gateway": {
+      "image_id": "sha256:13ed876e380735e238ae2178c17b641d8bcf1ffedda5d8c2923da14594f0eec5",
+      "reference": "ticketing-tkt492-5f1e6d02c6104d9b91-gateway"
+    },
+    "access": {
+      "image_id": "sha256:4956f57c43718ae9806bdc5c0904deb64ce254b25c7e9fa0060a0dabdf6b22bf",
+      "reference": "ticketing-tkt492-5f1e6d02c6104d9b91-access"
+    },
+    "inventory": {
+      "image_id": "sha256:3a38382c7082b18b498e222da89b97147ad9d2e121251ef696d3c38aceeed267",
+      "reference": "ticketing-tkt492-5f1e6d02c6104d9b91-inventory"
+    },
+    "catalog": {
+      "image_id": "sha256:08d19a888fc010b8e30daed0890e4fdf92ab57103d44fd78122b05146ce4d4f8",
+      "reference": "ticketing-tkt492-5f1e6d02c6104d9b91-catalog"
+    },
+    "access-lifecycle-backfill": {
+      "image_id": "sha256:00e855d4b7fff1cd470afd2be30bdef625e90e93d0f692c859d23e4b47073f92",
+      "reference": "ticketing-tkt492-5f1e6d02c6104d9b91-access-lifecycle-backfill"
+    },
+    "commerce": {
+      "image_id": "sha256:6a5398f318e75305411d126478a5d9d2b28ee351d225d0c7d0ec543895ddcfd0",
+      "reference": "ticketing-tkt492-5f1e6d02c6104d9b91-commerce"
+    },
+    "payments": {
+      "image_id": "sha256:98fea26b6738dc0bbe272ca7779498baf28c77070956e675fef8f3bc84cf6561",
+      "reference": "ticketing-tkt492-5f1e6d02c6104d9b91-payments"
+    },
+    "commerce-migrate": {
+      "image_id": "sha256:534435bfe7d8dab2ea68ae018754b7e2760a9a0e148ba3a012e5437c023586b9",
+      "reference": "ticketing-tkt492-5f1e6d02c6104d9b91-commerce-migrate"
+    },
+    "inventory-migrate": {
+      "image_id": "sha256:1d532a29c9515a734cdd6e6ee4cb8438bbbc709f88e0f136a86437ef727d2c01",
+      "reference": "ticketing-tkt492-5f1e6d02c6104d9b91-inventory-migrate"
+    },
+    "payments-migrate": {
+      "image_id": "sha256:52b2d178bb6f58a22b7e5fdfb77e38186fd05ee103b00d2e2f412a5e9a7bcc35",
+      "reference": "ticketing-tkt492-5f1e6d02c6104d9b91-payments-migrate"
+    },
+    "catalog-migrate": {
+      "image_id": "sha256:7985b924057a4a1b48fc12af8f7da83c9bfbe3fb84ae91e0201a887ebc8e79b7",
+      "reference": "ticketing-tkt492-5f1e6d02c6104d9b91-catalog-migrate"
+    },
+    "access-migrate": {
+      "image_id": "sha256:1cc788f7e7b02c6e2105e97afd147dc8dd40b81b0bdf4f946fabe5627c78ce8d",
+      "reference": "ticketing-tkt492-5f1e6d02c6104d9b91-access-migrate"
+    },
+    "nats-init": {
+      "image_id": "sha256:ffce8bd103383f179f8c7f11cf645726acf5d17280706c530c3b342dbe16334c",
+      "reference": "natsio/nats-box:0.19.7@sha256:ffce8bd103383f179f8c7f11cf645726acf5d17280706c530c3b342dbe16334c"
+    },
+    "postgres": {
+      "image_id": "sha256:1961f96e6029a02c3812d7cb329a3b03a3ac2bb067058dec17b0f5596aca9296",
+      "reference": "postgres:18.4-bookworm@sha256:1961f96e6029a02c3812d7cb329a3b03a3ac2bb067058dec17b0f5596aca9296"
+    },
+    "nats": {
+      "image_id": "sha256:f2123f533c2b0cada0a5c5ec434fb2b8cfe1cf220215ef9d7517e1372917ad66",
+      "reference": "nats:2.14.4-alpine3.22@sha256:f2123f533c2b0cada0a5c5ec434fb2b8cfe1cf220215ef9d7517e1372917ad66"
+    },
+    "lgtm": {
+      "image_id": "sha256:46ca028e294bd728e8e930a28e887f640a8f2a9533cc283f79bcc6ab73d2ffd8",
+      "reference": "grafana/otel-lgtm:0.30.0@sha256:46ca028e294bd728e8e930a28e887f640a8f2a9533cc283f79bcc6ab73d2ffd8"
+    },
+    "scanner": {
+      "image_id": "sha256:740baeb7a433bbca2322f0bb670aaa6e361697d168482e69c37fd9f5d7c98b34",
+      "reference": "ticketing-tkt492-5f1e6d02c6104d9b91-scanner"
+    },
+    "backoffice": {
+      "image_id": "sha256:799184032c14c407ce594ee742845a89bab64c28ae1b51b1ea581f90e56bcc0e",
+      "reference": "ticketing-tkt492-5f1e6d02c6104d9b91-backoffice"
+    },
+    "storefront": {
+      "image_id": "sha256:522da2b2ee1db95f8ed790f2bd95571e2180f4c65447fb80f5ad33cc3dc93eda",
+      "reference": "ticketing-tkt492-5f1e6d02c6104d9b91-storefront"
+    }
+  },
+  "docker_container_limits": {
+    "gateway": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "access": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "inventory": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "catalog": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "access-lifecycle-backfill": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "commerce": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "payments": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "commerce-migrate": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "inventory-migrate": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "payments-migrate": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "catalog-migrate": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "access-migrate": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "nats-init": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "postgres": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "nats": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "lgtm": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "scanner": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "backoffice": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "storefront": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    }
+  },
+  "started_containers": [
+    "access",
+    "access-lifecycle-backfill",
+    "access-migrate",
+    "backoffice",
+    "catalog",
+    "catalog-migrate",
+    "commerce",
+    "commerce-migrate",
+    "gateway",
+    "inventory",
+    "inventory-migrate",
+    "lgtm",
+    "nats",
+    "nats-init",
+    "payments",
+    "payments-migrate",
+    "postgres",
+    "scanner",
+    "storefront"
+  ],
+  "completed_at": "2026-12-03T08:26:15.392Z",
+  "evidence_sha256": {
+    "captures.jsonl": "ebff94009cd027d130fb0b93f7df248898bf9b38d810020ffd366e2e31980ce1",
+    "samples.jsonl": "97e0ecf9e42afdfff8e7bf073668336a114c3aa8dbcae0a175c92979101bff1d",
+    "warmups.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "health.jsonl": "b6117afdc46f3644c3096fcbf44777a221af687cd27781a68b890b13233e660f",
+    "fixtures.json": "dfec2b417462c41ef9c6aa3f0191e050dd16f71da04c15ce0b749057a885247b",
+    "correctness.json": "396ca0df2f447264b0ed241537b65651473562ebcb85d130e17d43a2be47c8d3"
+  },
+  "aliases_present": 4,
+  "page_faults": []
+}

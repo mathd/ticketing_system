@@ -3,12 +3,20 @@ import assert from 'node:assert/strict';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { chromium } from 'playwright-core';
 import { fileURLToPath } from 'node:url';
+import {
+  EXPECTED_SOURCE_HEAD,
+  EXPECTED_SUPPLEMENT_NOTICE,
+  evaluateOfflineRow,
+  hasDurableQueuedRow,
+  isOfflineClass,
+  readHarnessHashes,
+  validateBuildToolchain,
+} from './offline-evidence.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(DIR, '../../..');
@@ -19,9 +27,12 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const PORTS = ['GATEWAY_PORT', 'POSTGRES_PORT', 'NATS_PORT', 'GRAFANA_PORT', 'PROM_PORT', 'OTLP_PORT', 'CATALOG_PORT', 'INVENTORY_PORT', 'COMMERCE_PORT', 'PAYMENTS_PORT', 'ACCESS_PORT'];
 const COMPOSE = ['compose.yaml', 'compose.direct-ports.yaml', 'compose.onsale-load.yaml', 'compose.smoke-cadence.yaml', 'compose.smoke.yaml'];
 const REQUIRE = createRequire(path.join(ROOT, 'package.json'));
-const PLAYWRIGHT_VERSION = REQUIRE('playwright-core/package.json').version;
 const CONTROL_NAMES = PROFILE.controls;
 const SAFE_ERROR_TYPES = new Set(['Error', 'AssertionError', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'URIError', 'EvalError']);
+
+function playwrightVersion() {
+  return REQUIRE('playwright-core/package.json').version;
+}
 
 class CorrectnessAssertionError extends Error {
   constructor(code, category = 'database') {
@@ -36,6 +47,10 @@ function correctnessAssert(condition, code, category = 'database') {
   if (!condition) throw new CorrectnessAssertionError(code, category);
 }
 
+function isPlaywrightTimeoutError(error) {
+  return error instanceof Error && (error.name === 'TimeoutError' || /Timeout \d+ms exceeded/i.test(error.message));
+}
+
 const opts = parseArgs(process.argv.slice(2));
 if (opts.mode === 'self-check') {
   selfCheckAssertions();
@@ -45,9 +60,26 @@ if (opts.mode === 'self-check') {
   process.exit(0);
 }
 const evidenceRoot = path.join(DIR, 'runs');
-const runLabel = opts.mode === 'controls' ? 'controls' : `baseline-${opts.attempt}`;
-const runID = `run-${new Date().toISOString().replaceAll(':', '').replaceAll('-', '').replaceAll('.', '')}-${randomUUID().slice(0, 8)}`;
-const runDir = path.join(evidenceRoot, runLabel, runID);
+let startedAt = new Date().toISOString();
+const runID = `run-${startedAt.replaceAll(':', '').replaceAll('-', '').replaceAll('.', '')}-${randomUUID().slice(0, 8)}`;
+let runDir;
+if (opts.mode === 'supplement') {
+  if (process.env.TKT492_MUTANT_ROOT !== undefined) {
+    try {
+      const mutantRoot = await resolveMutantRoot(process.env.TKT492_MUTANT_ROOT);
+      runDir = path.join(mutantRoot, runID);
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : 'invalid_mutant_root');
+      process.exit(1);
+    }
+  } else {
+    const utcDate = startedAt.slice(0, 10);
+    runDir = path.join(evidenceRoot, `supplement-${utcDate}`, runID);
+  }
+} else {
+  const runLabel = opts.mode === 'controls' ? 'controls' : `baseline-${opts.attempt}`;
+  runDir = path.join(evidenceRoot, runLabel, runID);
+}
 await mkdir(runDir, { recursive: true, mode: 0o700 });
 const metadataPath = path.join(runDir, 'metadata.json');
 let evidenceStatus = 'aborted';
@@ -56,8 +88,8 @@ let stackUp = false;
 let project;
 let runEnv;
 let containerIds = {};
-let startedAt = new Date().toISOString();
 const healthRows = [];
+const captureRows = [];
 const sampleRows = [];
 const warmupRows = [];
 const pageFaults = [];
@@ -77,7 +109,35 @@ process.on('SIGINT', () => handleSignal('SIGINT'));
 process.on('SIGTERM', () => handleSignal('SIGTERM'));
 
 try {
+  const initialMetadata = {
+    schema_version: 1,
+    ticket: 'TKT-492',
+    profile_id: PROFILE.profile_id,
+    mode: opts.mode,
+    attempt: opts.mode === 'baseline' ? opts.attempt : null,
+    started_at: startedAt,
+    status: 'initializing',
+    source_head_expected: EXPECTED_SOURCE_HEAD,
+    browser: { channel: 'chrome', playwright_core: playwrightVersion(), node: process.version },
+    host: { platform: process.platform, arch: process.arch, release: os.release(), cpu_model: os.cpus()[0]?.model ?? null, cpus: os.cpus().length, total_memory_bytes: os.totalmem() },
+    result: 'pending',
+  };
+  await writeJSON(metadataPath, initialMetadata);
+
   const provenance = await verifyInputs();
+  const verifiedMetadata = {
+    ...initialMetadata,
+    source_head: provenance.head,
+    source_head_expected: EXPECTED_SOURCE_HEAD,
+    source_dirty_paths: provenance.dirtyPaths,
+    artifact_sha256: provenance.artifacts,
+    profile_sha256: provenance.profileHash,
+    harness_sha256: provenance.harnessHashes,
+    ...(opts.mode === 'supplement' ? { build_toolchain: provenance.buildToolchain } : {}),
+    root_gate_verdict_present: provenance.rootGateVerdictPresent,
+  };
+  await writeJSON(metadataPath, verifiedMetadata);
+
   if (opts.mode === 'baseline') await requirePassedControls();
   project = `ticketing-tkt492-${randomUUID().replaceAll('-', '').slice(0, 18)}`;
   const slot = await stackSlot();
@@ -100,23 +160,9 @@ try {
   assert(catalogID && accessID && postgresID, 'required_owned_container_missing');
   catalogCredentials = await readCatalogCredentials(catalogID, project);
   healthRows.push(await stackHealth('setup'));
-  await writeJSON(path.join(runDir, 'metadata.json'), {
-    schema_version: 1,
-    ticket: 'TKT-492',
-    profile_id: PROFILE.profile_id,
-    mode: opts.mode,
-    attempt: opts.mode === 'baseline' ? opts.attempt : null,
-    started_at: startedAt,
+  await writeJSON(metadataPath, {
+    ...verifiedMetadata,
     status: 'running',
-    source_head: provenance.head,
-    source_head_expected: '036f776f32656cf978b8a397ff51787b7f834de6',
-    source_dirty_paths: provenance.dirtyPaths,
-    artifact_sha256: provenance.artifacts,
-    profile_sha256: provenance.profileHash,
-    harness_sha256: provenance.harnessHashes,
-    root_gate_verdict_present: provenance.rootGateVerdictPresent,
-    browser: { channel: 'chrome', playwright_core: PLAYWRIGHT_VERSION, node: process.version },
-    host: { platform: process.platform, arch: process.arch, release: os.release(), cpu_model: os.cpus()[0]?.model ?? null, cpus: os.cpus().length, total_memory_bytes: os.totalmem() },
     topology: {
       compose_files: COMPOSE, project_alias: 'owned-tkt492-project', service_count: Object.keys(containerIds).length, port_slot: slot,
       worker_cadence: { access_lifecycle_checkpoint: '1s', access_event_retry_backoff: ['100ms', '200ms', '400ms', '800ms', '1s', '1s'], commerce_recovery: '2s', refund_reversal: '2s', healthcheck: '5s', otel_metric_export: '5s' },
@@ -130,28 +176,51 @@ try {
 
   const fixtureDeadline = Date.now() + PROFILE.deadlines.fixture_setup_per_attempt_ms;
   fixtureDeadlineMs = fixtureDeadline;
-  const offers = await createOffers();
-  await createDevicePages(accessID);
-  const fixture = opts.mode === 'baseline'
-    ? await createBaselineFixture(offers, fixtureDeadline)
-    : await createControlsFixture(offers, fixtureDeadline);
-  assert(Date.now() <= fixtureDeadline, 'fixture_setup_deadline_exceeded');
-  fixtureDeadlineMs = null;
-  await writeJSON(path.join(runDir, 'fixtures.json'), safeFixtureSummary(fixture));
-  healthRows.push(await stackHealth('warmup'));
-
-  if (opts.mode === 'controls') {
-    await runControls(fixture);
-    await runShortCorrectness(fixture);
+  if (opts.mode === 'supplement') {
+    const offers = await createSupplementOffers();
+    await launchBrowser();
+    const controlOnlinePage = await createDevicePage(accessID, 'control-online');
+    const control502Page = await createDevicePage(accessID, 'control-502');
+    const pageA = await createDevicePage(accessID, 'A');
+    const pageB = await createDevicePage(accessID, 'B');
+    pages.push(controlOnlinePage, control502Page, pageA, pageB);
+    const fixture = await createSupplementFixture(offers, fixtureDeadline);
+    assert(Date.now() <= fixtureDeadline, 'fixture_setup_deadline_exceeded');
+    fixtureDeadlineMs = null;
+    await writeJSON(path.join(runDir, 'fixtures.json'), {
+      ...safeFixtureSummary(fixture),
+      supplement: {
+        control_online_ticket_id: tickets[fixture.controlOnline].ticketID,
+        control_502_ticket_id: tickets[fixture.control502].ticketID,
+        shared_ticket_id: tickets[fixture.shared].ticketID,
+        unique_ticket_id: tickets[fixture.unique].ticketID,
+      },
+    });
+    await runSupplement({ controlOnlinePage, control502Page, pageA, pageB, fixture });
   } else {
-    await runWarmups(fixture);
-    healthRows.push(await stackHealth('measured_online'));
-    await runMeasuredOnline(fixture);
-    healthRows.push(await stackHealth('after_measured_online'));
-    healthRows.push(await stackHealth('measured_offline'));
-    await runMeasuredOffline(fixture);
-    healthRows.push(await stackHealth('after_measured_offline'));
-    await runCorrectness(fixture);
+    const offers = await createOffers();
+    await createDevicePages(accessID);
+    const fixture = opts.mode === 'baseline'
+      ? await createBaselineFixture(offers, fixtureDeadline)
+      : await createControlsFixture(offers, fixtureDeadline);
+    assert(Date.now() <= fixtureDeadline, 'fixture_setup_deadline_exceeded');
+    fixtureDeadlineMs = null;
+    await writeJSON(path.join(runDir, 'fixtures.json'), safeFixtureSummary(fixture));
+    healthRows.push(await stackHealth('warmup'));
+
+    if (opts.mode === 'controls') {
+      await runControls(fixture);
+      await runShortCorrectness(fixture);
+    } else {
+      await runWarmups(fixture);
+      healthRows.push(await stackHealth('measured_online'));
+      await runMeasuredOnline(fixture);
+      healthRows.push(await stackHealth('after_measured_online'));
+      healthRows.push(await stackHealth('measured_offline'));
+      await runMeasuredOffline(fixture);
+      healthRows.push(await stackHealth('after_measured_offline'));
+      await runCorrectness(fixture);
+    }
   }
   healthRows.push(await stackHealth('correctness'));
   await persistRows();
@@ -207,7 +276,7 @@ try {
     ...(current ?? { schema_version: 1, ticket: 'TKT-492', profile_id: PROFILE.profile_id, mode: opts.mode, attempt: opts.attempt ?? null, started_at: startedAt }),
     completed_at: new Date().toISOString(),
     status: evidenceStatus,
-    result: opts.mode === 'baseline' && evidenceStatus === 'complete'
+    result: (opts.mode === 'baseline' || opts.mode === 'supplement') && evidenceStatus === 'complete'
       ? 'evidence_complete_pending_analysis'
       : evidenceStatus,
     evidence_sha256: hashes,
@@ -215,26 +284,56 @@ try {
     page_faults: pageFaults,
   });
   if (!['complete', 'controls_passed'].includes(evidenceStatus) && !requestedSignal) process.exitCode = 1;
-  console.log(`${opts.mode}: ${evidenceStatus}; evidence=${path.relative(ROOT, runDir)}`);
+  if (opts.mode === 'supplement') {
+    console.log(path.resolve(runDir));
+  } else {
+    console.log(`${opts.mode}: ${evidenceStatus}; evidence=${path.relative(ROOT, runDir)}`);
+  }
 }
 
 function parseArgs(argv) {
   if (argv.length === 1 && argv[0] === '--self-check') return { mode: 'self-check', attempt: null };
+  if (argv.length === 0) usage();
   const parsed = { mode: null, attempt: null };
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--mode') parsed.mode = argv[++i];
-    else if (argv[i] === '--attempt') parsed.attempt = argv[++i];
-    else usage();
+    if (argv[i] === '--mode') {
+      if (parsed.mode !== null || i + 1 >= argv.length) usage();
+      parsed.mode = argv[++i];
+    } else if (argv[i] === '--attempt') {
+      if (parsed.attempt !== null || i + 1 >= argv.length) usage();
+      parsed.attempt = argv[++i];
+    } else {
+      usage();
+    }
   }
-  if (!['controls', 'baseline'].includes(parsed.mode)) usage();
-  if (parsed.mode === 'baseline' && !['01', '02'].includes(parsed.attempt)) usage();
-  if (parsed.mode === 'controls' && parsed.attempt !== null) usage();
+  if (!['controls', 'baseline', 'supplement'].includes(parsed.mode)) usage();
+  if (parsed.mode === 'baseline') {
+    if (!['01', '02'].includes(parsed.attempt) || argv.length !== 4) usage();
+  } else if (parsed.attempt !== null || argv.length !== 2) {
+    usage();
+  }
   return parsed;
 }
 
 function usage() {
-  console.error('usage: node run.mjs --self-check | --mode controls | --mode baseline --attempt 01|02');
+  console.error('usage: node run.mjs --self-check | --mode controls | --mode supplement | --mode baseline --attempt 01|02');
   process.exit(2);
+}
+
+async function resolveMutantRoot(rawRoot) {
+  if (typeof rawRoot !== 'string' || rawRoot.trim().length === 0 || !path.isAbsolute(rawRoot)) {
+    throw new Error('mutant_root_must_be_absolute');
+  }
+  let info;
+  try { info = await stat(rawRoot); } catch { throw new Error('mutant_root_must_exist'); }
+  if (!info.isDirectory()) throw new Error('mutant_root_must_be_directory');
+  const resolvedRoot = await realpath(rawRoot);
+  const resolvedRuns = await realpath(evidenceRoot).catch(() => path.resolve(evidenceRoot));
+  const rel = path.relative(resolvedRuns, resolvedRoot);
+  if (rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) {
+    throw new Error('mutant_root_must_be_outside_runs');
+  }
+  return resolvedRoot;
 }
 
 function execSafe(label, command, options = {}) {
@@ -282,7 +381,7 @@ async function runBounded(operation, ms, label) {
 
 async function verifyInputs() {
   const head = execSafe('source_provenance_unavailable', ['git', 'rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
-  if (head !== '036f776f32656cf978b8a397ff51787b7f834de6') throw new Error('source_head_mismatch');
+  if (head !== EXPECTED_SOURCE_HEAD) throw new Error('source_head_mismatch');
   const { permitted, dirtyPaths } = parseSourceStatus(execSafe('source_status_unavailable', ['git', 'status', '--porcelain=v1', '--untracked-files=all'], { cwd: ROOT, encoding: 'utf8' }));
   assertAllowedSourceChanges(dirtyPaths);
   const required = ['catalog', 'inventory', 'commerce', 'payments', 'access', 'gateway'].map((name) => path.join(ROOT, 'bin/gate', name)).concat([
@@ -301,16 +400,20 @@ async function verifyInputs() {
     artifacts[name] = createHash('sha256').update(await readFile(file)).digest('hex');
   }
   if (!artifacts['web/scanner/dist/index.html'] || !Object.keys(artifacts).some((name) => /^web\/scanner\/dist\/.*\.(?:m?js)$/.test(name))) throw new Error('scanner_build_artifact_incomplete');
+  let buildToolchain = null;
+  if (opts.mode === 'supplement') {
+    buildToolchain = await readJSONSafe(path.join(DIR, 'build-provenance.json'));
+    const valid = validateBuildToolchain(buildToolchain);
+    if (!valid.ok) throw new Error('build_provenance_missing_or_invalid');
+  }
   const gate = await readFile(path.join(ROOT, '.gate.verdict')).catch(() => null);
   return {
     head,
     dirtyPaths: [...dirtyPaths, ...permitted.map((line) => line.slice(3))],
     artifacts,
-    profileHash: (await import('node:crypto')).createHash('sha256').update(await readFile(path.join(DIR, 'profile.json'))).digest('hex'),
-    harnessHashes: {
-      runner: (await import('node:crypto')).createHash('sha256').update(await readFile(path.join(DIR, 'run.mjs'))).digest('hex'),
-      analyzer: (await import('node:crypto')).createHash('sha256').update(await readFile(path.join(DIR, 'analyze.mjs'))).digest('hex'),
-    },
+    profileHash: createHash('sha256').update(await readFile(path.join(DIR, 'profile.json'))).digest('hex'),
+    harnessHashes: await readHarnessHashes(DIR),
+    buildToolchain,
     rootGateVerdictPresent: !!gate,
   };
 }
@@ -511,6 +614,13 @@ async function createOffers() {
   return { single, pass, passExit };
 }
 
+async function createSupplementOffers() {
+  const venue = await catalogCreate('/venues', { name: `TKT492 ${randomUUID().slice(0, 8)}`, ga_capacity: 5000 }, 'catalog_venue_create');
+  const single = await makeOffer(venue.id, 'single', null);
+  await waitAvailability(single.performanceId);
+  return { single };
+}
+
 async function makeOffer(venueID, kind, reentry) {
   const suffix = randomUUID().slice(0, 8);
   const event = await catalogCreate('/events', { name: { en: `TKT492 ${suffix}`, fr: `TKT492 ${suffix}` } }, 'catalog_event_create');
@@ -674,11 +784,18 @@ async function issueMany(offer, count, alias, deadline) {
   return ids;
 }
 
-async function createDevicePages(accessID) {
+async function launchBrowser() {
+  const { chromium } = await import('playwright-core');
   browser = await chromium.launch({ channel: 'chrome', headless: true, timeout: 30000 });
   const runtimeMetadata = await readJSONSafe(metadataPath);
-  runtimeMetadata.browser.chrome_version = browser.version();
-  await writeJSON(metadataPath, runtimeMetadata);
+  if (runtimeMetadata) {
+    runtimeMetadata.browser = { ...(runtimeMetadata.browser ?? {}), chrome_version: browser.version() };
+    await writeJSON(metadataPath, runtimeMetadata);
+  }
+}
+
+async function createDevicePages(accessID) {
+  await launchBrowser();
   for (const alias of ['A', 'B', 'C', 'D']) pages.push(await createDevicePage(accessID, alias));
 }
 
@@ -744,8 +861,16 @@ async function createControlsFixture(offers, deadline) {
   return { offers, singles, passExit, pass };
 }
 
+async function createSupplementFixture(offers, deadline) {
+  const [controlOnline] = await issueMany(offers.single, 1, 'supplement-control-online', deadline);
+  const [control502] = await issueMany(offers.single, 1, 'supplement-control-502', deadline);
+  const [shared] = await issueMany(offers.single, 1, 'supplement-ab-shared', deadline);
+  const [unique] = await issueMany(offers.single, 1, 'supplement-ab-unique', deadline);
+  return { offers, controlOnline, control502, shared, unique };
+}
+
 function observerInstall({ contextAlias }) {
-  const state = { alias: contextAlias, active: null, records: [], requestRows: [], reconciliations: [], clearSeen: false, observer: null, resultGeneration: 0 };
+  const state = { alias: contextAlias, active: null, records: [], requestRows: [], reconciliationRequests: [], reconciliations: [], clearSeen: false, observer: null, resultGeneration: 0 };
   window.__tkt492 = state;
   const resultNode = () => document.querySelector('main.scanner .result');
   const readResult = () => {
@@ -785,7 +910,7 @@ function observerInstall({ contextAlias }) {
         render_at_ms: active.renderAt,
         schedule_lag_ms: Math.max(0, active.wakeAt - active.scheduledAt),
         latency_ms: active.renderAt - active.clickAt,
-        status: active.response.status,
+        status: active.response.status ?? null,
         decision: active.response.decision ?? null,
         reason: active.response.reason ?? null,
         replay: active.response.replay ?? null,
@@ -795,15 +920,17 @@ function observerInstall({ contextAlias }) {
         rendered_class: active.renderedClass,
         rendered_body: active.renderedBody,
         replay_notice_present: active.replayNoticePresent,
-        transport: active.transport ?? 'response',
+        transport: active.transport ?? null,
         error_classification: active.errorClassification ?? null,
         class: active.className ?? null,
         fixture_alias: active.fixtureAlias ?? null,
         history_length: active.historyLength ?? null,
-        offline_control: active.offlineControl ?? 'disabled',
+        offline_control: active.offlineControl ?? null,
         queue_state: active.queueState ?? null,
         visibility_at_click: active.visibilityAtClick,
         visibility_at_render: document.visibilityState,
+        clear_seen: active.clearSeen === true,
+        render_error: active.renderError ?? null,
       });
     }));
   };
@@ -812,6 +939,7 @@ function observerInstall({ contextAlias }) {
     const current = readResult();
     if (!current) {
       state.clearSeen = true;
+      state.active.clearSeen = true;
       return;
     }
     const active = state.active;
@@ -829,12 +957,13 @@ function observerInstall({ contextAlias }) {
       historyLength: window.__tkt492Next?.historyLength ?? null,
       scheduledAt: window.__tkt492Next?.scheduledAt ?? performance.now(),
       wakeAt: window.__tkt492Next?.wakeAt ?? performance.now(),
-      offlineControl: navigator.onLine ? 'disabled' : 'enabled',
+      offlineControl: typeof navigator.onLine === 'boolean' ? (navigator.onLine ? 'disabled' : 'enabled') : null,
       visibilityAtClick: document.visibilityState,
+      clearSeen: !previous,
       clickAt: performance.now(), done: false, requests: [],
     };
     window.__tkt492Next = null;
-    if (previous) queueMicrotask(() => { if (!resultNode()) state.clearSeen = true; });
+    if (previous) queueMicrotask(() => { if (!resultNode()) { state.clearSeen = true; if (state.active) state.active.clearSeen = true; } });
   }, true);
   const originalFetch = window.fetch.bind(window);
   window.fetch = async (...args) => {
@@ -842,21 +971,39 @@ function observerInstall({ contextAlias }) {
     const url = new URL(typeof input === 'string' ? input : input.url, location.href);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     if (method.toUpperCase() === 'POST' && url.pathname === '/api/access/scans/reconciliations') {
+      let reqBody = null;
+      try { reqBody = JSON.parse(init?.body ?? (input instanceof Request ? await input.clone().text() : '{}')); } catch { reqBody = null; }
+      const sentAtEpochMs = performance.timeOrigin + performance.now();
+      const occurrences = Array.isArray(reqBody?.occurrences)
+        ? reqBody.occurrences.map((entry) => ({
+          occurrence_id: entry?.occurrence_id ?? null,
+          occurred_at: entry?.occurred_at ?? null,
+        }))
+        : [];
+      state.reconciliationRequests.push({ sent_at_epoch_ms: sentAtEpochMs, occurrences });
       try {
         const response = await originalFetch(...args);
         let payload = null;
         try { payload = await response.clone().json(); } catch { /* status-only row below */ }
         state.reconciliations.push({
+          sent_at_epoch_ms: sentAtEpochMs,
+          response_at_epoch_ms: performance.timeOrigin + performance.now(),
           status: response.status,
           results: Array.isArray(payload?.results) ? payload.results.map((entry) => ({
-            occurrence_id: entry.occurrence_id ?? null,
-            result: entry.result ?? null,
-            occurred_at: entry.occurred_at ?? null,
+            occurrence_id: entry?.occurrence_id ?? null,
+            result: entry?.result ?? null,
+            occurred_at: entry?.occurred_at ?? null,
           })) : [],
         });
         return response;
       } catch {
-        state.reconciliations.push({ status: null, results: [], error: 'transport_failure' });
+        state.reconciliations.push({
+          sent_at_epoch_ms: sentAtEpochMs,
+          response_at_epoch_ms: performance.timeOrigin + performance.now(),
+          status: null,
+          results: [],
+          error: 'transport_failure',
+        });
         throw new Error('reconciliation transport failed');
       }
     }
@@ -885,8 +1032,9 @@ function observerInstall({ contextAlias }) {
       if (active) {
         active.occurrenceId = body.occurrence_id ?? null;
         row.responseAtEpochMs = performance.timeOrigin + performance.now();
-        active.errorClassification = navigator.onLine ? 'aborted_online' : 'intentional_offline';
-        active.transport = navigator.onLine ? 'aborted' : 'failed_offline';
+        const onlineKnown = typeof navigator.onLine === 'boolean';
+        active.errorClassification = onlineKnown ? (navigator.onLine ? 'aborted_online' : 'intentional_offline') : null;
+        active.transport = onlineKnown ? (navigator.onLine ? 'aborted' : 'failed_offline') : null;
         active.status = null;
         active.response = { status: null, decision: null, reason: null, replay: null };
       }
@@ -895,8 +1043,154 @@ function observerInstall({ contextAlias }) {
   };
 }
 
+async function captureOfflineScan(page, credential, {
+  alias,
+  plannedClass = 'offline_single_queued',
+  scheduledAt = null,
+  requireQueued = true,
+  historyLength = 0,
+  phase = opts.mode === 'baseline' ? 'measured' : opts.mode === 'supplement' ? 'supplement' : 'control',
+  attempt = opts.attempt ?? opts.mode,
+  ticketAlias = null,
+  ticketID = null,
+  targetBuffer = null,
+  routeControl = null,
+} = {}) {
+  await page.locator('#qr-payload').fill(credential);
+  if (routeControl) await routeControl(page);
+  await page.evaluate(async ({ plannedClass, alias, historyLength, scheduledAt }) => {
+    const now = performance.now();
+    const due = scheduledAt === null ? now + 200 : scheduledAt;
+    window.__tkt492Next = { className: plannedClass, fixtureAlias: alias, historyLength, scheduledAt: due, wakeAt: now };
+    const delay = due - now;
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    window.__tkt492Next.wakeAt = performance.now();
+    [...document.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Check ticket')?.click();
+  }, { plannedClass, alias, historyLength, scheduledAt });
+
+  let renderTimedOut = false;
+  try {
+    await page.waitForFunction(
+      (expectedAlias) => window.__tkt492.records.some((entry) => entry.fixtureAlias === expectedAlias && typeof entry.occurrence_id === 'string' && entry.occurrence_id.length > 0),
+      alias,
+      { timeout: PROFILE.deadlines.scan_ms },
+    );
+  } catch (error) {
+    if (isPlaywrightTimeoutError(error)) {
+      renderTimedOut = true;
+    } else {
+      throw error;
+    }
+  }
+
+  const rawEval = await page.evaluate(({ expectedAlias, timedOut }) => {
+    const matched = window.__tkt492.records.findLast((entry) => entry.fixtureAlias === expectedAlias && typeof entry.occurrence_id === 'string' && entry.occurrence_id.length > 0);
+    if (matched) {
+      const fields = [
+        'occurrence_id', 'result_generation', 'scan_post_count', 'request_started_at_epoch_ms', 'response_at_epoch_ms',
+        'scheduled_at_ms', 'scheduled_at_epoch_ms', 'wake_at_ms', 'click_at_ms', 'dom_at_ms', 'render_at_ms',
+        'schedule_lag_ms', 'latency_ms', 'status', 'decision', 'reason', 'replay', 'scanned_at', 'original_scan_at',
+        'rendered_heading', 'rendered_class', 'rendered_body', 'replay_notice_present', 'transport',
+        'error_classification', 'offline_control', 'visibility_at_click', 'visibility_at_render', 'clear_seen', 'render_error',
+      ];
+      return {
+        capture_source: 'record',
+        context: matched.context ?? window.__tkt492.alias ?? null,
+        fixture_alias: matched.fixture_alias ?? matched.fixtureAlias ?? null,
+        ...Object.fromEntries(fields.map((field) => [field, matched[field] ?? null])),
+      };
+    }
+    if (!timedOut) return null;
+    const active = window.__tkt492.active;
+    if (!active || active.fixtureAlias !== expectedAlias) return null;
+    return {
+      capture_source: 'active_timeout_fallback',
+      context: window.__tkt492.alias ?? null,
+      fixture_alias: active.fixtureAlias ?? null,
+      occurrence_id: active.occurrenceId ?? null,
+      result_generation: null,
+      scan_post_count: Array.isArray(active.requests) ? active.requests.length : null,
+      request_started_at_epoch_ms: active.requests?.[0]?.startedAtEpochMs ?? null,
+      response_at_epoch_ms: active.requests?.[0]?.responseAtEpochMs ?? null,
+      scheduled_at_ms: active.scheduledAt ?? null,
+      scheduled_at_epoch_ms: Number.isFinite(active.scheduledAt) ? performance.timeOrigin + active.scheduledAt : null,
+      wake_at_ms: active.wakeAt ?? null,
+      click_at_ms: active.clickAt ?? null,
+      dom_at_ms: active.domAt ?? null,
+      render_at_ms: null,
+      schedule_lag_ms: Number.isFinite(active.wakeAt) && Number.isFinite(active.scheduledAt) ? Math.max(0, active.wakeAt - active.scheduledAt) : null,
+      latency_ms: null,
+      status: active.response?.status ?? null,
+      decision: active.response?.decision ?? null,
+      reason: active.response?.reason ?? null,
+      replay: active.response?.replay ?? null,
+      scanned_at: active.response?.scanned_at ?? null,
+      original_scan_at: active.response?.original_scan_at ?? null,
+      rendered_heading: null,
+      rendered_class: null,
+      rendered_body: null,
+      replay_notice_present: null,
+      transport: active.transport ?? null,
+      error_classification: active.errorClassification ?? null,
+      offline_control: active.offlineControl ?? null,
+      visibility_at_click: active.visibilityAtClick ?? null,
+      visibility_at_render: null,
+      clear_seen: active.clearSeen === true,
+      render_error: active.renderError ?? 'render_wait_timeout',
+    };
+  }, { expectedAlias: alias, timedOut: renderTimedOut });
+
+  if (!rawEval) throw new Error('offline_scan_observation_missing');
+
+  // Deep-copy the allowlisted browser snapshot before any runner-side assignment or normalization.
+  const rawCapture = structuredClone(rawEval);
+  captureRows.push(rawCapture);
+  const working = structuredClone(rawEval);
+
+  // Read IndexedDB once for the correlated occurrence.
+  const local = typeof working.occurrence_id === 'string' && working.occurrence_id.length > 0
+    ? await occurrenceRecord(page, working.occurrence_id)
+    : null;
+  working.local_occurrence_id = local?.occurrence_id ?? null;
+  working.queue_state = local?.state ?? null;
+  working.device_occurred_at = local?.occurred_at ?? null;
+
+  const normalized = normalizeRecord(working, plannedClass, alias, historyLength, true, { attempt, phase });
+  if (ticketAlias !== null) normalized.ticket_alias = ticketAlias;
+  if (ticketID !== null) normalized.ticket_id = ticketID;
+  if (working.device_occurred_at !== null) normalized.device_occurred_at = working.device_occurred_at;
+
+  // Append the normalized row before any fixture assertion can throw.
+  if (Array.isArray(targetBuffer)) targetBuffer.push(normalized);
+
+  if (requireQueued) {
+    if (!local || local.occurrence_id !== normalized.occurrence_id || local.state !== PROFILE.offline.queue_state) {
+      throw new Error('offline_occurrence_not_queued');
+    }
+    const evaluation = evaluateOfflineRow(normalized, PROFILE.offline);
+    if (evaluation.status === 'correctness_failure') {
+      throw new CorrectnessAssertionError('offline_wrong_render', 'scanner');
+    }
+    if (evaluation.status !== 'valid_offline_observation') {
+      throw new Error(evaluation.reason ?? 'offline_sample_invalid');
+    }
+  }
+
+  return { capture: rawCapture, row: normalized, local };
+}
+
 async function scanOne(page, credential, className, alias, { routeControl, offline = false, historyLength = 0 } = {}) {
-  if (offline) await page.context().setOffline(true);
+  if (offline) {
+    await page.context().setOffline(true);
+    const { row } = await captureOfflineScan(page, credential, {
+      alias,
+      plannedClass: className,
+      requireQueued: true,
+      historyLength,
+      routeControl,
+    });
+    return row;
+  }
   await page.locator('#qr-payload').fill(credential);
   if (routeControl) await routeControl(page);
   await page.evaluate(async ({ className, alias, historyLength }) => {
@@ -912,18 +1206,8 @@ async function scanOne(page, credential, className, alias, { routeControl, offli
   const local = await occurrenceRecord(page, record.occurrence_id);
   if (!local || local.occurrence_id !== record.occurrence_id || record.scan_post_count !== 1) throw new Error('scan_occurrence_correlation_failed');
   record.local_occurrence_id = local.occurrence_id;
-  const persisted = await occurrenceRecord(page, record.occurrence_id);
-  record.local_occurrence_id = persisted?.occurrence_id ?? null;
-  if (!persisted || persisted.occurrence_id !== record.occurrence_id || record.scan_post_count !== 1) throw new Error('scan_occurrence_correlation_failed');
-  if (offline) {
-    const state = await occurrenceState(page, record.occurrence_id);
-    record.queue_state = state;
-    record.offline_control = 'enabled';
-    if (state !== 'QUEUED') throw new Error('offline_occurrence_not_queued');
-  }
-  const normalized = normalizeRecord(record, className, alias, historyLength, offline);
-  if (!offline) assertExpected(normalized, className);
-  else if (normalized.rendered_class !== 'queued' || normalized.rendered_heading !== PROFILE.offline.heading || normalized.rendered_body_prefix !== PROFILE.offline.body_prefix || normalized.error_classification !== 'intentional_offline') throw new Error('offline_sample_invalid');
+  const normalized = normalizeRecord(record, className, alias, historyLength, false);
+  assertExpected(normalized, className);
   return normalized;
 }
 
@@ -933,26 +1217,26 @@ function assertExpected(sample, className) {
   if (!expected || sample.status !== expected.status || sample.decision !== expected.decision || sample.reason !== expected.reason || sample.rendered_class !== expectedClass || sample.rendered_heading !== expected.heading || sample.rendered_body_prefix !== expected.body_prefix || sample.replay === true) throw new Error(`scan_correctness_${className}`);
 }
 
-function normalizeRecord(row, className, alias, historyLength, offline) {
+function normalizeRecord(row, className, alias, historyLength, offline, { attempt = opts.attempt ?? opts.mode, phase = opts.mode === 'baseline' ? 'measured' : opts.mode === 'supplement' ? 'supplement' : 'control' } = {}) {
   const expected = offline ? PROFILE.offline : PROFILE.online_classes[className];
   const result = {
-    attempt: opts.attempt ?? 'controls', phase: opts.mode === 'baseline' ? 'measured' : 'control', context: row.context,
-    fixture_alias: alias, occurrence_id: row.occurrence_id, class: className,
+    attempt, phase, context: row.context ?? null,
+    fixture_alias: alias, occurrence_id: row.occurrence_id ?? null, class: className,
     local_occurrence_id: row.local_occurrence_id ?? null, result_generation: row.result_generation ?? null,
     scan_post_count: row.scan_post_count ?? null, request_started_at_epoch_ms: row.request_started_at_epoch_ms ?? null,
     response_at_epoch_ms: row.response_at_epoch_ms ?? null,
     history_observed_at_epoch_ms: null,
-    history_length: historyLength, scheduled_at_ms: row.scheduled_at_ms, scheduled_at_epoch_ms: row.scheduled_at_epoch_ms, wake_at_ms: row.wake_at_ms,
-    click_at_ms: row.click_at_ms, dom_at_ms: row.dom_at_ms, render_at_ms: row.render_at_ms,
-    latency_ms: row.latency_ms, schedule_lag_ms: Math.max(0, row.wake_at_ms - row.scheduled_at_ms),
-    status: offline ? null : row.status, decision: offline ? null : row.decision, reason: offline ? null : row.reason,
-    replay: offline ? null : row.replay, rendered_heading: row.rendered_heading, rendered_class: row.rendered_class ?? null,
-    replay_notice_present: row.replay_notice_present,
-    scanned_at: offline ? null : row.scanned_at, original_scan_at: offline ? null : row.original_scan_at,
-    rendered_body_prefix: typeof row.rendered_body === 'string' ? row.rendered_body.slice(0, expected.body_prefix.length) : null,
-    offline_control: offline ? 'enabled' : 'disabled', transport: row.transport,
-    queue_state: offline ? row.queue_state : null, error_classification: row.error_classification,
-    visibility_at_click: row.visibility_at_click, visibility_at_render: row.visibility_at_render,
+    history_length: historyLength, scheduled_at_ms: row.scheduled_at_ms ?? null, scheduled_at_epoch_ms: row.scheduled_at_epoch_ms ?? null, wake_at_ms: row.wake_at_ms ?? null,
+    click_at_ms: row.click_at_ms ?? null, dom_at_ms: row.dom_at_ms ?? null, render_at_ms: row.render_at_ms ?? null,
+    latency_ms: row.latency_ms ?? null, schedule_lag_ms: Number.isFinite(row.wake_at_ms) && Number.isFinite(row.scheduled_at_ms) ? Math.max(0, row.wake_at_ms - row.scheduled_at_ms) : null,
+    status: row.status ?? null, decision: row.decision ?? null, reason: row.reason ?? null,
+    replay: row.replay ?? null, rendered_heading: row.rendered_heading ?? null, rendered_class: row.rendered_class ?? null,
+    replay_notice_present: row.replay_notice_present ?? null,
+    scanned_at: row.scanned_at ?? null, original_scan_at: row.original_scan_at ?? null,
+    rendered_body_prefix: typeof row.rendered_body === 'string' && expected ? row.rendered_body.slice(0, expected.body_prefix.length) : null,
+    offline_control: row.offline_control ?? null, transport: row.transport ?? null,
+    queue_state: row.queue_state ?? null, error_classification: row.error_classification ?? null,
+    visibility_at_click: row.visibility_at_click ?? null, visibility_at_render: row.visibility_at_render ?? null,
   };
   return result;
 }
@@ -1013,8 +1297,13 @@ async function runWarmups(fixture) {
     for (let j = 0; j < 20; j += 1) {
       const isPass = j >= 10;
       const ticketAlias = isPass ? fixture.offlinePassWarmup[i] : warm[i * 10 + j];
-      const row = await scheduledOfflineScan(page, tickets[ticketAlias].credential, `warmup-offline-${alias}-${j}`, due0 + j * PROFILE.browser.interval_ms, isPass ? 'offline_pass_queued' : 'offline_single_queued');
-      warmupRows.push({ ...row, ticket_alias: ticketAlias, ticket_id: tickets[ticketAlias].ticketID, attempt: opts.attempt, phase: 'warmup' });
+      await scheduledOfflineScan(page, tickets[ticketAlias].credential, `warmup-offline-${alias}-${j}`, due0 + j * PROFILE.browser.interval_ms, isPass ? 'offline_pass_queued' : 'offline_single_queued', {
+        targetBuffer: warmupRows,
+        ticketAlias,
+        ticketID: tickets[ticketAlias].ticketID,
+        attempt: opts.attempt,
+        phase: 'warmup',
+      });
     }
   });
   const offlineWarmupResults = await Promise.allSettled(offlineWarmup);
@@ -1140,11 +1429,14 @@ async function runMeasuredOffline(fixture) {
       const selected = i < 50 ? ticketAlias : passAlias;
       const type = i < 50 ? `offline-single-${contextAlias}-${i}` : `offline-pass-${contextAlias}-${i}`;
       const scheduledAt = due0 + i * PROFILE.browser.interval_ms;
-      const row = await scheduledOfflineScan(page, tickets[selected].credential, type, scheduledAt, i < 50 ? 'offline_single_queued' : 'offline_pass_queued');
-      row.ticket_alias = selected;
-      row.ticket_id = tickets[selected].ticketID;
+      const row = await scheduledOfflineScan(page, tickets[selected].credential, type, scheduledAt, i < 50 ? 'offline_single_queued' : 'offline_pass_queued', {
+        targetBuffer: sampleRows,
+        ticketAlias: selected,
+        ticketID: tickets[selected].ticketID,
+        attempt: opts.attempt,
+        phase: 'measured',
+      });
       rows.push(row);
-      sampleRows.push(row);
     }
     return rows;
   });
@@ -1154,28 +1446,237 @@ async function runMeasuredOffline(fixture) {
   for (const alias of ['B', 'A', 'C', 'D']) await reconcilePage(pages[['A', 'B', 'C', 'D'].indexOf(alias)], `measured-${alias}`);
 }
 
-async function scheduledOfflineScan(page, credential, alias, scheduledAt, ticketClass = 'offline_single_queued') {
-  await page.locator('#qr-payload').fill(credential);
-  await page.evaluate(async ({ alias, scheduledAt }) => {
-    const now = performance.now();
-    window.__tkt492Next = { className: 'offline_queued', fixtureAlias: alias, historyLength: 0, scheduledAt, wakeAt: now, offlineControl: 'enabled' };
-    const delay = scheduledAt - now;
-    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
-    window.__tkt492Next.wakeAt = performance.now();
-    [...document.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Check ticket')?.click();
-  }, { alias, scheduledAt });
-  await page.waitForFunction((expectedAlias) => window.__tkt492.records.at(-1)?.fixtureAlias === expectedAlias, alias, { timeout: PROFILE.deadlines.scan_ms });
-  const row = await page.evaluate(() => window.__tkt492.records.at(-1));
-  const persisted = await occurrenceRecord(page, row.occurrence_id);
-  if (!persisted || persisted.occurrence_id !== row.occurrence_id || row.scan_post_count !== 1) throw new Error('offline_occurrence_correlation_failed');
-  row.local_occurrence_id = persisted.occurrence_id;
-  row.queue_state = await occurrenceState(page, row.occurrence_id);
-  row.transport = 'failed_offline';
-  row.error_classification = 'intentional_offline';
-  row.offline_control = 'enabled';
-  const normalized = normalizeRecord(row, ticketClass, alias, 0, true);
-  if (normalized.queue_state !== 'QUEUED') throw new Error('offline_occurrence_not_queued');
-  return normalized;
+async function scheduledOfflineScan(page, credential, alias, scheduledAt, ticketClass = 'offline_single_queued', { targetBuffer = null, ticketAlias = null, ticketID = null, attempt = opts.attempt ?? opts.mode, phase = opts.mode === 'baseline' ? 'measured' : 'control' } = {}) {
+  const { row } = await captureOfflineScan(page, credential, {
+    alias,
+    plannedClass: ticketClass,
+    scheduledAt,
+    requireQueued: true,
+    attempt,
+    phase,
+    ticketAlias,
+    ticketID,
+    targetBuffer,
+  });
+  return row;
+}
+
+function verifySupplementPreAGate({ bCommittedEvent, expectedBOccurrenceID, expectedBTicketID, aRequestCount, aCommittedEvents }) {
+  correctnessAssert(bCommittedEvent?.id === expectedBOccurrenceID, 'supplement_b_shared_occurrence_mismatch', 'database');
+  correctnessAssert(bCommittedEvent?.ticket_id === expectedBTicketID, 'supplement_b_shared_ticket_mismatch', 'database');
+  correctnessAssert(aRequestCount === 0, 'supplement_a_reconciled_before_reconnect', 'scanner');
+  correctnessAssert(Array.isArray(aCommittedEvents) && aCommittedEvents.length === 0, 'supplement_a_committed_before_reconnect', 'database');
+}
+
+async function reconcileSupplementPage(page, expectedOccurrences) {
+  const expectedIDs = expectedOccurrences.map((entry) => entry.occurrence_id);
+  const beforeReqs = await page.evaluate(() => window.__tkt492.reconciliationRequests.length);
+  const beforeRes = await page.evaluate(() => window.__tkt492.reconciliations.length);
+  await page.context().setOffline(false);
+  try {
+    await page.waitForFunction((count) => window.__tkt492.reconciliations.length > count, beforeRes, { timeout: PROFILE.deadlines.reconciliation_ms });
+    await pollPageEvaluation(page, async ({ beforeRes, expectedIDs }) => {
+      const response = window.__tkt492.reconciliations[beforeRes];
+      if (response?.status !== 200 || !Array.isArray(response.results)) return false;
+      const returned = new Map(response.results.map((row) => [row.occurrence_id, row]));
+      if (returned.size !== expectedIDs.length || expectedIDs.some((id) => !returned.has(id))) return false;
+      const req = indexedDB.open('gate-occurrences');
+      const db = await new Promise((resolve, reject) => { req.onsuccess = () => resolve(req.result); req.onerror = () => reject(new Error('idb')); });
+      const get = db.transaction('occurrences', 'readonly').objectStore('occurrences').getAll();
+      const rows = await new Promise((resolve, reject) => { get.onsuccess = () => resolve(get.result); get.onerror = () => reject(new Error('idb')); });
+      db.close();
+      const local = new Map(rows.map((row) => [row.occurrenceId, row]));
+      return expectedIDs.every((id) => {
+        const reply = returned.get(id), row = local.get(id);
+        return row && row.state === (reply.result === 'conflict' ? 'RESOLVED' : 'SYNCED') && row.result === reply.result;
+      });
+    }, { beforeRes, expectedIDs }, PROFILE.deadlines.reconciliation_ms);
+  } catch (error) {
+    if (!isPlaywrightTimeoutError(error)) throw error;
+  }
+
+  return page.evaluate(async ({ beforeReqs, beforeRes, expectedIDs }) => {
+    const req = indexedDB.open('gate-occurrences');
+    const db = await new Promise((resolve, reject) => { req.onsuccess = () => resolve(req.result); req.onerror = () => reject(new Error('idb')); });
+    const get = db.transaction('occurrences', 'readonly').objectStore('occurrences').getAll();
+    const rows = await new Promise((resolve, reject) => { get.onsuccess = () => resolve(get.result); get.onerror = () => reject(new Error('idb')); });
+    db.close();
+    const expectedSet = new Set(expectedIDs);
+    const requests = window.__tkt492.reconciliationRequests.slice(beforeReqs);
+    const responses = window.__tkt492.reconciliations.slice(beforeRes);
+    const localRows = rows.filter((row) => expectedSet.has(row.occurrenceId))
+      .map((row) => ({ occurrence_id: row.occurrenceId, occurred_at: row.occurredAt, state: row.state, result: row.result ?? null }));
+    return { request_count: requests.length, requests, response_count: responses.length, responses, local_rows: localRows, pending_count: rows.filter((row) => row.state === 'QUEUED').length };
+  }, { beforeReqs, beforeRes, expectedIDs });
+}
+
+async function runSupplement({ controlOnlinePage, control502Page, pageA, pageB, fixture }) {
+  const sharedTicketID = tickets[fixture.shared].ticketID;
+  const uniqueTicketID = tickets[fixture.unique].ticketID;
+  const captureSupp = (page, ticketAlias, alias, requireQueued, routeControl = null) => captureOfflineScan(page, tickets[ticketAlias].credential, {
+    alias, plannedClass: 'offline_single_queued', requireQueued, phase: 'supplement', attempt: 'supplement',
+    ticketAlias, ticketID: tickets[ticketAlias].ticketID, targetBuffer: sampleRows, routeControl,
+  });
+  const annotateRow = (captured, reply, local) => Object.assign(captured.row, {
+    reconcile_result: reply.result, occurred_at: reply.occurred_at, device_occurred_at: captured.local.occurred_at,
+    persisted_state: local.state, persisted_result: local.result,
+  });
+
+  // Step 1: Negative controls on separate online contexts (kept out of A/B).
+  await controlOnlinePage.context().setOffline(false);
+  await captureSupp(controlOnlinePage, fixture.controlOnline, 'control-online', false);
+
+  await control502Page.context().setOffline(false);
+  try {
+    await captureSupp(control502Page, fixture.control502, 'control-502', false, async (target) => {
+      await target.route('**/api/access/scans', async (route) => {
+        if (route.request().method().toUpperCase() !== 'POST') return route.continue();
+        await route.fulfill({ status: 502, contentType: 'text/plain', body: 'Bad Gateway' });
+      });
+    });
+  } finally {
+    await control502Page.unrouteAll({ behavior: 'wait' }).catch(() => {});
+  }
+
+  // Step 2: Queue a-shared, then a-unique, then b-shared while A and B are offline.
+  await pageA.context().setOffline(true);
+  await pageB.context().setOffline(true);
+  const aShared = await captureSupp(pageA, fixture.shared, 'a-shared', true);
+  const aUnique = await captureSupp(pageA, fixture.unique, 'a-unique', true);
+  const bShared = await captureSupp(pageB, fixture.shared, 'b-shared', true);
+
+  correctnessAssert(new Set([aShared.row.occurrence_id, aUnique.row.occurrence_id, bShared.row.occurrence_id]).size === 3, 'supplement_ab_duplicate_occurrence_id', 'scanner');
+  correctnessAssert(Boolean(aShared.local?.occurred_at && aUnique.local?.occurred_at && bShared.local?.occurred_at), 'supplement_ab_missing_device_timestamp', 'scanner');
+
+  correctness.supplement = {
+    expected_tickets: { shared_ticket_id: sharedTicketID, unique_ticket_id: uniqueTicketID },
+    queued_occurrences: {
+      'a-shared': { occurrence_id: aShared.row.occurrence_id, ticket_id: sharedTicketID, device_occurred_at: aShared.local.occurred_at, queue_state: aShared.local.state },
+      'a-unique': { occurrence_id: aUnique.row.occurrence_id, ticket_id: uniqueTicketID, device_occurred_at: aUnique.local.occurred_at, queue_state: aUnique.local.state },
+      'b-shared': { occurrence_id: bShared.row.occurrence_id, ticket_id: sharedTicketID, device_occurred_at: bShared.local.occurred_at, queue_state: bShared.local.state },
+    },
+    b_reconcile: null, pre_a_check: null, a_reconcile: null, pre_replay_alarms: null,
+    operator_notice: null, replay: null, post_replay_lifecycle_events: null, post_replay_alarms: null,
+  };
+
+  // Step 3: Reconnect B alone, verify request/response/local/commit, then evaluate pre-A gate.
+  const bRec = await reconcileSupplementPage(pageB, [{ occurrence_id: bShared.row.occurrence_id, occurred_at: bShared.local.occurred_at }]);
+  const bCommittedEvents = queryLifecycle([bShared.row.occurrence_id]);
+  correctness.supplement.b_reconcile = { ...bRec, committed_events: bCommittedEvents };
+
+  const bReq = bRec.requests[0], bRes = bRec.responses[0];
+  const bLocal = bRec.local_rows.find((row) => row.occurrence_id === bShared.row.occurrence_id) ?? null;
+  const bReply = bRes?.results?.find((row) => row.occurrence_id === bShared.row.occurrence_id) ?? null;
+  correctnessAssert(bRec.request_count === 1 && bReq?.occurrences?.length === 1 && bReq.occurrences[0].occurrence_id === bShared.row.occurrence_id && sameTimestampMicros(bReq.occurrences[0].occurred_at, bShared.local.occurred_at), 'supplement_b_request_mismatch', 'scanner');
+  correctnessAssert(bRec.response_count === 1 && bRes?.status === 200 && bRes.results.length === 1 && bReply?.result === 'recorded' && sameTimestampMicros(bReply.occurred_at, bShared.local.occurred_at), 'supplement_b_response_mismatch', 'database');
+  correctnessAssert(bRec.pending_count === 0 && bLocal?.state === 'SYNCED' && bLocal.result === 'recorded' && sameTimestampMicros(bLocal.occurred_at, bShared.local.occurred_at), 'supplement_b_local_state_mismatch', 'scanner');
+  annotateRow(bShared, bReply, bLocal);
+  const bCommittedEvent = bCommittedEvents.length === 1 ? bCommittedEvents[0] : null;
+  correctnessAssert(Boolean(bCommittedEvent && bCommittedEvent.event_type === 'redeemed' && Number.isSafeInteger(bCommittedEvent.sequence) && bCommittedEvent.sequence > 0 && sameTimestampMicros(bCommittedEvent.occurred_at, bShared.local.occurred_at)), 'supplement_b_commit_mismatch', 'database');
+
+  // Record A's zero-request and zero-commit evidence BEFORE any pre-A assertion can throw.
+  const aPreNet = await pageA.evaluate(() => ({ request_count: window.__tkt492.reconciliationRequests.length, response_count: window.__tkt492.reconciliations.length }));
+  const aPreCommittedEvents = queryLifecycle([aShared.row.occurrence_id, aUnique.row.occurrence_id]);
+  const expectedBOccurrenceID = bShared.row.occurrence_id;
+  const expectedBTicketID = sharedTicketID;
+  correctness.supplement.pre_a_check = {
+    b_committed_event: bCommittedEvent, expected_b_occurrence_id: expectedBOccurrenceID, expected_b_ticket_id: expectedBTicketID,
+    a_request_count: aPreNet.request_count, a_response_count: aPreNet.response_count, a_committed_events: aPreCommittedEvents, evaluated_at: new Date().toISOString(),
+  };
+  verifySupplementPreAGate({ bCommittedEvent, expectedBOccurrenceID, expectedBTicketID, aRequestCount: aPreNet.request_count, aCommittedEvents: aPreCommittedEvents });
+
+  // Step 4: Pre-reconnect zero-match check on .sync-note[role="status"] (including hidden), then reconnect A.
+  const statusLocator = pageA.locator('.sync-note[role="status"]');
+  const preReconnectCount = await statusLocator.count();
+  if (preReconnectCount > 0) {
+    const firstVisible = await statusLocator.first().isVisible();
+    const firstText = await statusLocator.first().textContent();
+    correctness.supplement.operator_notice = {
+      pre_reconnect_present: true, status_node_count: preReconnectCount, visible: firstVisible, text: firstText ?? null,
+      expected_text: EXPECTED_SUPPLEMENT_NOTICE, observed_at: new Date().toISOString(), batch_occurrence_ids: [aShared.row.occurrence_id, aUnique.row.occurrence_id],
+    };
+    throw new CorrectnessAssertionError('supplement_notice_stale', 'scanner');
+  }
+
+  const aRec = await reconcileSupplementPage(pageA, [
+    { occurrence_id: aShared.row.occurrence_id, occurred_at: aShared.local.occurred_at },
+    { occurrence_id: aUnique.row.occurrence_id, occurred_at: aUnique.local.occurred_at },
+  ]);
+  const preReplayLifecycleEvents = queryLifecycleForTickets([sharedTicketID, uniqueTicketID]);
+  correctness.supplement.a_reconcile = { ...aRec, committed_events: preReplayLifecycleEvents };
+
+  const aReq = aRec.requests[0], aRes = aRec.responses[0];
+  const aReqById = new Map((aReq?.occurrences ?? []).map((entry) => [entry.occurrence_id, entry]));
+  correctnessAssert(aRec.request_count === 1 && aReq?.occurrences?.length === 2 && aReqById.size === 2 && sameTimestampMicros(aReqById.get(aShared.row.occurrence_id)?.occurred_at, aShared.local.occurred_at) && sameTimestampMicros(aReqById.get(aUnique.row.occurrence_id)?.occurred_at, aUnique.local.occurred_at), 'supplement_a_request_mismatch', 'scanner');
+  const aResById = new Map((aRes?.results ?? []).map((entry) => [entry.occurrence_id, entry]));
+  const aSharedReply = aResById.get(aShared.row.occurrence_id), aUniqueReply = aResById.get(aUnique.row.occurrence_id);
+  correctnessAssert(aRec.response_count === 1 && aRes?.status === 200 && aRes.results.length === 2 && aSharedReply?.result === 'conflict' && sameTimestampMicros(aSharedReply.occurred_at, aShared.local.occurred_at) && aUniqueReply?.result === 'recorded' && sameTimestampMicros(aUniqueReply.occurred_at, aUnique.local.occurred_at), 'supplement_a_response_mismatch', 'database');
+  const aLocalById = new Map(aRec.local_rows.map((entry) => [entry.occurrence_id, entry]));
+  const aSharedLocal = aLocalById.get(aShared.row.occurrence_id), aUniqueLocal = aLocalById.get(aUnique.row.occurrence_id);
+  correctnessAssert(aRec.pending_count === 0 && aRec.local_rows.length === 2 && aSharedLocal?.state === 'RESOLVED' && aSharedLocal.result === 'conflict' && sameTimestampMicros(aSharedLocal.occurred_at, aShared.local.occurred_at) && aUniqueLocal?.state === 'SYNCED' && aUniqueLocal.result === 'recorded' && sameTimestampMicros(aUniqueLocal.occurred_at, aUnique.local.occurred_at), 'supplement_a_local_state_mismatch', 'scanner');
+  annotateRow(aShared, aSharedReply, aSharedLocal);
+  annotateRow(aUnique, aUniqueReply, aUniqueLocal);
+
+  const eventsById = new Map(preReplayLifecycleEvents.map((event) => [event.id, event]));
+  const bLifecycle = eventsById.get(bShared.row.occurrence_id), aSharedLifecycle = eventsById.get(aShared.row.occurrence_id), aUniqueLifecycle = eventsById.get(aUnique.row.occurrence_id);
+  correctnessAssert(
+    preReplayLifecycleEvents.length === 7 && eventsById.size === 7
+      && bLifecycle?.ticket_id === sharedTicketID && bLifecycle.event_type === 'redeemed' && Number.isSafeInteger(bLifecycle.sequence) && bLifecycle.sequence > 2 && sameTimestampMicros(bLifecycle.occurred_at, bShared.local.occurred_at)
+      && aSharedLifecycle?.ticket_id === sharedTicketID && aSharedLifecycle.event_type === 'duplicate_admit' && Number.isSafeInteger(aSharedLifecycle.sequence) && aSharedLifecycle.sequence > bLifecycle.sequence && sameTimestampMicros(aSharedLifecycle.occurred_at, aShared.local.occurred_at)
+      && aUniqueLifecycle?.ticket_id === uniqueTicketID && aUniqueLifecycle.event_type === 'redeemed' && Number.isSafeInteger(aUniqueLifecycle.sequence) && aUniqueLifecycle.sequence > 2 && sameTimestampMicros(aUniqueLifecycle.occurred_at, aUnique.local.occurred_at),
+    'supplement_a_lifecycle_mismatch', 'database',
+  );
+
+  // Step 5: Before replay, assert single A request and check full alarm scope across all delivery states.
+  const aTotalRequestsBeforeReplay = await pageA.evaluate(() => window.__tkt492.reconciliationRequests.length);
+  correctnessAssert(aTotalRequestsBeforeReplay === 1, 'supplement_a_request_count_changed', 'scanner');
+  const alarmTicketIDs = [sharedTicketID, uniqueTicketID];
+  const alarmOccurrenceIDs = [aShared.row.occurrence_id, aUnique.row.occurrence_id, bShared.row.occurrence_id];
+  const preReplayAlarms = querySupplementAlarms(alarmTicketIDs, alarmOccurrenceIDs);
+  correctness.supplement.pre_replay_alarms = preReplayAlarms;
+  correctnessAssert(
+    preReplayAlarms.length === 1 && UUID.test(preReplayAlarms[0].event_id ?? '') && preReplayAlarms[0].subject === 'platform.access.admission-conflict.alarm'
+      && preReplayAlarms[0].ticket_id === sharedTicketID && preReplayAlarms[0].occurrence_id === aShared.row.occurrence_id && sameTimestampMicros(preReplayAlarms[0].device_occurred_at, aShared.local.occurred_at),
+    'supplement_pre_replay_alarm_mismatch', 'database',
+  );
+
+  // Step 6: After A's response, local transitions, committed rows, and alarm pass, verify exact visible notice.
+  const syncedNoticeLocator = statusLocator.filter({ hasText: /^Synced / });
+  let noticeVisibilityTimedOut = false;
+  try {
+    await syncedNoticeLocator.first().waitFor({ state: 'visible', timeout: PROFILE.deadlines.scan_ms });
+  } catch (error) {
+    if (isPlaywrightTimeoutError(error)) noticeVisibilityTimedOut = true;
+    else throw error;
+  }
+  const statusNodeCount = await statusLocator.count();
+  const matchedNoticeCount = await syncedNoticeLocator.count();
+  const sampleLocator = matchedNoticeCount > 0 ? syncedNoticeLocator.first() : statusNodeCount > 0 ? statusLocator.first() : null;
+  const noticeVisible = sampleLocator ? await sampleLocator.isVisible() : false;
+  const noticeText = sampleLocator ? await sampleLocator.textContent() : null;
+  correctness.supplement.operator_notice = {
+    pre_reconnect_present: false, status_node_count: statusNodeCount, visible: noticeVisible, text: noticeText ?? null,
+    expected_text: EXPECTED_SUPPLEMENT_NOTICE, observed_at: new Date().toISOString(), batch_occurrence_ids: [aShared.row.occurrence_id, aUnique.row.occurrence_id],
+  };
+  if (!noticeVisible) throw new CorrectnessAssertionError('supplement_notice_visibility_timeout', 'scanner');
+  if (noticeVisibilityTimedOut || statusNodeCount !== 1 || matchedNoticeCount !== 1 || noticeText !== EXPECTED_SUPPLEMENT_NOTICE) {
+    throw new CorrectnessAssertionError('supplement_notice_text_mismatch', 'scanner');
+  }
+
+  // Step 7: Replay a-shared and verify fact and alarm sets remain identical to pre-replay sets.
+  const replayResults = await replayConflictOccurrences(pageA, [aShared.row]);
+  correctness.supplement.replay = replayResults;
+  correctnessAssert(replayResults.length === 1 && replayResults[0].occurrence_id === aShared.row.occurrence_id && replayResults[0].result === 'synced', 'supplement_replay_result_mismatch', 'database');
+  const postReplayLifecycleEvents = queryLifecycleForTickets(alarmTicketIDs);
+  const postReplayAlarms = querySupplementAlarms(alarmTicketIDs, alarmOccurrenceIDs);
+  correctness.supplement.post_replay_lifecycle_events = postReplayLifecycleEvents;
+  correctness.supplement.post_replay_alarms = postReplayAlarms;
+  correctnessAssert(JSON.stringify(postReplayLifecycleEvents) === JSON.stringify(preReplayLifecycleEvents), 'supplement_replay_lifecycle_changed', 'database');
+  correctnessAssert(JSON.stringify(postReplayAlarms) === JSON.stringify(preReplayAlarms), 'supplement_replay_alarms_changed', 'database');
+
+  correctness.lifecycle_verifier = 'not_run_supplement_mode';
+  correctness.exact_assertions = true;
+  correctness.status = 'passed';
 }
 
 async function reconcilePage(page, label) {
@@ -1673,6 +2174,18 @@ function uuidArray(ids) {
   return `ARRAY[${ids.map((id) => `'${id}'::uuid`).join(',')}]`;
 }
 
+function uuidTextArray(ids) {
+  for (const id of ids) if (!UUID.test(id)) throw new Error('occurrence_uuid_invalid');
+  return `ARRAY[${ids.map((id) => `'${id}'::text`).join(',')}]`;
+}
+
+function querySupplementAlarms(ticketIDs, occurrenceIDs) {
+  if (!ticketIDs.length && !occurrenceIDs.length) return [];
+  const safeTickets = uuidTextArray(ticketIDs);
+  const safeOccurrences = uuidTextArray(occurrenceIDs);
+  return JSON.parse(sql(`SELECT COALESCE(json_agg(json_build_object('event_id',event_id::text,'subject',subject,'ticket_id',envelope::jsonb #>> '{data,ticket_id}','occurrence_id',envelope::jsonb #>> '{data,occurrence_id}','device_occurred_at',envelope::jsonb #>> '{data,device_occurred_at}') ORDER BY event_id),'[]'::json)::text FROM lifecycle_integrity_alarm_outbox WHERE (envelope::jsonb #>> '{data,ticket_id}') = ANY(${safeTickets}) OR (envelope::jsonb #>> '{data,occurrence_id}') = ANY(${safeOccurrences})`));
+}
+
 function queryLifecycle(ids) {
   if (!ids.length) return [];
   return JSON.parse(sql(`SELECT COALESCE(json_agg(json_build_object('id',e.id::text,'ticket_id',e.ticket_id::text,'event_type',e.event_type,'occurred_at',to_char(e.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),'sequence',i.sequence) ORDER BY e.id),'[]'::json)::text FROM lifecycle_events e LEFT JOIN lifecycle_event_integrity i ON i.event_id=e.id WHERE e.id = ANY(${uuidArray(ids)})`));
@@ -1701,12 +2214,9 @@ async function requirePassedControls() {
   const metadata = await readJSONSafe(path.join(controlDir, 'metadata.json'));
   const controlFile = await readJSONSafe(path.join(controlDir, 'controls.json'));
   const checks = controlFile?.controls ?? [];
-  const expectedHarness = {
-    runner: (await import('node:crypto')).createHash('sha256').update(await readFile(path.join(DIR, 'run.mjs'))).digest('hex'),
-    analyzer: (await import('node:crypto')).createHash('sha256').update(await readFile(path.join(DIR, 'analyze.mjs'))).digest('hex'),
-  };
-  const profileHash = (await import('node:crypto')).createHash('sha256').update(await readFile(path.join(DIR, 'profile.json'))).digest('hex');
-  if (metadata?.status !== 'controls_passed' || metadata.profile_sha256 !== profileHash || metadata.source_head !== '036f776f32656cf978b8a397ff51787b7f834de6' || JSON.stringify(metadata.harness_sha256) !== JSON.stringify(expectedHarness) || checks.length !== CONTROL_NAMES.length || checks.some((row, index) => row.name !== CONTROL_NAMES[index] || !controlDetected(row))) throw new Error('required_controls_not_passed');
+  const expectedHarness = await readHarnessHashes(DIR);
+  const profileHash = createHash('sha256').update(await readFile(path.join(DIR, 'profile.json'))).digest('hex');
+  if (metadata?.status !== 'controls_passed' || metadata.profile_sha256 !== profileHash || metadata.source_head !== EXPECTED_SOURCE_HEAD || JSON.stringify(metadata.harness_sha256) !== JSON.stringify(expectedHarness) || checks.length !== CONTROL_NAMES.length || checks.some((row, index) => row.name !== CONTROL_NAMES[index] || !controlDetected(row))) throw new Error('required_controls_not_passed');
 }
 
 async function latestRunDir(label) {
@@ -1758,9 +2268,10 @@ function classifyRawSamples(rows) {
   const counts = rows.reduce((result, row) => { result[row.class] = (result[row.class] ?? 0) + 1; return result; }, {});
   const complete = rows.length === expected && Object.entries(expectedCounts).every(([name, count]) => counts[name] === count);
   const validRows = rows.every((row) => {
-    const offline = row.class === 'offline_single_queued' || row.class === 'offline_pass_queued';
-    return row.phase === 'measured' && row.visibility_at_click === 'visible' && row.visibility_at_render === 'visible' && Number.isFinite(row.latency_ms) && Number.isFinite(row.schedule_lag_ms) && row.schedule_lag_ms <= PROFILE.deadlines.schedule_lag_ms_max &&
-      (offline ? row.error_classification === 'intentional_offline' && row.transport === 'failed_offline' : row.error_classification === null && row.transport === 'response');
+    const offline = isOfflineClass(row.class);
+    if (row.phase !== 'measured' || !Number.isFinite(row.schedule_lag_ms) || row.schedule_lag_ms > PROFILE.deadlines.schedule_lag_ms_max) return false;
+    if (offline) return evaluateOfflineRow(row, PROFILE.offline).status === 'valid_offline_observation' && hasDurableQueuedRow(row, PROFILE.offline);
+    return row.visibility_at_click === 'visible' && row.visibility_at_render === 'visible' && Number.isFinite(row.latency_ms) && row.error_classification === null && row.transport === 'response';
   });
   const lagValues = rows.map((row) => row.schedule_lag_ms).toSorted((a, b) => a - b);
   return { valid: complete && validRows && lagValues.length > 0 && lagValues[Math.ceil(0.99 * lagValues.length) - 1] <= PROFILE.deadlines.schedule_lag_p99_ms_max };
@@ -1801,15 +2312,15 @@ function parseBytes(value) {
 }
 
 async function persistRows() {
+  await writeFile(path.join(runDir, 'captures.jsonl'), captureRows.map((row) => JSON.stringify(row)).join('\n') + (captureRows.length ? '\n' : ''), { mode: 0o600 });
   await writeFile(path.join(runDir, 'samples.jsonl'), sampleRows.map((row) => JSON.stringify(row)).join('\n') + (sampleRows.length ? '\n' : ''), { mode: 0o600 });
   await writeFile(path.join(runDir, 'warmups.jsonl'), warmupRows.map((row) => JSON.stringify(row)).join('\n') + (warmupRows.length ? '\n' : ''), { mode: 0o600 });
   await writeFile(path.join(runDir, 'health.jsonl'), healthRows.map((row) => JSON.stringify(row)).join('\n') + (healthRows.length ? '\n' : ''), { mode: 0o600 });
 }
 
 async function evidenceHashes(directory) {
-  const { createHash } = await import('node:crypto');
   const results = {};
-  for (const name of ['samples.jsonl', 'warmups.jsonl', 'health.jsonl', 'fixtures.json', 'correctness.json', 'controls.json', 'failure.json']) {
+  for (const name of ['captures.jsonl', 'samples.jsonl', 'warmups.jsonl', 'health.jsonl', 'fixtures.json', 'correctness.json', 'controls.json', 'failure.json']) {
     const bytes = await readFile(path.join(directory, name)).catch(() => null);
     if (bytes) results[name] = createHash('sha256').update(bytes).digest('hex');
   }

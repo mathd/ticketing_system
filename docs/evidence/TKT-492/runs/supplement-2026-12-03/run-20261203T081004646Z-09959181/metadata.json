@@ -1,0 +1,324 @@
+{
+  "schema_version": 1,
+  "ticket": "TKT-492",
+  "profile_id": "tkt492-local-scanner-v1",
+  "mode": "supplement",
+  "attempt": null,
+  "started_at": "2026-12-03T08:10:04.646Z",
+  "status": "complete",
+  "source_head_expected": "036f776f32656cf978b8a397ff51787b7f834de6",
+  "browser": {
+    "channel": "chrome",
+    "playwright_core": "1.62.1",
+    "node": "v24.11.1",
+    "chrome_version": "158.0.8127.88"
+  },
+  "host": {
+    "platform": "linux",
+    "arch": "x64",
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "cpu_model": "12th Gen Intel(R) Core(TM) i5-12600K",
+    "cpus": 16,
+    "total_memory_bytes": 67427442688
+  },
+  "result": "evidence_complete_pending_analysis",
+  "source_head": "036f776f32656cf978b8a397ff51787b7f834de6",
+  "source_dirty_paths": [
+    "docs/evidence/TKT-492/analyze.mjs",
+    "docs/evidence/TKT-492/build-provenance.json",
+    "docs/evidence/TKT-492/offline-evidence.mjs",
+    "docs/evidence/TKT-492/profile.json",
+    "docs/evidence/TKT-492/run.mjs",
+    "docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T081004646Z-09959181/metadata.json"
+  ],
+  "artifact_sha256": {
+    "bin/gate/catalog": "15f4a2ff041f96e1d20bd87fec349da20c56556b1aca4a19ff0f022e642648b6",
+    "bin/gate/inventory": "a490930aba9d1bf895583e7eed88c29b6859a607b7280a2b101fcb8dd18e669c",
+    "bin/gate/commerce": "dd8208561805ad0315366c1fc94125cf70288efc221651a78d012e84d55bb538",
+    "bin/gate/payments": "9eb40632b617433b11f905ec382be207d01b18bd5c3790dbbb19995813092ee3",
+    "bin/gate/access": "10ef52b33cf9cabb1836ff80ef997a5cc3ce0b62d14ad46ea638b47b70a357e0",
+    "bin/gate/gateway": "0cb04a286564933e9a3d6dc032c946e6393661ce967b247f6c9d46518e3feea8",
+    "web/storefront/dist/server/entry.mjs": "e120d5aca4e188e0cef0dbe908cf155d75b898238aaf2b5573025d14bcc748c5",
+    "web/backoffice/dist/server/entry.mjs": "c45b19696f37378292482ce67340565e4aa0280e9c2d34d9a6fc817bf7f2c4c4",
+    "web/scanner/dist/assets/index-Bg3KvOvM.js": "5c06735128939df5d3575c6abc2a09fc36d08b9e8861443fd8f42f4239508bb8",
+    "web/scanner/dist/assets/index-YSOJujVX.css": "16cab488e3e74ae7d9896329a369222dd4e354e7527b7f6eda52d4f4ba3ba8ac",
+    "web/scanner/dist/favicon.svg": "61bc9a161de58248288e6905425d7180f0624c2865007b97d763fdac12043a66",
+    "web/scanner/dist/index.html": "13b670fde043a81bebdfca34fb7991449b4d0d60822a2c509f0f261e33e7a472"
+  },
+  "profile_sha256": "497f6069cd79e344bf1605d7f531cbc2a971b7241e9aab8a7414beafd6746813",
+  "harness_sha256": {
+    "runner": "8ee95434b53b848b6bc3c2c72f2349d52e1c105bc471f79ac92edb17efe1adfb",
+    "analyzer": "18fa3eaaeae0570f4ad5ea0d936bb68595939215c3183195398a782ea8bc0132",
+    "offline_evidence": "2cb07eb14b1f0b38a5e920185a9bb29759b7142a04e2f9c54391b6aa0a43a9c9"
+  },
+  "build_toolchain": {
+    "original_package_manager": "pnpm@11.12.0",
+    "effective_package_manager": "pnpm@11.13.1",
+    "original_manifest_sha256": "f76b7632e5f3986b9d4a1ba29987b9db839879237a4e108c96d6c5e16a4d1b7c",
+    "effective_manifest_sha256": "3321c5b38d216a9a4d4abd5a3ffe421073a2b45fe1439d19982fb1910cb89e9d",
+    "lockfile_sha256": "d7e5a334d3aafbc2b5ba965160e4b7f3bb6ace5cb5c21b88bb85ff7b9c3e01cb",
+    "pnpm_version": "11.13.1",
+    "node_version": "v24.11.1",
+    "go_version": "go version go1.27.0 linux/amd64"
+  },
+  "root_gate_verdict_present": false,
+  "topology": {
+    "compose_files": [
+      "compose.yaml",
+      "compose.direct-ports.yaml",
+      "compose.onsale-load.yaml",
+      "compose.smoke-cadence.yaml",
+      "compose.smoke.yaml"
+    ],
+    "project_alias": "owned-tkt492-project",
+    "service_count": 19,
+    "port_slot": 32,
+    "worker_cadence": {
+      "access_lifecycle_checkpoint": "1s",
+      "access_event_retry_backoff": [
+        "100ms",
+        "200ms",
+        "400ms",
+        "800ms",
+        "1s",
+        "1s"
+      ],
+      "commerce_recovery": "2s",
+      "refund_reversal": "2s",
+      "healthcheck": "5s",
+      "otel_metric_export": "5s"
+    },
+    "database_pool_defaults": {
+      "max_open_connections": 25,
+      "max_idle_connections": 10,
+      "connection_max_lifetime": "30m",
+      "connection_max_idle_time": "5m"
+    }
+  },
+  "images": {
+    "gateway": {
+      "image_id": "sha256:78522450043242b485e72befded5c83551f55ce21df20918eafc60e7eae222ba",
+      "reference": "ticketing-tkt492-e1c800b37ba04dacbb-gateway"
+    },
+    "access": {
+      "image_id": "sha256:e8efad978f08dc6cc35e9aac587eb33ebc978d394dcf5abbd12f94dce6dfad81",
+      "reference": "ticketing-tkt492-e1c800b37ba04dacbb-access"
+    },
+    "payments": {
+      "image_id": "sha256:a1bbdb76d96b51ea7f035c330cbeaa6535d22ab1f0402ed2354d662db8a0a73f",
+      "reference": "ticketing-tkt492-e1c800b37ba04dacbb-payments"
+    },
+    "access-lifecycle-backfill": {
+      "image_id": "sha256:c817e8b0456b059e85182b32b3a3fc2fe874bc30707feb9d95df765288c95021",
+      "reference": "ticketing-tkt492-e1c800b37ba04dacbb-access-lifecycle-backfill"
+    },
+    "commerce": {
+      "image_id": "sha256:057248ea822da3e4cf05ca8370d2912754b1e4229df522858a34c55c530564e2",
+      "reference": "ticketing-tkt492-e1c800b37ba04dacbb-commerce"
+    },
+    "inventory": {
+      "image_id": "sha256:e781d539f9cdddb342de1ad766a6e132df35af0e9aecbb01469834d24d52cf88",
+      "reference": "ticketing-tkt492-e1c800b37ba04dacbb-inventory"
+    },
+    "catalog": {
+      "image_id": "sha256:05759e5c1a760e196f48157b01d151415b85623d6a2f084b0a579bcd329f7abd",
+      "reference": "ticketing-tkt492-e1c800b37ba04dacbb-catalog"
+    },
+    "catalog-migrate": {
+      "image_id": "sha256:94962cf2574d5605dbd5e2a31e818c93cbdf394b3a70bd8d580e29ef04f29c7f",
+      "reference": "ticketing-tkt492-e1c800b37ba04dacbb-catalog-migrate"
+    },
+    "access-migrate": {
+      "image_id": "sha256:93893604885c9d8063f21986c2c3b375941d2de51a614a57866b742a2771e560",
+      "reference": "ticketing-tkt492-e1c800b37ba04dacbb-access-migrate"
+    },
+    "commerce-migrate": {
+      "image_id": "sha256:d56979273822c550126acfe1b319654b2fdee02d9a4788025765ba19326e63c1",
+      "reference": "ticketing-tkt492-e1c800b37ba04dacbb-commerce-migrate"
+    },
+    "nats-init": {
+      "image_id": "sha256:ffce8bd103383f179f8c7f11cf645726acf5d17280706c530c3b342dbe16334c",
+      "reference": "natsio/nats-box:0.19.7@sha256:ffce8bd103383f179f8c7f11cf645726acf5d17280706c530c3b342dbe16334c"
+    },
+    "payments-migrate": {
+      "image_id": "sha256:1ccb31eb15b425b4828e86a073c6d7c2bba5bf262d682a627ebd8682f6b6ec42",
+      "reference": "ticketing-tkt492-e1c800b37ba04dacbb-payments-migrate"
+    },
+    "inventory-migrate": {
+      "image_id": "sha256:967966c96c523f63d9b3e9c1b272573694ad4e068836d6a2e6e4ebef59f99878",
+      "reference": "ticketing-tkt492-e1c800b37ba04dacbb-inventory-migrate"
+    },
+    "postgres": {
+      "image_id": "sha256:1961f96e6029a02c3812d7cb329a3b03a3ac2bb067058dec17b0f5596aca9296",
+      "reference": "postgres:18.4-bookworm@sha256:1961f96e6029a02c3812d7cb329a3b03a3ac2bb067058dec17b0f5596aca9296"
+    },
+    "nats": {
+      "image_id": "sha256:f2123f533c2b0cada0a5c5ec434fb2b8cfe1cf220215ef9d7517e1372917ad66",
+      "reference": "nats:2.14.4-alpine3.22@sha256:f2123f533c2b0cada0a5c5ec434fb2b8cfe1cf220215ef9d7517e1372917ad66"
+    },
+    "lgtm": {
+      "image_id": "sha256:46ca028e294bd728e8e930a28e887f640a8f2a9533cc283f79bcc6ab73d2ffd8",
+      "reference": "grafana/otel-lgtm:0.30.0@sha256:46ca028e294bd728e8e930a28e887f640a8f2a9533cc283f79bcc6ab73d2ffd8"
+    },
+    "scanner": {
+      "image_id": "sha256:14c96db53d1a7132a978cbc12a83433f54ff015a7d0a008604dd8dd1b492d0b5",
+      "reference": "ticketing-tkt492-e1c800b37ba04dacbb-scanner"
+    },
+    "backoffice": {
+      "image_id": "sha256:e06751d299728cd410fe24d27c84e56a9a784d9765c2227a259f33433084b800",
+      "reference": "ticketing-tkt492-e1c800b37ba04dacbb-backoffice"
+    },
+    "storefront": {
+      "image_id": "sha256:b0be9e9a5036a542b5ee82786d774878bd0b6b2d7c1ce4fcfef0c730b5f48cb0",
+      "reference": "ticketing-tkt492-e1c800b37ba04dacbb-storefront"
+    }
+  },
+  "docker_container_limits": {
+    "gateway": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "access": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "payments": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "access-lifecycle-backfill": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "commerce": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "inventory": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "catalog": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "catalog-migrate": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "access-migrate": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "commerce-migrate": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "nats-init": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "payments-migrate": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "inventory-migrate": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "postgres": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "nats": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "lgtm": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "scanner": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "backoffice": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    },
+    "storefront": {
+      "nano_cpus": 0,
+      "memory_limit_bytes": 0,
+      "cpu_quota": 0,
+      "cpu_period": 0
+    }
+  },
+  "started_containers": [
+    "access",
+    "access-lifecycle-backfill",
+    "access-migrate",
+    "backoffice",
+    "catalog",
+    "catalog-migrate",
+    "commerce",
+    "commerce-migrate",
+    "gateway",
+    "inventory",
+    "inventory-migrate",
+    "lgtm",
+    "nats",
+    "nats-init",
+    "payments",
+    "payments-migrate",
+    "postgres",
+    "scanner",
+    "storefront"
+  ],
+  "completed_at": "2026-12-03T08:11:25.483Z",
+  "evidence_sha256": {
+    "captures.jsonl": "69fa23e1eef0cbd8099155dcce03853b8288e0b09becbd29e1c661a5c917087d",
+    "samples.jsonl": "39e562c7c3ff99394aed0ce871194f0a4abfe4b51f65ebcb88a7771607e34e89",
+    "warmups.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "health.jsonl": "fe113ea803e25ab84ebeec519ac7eef8ac4d143ca87acfc1c5ca7a47ad47e28a",
+    "fixtures.json": "b9e415f000dfa772f5a63d2be2d0c7f87aa5e52f0a59ccecd5edacbd0dc6e109",
+    "correctness.json": "177c539f4713e0a800c182872a02ab9a3a79e73d12a4f94138f0c97e94e23114"
+  },
+  "aliases_present": 4,
+  "page_faults": []
+}

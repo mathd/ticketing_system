@@ -1,0 +1,287 @@
+{
+  "status": "passed",
+  "sequences": [],
+  "reconciliation_diagnostics": [],
+  "lifecycle_verifier": "not_run_supplement_mode",
+  "exact_assertions": true,
+  "failures": [],
+  "supplement": {
+    "expected_tickets": {
+      "shared_ticket_id": "9aa7afea-3dea-50da-80ad-cfc6aa4dbce1",
+      "unique_ticket_id": "558652a2-2139-5da3-b992-0ad1a7ac7dad"
+    },
+    "queued_occurrences": {
+      "a-shared": {
+        "occurrence_id": "6ab744c4-e5b1-4765-8bf6-7e9f631a2a2b",
+        "ticket_id": "9aa7afea-3dea-50da-80ad-cfc6aa4dbce1",
+        "device_occurred_at": "2026-12-03T08:23:01.655Z",
+        "queue_state": "QUEUED"
+      },
+      "a-unique": {
+        "occurrence_id": "5d108f39-6c58-429c-ae8a-a07b1e3a9d5a",
+        "ticket_id": "558652a2-2139-5da3-b992-0ad1a7ac7dad",
+        "device_occurred_at": "2026-12-03T08:23:01.914Z",
+        "queue_state": "QUEUED"
+      },
+      "b-shared": {
+        "occurrence_id": "ab77468d-d2ba-48ad-9684-7c81a3869102",
+        "ticket_id": "9aa7afea-3dea-50da-80ad-cfc6aa4dbce1",
+        "device_occurred_at": "2026-12-03T08:23:02.183Z",
+        "queue_state": "QUEUED"
+      }
+    },
+    "b_reconcile": {
+      "request_count": 1,
+      "requests": [
+        {
+          "sent_at_epoch_ms": 1796286182244.8,
+          "occurrences": [
+            {
+              "occurrence_id": "ab77468d-d2ba-48ad-9684-7c81a3869102",
+              "occurred_at": "2026-12-03T08:23:02.183Z"
+            }
+          ]
+        }
+      ],
+      "response_count": 1,
+      "responses": [
+        {
+          "sent_at_epoch_ms": 1796286182244.8,
+          "response_at_epoch_ms": 1796286182258.9,
+          "status": 200,
+          "results": [
+            {
+              "occurrence_id": "ab77468d-d2ba-48ad-9684-7c81a3869102",
+              "result": "recorded",
+              "occurred_at": "2026-12-03T08:23:02.183Z"
+            }
+          ]
+        }
+      ],
+      "local_rows": [
+        {
+          "occurrence_id": "ab77468d-d2ba-48ad-9684-7c81a3869102",
+          "occurred_at": "2026-12-03T08:23:02.183Z",
+          "state": "SYNCED",
+          "result": "recorded"
+        }
+      ],
+      "pending_count": 0,
+      "committed_events": [
+        {
+          "id": "ab77468d-d2ba-48ad-9684-7c81a3869102",
+          "ticket_id": "9aa7afea-3dea-50da-80ad-cfc6aa4dbce1",
+          "event_type": "redeemed",
+          "occurred_at": "2026-12-03T08:23:02.183000Z",
+          "sequence": 3
+        }
+      ]
+    },
+    "pre_a_check": {
+      "b_committed_event": {
+        "id": "ab77468d-d2ba-48ad-9684-7c81a3869102",
+        "ticket_id": "9aa7afea-3dea-50da-80ad-cfc6aa4dbce1",
+        "event_type": "redeemed",
+        "occurred_at": "2026-12-03T08:23:02.183000Z",
+        "sequence": 3
+      },
+      "expected_b_occurrence_id": "ab77468d-d2ba-48ad-9684-7c81a3869102",
+      "expected_b_ticket_id": "9aa7afea-3dea-50da-80ad-cfc6aa4dbce1",
+      "a_request_count": 0,
+      "a_response_count": 0,
+      "a_committed_events": [],
+      "evaluated_at": "2026-12-03T08:23:02.509Z"
+    },
+    "a_reconcile": {
+      "request_count": 1,
+      "requests": [
+        {
+          "sent_at_epoch_ms": 1796286182515.6,
+          "occurrences": [
+            {
+              "occurrence_id": "5d108f39-6c58-429c-ae8a-a07b1e3a9d5a",
+              "occurred_at": "2026-12-03T08:23:01.914Z"
+            },
+            {
+              "occurrence_id": "6ab744c4-e5b1-4765-8bf6-7e9f631a2a2b",
+              "occurred_at": "2026-12-03T08:23:01.655Z"
+            }
+          ]
+        }
+      ],
+      "response_count": 1,
+      "responses": [
+        {
+          "sent_at_epoch_ms": 1796286182515.6,
+          "response_at_epoch_ms": 1796286182534.4001,
+          "status": 200,
+          "results": [
+            {
+              "occurrence_id": "5d108f39-6c58-429c-ae8a-a07b1e3a9d5a",
+              "result": "recorded",
+              "occurred_at": "2026-12-03T08:23:01.914Z"
+            },
+            {
+              "occurrence_id": "6ab744c4-e5b1-4765-8bf6-7e9f631a2a2b",
+              "result": "conflict",
+              "occurred_at": "2026-12-03T08:23:01.655Z"
+            }
+          ]
+        }
+      ],
+      "local_rows": [
+        {
+          "occurrence_id": "5d108f39-6c58-429c-ae8a-a07b1e3a9d5a",
+          "occurred_at": "2026-12-03T08:23:01.914Z",
+          "state": "SYNCED",
+          "result": "recorded"
+        },
+        {
+          "occurrence_id": "6ab744c4-e5b1-4765-8bf6-7e9f631a2a2b",
+          "occurred_at": "2026-12-03T08:23:01.655Z",
+          "state": "RESOLVED",
+          "result": "conflict"
+        }
+      ],
+      "pending_count": 0,
+      "committed_events": [
+        {
+          "id": "76dacda3-d145-574f-ad2f-e9ec089f5309",
+          "ticket_id": "558652a2-2139-5da3-b992-0ad1a7ac7dad",
+          "event_type": "issued",
+          "occurred_at": "2026-12-03T08:23:00.636594Z",
+          "sequence": 1
+        },
+        {
+          "id": "56106cd2-f859-51fd-ae2f-583047cbd305",
+          "ticket_id": "558652a2-2139-5da3-b992-0ad1a7ac7dad",
+          "event_type": "delivered",
+          "occurred_at": "2026-12-03T08:23:00.643755Z",
+          "sequence": 2
+        },
+        {
+          "id": "5d108f39-6c58-429c-ae8a-a07b1e3a9d5a",
+          "ticket_id": "558652a2-2139-5da3-b992-0ad1a7ac7dad",
+          "event_type": "redeemed",
+          "occurred_at": "2026-12-03T08:23:01.914000Z",
+          "sequence": 3
+        },
+        {
+          "id": "148a0962-f223-57ba-8976-01319bc636cc",
+          "ticket_id": "9aa7afea-3dea-50da-80ad-cfc6aa4dbce1",
+          "event_type": "issued",
+          "occurred_at": "2026-12-03T08:23:00.319693Z",
+          "sequence": 1
+        },
+        {
+          "id": "53751203-3632-5f55-ad02-c4f216254846",
+          "ticket_id": "9aa7afea-3dea-50da-80ad-cfc6aa4dbce1",
+          "event_type": "delivered",
+          "occurred_at": "2026-12-03T08:23:00.329989Z",
+          "sequence": 2
+        },
+        {
+          "id": "ab77468d-d2ba-48ad-9684-7c81a3869102",
+          "ticket_id": "9aa7afea-3dea-50da-80ad-cfc6aa4dbce1",
+          "event_type": "redeemed",
+          "occurred_at": "2026-12-03T08:23:02.183000Z",
+          "sequence": 3
+        },
+        {
+          "id": "6ab744c4-e5b1-4765-8bf6-7e9f631a2a2b",
+          "ticket_id": "9aa7afea-3dea-50da-80ad-cfc6aa4dbce1",
+          "event_type": "duplicate_admit",
+          "occurred_at": "2026-12-03T08:23:01.655000Z",
+          "sequence": 4
+        }
+      ]
+    },
+    "pre_replay_alarms": [
+      {
+        "event_id": "e1b9b5b4-5167-4228-986c-5575c0b247af",
+        "subject": "platform.access.admission-conflict.alarm",
+        "ticket_id": "9aa7afea-3dea-50da-80ad-cfc6aa4dbce1",
+        "occurrence_id": "6ab744c4-e5b1-4765-8bf6-7e9f631a2a2b",
+        "device_occurred_at": "2026-12-03T08:23:01.655Z"
+      }
+    ],
+    "operator_notice": {
+      "pre_reconnect_present": false,
+      "status_node_count": 1,
+      "visible": true,
+      "text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+      "expected_text": "Synced 2 offline scan(s) — 1 conflict flagged for the operator.",
+      "observed_at": "2026-12-03T08:23:02.783Z",
+      "batch_occurrence_ids": [
+        "6ab744c4-e5b1-4765-8bf6-7e9f631a2a2b",
+        "5d108f39-6c58-429c-ae8a-a07b1e3a9d5a"
+      ]
+    },
+    "replay": [
+      {
+        "occurrence_id": "6ab744c4-e5b1-4765-8bf6-7e9f631a2a2b",
+        "result": "synced"
+      }
+    ],
+    "post_replay_lifecycle_events": [
+      {
+        "id": "76dacda3-d145-574f-ad2f-e9ec089f5309",
+        "ticket_id": "558652a2-2139-5da3-b992-0ad1a7ac7dad",
+        "event_type": "issued",
+        "occurred_at": "2026-12-03T08:23:00.636594Z",
+        "sequence": 1
+      },
+      {
+        "id": "56106cd2-f859-51fd-ae2f-583047cbd305",
+        "ticket_id": "558652a2-2139-5da3-b992-0ad1a7ac7dad",
+        "event_type": "delivered",
+        "occurred_at": "2026-12-03T08:23:00.643755Z",
+        "sequence": 2
+      },
+      {
+        "id": "5d108f39-6c58-429c-ae8a-a07b1e3a9d5a",
+        "ticket_id": "558652a2-2139-5da3-b992-0ad1a7ac7dad",
+        "event_type": "redeemed",
+        "occurred_at": "2026-12-03T08:23:01.914000Z",
+        "sequence": 3
+      },
+      {
+        "id": "148a0962-f223-57ba-8976-01319bc636cc",
+        "ticket_id": "9aa7afea-3dea-50da-80ad-cfc6aa4dbce1",
+        "event_type": "issued",
+        "occurred_at": "2026-12-03T08:23:00.319693Z",
+        "sequence": 1
+      },
+      {
+        "id": "53751203-3632-5f55-ad02-c4f216254846",
+        "ticket_id": "9aa7afea-3dea-50da-80ad-cfc6aa4dbce1",
+        "event_type": "delivered",
+        "occurred_at": "2026-12-03T08:23:00.329989Z",
+        "sequence": 2
+      },
+      {
+        "id": "ab77468d-d2ba-48ad-9684-7c81a3869102",
+        "ticket_id": "9aa7afea-3dea-50da-80ad-cfc6aa4dbce1",
+        "event_type": "redeemed",
+        "occurred_at": "2026-12-03T08:23:02.183000Z",
+        "sequence": 3
+      },
+      {
+        "id": "6ab744c4-e5b1-4765-8bf6-7e9f631a2a2b",
+        "ticket_id": "9aa7afea-3dea-50da-80ad-cfc6aa4dbce1",
+        "event_type": "duplicate_admit",
+        "occurred_at": "2026-12-03T08:23:01.655000Z",
+        "sequence": 4
+      }
+    ],
+    "post_replay_alarms": [
+      {
+        "event_id": "e1b9b5b4-5167-4228-986c-5575c0b247af",
+        "subject": "platform.access.admission-conflict.alarm",
+        "ticket_id": "9aa7afea-3dea-50da-80ad-cfc6aa4dbce1",
+        "occurrence_id": "6ab744c4-e5b1-4765-8bf6-7e9f631a2a2b",
+        "device_occurred_at": "2026-12-03T08:23:01.655Z"
+      }
+    ]
+  }
+}

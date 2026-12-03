@@ -2,11 +2,13 @@
 
 ## Result
 
-The strict analyzer reports `both_repetitions_meet_target` with exit code 0. Both valid runs completed 2,000 measured samples, with no latency at or above 500 ms. Both passed generator validity and correctness checks. This result applies to the local profile below. It does not close TKT-492: the final gate and fourth review are pending, and D11 remains open.
+The v1 latency result is unchanged. The strict analyzer reported `both_repetitions_meet_target` for the two September runs: 2,000 measured samples each, no latency at or above 500 ms, maxima of 74.3 ms and 253.2 ms. These are historical observations at source `036f776f`.
 
-`profile.json` remains the unchanged workload definition and still contains its original `pending` result placeholders. The completed result is recorded in `runs/analysis.json` and `runs/analysis.md`.
+The fourth artifact review found two limits in that evidence. The runner overwrote the observed offline control, transport and error fields before it saved them, so the saved offline rows do not show what Chrome observed. The reconciliation check did not assert the conflict notice that the scanner shows to the operator. The v1 receipts stay byte-for-byte unchanged; they do not prove either point.
 
-See [RESULTS.md](RESULTS.md) for the run details and [TKT-489-amendment.md](TKT-489-amendment.md) for the proposed acceptance-condition replacement. The amendment is a draft for owner review. No board change was made.
+The dated supplement of 2026-12-03 closes both points (owner decision D14). See [Supplement 2026-12-03](#supplement-2026-12-03) below.
+
+`profile.json` remains the unchanged workload definition and still contains its original `pending` result placeholders. The v1 result is recorded in `runs/analysis.json` and `runs/analysis.md`. See [RESULTS.md](RESULTS.md) for the run details.
 
 ## Profile and boundary
 
@@ -32,15 +34,35 @@ The orchestrator reports separate harness checks: four analyzer mutations caught
 
 The dated files `pass2-batch.md`, `follow-up-20260927.md`, `async-reconcile-polling-20260927.md`, and `fixture-wait-20260927.md` are historical investigation notes. Their pending-work statements describe earlier states. Use this README and [RESULTS.md](RESULTS.md) for the current evidence status.
 
+## Supplement 2026-12-03
+
+The supplement ran on the same pinned source `036f776f`, rebuilt in a separate worktree. The build changed `packageManager` from `pnpm@11.12.0` to `pnpm@11.13.1` for the build only and restored it before the runner started. The rebuilt artifact hashes are in each supplement run's `metadata.json`; they replace `artifact-provenance.json` for the supplement only. The toolchain receipt is in [verification/supplement-2026-12-03.json](verification/supplement-2026-12-03.json).
+
+The harness now keeps every observed offline field. `run.mjs` saves an immutable copy of each browser capture to `captures.jsonl` before any runner change. `analyze.mjs --supplement` compares each capture with its saved row and classifies each row with the shared rules in `offline-evidence.mjs`. An invalid offline control, or an unknown transport, gives `inconclusive_generator`. A wrong fresh render under a valid offline control, or an independently proven database failure, gives `correctness_failure`.
+
+Each supplement run uses four fresh tickets and four fresh Chrome contexts:
+
+- `control-online` (an accepted online scan) and `control-502` (an online scan answered with a non-JSON 502) each must give `inconclusive_generator`, with no correctness failure.
+- Scanner A queues the shared ticket and its own ticket offline. Scanner B queues the shared ticket offline. B reconnects first and commits the shared redemption. The runner checks B's committed occurrence and ticket before A sends anything.
+- A reconnects. The shared scan returns `conflict` with one admission-conflict alarm; the other scan records a redemption. A must show one visible status notice with exactly `Synced 2 offline scan(s) — 1 conflict flagged for the operator.` No status notice may exist before A reconnects.
+
+Result: seven unmutated runs, all `pass`, none aborted. Eight live mutations each failed with the expected code: the restored overwrite and the restored status mask (`capture_fields_mismatch`), a wrong expected B occurrence and a wrong expected B ticket, a hidden notice, a wrong batch total, a wrong conflict count, and a stale notice. Nine pure mutations of the shared rules each failed a self-check case. The receipt lists each change, command, harness hash and result.
+
+The supplement proves capture, classification and the operator notice. It does not give a new latency verdict. TKT-489 owns current-source latency measurements and any new performance claim.
+
 ## Reproduction
 
-The runner requires the pinned source revision, the exact profile and harness files, the build artifacts, Node dependencies, Chrome, and Docker Compose. It creates and removes an isolated Compose project. The commands below are the reproduction sequence; they were not run while preparing this report.
+The runner requires the pinned source revision, the exact profile and harness files, the build artifacts, Node dependencies, Chrome, and Docker Compose. It creates and removes an isolated Compose project. Run it from a separate checkout at `036f776f` with the current `run.mjs`, `analyze.mjs`, `offline-evidence.mjs`, `profile.json` and a `build-provenance.json` receipt copied into `docs/evidence/TKT-492/`.
+
+Supplement:
 
 ```sh
-node docs/evidence/TKT-492/run.mjs --mode controls
-node docs/evidence/TKT-492/run.mjs --mode baseline --attempt 01
-node docs/evidence/TKT-492/run.mjs --mode baseline --attempt 02
-node docs/evidence/TKT-492/analyze.mjs --all-attempts
+node docs/evidence/TKT-492/run.mjs --mode supplement
+node docs/evidence/TKT-492/analyze.mjs --supplement <run-dir printed by the runner>
 ```
 
-The controls must pass before either baseline. Run each command from the separate pinned checkout. Preserve the profile and harness hashes. The final repository gate and fourth review remain pending.
+`analyze.mjs --supplement` also runs in this repository on the copied runs: it checks the artifact hashes from the run metadata and does not read the binaries.
+
+Re-analysis of the v1 receipts: the current scripts have new harness hashes, so they refuse the v1 runs. Use the historical harness revision `fbcac39a2c0374dfa383d5a4b617cded50b7c724` in a disposable copy, with the original artifacts, and verify the artifact hashes first. If those artifacts are not available, the archived verdict is the record and replay of the analysis is not available. The current `--mode controls`, `--mode baseline` and `--all-attempts` paths apply to a fresh v1-profile reproduction with the current harness hashes.
+
+`RESUME.md` and `TKT-489-amendment.md` are dated records from September. The owner since updated the TKT-489 description on the board; the draft amendment is superseded.

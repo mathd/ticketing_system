@@ -2,7 +2,7 @@
 
 ## Decision
 
-Both strict-valid repetitions meet the fixed profile. The combined analyzer result is `both_repetitions_meet_target`, and the analyzer exited 0. Each run had 2,000 measured samples, zero samples at or above 500 ms, valid scheduling and transport, and passing correctness checks.
+Both strict-valid v1 repetitions meet the fixed profile. The combined analyzer result is `both_repetitions_meet_target`, and the analyzer exited 0. Each run had 2,000 measured samples, zero samples at or above 500 ms, valid scheduling and transport, and passing correctness checks. These are historical observations at source `036f776f`. Two limits apply to them; the [supplement](#supplement-2026-12-03) addresses both.
 
 | Run | Samples | p50 | p95 | p99 | Maximum | Scheduler lag p99 / max |
 |---|---:|---:|---:|---:|---:|---:|
@@ -52,8 +52,38 @@ Four contexts offered four scans per second, staggered by 250 ms, with one reque
 
 This result is local to the recorded host, Compose topology, browser, workload, and measurement boundary. It does not establish a general latency guarantee. It does not show that production optimization is needed. No production implementation was changed for this evidence report.
 
+## Limits of the v1 receipts
+
+The v1 runner overwrote the observed offline control, transport and error fields with `enabled`, `failed_offline` and `intentional_offline` before it saved the offline rows, and the normalizer cleared their HTTP status and decision. The saved offline rows therefore record the planned values, not what Chrome observed. The v1 analyzer could also report `correctness_failure` for an offline row with an invalid control or an unknown transport. The v1 reconciliation check verified the response, IndexedDB state, lifecycle rows and alarms, but not the conflict notice that the scanner shows. The v1 receipts stay unchanged as historical records.
+
+## Supplement 2026-12-03
+
+Owner decision D14 approved a focused supplement for the two limits. It ran on the pinned source `036f776f`, rebuilt in a separate worktree, with host Chrome `158.0.8127.88`, Playwright `1.62.1` and Node `v24.11.1` on the same host. Harness SHA-256: runner `8ee95434…`, analyzer `18fa3eaa…`, offline evidence `2cb07eb1…`. The full hashes, build toolchain receipt and all mutation records are in [verification/supplement-2026-12-03.json](verification/supplement-2026-12-03.json).
+
+| Run | Result | `control-online` | `control-502` | A/B set | A requests before B check | Notice |
+|---|---|---|---|---|---:|---|
+| [run-20261203T081004646Z-09959181](runs/supplement-2026-12-03/run-20261203T081004646Z-09959181/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
+| [run-20261203T082007371Z-0d1359e9](runs/supplement-2026-12-03/run-20261203T082007371Z-0d1359e9/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
+| [run-20261203T082107728Z-3eea5e3d](runs/supplement-2026-12-03/run-20261203T082107728Z-3eea5e3d/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
+| [run-20261203T082206499Z-6c4b8171](runs/supplement-2026-12-03/run-20261203T082206499Z-6c4b8171/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
+| [run-20261203T082314248Z-98df8507](runs/supplement-2026-12-03/run-20261203T082314248Z-98df8507/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
+| [run-20261203T082414985Z-d51cd457](runs/supplement-2026-12-03/run-20261203T082414985Z-d51cd457/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
+| [run-20261203T082514710Z-76a67479](runs/supplement-2026-12-03/run-20261203T082514710Z-76a67479/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
+
+The first run preceded the mutations as a scenario check; the other six followed the last mutation. Each run's `verdict.json` comes from `analyze.mjs --supplement`; a re-run in this repository gave the same verdict except for the absolute run directory.
+
+Eight live mutations, each in a scratch directory outside `runs/`, failed as expected:
+
+- Restored offline overwrite: `capture_fields_mismatch` on both controls for control, transport and error.
+- Restored status and decision mask: `capture_fields_mismatch` on `status` and `decision` (`control-online`) and on `status` (`control-502`).
+- Wrong expected B occurrence or wrong expected B ticket: `supplement_b_shared_occurrence_mismatch` or `supplement_b_shared_ticket_mismatch`, with zero A requests and no A commit.
+- Hidden notice, batch total 2 changed to 3, conflict count 1 changed to 2: `supplement_notice_visibility_timeout` or `supplement_notice_text_mismatch`. Each run passed the request, response, local state, lifecycle and alarm checks first.
+- A visible notice inserted before A reconnects: `supplement_notice_stale`, with zero A requests.
+
+The supplement proves capture, classification and the operator notice on the pinned source. It gives no latency verdict.
+
 ## Status
 
-The retained evidence inventory has 22 controls attempts: 15 passed and 7 aborted. Five baseline invocations remain: two aborted before measurement, one complete attempt with an original analysis invalidated by signed-versus-clamped lag handling, and the two valid repetitions above. The superseded 77.2 ms observation is not part of these results. The two warm-up reconciliation aborts were measurement-script asynchronous wait races; they do not prove an Access defect. All retained raw files remain unchanged.
+The retained evidence inventory has 22 controls attempts: 15 passed and 7 aborted. Five baseline invocations remain: two aborted before measurement, one complete attempt with an original analysis invalidated by signed-versus-clamped lag handling, and the two valid repetitions above. The superseded 77.2 ms observation is not part of these results. The two warm-up reconciliation aborts were measurement-script asynchronous wait races; they do not prove an Access defect. All retained raw files remain unchanged. The supplement adds seven runs, all passed.
 
-The analyzer run is complete. The final repository gate and fourth review remain pending. D11 remains open. TKT-489 has not been amended, and the proposed text is in [TKT-489-amendment.md](TKT-489-amendment.md). No completion, PR, merge, push, or board change is claimed.
+TKT-489 read-back on 2026-12-03: description SHA-256 `c8afef36fb440a699c65fcd7944b429de51f8c1e8c4d2a445194b0fdcb9b77be`, status `Backlog`, blocked by TKT-492. The owner updated its description on the board; [TKT-489-amendment.md](TKT-489-amendment.md) is the superseded September draft.
