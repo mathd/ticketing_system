@@ -7,7 +7,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -18,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"ticketing/shared/cmdline"
 	"ticketing/shared/httpx"
 	"ticketing/shared/obs"
 	"ticketing/shared/runtimecfg"
@@ -167,18 +171,46 @@ func edgeDenied(w http.ResponseWriter, _ *http.Request) {
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
-		client := &http.Client{Timeout: 2 * time.Second}
-		resp, err := client.Get("http://localhost:" + port() + "/healthz")
-		if err != nil || resp.StatusCode != http.StatusOK {
-			os.Exit(1)
-		}
-		os.Exit(0)
+	result := execute(os.Args[1:], productionCommandCallbacks(), run)
+	if result.Err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", serviceName, result.Err)
 	}
-	if err := run(); err != nil {
-		fmt.Fprintf(os.Stderr, "%s: %v\n", serviceName, err)
-		os.Exit(1)
+	if result.ExitCode != 0 {
+		os.Exit(result.ExitCode)
 	}
+}
+
+type commandCallbacks struct {
+	healthcheck func() int
+}
+
+func productionCommandCallbacks() commandCallbacks {
+	return commandCallbacks{
+		healthcheck: healthcheck,
+	}
+}
+
+func execute(args []string, callbacks commandCallbacks, serve func() error) cmdline.Result {
+	return cmdline.Dispatch(args, commandRegistry(callbacks), serve)
+}
+
+func commandRegistry(callbacks commandCallbacks) cmdline.Registry {
+	return cmdline.Registry{
+		"healthcheck": cmdline.ExitStatus(callbacks.healthcheck),
+	}
+}
+
+func healthcheck() int {
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://localhost:" + port() + "/healthz")
+	if err != nil {
+		return 1
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return 1
+	}
+	return 0
 }
 
 func port() string {
@@ -188,10 +220,19 @@ func port() string {
 	return "8080"
 }
 
+// minimumWriteTimeout is the smallest HTTP_WRITE_TIMEOUT the gateway accepts
+// (TKT-557, D5), the same minimum as Access behind it. Since TKT-336 the proxy
+// budget is at least 30 s and strictly below the write timeout, and since
+// TKT-632 it is also at least 5 s below it. Every value this guard refuses is
+// therefore also refused by the proxy checks, and the proxy checks also refuse
+// write timeouts from 30 s to below 35 s. The guard stays first so that the
+// operator sees the write-timeout message for a value below 30 s.
+const minimumWriteTimeout = 30 * time.Second
+
 func run() error {
-	httpConfig, err := runtimecfg.HTTPFromEnv()
+	httpConfig, mux, err := buildGateway()
 	if err != nil {
-		return fmt.Errorf("http configuration: %w", err)
+		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -206,9 +247,63 @@ func run() error {
 		_ = shutdown(sctx)
 	}()
 
-	mux := http.NewServeMux()
 	registerHealthRoutes(mux, log)
 
+	srv := newServer(httpConfig, mux, log)
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.ListenAndServe() }()
+	log.InfoContext(ctx, "listening", "addr", srv.Addr)
+
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return srv.Shutdown(sctx)
+	}
+}
+
+// newServer builds the gateway's HTTP server around mux and applies the
+// resolved HTTP configuration, which includes the write timeout. run calls it,
+// so a test that calls it gets the production middleware chain and timeouts
+// (TKT-632).
+func newServer(httpConfig runtimecfg.HTTP, mux *http.ServeMux, log *slog.Logger) *http.Server {
+	srv := &http.Server{
+		Addr:    ":" + port(),
+		Handler: obs.Middleware(serviceName, obs.RequestLogger(log, securityHeaders(denyEncodedSeparators(mux)))),
+	}
+	httpConfig.Apply(srv)
+	return srv
+}
+
+// buildGateway resolves the gateway's HTTP and proxy configuration and
+// registers every proxied route, before run creates any resource or listener.
+// It holds the whole path from the environment to each route's budget, so a
+// test can call it and inspect what the production route table received.
+func buildGateway() (runtimecfg.HTTP, *http.ServeMux, error) {
+	httpConfig, err := runtimecfg.GatewayHTTPFromEnv()
+	if err != nil {
+		return runtimecfg.HTTP{}, nil, fmt.Errorf("http configuration: %w", err)
+	}
+	if err := httpConfig.RequireWriteTimeoutAtLeast(minimumWriteTimeout); err != nil {
+		return runtimecfg.HTTP{}, nil, fmt.Errorf("http configuration: %w", err)
+	}
+	proxyTimeout, err := runtimecfg.GatewayProxyTimeoutFromEnv(httpConfig.WriteTimeout)
+	if err != nil {
+		return runtimecfg.HTTP{}, nil, fmt.Errorf("gateway proxy timeout: %w", err)
+	}
+	mux := http.NewServeMux()
+	if err := registerProxyRoutes(mux, proxyTimeout); err != nil {
+		return runtimecfg.HTTP{}, nil, err
+	}
+	return httpConfig, mux, nil
+}
+
+// registerProxyRoutes registers one proxy per route-table entry, each with the
+// same upstream budget. A missing or unparseable upstream URL is an error.
+func registerProxyRoutes(mux *http.ServeMux, proxyTimeout time.Duration) error {
 	// Longest-prefix registration; ServeMux ordering handles it.
 	for prefix, envVar := range routes {
 		target := os.Getenv(envVar)
@@ -225,28 +320,9 @@ func run() error {
 		if stripAPIPrefix {
 			mux.Handle(prefix+"internal/", http.HandlerFunc(edgeDenied))
 		}
-		proxy := apiProxy(u, prefix, stripAPIPrefix)
-		mux.Handle(prefix, proxy)
+		mux.Handle(prefix, apiProxy(u, prefix, stripAPIPrefix, withProxyTimeout(proxyTimeout)))
 	}
-
-	srv := &http.Server{
-		Addr:    ":" + port(),
-		Handler: obs.Middleware(serviceName, obs.RequestLogger(log, securityHeaders(denyEncodedSeparators(mux)))),
-	}
-	httpConfig.Apply(srv)
-
-	errCh := make(chan error, 1)
-	go func() { errCh <- srv.ListenAndServe() }()
-	log.InfoContext(ctx, "listening", "addr", srv.Addr)
-
-	select {
-	case err := <-errCh:
-		return err
-	case <-ctx.Done():
-		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return srv.Shutdown(sctx)
-	}
+	return nil
 }
 
 // proxyTransport is the shared upstream transport for every proxied route.
@@ -266,14 +342,40 @@ var proxyTransport = func() http.RoundTripper {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.MaxIdleConnsPerHost = 100
 	t.MaxIdleConns = 500
-	return t
+	return obs.WrapTransport(t)
 }()
+
+const defaultProxyTimeout = runtimecfg.DefaultGatewayProxyTimeout
+
+// errProxyBudgetExpired is the cause the proxy sets on its own timer (TKT-336,
+// D10). ErrorHandler answers 504 only for this cause. A transport error that
+// wraps context.DeadlineExceeded, such as a dial timeout, and an expired or
+// canceled parent context are not the gateway's budget, and they get 502.
+var errProxyBudgetExpired = errors.New("gateway proxy budget expired")
+
+type proxyOptions struct {
+	timeout time.Duration
+}
+
+type proxyOption func(*proxyOptions)
+
+func withProxyTimeout(d time.Duration) proxyOption {
+	return func(o *proxyOptions) {
+		o.timeout = d
+	}
+}
 
 // apiProxy builds the reverse proxy for one route-table entry. Extracted from run so
 // the rewrite can be exercised against a real upstream — what the upstream actually
 // receives is the only thing that settles whether an edge refusal held.
-func apiProxy(u *url.URL, prefix string, stripAPIPrefix bool) *httputil.ReverseProxy {
-	return &httputil.ReverseProxy{
+func apiProxy(u *url.URL, prefix string, stripAPIPrefix bool, opts ...proxyOption) http.Handler {
+	cfg := proxyOptions{
+		timeout: defaultProxyTimeout,
+	}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	rp := &httputil.ReverseProxy{
 		Transport: proxyTransport,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(u)
@@ -286,7 +388,59 @@ func apiProxy(u *url.URL, prefix string, stripAPIPrefix bool) *httputil.ReverseP
 				pr.Out.URL.Path = pr.In.URL.Path
 			}
 			pr.SetXForwarded()
+			markWriteNonReplayable(pr.Out)
 		},
+		// r can be the outbound request; its context is a child of the proxy's
+		// timer context, so context.Cause still reports errProxyBudgetExpired.
+		// A body copy that fails after ReverseProxy has written the upstream
+		// headers does not come here: ReverseProxy aborts the response. A write
+		// whose reused connection fails before upstream headers comes here once,
+		// because the transport does not send it again (TKT-632). It gets 504
+		// when the proxy budget has expired at the time this handler checks the
+		// context, and 502 otherwise. A budget that expires after the transport
+		// error and before this check therefore also gives 504.
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, _ error) {
+			if errors.Is(context.Cause(r.Context()), errProxyBudgetExpired) {
+				w.WriteHeader(http.StatusGatewayTimeout)
+				return
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		},
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeoutCause(r.Context(), cfg.timeout, errProxyBudgetExpired)
+		defer cancel()
+		rp.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// markWriteNonReplayable stops the transport from sending a proxied write
+// twice (TKT-632, D3). On a reused connection, Go's HTTP/1 transport sends a
+// request again in three cases:
+//   - The read of the first response byte failed, and the request is
+//     replayable: it has no body or can rewind its body with GetBody, and it
+//     is a read or carries Idempotency-Key or X-Idempotency-Key.
+//   - The server closed the idle connection (errServerClosedIdle), and the
+//     request is replayable by the same conditions.
+//   - The transport wrote no byte (nothingWrittenError), and the request has
+//     no body or has GetBody. This case ignores the method and the headers.
+//
+// A non-nil body that is not http.NoBody, with no GetBody, fails all three.
+// In the Go source it also stops an HTTP/2 resend after REFUSED_STREAM or a
+// retryable GOAWAY. HTTP/2 can still replace an unusable connection before it
+// sends the stream, and that sends no request. ReverseProxy sets a zero-length
+// inbound body to nil before Rewrite, so a bodyless write gets an empty reader.
+// Over HTTP/1, the transport then frames a bodyless POST, PUT or PATCH as an
+// empty chunked body. The four read methods keep the standard transport
+// retries. Pools, headers and the request context do not change.
+func markWriteNonReplayable(out *http.Request) {
+	switch out.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return
+	}
+	out.GetBody = nil
+	if out.Body == nil || out.Body == http.NoBody {
+		out.Body = io.NopCloser(http.NoBody)
 	}
 }
 

@@ -3,7 +3,7 @@
 # compile path stays in build/go.Dockerfile (used by `make up` and the
 # hermetic-smoke workflow). Selected via compose.smoke.yaml.
 #   docker build -f build/go-bin.Dockerfile --build-arg BIN=catalog .
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:f5b485ea962d9bd1186b2f6b3a061191539b905b82ec395de78cbfae51f20e35
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931
 ARG BIN
 COPY bin/gate/${BIN} /app
 USER nonroot

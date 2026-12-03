@@ -13,6 +13,14 @@ Accepted
 **Amended by TKT-194 (2026-08-04)** — the back office is no longer catalog-only. See
 § *TKT-194 amendment* below.
 
+**Amended by TKT-616 (2026-11-29)** — refund admission. One active refund per organizer and
+order in this process, separate from the saved retry. See § *TKT-616 amendment* below.
+
+**Amended by TKT-636 (2026-12-02)** — *TKT-616 amendment, item 8 only.* Item 8 states only the
+settlement invariants. The exact-evidence rule applies to an unsettled request. An ordinary
+decided refusal does not show whether a refund moved under its key. `resolveOrderForms` and its
+tests own the per-case staff guidance.
+
 `POST /staff/authenticate` is **no longer public**: it is guarded like every other unsafe catalog
 operation, by a dedicated `CatalogStaffWriteCredential`. The **conclusion** changed; the
 **reasoning** did not. Decision 1's objection was to placing the *shared*
@@ -174,31 +182,34 @@ number of KDF comparisons, which are equal for an unknown identifier and a wrong
   Exposure while it was open was theoretical (`organizers` held one row), which is exactly why it was
   easy to leave open; ADR-002 requires the tenant id from day one so this is not retrofitted under
   pressure.
-- **`COMMERCE_STAFF_WRITE_TOKEN` is not organizer-bound, and commerce cannot make it so today.**
-  Noted by TKT-201, which added a third operation behind it (the staff order read) and therefore had
-  to say what the credential does and does not prove. It authenticates the **deputy** — the
-  back-office process — and carries no tenancy. Every operation behind it takes `organizer_id` from
-  the request: the refund and void from the body, the order read from a query parameter. The back
-  office supplies it from its authenticated session, but commerce cannot *verify* that, so a holder
-  of the token can name any organizer.
+- **`COMMERCE_STAFF_WRITE_TOKEN` is not organizer-bound on its own — CLOSED for commerce by TKT-287.**
+  As recorded by TKT-201: the token authenticates the **deputy** (the back-office process) and
+  carries no tenancy, and every operation behind it took `organizer_id` from the request — the
+  refund and void from the body, the order read from a query parameter — so a holder could name any
+  organizer. Catalog had closed the same gap with the organizer assertion (TKT-245, ADR-058), but
+  that assertion was an HMAC with a catalog-only key, so commerce could not verify it.
 
-  This is the same gap the catalog bullet above records as **closed**, still open on commerce, and
-  the asymmetry is worth stating plainly rather than leaving a reader to infer it from two bullets.
-  Catalog closed it with the signed organizer assertion (TKT-245, ADR-058) — but that assertion is
-  minted and verified with `organizerAssertionKey`, which is **catalog-only** by construction, and
-  catalog's `main.go` refuses to start when it equals either shared token. Closing it for commerce
-  therefore means a cross-service key decision — a shared assertion key, a commerce-minted
-  equivalent, or an assertion service — and that is a decision, not an implementation detail.
+  **TKT-287 closed it** with the owner's decision to sign the assertion with **Ed25519** (ADR-058
+  § Amendment): catalog alone holds the private key, and commerce verifies the same assertion with
+  catalog's public key (`COMMERCE_ORGANIZER_ASSERTION_PUBLIC_KEYS`), which mints nothing. All three
+  operations now require the staff credential **and** a valid assertion, inline, refusing with the
+  same 404 as everything else (ADR-043, unchanged). The organizer comes from the verified assertion
+  only: `organizer_id` is **deleted** from the refund and void bodies and from the read's query, not
+  validated against the assertion. The shared `INTERNAL_SERVICE_TOKEN` no longer opens these three
+  operations at all. The back office forwards the session's assertion on the refund.
 
-  **Not closed by TKT-201, and deliberately so:** that ticket added an operation to an existing
-  authenticated seam and would have had to invent a credential design to do better. The exposure is
-  unchanged by it — the read exposes the same tenant's data the refund already moves money in — and
-  `organizers` still holds one row, which is exactly what made the catalog version easy to leave
-  open too. Whoever needs a second organizer needs this first.
+  The asymmetry this bullet used to record is therefore gone: a holder of only a staff-write token
+  can no longer choose an organizer at catalog **or** commerce. What stays open is ADR-058's list —
+  a compromised back office replays the live assertions it holds; the private-key holder mints for
+  any organizer; a writer with database access is untouched.
+  Executed in `smoke/staff_tenancy_test.go`, `smoke/comped_order_void_test.go` and
+  `smoke/staff_order_detail_test.go`, one case per predicate.
 - **Anything already inside the Compose network** can address the back-office container directly and
   forge `X-Forwarded-*`, or address catalog directly and skip the gateway entirely.
-- **Anyone holding `INTERNAL_SERVICE_TOKEN`** already has every service's internal surface; nothing
-  here changes that.
+- **Anyone holding `INTERNAL_SERVICE_TOKEN`** already has almost every service's internal surface;
+  nothing here changes that. The exception since TKT-287: commerce's staff refund, void and order
+  read no longer accept it at all — they require the staff credential **and** a verified organizer
+  assertion.
 - **Anyone who can write to catalog's database** can insert a staff account. State inside the
   database cannot constrain an adversary who writes to the database (ADR-021). This is
   authentication, not tamper-evidence, and no part of it is claimed to be.
@@ -505,3 +516,91 @@ TKT-194 (US-B5), TKT-191, TKT-197, TKT-193, ADR-002 (the route table is the boun
 ADR-037 (a refunded order stays completed), ADR-040 (idempotency), ADR-001 (money), ADR-021 (name the
 adversary). **TKT-203** carries the resend, which does not exist. Refund limits, approval and a review
 surface are unowned.
+
+## TKT-616 amendment — one active refund per order, separate from the saved retry
+
+### Context
+
+The saved retry (§ *An unresolved refund is server state*) records a refund after its answer. It
+does not control a refund that is still in flight. Two forms rendered before either answer can
+carry two keys, and each key could reach Commerce. Commerce makes a repeat of one key safe. It does
+not make two keys for one order safe. The saved retry also has a 24-hour TTL and a 1,000-entry bound,
+so it can expire or be evicted while its replay is in flight.
+
+### Decision
+
+1. **Exclusive local admission.** While one request sends a refund, it holds the *active claim*
+   for its organizer and order. Organizer and order UUIDs compare without case. The claim is
+   separate from the saved retry: the expiry, eviction or retirement of the retry does not release
+   it. Only the handle that acquired the claim releases it.
+2. **Admission order.** The refund handler checks the claim, then the saved retry, then acquires
+   the claim. It decides in one synchronous turn, before any `await`.
+3. **Same key: join.** A submission with the held key sends no write. It waits for the owner's
+   shared completion and shows the owner's result, terms and HTTP status. The completion always
+   resolves. When the owner's dispatch throws, the owner request still fails, and a waiter shows one
+   safe alert that names the owner's terms and no exception detail.
+4. **Different key: refuse.** A submission with another key is refused before it reaches Commerce.
+   The page names the blocking request by key, quantity and reason, says that this response cannot
+   report its outcome, and asks staff to look up the order again before another refund. That
+   response offers no fresh refund form, also when the claim ends during its lookup. It asks staff
+   to wait first only while the same claim instance is still held. A later claim with the same key
+   is a different claim.
+5. **Visible while held.** Every other response that finds a held claim shows that a refund is in
+   progress and offers no fresh refund form. The status names the claim held at the page's final
+   read, also on a joined response. A saved retry form stays available, and the instruction to wait
+   replaces the instruction to use it.
+6. **Publication before release.** The owner saves or settles the retry, then releases the claim,
+   then resolves the completion, in one turn. An ambiguous answer saves the request with a new
+   24-hour window at the newest eviction position. A decided refusal of a saved retry keeps a live
+   entry's timestamp and terms. If the entry expired or was evicted during the call, the owner saves
+   it again with a new window. When Commerce's scoped staff detail confirms the exact active key as
+   abandoned during the call, the claim records it and the owner does not restore the retry.
+7. **Lifetime.** The claim lasts for the local dispatch and its synchronous outcome handling. The
+   upstream call and its body read use the five-second `withUpstreamDeadline`. The claim has no TTL
+   of its own.
+8. **Exact evidence before a fresh form for an unsettled request.** A request is its key, quantity
+   and reason. An ambiguous answer leaves its request unsettled. Only a success, a coded
+   abandonment, or Commerce's scoped staff detail naming the exact key as abandoned settles an
+   unsettled request. The expiry or eviction of the saved retry does not. These invariants apply:
+   - An ordinary decided refusal of a saved retry settles that retry attempt. The original request
+     stays unsettled.
+   - A coded abandonment settles its exact key, and a fresh form after it has blank terms. The
+     staff detail can also confirm the exact key as abandoned and settle a saved request, including
+     during the call (item 6).
+   - An ordinary decided refusal of a dispatch that had no saved retry at admission leaves no
+     unsettled request for that action. The page can then show a correction form with the
+     submitted terms when its other conditions permit it. A refusal does not show whether a refund
+     moved under the key. The saved retry can expire before the dispatch, and Commerce can refuse
+     a fingerprint mismatch against an existing refund under the same key.
+   - While this page's action, including a joined result, or the saved request that blocked it
+     names a request that no evidence above settled, the page shows no fresh correction form. The
+     expiry or eviction of the saved retry does not change this.
+   - While a saved request that the page found before its staff detail read stays unsettled, and
+     the retry form does not carry its exact key and terms, the page shows no fresh correction
+     form and tells staff to reconcile that request.
+
+   `resolveOrderForms` in `web/backoffice/src/lib/order-actions.ts` is the source of the per-case
+   staff guidance. Its tests in `web/backoffice/test/order-actions.test.ts` and
+   `web/backoffice/test/mutation-pages.test.ts` pin that guidance.
+
+A Commerce read of an order's refunds (TKT-201) can replace the saved retry storage. It cannot
+replace the claim, because a read cannot see a request that is still in flight.
+
+### Limits and residuals
+
+- **Process-local.** A restart loses every claim and saved retry. Each replica holds its own
+  claims, so two replicas can each admit one key for the same order.
+- **Local deadline.** A request that this process timed out can still run at Commerce after the
+  claim ends.
+- **Joined identity.** A joined submission inherits the owner's staff identity at Commerce. Commerce
+  fingerprints the key over the actor (`refundFingerprint`, `services/commerce/internal/store/refunds.go`).
+  When staff A joins staff B's replay of A's saved retry, B's actor goes on the wire, and A can see
+  a generic 409. A must then retry the saved form.
+- **No outcome after a refusal.** After a different-key refusal, the console has no read that shows
+  the outcome of the blocking request. A later lookup can show a blank fresh form after that request
+  succeeded. Staff reconcile from Commerce's records. This is an accepted residual of the owner's
+  decision to join same-key submissions and refuse other keys.
+
+### References
+
+TKT-616, TKT-194, TKT-201 (the refund read), TKT-525 and ADR-087 (abandonment), ADR-088 (redirects).

@@ -44,3 +44,32 @@ export function dateTimeField(value: unknown, name: string): string {
   }
   return value;
 }
+
+// Response validators shared by the picker decoders. Callers keep their own
+// field limits; these functions only apply the limit that the caller passes.
+export function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function objectBody(value: unknown, name: string): Record<string, unknown> {
+  if (!isObject(value)) throw new TypeError(`${name} must be an object`);
+  return value;
+}
+
+export function stringField(value: unknown, name: string, maximumLength?: number): string {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    (maximumLength !== undefined && [...value].length > maximumLength)
+  ) {
+    throw new TypeError(`${name} must be a non-empty string${maximumLength ? ` of at most ${maximumLength} characters` : ''}`);
+  }
+  return value;
+}
+
+export function stringArray(value: unknown, name: string, maximumLength: number): string[] {
+  if (!Array.isArray(value)) throw new TypeError(`${name} must be an array`);
+  const result = value.map((item, index) => stringField(item, `${name}[${index}]`, maximumLength));
+  if (new Set(result).size !== result.length) throw new TypeError(`${name} must not contain duplicates`);
+  return result;
+}

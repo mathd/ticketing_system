@@ -4,6 +4,19 @@
 
 import { createPrivateKey, randomUUID, sign } from 'node:crypto';
 import { chromium } from 'playwright-core';
+import { installTransportMutation } from './lib/scanner-mutations.mjs';
+import { recovery } from './lib/scanner-recovery.mjs';
+import { nativeControls } from './lib/scanner-native.mjs';
+import { exitJourneys } from './lib/scanner-exit.mjs';
+import { predecessorExit } from './lib/scanner-predecessor.mjs';
+import { timedExit, timedEntry } from './lib/scanner-timing.mjs';
+import { entryCore } from './lib/scanner-entry-core.mjs';
+import { cameraSubmission } from './lib/scanner-camera.mjs';
+import { entryReasons } from './lib/scanner-entry-reasons.mjs';
+import { mixedReconciliation } from './lib/scanner-mixed.mjs';
+import { storageCore } from './lib/scanner-storage-core.mjs';
+import { oldReader } from './lib/scanner-old-reader.mjs';
+import { syncLifecycle } from './lib/scanner-sync-lifecycle.mjs';
 import { ORGANIZER, enrolScanner, resultRecorder, sql } from './lib/support.mjs';
 
 const BASE = process.env.BASE ?? 'http://localhost:18080';
@@ -19,7 +32,33 @@ if (!PG || !ACCESS_PORT || !QR_SEED || !QR_KID || !INTERNAL_TOKEN) {
 }
 
 const recorder = resultRecorder('scanner');
-const { check } = recorder;
+// Names that the TKT-512 journeys must report. The list lives here, outside the helper, so that removing its invocation fails the run.
+const requiredSyncLifecycleChecks = [
+  'TKT-512 native-focus',
+  'TKT-512 visibility-wiring',
+  'TKT-512 local-pairing-refresh',
+  'TKT-512 shared-access-readback',
+  'TKT-512 idb-contention',
+];
+// Keep these outside the helper so an omitted invocation cannot pass.
+const requiredEntryReasonChecks = [
+  'TKT-565 readable-matrix',
+  'TKT-565 live-access',
+  'TKT-565 write-failure',
+  'TKT-565 exit-control',
+];
+const requiredCombinedJourneyChecks = [
+  'TKT-566 real-policy-refusals',
+  'TKT-566 mixed-reconciliation',
+];
+// TKT-620. Listed here, outside the camera journey, so an omitted invocation fails the run.
+const requiredCameraChecks = ['TKT-620 camera-submission'];
+const reportedChecks = new Set();
+const check = (...args) => {
+  reportedChecks.add(args[0]);
+  recorder.check(...args);
+  console.log(`${args[1] ? 'PASS' : 'FAIL'} ${args[0]}`);
+};
 const token = enrolScanner(ACCESS, `browser gate ${Date.now()}`);
 const ticketID = randomUUID();
 const orderID = randomUUID();
@@ -55,7 +94,8 @@ sql(
      (id, order_id, guest_order_ref, organizer_id, buyer_id, slot_id, ticket_type_id, qr_payload, issued_at)
    VALUES
      ('${ticketID}', '${orderID}', '${guestRef}', '${ORGANIZER}', '${buyerID}', '${slotID}',
-      '${ticketTypeID}', '${credential}', '${issuedAt.toISOString()}');`,
+      '${ticketTypeID}', '${credential}', '${issuedAt.toISOString()}');
+   INSERT INTO slot_re_entry_policies(slot_id,organizer_id,mode,requires_exit) VALUES('${slotID}','${ORGANIZER}','multi',false);`,
 );
 const refundResponse = await fetch(`http://localhost:${ACCESS_PORT}/internal/orders/${orderID}/refunds`, {
   method: 'POST',
@@ -66,14 +106,17 @@ if (!refundResponse.ok) throw new Error(`Access refund returned ${refundResponse
 const lifecycleTypesBeforeRefusal = sql(
   PG,
   'access',
-  `SELECT COALESCE(json_agg(event_type ORDER BY occurred_at, id), '[]'::json)::text
+  `SELECT COALESCE(json_agg(row_to_json(lifecycle_events) ORDER BY occurred_at, id), '[]'::json)::text
      FROM lifecycle_events WHERE ticket_id='${ticketID}'`,
 );
 
 const browser = await chromium.launch({ channel: 'chrome' });
+const newContext=browser.newContext.bind(browser);
+browser.newContext=async(...args)=>{const context=await newContext(...args);context.setDefaultTimeout(10000);context.setDefaultNavigationTimeout(15000);return context;};
 
 try {
   const context = await browser.newContext({ baseURL: BASE });
+  await installTransportMutation(context);
   const page = await context.newPage();
   const scanRequests = [];
   const reconcileRequests = [];
@@ -113,14 +156,56 @@ try {
   await page.waitForFunction(() => document.querySelector('.queue-note')?.textContent?.includes('1 queued offline scan'));
   check('the offline refusal attempted best-effort reconciliation', reconcileRequests.length === 1, `observed ${reconcileRequests.length}`);
 
-  const syncResponse = page.waitForResponse((response) =>
-    new URL(response.url()).pathname === '/api/access/scans/reconciliations' && response.status() === 200);
+  // TKT-315: a failed sync SAYS so, and leaves the queue exactly as it was. The offline
+  // best-effort attempt above could not reach anything: that is the "No connection" note.
+  await page.getByText(/^Sync failed: No connection\. 1 scan is saved on this device/).waitFor();
+  check('an offline sync attempt tells the operator it failed', true);
+  const queuedRows = () => page.evaluate(() => new Promise((resolve, reject) => {
+    const open = indexedDB.open('gate-occurrences');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const request = open.result.transaction('occurrences', 'readonly').objectStore('occurrences').getAll();
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        open.result.close();
+        resolve(request.result.filter((row) => row.state === 'QUEUED'));
+      };
+    };
+  }));
+  const rowsBefore = await queuedRows();
+  check('one queued occurrence is stored before the failing sync', rowsBefore.length === 1, `observed ${rowsBefore.length}`);
+
+  // Back online, the gateway answers the reconcile POST with a 502 that is not JSON. The online
+  // edge syncs by itself, so the response wait is registered BEFORE going online.
+  const isReconcile = (url) => new URL(url).pathname === '/api/access/scans/reconciliations';
+  const reconcileRoute = (url) => isReconcile(url.href);
+  await page.route(reconcileRoute, (route) =>
+    route.request().method() === 'POST'
+      ? route.fulfill({ status: 502, contentType: 'text/html', body: '<html><body>Bad Gateway</body></html>' })
+      : route.continue());
+  const failedSync = page.waitForResponse((response) => isReconcile(response.url()) && response.status() === 502);
   await context.setOffline(false);
+  await failedSync;
+  await page.getByText(/^Sync failed: The server answered but the reply could not be read\. 1 scan is saved on this device and will be sent on the next sync\. Last successful sync this session: none\./).waitFor();
+  check('a 502 on sync renders the unreadable note', true);
+  check(
+    'the queue count still reads one after the failed sync',
+    (await page.locator('.queue-note').innerText()).includes('1 queued offline scan'),
+  );
+  const rowsAfter = await queuedRows();
+  check('the failed sync left the stored queue exactly as it was', JSON.stringify(rowsAfter) === JSON.stringify(rowsBefore),
+    `before ${JSON.stringify(rowsBefore)} after ${JSON.stringify(rowsAfter)}`);
+  await page.unroute(reconcileRoute);
+
+  const syncResponse = page.waitForResponse((response) => isReconcile(response.url()) && response.status() === 200);
+  await page.getByRole('button', { name: 'Sync queued scans' }).click();
   await syncResponse;
   await page.getByText(/Synced 1 offline scan/).waitFor();
+  check('a successful sync replaces the failure note', (await page.getByText(/^Sync failed:/).count()) === 0);
   const refusal = offlineRequest.postDataJSON().occurrences?.[0];
   if (!refusal) throw new Error('reconciliation did not carry the queued refusal');
   check('reconciliation carries the refusal decision', refusal.local_decision === 'revocation_refused');
+  check('the refusal creates no lifecycle quarantine', Number(sql(PG,'access',`SELECT count(*) FROM lifecycle_integrity_quarantine WHERE ticket_id='${ticketID}'`))===0);
   const exactRow = JSON.parse(sql(
     PG,
     'access',
@@ -145,7 +230,7 @@ try {
   );
   check(
     'the refusal leaves the full ordered lifecycle unchanged',
-    sql(PG, 'access', `SELECT COALESCE(json_agg(event_type ORDER BY occurred_at, id), '[]'::json)::text
+    sql(PG, 'access', `SELECT COALESCE(json_agg(row_to_json(lifecycle_events) ORDER BY occurred_at, id), '[]'::json)::text
       FROM lifecycle_events WHERE ticket_id='${ticketID}'`) === lifecycleTypesBeforeRefusal,
   );
 
@@ -170,7 +255,27 @@ try {
     'the form is usable after the request finishes',
     !(await page.getByRole('button', { name: 'Check ticket' }).isDisabled()),
   );
+  const shared = { browser, BASE, PG, QR_SEED, QR_KID, token, check, ACCESS_PORT, INTERNAL_TOKEN };
+  Object.assign(shared, await entryCore(shared));
+  await cameraSubmission(shared);
+  await entryReasons(shared);
+  await mixedReconciliation(shared);
+  await syncLifecycle(shared);
+  await exitJourneys(shared);
+  await timedExit(shared);
+  await predecessorExit(shared);
+  await timedEntry(shared);
+  await storageCore(shared);
+  await oldReader(shared);
+  await recovery(shared);
+  await nativeControls(shared);
+} catch (error) {
+  check('scanner browser execution', false, error.stack ?? String(error));
+  process.exitCode = 1;
 } finally {
   await browser.close();
+  for (const name of [...requiredSyncLifecycleChecks, ...requiredEntryReasonChecks, ...requiredCombinedJourneyChecks, ...requiredCameraChecks]) {
+    if (!reportedChecks.has(name)) check(name, false, 'required check was not reported; its journey did not run to completion');
+  }
   if (!recorder.finish()) process.exitCode = 1;
 }

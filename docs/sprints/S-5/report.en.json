@@ -1,0 +1,840 @@
+{
+  "schemaVersion": 1,
+  "report": {
+    "id": "S-5-release",
+    "version": 1,
+    "language": "en",
+    "generatedAt": "2026-11-28T19:33:34.467193+00:00",
+    "preparedBy": "gpt-6.2-sol",
+    "packetDigest": "18d8c2d3c34a08f2df89c2ce6f89f0cc5bec0d0f3ec78d95e69c442dfa6399fa",
+    "fictional": false
+  },
+  "project": {
+    "key": "TKT",
+    "name": "Ticketing System"
+  },
+  "sprint": {
+    "key": "S-5",
+    "name": "Sprint 5: the storefront states the real checkout outcome",
+    "goal": "After a checkout, the storefront shows what happened: a confirmed order stays confirmed, a released order that was never charged says so, a GA sellout says it can be temporary, and all French copy follows Québec typography and fr-CA formats (TKT-573, TKT-513, TKT-503, TKT-530, TKT-531).",
+    "state": "active",
+    "startDate": "2026-12-07T09:00:00-05:00",
+    "endDate": "2026-12-21T17:00:00-05:00",
+    "scopeDigest": "addf33a7f906eaa19266f13a492fd17b33acc2f4a76b3d49d85d739333a36a39",
+    "vault": "sdlc",
+    "closureTask": "TKT-592"
+  },
+  "release": {
+    "repository": "https://github.com/mathd/ticketing_system",
+    "base": {
+      "ref": null,
+      "sha": "3c15d858bd6cc8504499f6651fa46cc39dfa292d"
+    },
+    "candidate": {
+      "sha": "abe80d979bc00496f73c576f6605a545e117121c",
+      "url": "https://github.com/mathd/ticketing_system/commit/abe80d979bc00496f73c576f6605a545e117121c"
+    },
+    "publishTag": false,
+    "tag": null
+  },
+  "outcome": {
+    "readiness": "ready",
+    "headline": "The storefront keeps a confirmed order confirmed and gives release, decline and temporary sellout their own messages.",
+    "summary": "Both checkout languages passed on the same candidate. Decision D5 replaced the charge assurance in the original sprint goal. The delivered message says that the order did not complete. The existing payment ownership race remains in TKT-517. French display and mail follow ADR-089. The native-speaker copy review remains in TKT-593. Gemini 4 Neon also reviewed the TKT-591 code. T3 recorded the requested model and Antigravity provider. It supplied no separate executed-model value. This sprint has no release tag. The older ADR-016 buyer-copy residual describes the timeout text before TKT-503. TKT-503 closed that copy issue with D5. TKT-612 tracks the stale ADR entry."
+  },
+  "scope": {
+    "summary": "The seven approved members stayed in scope. This report is the deliverable of the seventh member, TKT-592. The owner changed the released-order wording during TKT-503 and had already placed the native-speaker copy review in TKT-593. D5 and D1 leave the existing backlog boundaries in TKT-517 and TKT-593. Verification used local Docker Compose with a fake payment provider and a fake mail sender. Production payment providers, real SMTP delivery and deployment were outside the sprint scope. TKT-593 owns the native-speaker review.",
+    "items": [
+      {
+        "key": "TKT-573",
+        "title": "Find the cause of the French checkout confirmation timeout",
+        "origin": "planned",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "The spike reproduced the post-200 failure under host load and recorded its evidence on TKT-513. No product commit."
+      },
+      {
+        "key": "TKT-513",
+        "title": "Keep a confirmed order confirmed",
+        "origin": "planned",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "Confirmation clears the checkout form and stops the old countdown. Reserve stays disabled until reload."
+      },
+      {
+        "key": "TKT-503",
+        "title": "Distinguish a released order from a payment decline",
+        "origin": "planned",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "The released 408 shows the owner’s neutral message and permits another reservation. A decline keeps its separate message."
+      },
+      {
+        "key": "TKT-530",
+        "title": "Tell GA buyers that a sellout can be temporary",
+        "origin": "planned",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "Only the exact sold_out refusal uses the temporary wording. Partial shortage retains its neutral message."
+      },
+      {
+        "key": "TKT-531",
+        "title": "Apply Québec French typography and display formats",
+        "origin": "planned",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "The delivered slice covers the guards, literals, format rules and reset mail. The native-speaker review is TKT-593."
+      },
+      {
+        "key": "TKT-591",
+        "title": "Use one checkout countdown guard",
+        "origin": "planned",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "The shared flag removes two runtime lines net while preserving terminal and replacement-hold behavior."
+      }
+    ]
+  },
+  "areas": {
+    "implementation": {
+      "status": "passed",
+      "decision": "HUMAN_REVIEW",
+      "round": 1,
+      "reviewers": [
+        "gemini-4-neon"
+      ],
+      "findings": {
+        "raised": 3,
+        "resolved": 1,
+        "deferred": 2
+      },
+      "summary": "The two reviews confirmed that the five landed changes follow the approved plans. TKT-503 implements the approved 408 classification, including the string order ID check. The same-page 402 retry remains in TKT-289 under the ownership condition in TKT-503 D4. TKT-611 tracks the shared timer test setup. No product design change is needed.",
+      "evidence": [
+        {
+          "label": "Implementation review record",
+          "url": null,
+          "ref": {
+            "key": "S-5",
+            "digest": "6a8855a7592030bace08013e1212ed9fd94324a4821412bed3f3661a3e87b63e"
+          }
+        }
+      ]
+    },
+    "verification": {
+      "status": "passed",
+      "decision": "HUMAN_REVIEW",
+      "round": 1,
+      "reviewers": [
+        "gemini-4-neon"
+      ],
+      "findings": {
+        "raised": 5,
+        "resolved": 5,
+        "deferred": 0
+      },
+      "summary": "The verification lenses checked the same candidate, full gate, focused suites, host Chrome, all 16 repeated checkout runs and the named reset-mail test. The approved load trial passed. The report states the CPU limits, the checks at each tier and the limits of the measurements. No product design change is needed.",
+      "evidence": [
+        {
+          "label": "Verification review record",
+          "url": null,
+          "ref": {
+            "key": "S-5",
+            "digest": "a758ddf420bfb4d10dfd99c7978041ea87d37e82e735dfcaae992639bf2ca214"
+          }
+        }
+      ]
+    },
+    "documentation": {
+      "status": "passed",
+      "decision": "HUMAN_REVIEW",
+      "round": 1,
+      "reviewers": [
+        "gemini-4-neon"
+      ],
+      "findings": {
+        "raised": 6,
+        "resolved": 5,
+        "deferred": 1
+      },
+      "summary": "The documentation review checked the report against the frozen candidate, the other area records and the board. The final report corrects the plan-review counts by ticket, states the verification limits, restores two process choices and attributes the storefront formatter test to its own suite. TKT-612 tracks the stale ADR-016 entry.",
+      "evidence": [
+        {
+          "label": "Documentation review record",
+          "url": null,
+          "ref": {
+            "key": "S-5",
+            "digest": "039d9dd32bfb1fbc5cc06fcfabd342e9ab3f3e9cae1d8f263bc946c1723c0b94"
+          }
+        }
+      ]
+    },
+    "retrospective": {
+      "status": "passed",
+      "decision": "HUMAN_REVIEW",
+      "round": 1,
+      "reviewers": [
+        "gemini-4-neon"
+      ],
+      "findings": {
+        "raised": 8,
+        "resolved": 8,
+        "deferred": 0
+      },
+      "summary": "The retrospective lenses found gaps in timing, review records and sprint coordination. The report uses the spike receipt and board dwell, discloses four dispositions recovered from prose and records the sequence and routing changes. Process choices remain with the owner. No product design change is needed.",
+      "evidence": [
+        {
+          "label": "Retrospective review record",
+          "url": null,
+          "ref": {
+            "key": "S-5",
+            "digest": "107f85c9ceb2f2026f939e8f16cb35e6cadc469d8219805926cf079fb5562f2f"
+          }
+        }
+      ]
+    }
+  },
+  "checks": [
+    {
+      "id": "C1",
+      "name": "Full local gate on the merged candidate",
+      "kind": "gate",
+      "required": true,
+      "status": "passed",
+      "command": "make check",
+      "detail": "The gate verdict recorded exit 0 on the candidate and its local gate fingerprint. This run was also the TKT-591 post-merge gate. The receipt came from the TKT-591 merged verification worktree. The gate fingerprint and the Git tree OID identify different things. The gate compares the tracked and visible untracked contents before and after its run. The later trial environment has separate version receipts. The fingerprint can miss edits reverted during the run and omits ignored files. The gate log lacks exact Go patch, Node, ICU and CLDR versions. The opt-in TestCheckoutDashboardInducedSignatures test was skipped. The candidate verification did not run make smoke-hermetic, the GitHub security workflow or make onsale-load-full. The repository had disabled Dependabot advisories at brief preparation. The report PR has a separate required check on its own head.",
+      "evidence": [
+        {
+          "label": "Candidate gate receipt",
+          "url": null,
+          "ref": {
+            "key": "S-5",
+            "digest": "18d8c2d3c34a08f2df89c2ce6f89f0cc5bec0d0f3ec78d95e69c442dfa6399fa"
+          }
+        },
+        {
+          "label": "TKT-591 required GitHub check on its reviewed branch head",
+          "url": "https://github.com/mathd/ticketing_system/actions/runs/46167654857/job/141050427163"
+        },
+        {
+          "label": "Working-tree fingerprint 42955a2db8949906f87ad9ce80556e9f3160afdb",
+          "url": null
+        },
+        {
+          "label": "Git tree OID b0cdd7eb477096ec3eba5f7879d8a9db84d40d52",
+          "url": null
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "C2",
+      "name": "Storefront timer, outcome and fr-CA contract tests",
+      "kind": "unit",
+      "required": true,
+      "status": "passed",
+      "command": "pnpm --filter storefront test test/HoldPicker.test.tsx test/hold-countdown.test.ts test/format.test.ts test/french-typography.test.ts test/french-checkout.test.ts test/french-checkout-components.test.tsx test/french-pages.test.ts",
+      "detail": "204 tests in 7 files passed. Fake timers cover the gap before React commits, the confirmed state past the old deadline, terminal release and decline, and the next hold after release. The full gate passed 515 storefront tests across 25 files, including ticket-api-decoding.test.ts. The component suite checks that Reserve stays disabled after confirmation. The confirmation test forces the queued pre-commit tick. The release and decline tests also advance past the old deadline during that window. The storefront format tests check the fr-CA account-date formatter options.",
+      "evidence": [
+        {
+          "label": "Focused storefront receipt",
+          "url": null,
+          "ref": {
+            "key": "S-5",
+            "digest": "18d8c2d3c34a08f2df89c2ce6f89f0cc5bec0d0f3ec78d95e69c442dfa6399fa"
+          }
+        },
+        {
+          "label": "HoldPicker tests",
+          "url": "https://github.com/mathd/ticketing_system/blob/abe80d979bc00496f73c576f6605a545e117121c/web/storefront/test/HoldPicker.test.tsx"
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "C3",
+      "name": "Back-office French typography and page literals",
+      "kind": "unit",
+      "required": true,
+      "status": "passed",
+      "command": "pnpm --filter backoffice test test/ui-strings.test.ts test/ui-language-pages.test.ts",
+      "detail": "70 tests in 2 files passed. The Astro container test checks the back-office capacity literal 1 200.",
+      "evidence": [
+        {
+          "label": "Focused back-office receipt",
+          "url": null,
+          "ref": {
+            "key": "S-5",
+            "digest": "18d8c2d3c34a08f2df89c2ce6f89f0cc5bec0d0f3ec78d95e69c442dfa6399fa"
+          }
+        },
+        {
+          "label": "Québec French rule",
+          "url": "https://github.com/mathd/ticketing_system/blob/abe80d979bc00496f73c576f6605a545e117121c/docs/adr/ADR-089-quebec-french-typography-and-display-formatting.md"
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "C4",
+      "name": "Full host Chrome suite with real form submissions",
+      "kind": "e2e",
+      "required": true,
+      "status": "passed",
+      "command": "make browser",
+      "detail": "All 16 specs passed on the local Compose stack. Checkout tests submitted in both languages. After 500 ms, they saw exact confirmation with no countdown suffix, no expiry message and no form. Component tests cover the old deadline. Browser tests also cover declines, released orders and GA sellout. The French spec checks the Pay label, countdown spacing and ticket-history time. The confirmation assertions in Chrome end at 500 ms. The component timers reach the old hold deadline. The French decline spec checks the 402 response and the form removal. The English decline spec checks the rendered decline message.",
+      "evidence": [
+        {
+          "label": "Browser suite receipt",
+          "url": null,
+          "ref": {
+            "key": "S-5",
+            "digest": "18d8c2d3c34a08f2df89c2ce6f89f0cc5bec0d0f3ec78d95e69c442dfa6399fa"
+          }
+        },
+        {
+          "label": "English checkout spec",
+          "url": "https://github.com/mathd/ticketing_system/blob/abe80d979bc00496f73c576f6605a545e117121c/test/browser/checkout.mjs"
+        },
+        {
+          "label": "French checkout spec",
+          "url": "https://github.com/mathd/ticketing_system/blob/abe80d979bc00496f73c576f6605a545e117121c/test/browser/checkout-fr.mjs"
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "C5",
+      "name": "Eight consecutive checkout trials in each language",
+      "kind": "e2e",
+      "required": true,
+      "status": "passed",
+      "command": "taskset -c \"$affinity\" timeout 180s node \"test/browser/$spec.mjs\"",
+      "detail": "All 16 entrypoint runs passed. In the four loaded trials, two spin processes shared CPUs 0 and 1 with Chrome, which could run on CPUs 0 to 3. The host had 16 logical CPUs and Docker had no CPU pinning. Mean elapsed time in control and loaded runs was 7.5 and 7.75 seconds for English, and 4 and 4.5 seconds for French. Times use one-second log timestamps. CPU utilization and request-level timing are unknown. This is a repeatability check. The TKT-573 incident trial loaded all 16 logical CPUs. The forced component schedule checks the queued-tick race.",
+      "evidence": [
+        {
+          "label": "Per-trial results",
+          "url": null,
+          "ref": {
+            "key": "S-5",
+            "digest": "18d8c2d3c34a08f2df89c2ce6f89f0cc5bec0d0f3ec78d95e69c442dfa6399fa"
+          }
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "C6",
+      "name": "Exact French password reset mail through PostgreSQL",
+      "kind": "integration",
+      "required": true,
+      "status": "passed",
+      "command": "go test -tags smoke -count=1 -v -run ^TestAFrenchResetMessageReachesTheSenderByteForByte$ ./internal/api",
+      "detail": "The real router, store and outbox drainer delivered exact French bytes to the fake sender. The token redeemed. The test used an isolated database in the local stack. The named test compares the nonbreaking space before the French colon. The browser reset checks the queued subject, link and lifetime. The test stops at the fake sender. Real SMTP and mail transfer agent delivery are unverified.",
+      "evidence": [
+        {
+          "label": "Reset mail test receipt",
+          "url": null,
+          "ref": {
+            "key": "S-5",
+            "digest": "18d8c2d3c34a08f2df89c2ce6f89f0cc5bec0d0f3ec78d95e69c442dfa6399fa"
+          }
+        },
+        {
+          "label": "Reset mail integration test",
+          "url": "https://github.com/mathd/ticketing_system/blob/abe80d979bc00496f73c576f6605a545e117121c/services/commerce/internal/api/password_reset_mail_smoke_test.go"
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "C7",
+      "name": "LLM product evaluation",
+      "kind": "llm_eval",
+      "required": false,
+      "status": "not_applicable",
+      "command": null,
+      "detail": "The sprint changes no LLM product feature.",
+      "evidence": [],
+      "cost": null
+    }
+  ],
+  "measurements": [
+    {
+      "metric": "Sprint diff size",
+      "scope": "Git range from the previous release to the end of Sprint 5",
+      "baseline": "+1,265/−107",
+      "candidate": "+1,263/−107",
+      "tool": "git diff --numstat",
+      "observation": "Both measurements cover 24 files. The before endpoint is 8851cc16 and the after endpoint is abe80d97. Runtime goes from +95/−23 to +93/−23. Tests stay at +999/−79, ADRs at +171/−5. The one-file cut is +7/−9. These are raw line counts, including comments and whitespace. docs/adr paths count as ADRs. Test directories, browser test helpers, smoke files and test file suffixes count as tests. The runtime total uses the remaining paths."
+    },
+    {
+      "metric": "Plan-review convergence",
+      "scope": "Six non-closure members",
+      "baseline": null,
+      "candidate": "8 rounds, 6 tickets",
+      "tool": "Board review records",
+      "observation": "Plan-review rounds in the approved order were TKT-573 1, TKT-513 1, TKT-503 2, TKT-530 1, TKT-531 1 and TKT-591 2. 28 fixed, 6 noted, 0 rejected, 0 deferred. 26 of 32 below the repeat threshold were fixed. The 35 findings form 34 chains. The TKT-591 round 2 A1 links to round 1 A1, and the latest disposition is counted. No comparable prior-sprint count."
+    },
+    {
+      "metric": "Code-review convergence",
+      "scope": "Five implementations; the spike wrote no code",
+      "baseline": null,
+      "candidate": "6 rounds, 5 tickets",
+      "tool": "Board review records",
+      "observation": "Rounds for TKT-513, TKT-530, TKT-503, TKT-531 and TKT-591 were 1, 1, 2, 1 and 1. Structured rounds record 17 dispositions: 6 fixed, 9 noted, 1 rejected and 1 deferred. The TKT-503 round 1 disposition map is empty. Its decision and closing summary account for four more: three fixed and one rejected. The combined total is 9 fixed, 9 noted, 2 rejected and 1 deferred. Six of 17 below-repeat-threshold findings in structured records were fixed. With the four prose dispositions included, eight of 20 below-threshold findings were fixed. Rejection can reflect an intentional choice or a wrong premise. A deferral records a destination. There is no comparable prior-sprint count."
+    },
+    {
+      "metric": "Instrumented coverage and complexity",
+      "scope": "Changed checkout and formatting paths",
+      "baseline": null,
+      "candidate": null,
+      "tool": null,
+      "observation": "Coverage, complexity and file churn are unmeasured. The checks used no Vitest --coverage, go test -cover or hotspot analysis."
+    }
+  ],
+  "risks": [
+    {
+      "id": "R1",
+      "severity": "High",
+      "area": "implementation",
+      "title": "Initial released-checkout copy asserted that the buyer was uncharged",
+      "status": "resolved",
+      "blocking": true,
+      "resolution": "Owner decision D5 replaced the assurance with exact English and French copy that says the order did not complete. The separate, pre-existing stale payment ownership race remains in TKT-517.",
+      "followup": "TKT-517",
+      "evidence": [
+        {
+          "label": "Owner copy decision D5",
+          "url": null,
+          "ref": {
+            "key": "TKT-503",
+            "digest": "f8a8cea946b15f2010c37298b8f4dcddd513cdf4f0bd1c40a9ecf33659edee5d"
+          }
+        },
+        {
+          "label": "TKT-503 closeout",
+          "url": null,
+          "ref": {
+            "key": "TKT-503",
+            "digest": "6efb09802408c668f60b7e14e89daccefbdd982f60f0e435388c16634d00a7d3"
+          }
+        }
+      ]
+    },
+    {
+      "id": "IMPL-I1",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "Same-selection Reserve can reuse a released hold after a 402 decline",
+      "status": "deferred",
+      "blocking": false,
+      "resolution": "TKT-503 D2 and D4 explicitly preserve the existing 402 branch and identify TKT-289 as the holder under option (a). TKT-289 D7 still covers terminal 402 key retirement and remains blocked on scope. Changing the branch would expand this sprint's approved checkout behavior. Reassign the item if TKT-289 is narrowed.",
+      "followup": "TKT-289",
+      "evidence": [
+        {
+          "label": "Implementation review record",
+          "url": null,
+          "ref": {
+            "key": "S-5",
+            "digest": "6a8855a7592030bace08013e1212ed9fd94324a4821412bed3f3661a3e87b63e"
+          }
+        }
+      ]
+    },
+    {
+      "id": "IMPL-I3",
+      "severity": "Low",
+      "area": "implementation",
+      "title": "Duplicated timer setup in HoldPicker tests",
+      "status": "deferred",
+      "blocking": false,
+      "resolution": "TKT-611 records the review estimate of 18 to 20 duplicated setup lines and the assertions to retain. This cleanup has no effect on the candidate's acceptance.",
+      "followup": "TKT-611",
+      "evidence": [
+        {
+          "label": "Implementation review record",
+          "url": null,
+          "ref": {
+            "key": "S-5",
+            "digest": "6a8855a7592030bace08013e1212ed9fd94324a4821412bed3f3661a3e87b63e"
+          }
+        }
+      ]
+    },
+    {
+      "id": "DOC-I2",
+      "severity": "Low",
+      "area": "documentation",
+      "title": "Stale ADR-016 description of released checkout copy",
+      "status": "deferred",
+      "blocking": false,
+      "resolution": "The report explains that D5 supersedes the old buyer-copy description. TKT-612 is in Backlog and owns the ADR-016 amendment. TKT-517 retains the payment ownership race. The report PR holds publication files only.",
+      "followup": "TKT-612",
+      "evidence": [
+        {
+          "label": "Documentation review record",
+          "url": null,
+          "ref": {
+            "key": "S-5",
+            "digest": "039d9dd32bfb1fbc5cc06fcfabd342e9ab3f3e9cae1d8f263bc946c1723c0b94"
+          }
+        }
+      ]
+    }
+  ],
+  "followups": [
+    {
+      "key": "TKT-517",
+      "title": "Fence a stalled checkout against recovery",
+      "reason": "R1. D5 corrected the storefront claim. The pre-existing charge race has its own ticket."
+    },
+    {
+      "key": "TKT-593",
+      "title": "Review the French copy with a Québec native speaker",
+      "reason": "TKT-531 approved slice S2 as separate human-owned work."
+    },
+    {
+      "key": "TKT-505",
+      "title": "Handle a second hold when the first checkout outcome is unknown",
+      "reason": "TKT-503 code review deferred the pre-existing case."
+    },
+    {
+      "key": "TKT-289",
+      "title": "Retire a dead reservation key safely",
+      "reason": "IMPL-I1. The 402 same-selection issue is conditional on the open scope decision in TKT-289."
+    },
+    {
+      "key": "TKT-611",
+      "title": "Share terminal checkout timer fixtures",
+      "reason": "IMPL-I3. The implementation review estimated 18 to 20 lines of test setup could be removed."
+    },
+    {
+      "key": "TKT-612",
+      "title": "Update the buyer-copy residual in ADR-016",
+      "reason": "DOC-I2. The older wording remains in the TKT-285 amendment."
+    }
+  ],
+  "retrospective": {
+    "summary": "The cutoff is 2026-11-28T17:40:07.390633+00:00. This excludes later TKT-592 reviews and report work. TKT-573 and TKT-513 show that CPU load and forced timers answer different timing questions. TKT-503 and TKT-591 carry that distinction through release and replacement holds. The recorded TKT-503 pause included an owner decision, two port collisions and a session gap before the post-merge gate. The TKT-503 closeout estimates 8 h 28 min from the last message to the resumed gate. The operation log has 7 h 56 min 39 s between the last timed operation before the break and that gate. The two intervals have different start points. TKT-531 records idle time before review resumed. Board dwell time includes these pauses. TKT-513 reports about 10 min of implementation, 25 min of review, 65 min of browser verification and 15 min of CI wait. TKT-591 records about 36 s of implementation and 5 min 14 s of code review, plus its gate and browser timings. Other per-ticket observations are in the closeouts. Sprint-wide active implementation, review, verification, CI wait, unexplained idle and exact spend are n/a where the records cannot separate them.\n\nThe board records 10 min 33 s in Building for TKT-573. Its investigation receipt spans 8 min 10 s, including stack setup. The closeout estimate of about 70 min conflicts with both records. TKT-503 and TKT-531 account for 89,587 of 113,067 seconds across Planning, Building and PO Review for the six closed members. This is elapsed board time. Their closeouts leave no complete split for implementation, review, verification and CI wait. TKT-591 counted its post-merge gate in PO Review. TKT-513, TKT-530, TKT-503 and TKT-531 ran their merged gates before that transition. Phase totals cannot be compared directly.\n\nThe brief called for one writer at a time. TKT-530 started while TKT-503 waited for D5, and TKT-531 started before TKT-503 merged. The decision records have no matching entry for the change of order. The overlap led to two port collisions. The new base also invalidated a TKT-503 delta review. TKT-531 integrated the French text later, then repeated the full gate and browser suite.\n\nThe TKT-503 plan cited the ADR-016 recovery race, but the approved buyer assurance survived both plan reviews. The code decision audit caught the contradiction. D5 changed the copy to match the evidence, and TKT-503 went through a second full code review.\n\nThe brief used the owner's working configuration for planning, implementation and ticket review. The committed candidate configuration still shows older model defaults. Claude Opus 5.5 began orchestration. GPT-6.2 Sol resumed after the session break and wrote the packet and report. The owner separately selected Gemini 4 Neon at high effort for sprint review.\n\nBelow the repeat threshold, 26 of 32 plan findings were fixed, compared with eight of 20 code findings including the four prose dispositions. The difference is a reason to sample the cost decisions, since rates alone cannot show why a finding warranted an edit.\n\nTKT-513, TKT-530, TKT-503 and TKT-531 marked every below-threshold plan finding fixed. Across the sprint, reviews found fixtures that could miss a regression, duplicate test assertions, decisions missing from plans and interval callbacks that could write stale state before React committed.\n\nP5 links the TKT-503 decision records and gives the convergence script digest.\n\nTKT-530 spent 8,027 seconds under the plan-review label. That time includes about two hours of recap delays after three refusals, one run that returned no recap, and an owner decision on routing. TKT-531 had one recap refusal and needed a routing exception.",
+    "candidates": [
+      {
+        "id": "P1",
+        "type": "skill",
+        "observation": "Host load exposed the post-200 failure. The separate fake-timer tests caught pre-commit state writes.",
+        "proposal": "For asynchronous UI regressions, state the scheduling condition from the incident and test the state race separately from the real-browser journey. Trial it on the next timer bug and record which test catches each mutation. Record the HoldPicker example in the test learnings.",
+        "recommendation": "trial",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "Spike closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-573",
+              "digest": "fb9dfaa7ef23b0062720f937109c2918ea377607a21f8c954f1da2b8eae9027f"
+            }
+          },
+          {
+            "label": "TKT-513 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-513",
+              "digest": "30ed7162ba2004713636e382053c97527d93b8efd3e42085d57643598439e08a"
+            }
+          },
+          {
+            "label": "TKT-591 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-591",
+              "digest": "8b484bfd9d138bfbf6f8f1f64a78e782955ac1125d7ac09025a4097bfdf8550f"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P2",
+        "type": "process",
+        "observation": "The interrupted TKT-531 gate left 12 smoke containers holding port 13019. The session also paused before the TKT-503 post-merge gate started.",
+        "proposal": "Try reserving a free Compose slot when the deterministic slot is occupied. Verify teardown after interruption. Count collisions and orphaned stacks on the next sprint.",
+        "recommendation": "trial",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "TKT-503 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-503",
+              "digest": "6efb09802408c668f60b7e14e89daccefbdd982f60f0e435388c16634d00a7d3"
+            }
+          },
+          {
+            "label": "TKT-531 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-531",
+              "digest": "8b7e862705d7165976b74ba7107721b10417610585cd5697adab95278520d064"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P3",
+        "type": "process",
+        "observation": "TKT-503, TKT-530 and TKT-531 overlapped despite the approved sequence. Two stacks collided.",
+        "proposal": "Record a board decision before changing sequence. Name the base and stack slot. Measure port collisions and discarded reviews on the next sprint.",
+        "recommendation": "trial",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "TKT-503 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-503",
+              "digest": "6efb09802408c668f60b7e14e89daccefbdd982f60f0e435388c16634d00a7d3"
+            }
+          },
+          {
+            "label": "TKT-530 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-530",
+              "digest": "b56388359c71fe26a1965689dfee5354e3448ade959b8d9cbd520ba2de516aaf"
+            }
+          },
+          {
+            "label": "TKT-531 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-531",
+              "digest": "8b7e862705d7165976b74ba7107721b10417610585cd5697adab95278520d064"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P4",
+        "type": "skill",
+        "observation": "The TKT-503 decision audit found a payment assurance that exceeded the evidence in ADR-016.",
+        "proposal": "Check buyer-facing guarantees against the governing ADR residuals at briefing and plan review. Check whether the next copy decision passes that comparison before code changes.",
+        "recommendation": "trial",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "TKT-503 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-503",
+              "digest": "6efb09802408c668f60b7e14e89daccefbdd982f60f0e435388c16634d00a7d3"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P5",
+        "type": "process",
+        "observation": "TKT-503 records four round-one dispositions in prose, leaving its structured record incomplete.",
+        "proposal": "Record dispositions in the structured round before starting the next round. Measure reviews that still need prose reconstruction.",
+        "recommendation": "trial",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "TKT-503 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-503",
+              "digest": "6efb09802408c668f60b7e14e89daccefbdd982f60f0e435388c16634d00a7d3"
+            }
+          },
+          {
+            "label": "Convergence script SHA-256 a02dd9503733179449e8dae4a65c69dd29196852f76d3d37c55bbe39e97bbb70",
+            "url": null
+          },
+          {
+            "label": "TKT-503 round-one review",
+            "url": null,
+            "ref": {
+              "key": "TKT-503",
+              "digest": "125c7440bd99fb21b0217cd4befb40ba04d69efee071e76acb4f7908d319af91"
+            }
+          },
+          {
+            "label": "TKT-503 disposition decision",
+            "url": null,
+            "ref": {
+              "key": "TKT-503",
+              "digest": "af33f01fd61a857a529085276aa02f640ce7bfafe7096aaa6ac6268ce97caa79"
+            }
+          },
+          {
+            "label": "TKT-503 review summary",
+            "url": null,
+            "ref": {
+              "key": "TKT-503",
+              "digest": "05b36e386d23e87ebb3e0979e38b4502299225705c240b4d5a27db8bf69ae07d"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P6",
+        "type": "skill",
+        "observation": "TKT-503, TKT-513, TKT-530, TKT-531 and TKT-591 reviews found fixture or assertion gaps.",
+        "proposal": "For exact whitespace, read raw text. For each mutation, name the failing assertion and verify that the other cases pass. Require a concrete wrong-build consequence before accepting a Low plan edit. Assign each new fixture one distinct regression to catch.",
+        "recommendation": "trial",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "TKT-503 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-503",
+              "digest": "6efb09802408c668f60b7e14e89daccefbdd982f60f0e435388c16634d00a7d3"
+            }
+          },
+          {
+            "label": "TKT-513 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-513",
+              "digest": "30ed7162ba2004713636e382053c97527d93b8efd3e42085d57643598439e08a"
+            }
+          },
+          {
+            "label": "TKT-530 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-530",
+              "digest": "b56388359c71fe26a1965689dfee5354e3448ade959b8d9cbd520ba2de516aaf"
+            }
+          },
+          {
+            "label": "TKT-531 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-531",
+              "digest": "8b7e862705d7165976b74ba7107721b10417610585cd5697adab95278520d064"
+            }
+          },
+          {
+            "label": "TKT-591 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-591",
+              "digest": "8b484bfd9d138bfbf6f8f1f64a78e782955ac1125d7ac09025a4097bfdf8550f"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P7",
+        "type": "process",
+        "observation": "The committed model defaults differ from the effective route in the brief, and the orchestrator changed after an interrupted run.",
+        "proposal": "Pin the effective routes and record each handoff. Count review stops caused by routing confusion.",
+        "recommendation": "trial",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "TKT-503 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-503",
+              "digest": "6efb09802408c668f60b7e14e89daccefbdd982f60f0e435388c16634d00a7d3"
+            }
+          },
+          {
+            "label": "TKT-531 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-531",
+              "digest": "8b7e862705d7165976b74ba7107721b10417610585cd5697adab95278520d064"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P8",
+        "type": "skill",
+        "observation": "Plan-recap refusals delayed TKT-530 and TKT-531 under autonomous gates.",
+        "proposal": "Document a recap route for autonomous runs. Keep the recap checks for human gates.",
+        "recommendation": "adopt",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "TKT-530 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-530",
+              "digest": "b56388359c71fe26a1965689dfee5354e3448ade959b8d9cbd520ba2de516aaf"
+            }
+          },
+          {
+            "label": "TKT-531 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-531",
+              "digest": "8b7e862705d7165976b74ba7107721b10417610585cd5697adab95278520d064"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P9",
+        "type": "process",
+        "observation": "Focused browser runs for the spike, checkout fixes and final trials required custom environment setup.",
+        "proposal": "Add a single-spec mode to scripts/browser.sh. Keep the full make browser gate and its Chrome and zbarimg checks.",
+        "recommendation": "adopt",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "TKT-513 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-513",
+              "digest": "30ed7162ba2004713636e382053c97527d93b8efd3e42085d57643598439e08a"
+            }
+          },
+          {
+            "label": "TKT-573 closeout",
+            "url": null,
+            "ref": {
+              "key": "TKT-573",
+              "digest": "fb9dfaa7ef23b0062720f937109c2918ea377607a21f8c954f1da2b8eae9027f"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "decision": {
+    "approval": {
+      "status": "pending",
+      "approver": null,
+      "decidedAt": null,
+      "ref": null,
+      "sprint": null,
+      "scopeDigest": null,
+      "candidate": null,
+      "reportDigest": null,
+      "reportUrl": null,
+      "tag": null,
+      "note": "The owner approves the exact report digest and candidate after publication."
+    },
+    "tagPublication": {
+      "status": "not_required",
+      "tag": null,
+      "candidate": null,
+      "object": null,
+      "verifiedAt": null,
+      "evidence": []
+    }
+  }
+}

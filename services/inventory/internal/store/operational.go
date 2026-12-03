@@ -46,6 +46,11 @@ type StaffAvailability struct {
 	PublicAvailable int32                 `json:"public_available"`
 	OfferingStatus  string                `json:"offering_status"`
 	Channels        []ChannelAvailability `json:"channels"`
+	// InventoryKind is the pool's kind, "ga" or "seated" (TKT-286). The back office
+	// reads it to decide whether the allocation editor may be shown: a seated pool
+	// refuses a non-empty allocation replace (TKT-176), so an editor for one only
+	// looks editable. It is empty until the pool query populates it.
+	InventoryKind string `json:"inventory_kind"`
 	// AllocationRevision is the allocation set's current revision (TKT-250). An
 	// editor reads it here and presents it back on the replace, which refuses if the
 	// set moved in between — see ReplaceChannelAllocations.
@@ -87,8 +92,38 @@ type HistoryEntry struct {
 	OccurredAt     time.Time `json:"occurred_at"`
 }
 
+// opFingerprint joins its parts with spaces, UNFRAMED, so it is safe only when at most one
+// free-text part is present and it is LAST (op-place's label). A kind with free text anywhere
+// else must frame it first, as groupPlaceFingerprint does (TKT-313). Its output is stored as
+// request_fingerprint; changing this function rehashes every staff operation in the database,
+// including the op-convert / grp-draw replays ADR-023's crash repair depends on.
 func opFingerprint(parts ...any) string {
 	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%v", parts)))
+}
+
+// The fixed-format staff kinds, one wrapper each so the golden literals in
+// op_fingerprint_test.go pin the BYTES each operation stores, kind tag and argument order
+// included — not just opFingerprint (TKT-313 ai-review finding 2). Changing any of them is a
+// stored-fingerprint migration: op-convert and grp-draw are what ADR-023's crash repair
+// replays.
+func opPlaceFingerprint(org, slot uuid.UUID, qty int32, purpose, label string) string {
+	return opFingerprint("op-place", org, slot, qty, purpose, label)
+}
+
+func opReleaseFingerprint(org, id uuid.UUID, qty int32) string {
+	return opFingerprint("op-release", org, id, qty)
+}
+
+func opConvertFingerprint(org, id, ticketType, expectedSlot uuid.UUID, qty int32, unitAmount int64, currency string) string {
+	return opFingerprint("op-convert", org, id, qty, ticketType, expectedSlot, unitAmount, currency)
+}
+
+func groupDrawFingerprint(org, id, ticketType, expectedSlot uuid.UUID, qty int32, unitAmount int64, currency string) string {
+	return opFingerprint("grp-draw", org, id, qty, ticketType, expectedSlot, unitAmount, currency)
+}
+
+func adjustCapacityFingerprint(org, slot uuid.UUID, newCap int32) string {
+	return opFingerprint("adjust-capacity", org, slot, newCap)
 }
 
 // registryLookup consults the claim_history idempotency registry inside the caller's
@@ -128,7 +163,16 @@ func (p *Postgres) PlaceOperationalHold(ctx context.Context, org, slot uuid.UUID
 	if qty <= 0 {
 		return OperationalHold{}, false, fmt.Errorf("quantity must be positive")
 	}
-	fp := opFingerprint("op-place", org, slot, qty, purpose, label)
+	// The enum is checked HERE, before the fingerprint (TKT-313): op-place is unframed and is
+	// unambiguous only because purpose is a closed, space-free word and label is last. The
+	// database CHECK enforces the enum only on insert, and a replay never inserts, so an
+	// out-of-enum purpose ("house front" + "of house") used to replay a valid hold.
+	switch purpose {
+	case "house", "artist", "kill", "other":
+	default:
+		return OperationalHold{}, false, fmt.Errorf("purpose must be one of house, artist, kill, other")
+	}
+	fp := opPlaceFingerprint(org, slot, qty, purpose, label)
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return OperationalHold{}, false, err
@@ -224,7 +268,7 @@ func (p *Postgres) ReleaseOperational(ctx context.Context, org, id uuid.UUID, qt
 	if qty <= 0 {
 		return OperationalHold{}, false, fmt.Errorf("quantity must be positive")
 	}
-	fp := opFingerprint("op-release", org, id, qty)
+	fp := opReleaseFingerprint(org, id, qty)
 	pool, err := p.poolOf(ctx, org, id)
 	if err != nil {
 		return OperationalHold{}, false, err
@@ -290,7 +334,7 @@ func (p *Postgres) ConvertOperational(ctx context.Context, org, id, ticketType, 
 	if qty <= 0 {
 		return ConvertResult{}, false, fmt.Errorf("quantity must be positive")
 	}
-	fp := opFingerprint("op-convert", org, id, qty, ticketType, expectedSlot, unitAmount, currency)
+	fp := opConvertFingerprint(org, id, ticketType, expectedSlot, qty, unitAmount, currency)
 	pool, err := p.poolOf(ctx, org, id)
 	if err != nil {
 		return ConvertResult{}, false, err
@@ -364,9 +408,14 @@ func (p *Postgres) History(ctx context.Context, org, id uuid.UUID) ([]HistoryEnt
 	if _, err := p.poolOf(ctx, org, id); err != nil {
 		return nil, err
 	}
+	// Append order LEADS (TKT-295, ADR-021 § Amendment): a backward clock step must not reorder
+	// history appended in a definite order, and claim_history has no chain behind it, so this
+	// sort key IS its ordering guarantee. Legacy (pre-0012) rows have NULL append_order and
+	// come first, by occurred_at among themselves. Honest-writer consistency only: a writer
+	// that bypasses the numbering trigger supplies append_order itself.
 	rows, err := p.db.QueryContext(ctx, `SELECT id,action,actor,reason,quantity,quantity_after,status_after,related_claim_id,occurred_at
 		FROM claim_history WHERE organizer_id=$1 AND claim_id=$2
-		ORDER BY occurred_at, append_order NULLS FIRST, id`, org, id)
+		ORDER BY append_order NULLS FIRST, occurred_at, id`, org, id)
 	if err != nil {
 		return nil, err
 	}
@@ -387,12 +436,12 @@ func (p *Postgres) StaffAvailability(ctx context.Context, org, slot uuid.UUID) (
 	var target sql.NullInt32
 	var lifecycle, closure string
 	err := p.db.QueryRowContext(ctx, `SELECT capacity,confirmed_quantity,target_capacity,lifecycle_status,closure_status,
-			allocation_revision,
+			allocation_revision,inventory_kind,
 			(SELECT COALESCE(sum(quantity),0) FROM claims WHERE pool_id=$1 AND claim_kind='buyer' AND `+liveClaims+`),
 			(SELECT COALESCE(sum(quantity),0) FROM claims WHERE pool_id=$1 AND claim_kind='operational' AND `+liveClaims+`),
 			(SELECT COALESCE(sum(quantity),0) FROM claims WHERE pool_id=$1 AND claim_kind='reservation' AND `+liveClaims+`)
 		FROM inventory_pools WHERE slot_id=$1 AND organizer_id=$2`, slot, org).
-		Scan(&a.Capacity, &a.Confirmed, &target, &lifecycle, &closure, &a.AllocationRevision, &a.BuyerHeld, &a.OperationalHeld, &a.ReservationHeld)
+		Scan(&a.Capacity, &a.Confirmed, &target, &lifecycle, &closure, &a.AllocationRevision, &a.InventoryKind, &a.BuyerHeld, &a.OperationalHeld, &a.ReservationHeld)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, ErrNotFound
 	}

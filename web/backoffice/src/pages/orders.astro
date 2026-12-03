@@ -13,9 +13,30 @@
 // nothing public maps one to the other (see lib/order-console.ts). Both fields
 // are optional; the page renders whichever half it can answer.
 import Layout from '../layouts/Layout.astro';
-import { loadOrderConsole, parseLookup, parseRedelivery, parseRefund, unresolvedRefund, type RedeliveryInput, type ConsoleView, type Lookup, type RefundInput } from '../lib/order-console';
-import { refundOrder, type Refund } from '../lib/commerce';
-import { redeliverOrderTickets, type Redelivery } from '../lib/access';
+import {
+  loadOrderConsole,
+  parseLookup,
+  parseRedelivery,
+  parseRefund,
+  type ConsoleView,
+  type Lookup,
+  type RefundInput,
+} from '../lib/order-console';
+import {
+  ABANDONED_REFUND_MESSAGE,
+  NEW_REFUND_INSTRUCTION,
+  confirmedAbandonedRefundKeys,
+  refundOrder,
+} from '../lib/commerce';
+import { redeliverOrderTickets } from '../lib/access';
+import {
+  handleRefund,
+  handleResend,
+  resolveOrderForms,
+  type OrderActionResult,
+  type OrderForms,
+  type OrderPageAction,
+} from '../lib/order-actions';
 import { unresolvedRedeliveries } from '../lib/unresolved-redeliveries';
 import { unresolvedRefunds } from '../lib/unresolved-refunds';
 import { randomUUID } from 'node:crypto';
@@ -28,36 +49,18 @@ if (!staff) throw new Error('unauthenticated request reached the order console')
 // than no answer — a support agent would act on it.
 Astro.response.headers.set('Cache-Control', 'no-store');
 
-/**
- * What this request DID, and therefore what the page may say about it.
- *
- * One value rather than four flags: the four accreted one review round at a
- * time, and every combination they could express that is not one of these is a
- * state the page has no copy for. `ambiguous` lives inside the refusal it
- * qualifies because that is the only variant it means anything for.
- */
-type Action =
-  | { kind: 'none' }
-  | { kind: 'lookup-refused'; message: string }
-  | { kind: 'refunded'; refund: Refund }
-  | { kind: 'refund-refused'; message: string; ambiguous: boolean }
-  | { kind: 'redelivered'; redelivery: Redelivery }
-  | { kind: 'redelivery-refused'; message: string; ambiguous: boolean };
-
-let action: Action = { kind: 'none' };
+let action: OrderPageAction = { kind: 'none' };
 let view: ConsoleView | null = null;
 let lookedUp: Lookup = {};
-// Echoed back so the agent can correct what they typed. Quantity and reason are
-// cleared on a successful refund and kept otherwise.
+// Echoed back so the agent can correct what they typed. Only a refund POST carries
+// refund terms, and the resolver decides whether a fresh form may reuse them.
 let submitted = { order_id: '', ticket_ref: '', quantity: '', reason: '' };
-// The refund still hanging over this order: commerce may have moved money and
-// has not said so. While this is set the page offers only the retry, never a new
-// refund. Null when there is nothing outstanding.
-let unresolved: RefundInput | null = null;
-// The resend still hanging over this order: access may have handed some or all of its
-// tickets to the transport without telling us. While this is set the page offers the
-// ORIGINAL key, which access resumes rather than re-sends (ai-review F1).
-let unresolvedResend: RedeliveryInput | null = null;
+let clearTerms = false;
+// The order whose saved refund this page recovers, the saved refund the page found after
+// its lookup (D49), and the keys commerce's staff read reported abandoned for it.
+let refundOrderId: string | undefined;
+let observedRefund: RefundInput | null = null;
+let abandonedRefundKeys: ReadonlySet<string> = new Set();
 
 if (Astro.request.method === 'POST') {
   const form = await Astro.request.formData();
@@ -73,208 +76,96 @@ if (Astro.request.method === 'POST') {
     reason: refunding ? field('reason') : '',
   };
 
-  // 1. Apply the action, if there is one. Its outcome — and the key left
-  //    outstanding on the order — belong to the refund alone; step 2 reloads
-  //    the order beneath it and must overwrite neither.
-  if (refunding) {
-    const parsed = parseRefund(field);
-    if (!parsed.ok) {
-      action = { kind: 'refund-refused', message: parsed.message, ambiguous: false };
-      // The key comes from the SERVER, never from the submitted form. This
-      // submission has not reached commerce, but an earlier unresolved refund
-      // may already have moved money. Offer its retry rather than a fresh form.
-      // Browser-supplied provenance cannot identify that key.
-      unresolved = unresolvedRefunds.find(staff.organizerId, submitted.order_id.trim()) ?? null;
-    } else {
-      const outstandingBeforeDispatch = unresolvedRefunds.find(
-        staff.organizerId,
-        parsed.value.orderId,
-      );
-      if (
-        outstandingBeforeDispatch &&
-        outstandingBeforeDispatch.idempotencyKey !== parsed.value.idempotencyKey
-      ) {
-        action = {
-          kind: 'refund-refused',
-          message: 'This order already has an unresolved refund. Retry the saved request below.',
-          ambiguous: true,
-        };
-        unresolved = outstandingBeforeDispatch;
-      } else {
-        // Claim the order before yielding to Commerce. Two forms rendered before
-        // either response arrives can carry different keys; only the first one is
-        // allowed to leave this process. A matching retry uses the stored terms,
-        // not browser fields that could change Commerce's idempotency fingerprint.
-        const request = outstandingBeforeDispatch ?? parsed.value;
-        unresolvedRefunds.note(staff.organizerId, request);
-        const outcome = await refundOrder({
-          orderId: request.orderId,
-          quantity: request.quantity,
-          reason: request.reason,
-          idempotencyKey: request.idempotencyKey,
-          // From the session, never the form (COS-5).
-          actor: staff.staffId,
-          organizerId: staff.organizerId,
-        });
-        // Provenance comes from the SERVER, never the browser. An earlier version
-        // read a hidden `retry_of` field, which is not evidence of anything: a
-        // forged or stale value could name a key other than the one that actually
-        // became ambiguous, discarding the only replay-safe key there was
-        // (ai-review pass 4).
-        if (outcome.ok) {
-          action = { kind: 'refunded', refund: outcome.value };
-          // Clear the prefill. Re-rendering the previous quantity and reason into
-          // a freshly keyed form leaves a second refund one click away, on an
-          // order that stays `completed` with quantity still refundable
-          // (ai-review pass 3).
-          submitted = { ...submitted, quantity: '', reason: '' };
-        } else {
-          action = {
-            kind: 'refund-refused',
-            message: outcome.message,
-            ambiguous: outcome.kind === 'ambiguous',
-          };
-          Astro.response.status = outcome.kind === 'not-found' ? 404 : 200;
-        }
-        unresolved = unresolvedRefund(
-          outcome,
-          request,
-          outstandingBeforeDispatch?.idempotencyKey ?? null,
-        );
-        if (unresolved) {
-          unresolvedRefunds.note(staff.organizerId, unresolved);
-        } else {
-          // A long request can outlive the tracker's TTL. If another request has
-          // claimed the order since, this response must not clear that newer key.
-          unresolvedRefunds.clear(staff.organizerId, request.orderId, request.idempotencyKey);
-          unresolved = unresolvedRefunds.find(staff.organizerId, request.orderId) ?? null;
-        }
+  // 1. Apply the action, if there is one. Its outcome, its HTTP status and its
+  //    term-clearing decision belong to the action alone; the lookup below must
+  //    overwrite none of them.
+  const result: OrderActionResult | null = refunding
+    ? await handleRefund(
+        { parsed: parseRefund(field), submittedOrderId: submitted.order_id },
+        staff,
+        unresolvedRefunds,
+        refundOrder,
+      )
+    : resending
+      ? await handleResend(parseRedelivery(field), staff, unresolvedRedeliveries, redeliverOrderTickets)
+      : null;
+  if (result) {
+    action = result.action;
+    if (result.status !== undefined) Astro.response.status = result.status;
+    if (result.kind === 'refund') {
+      clearTerms = result.clearTerms;
+      // A joined submission sent nothing. The request it shows, and the terms a
+      // correction form keeps, are the owner's (TKT-616).
+      if (result.action.joined && result.action.request) {
+        submitted.quantity = String(result.action.request.quantity);
+        submitted.reason = result.action.request.reason;
       }
     }
   }
 
-  if (resending) {
-    const parsed = parseRedelivery(field);
-    if (!parsed.ok) {
-      action = { kind: 'redelivery-refused', message: parsed.message, ambiguous: false };
-    } else {
-      const outcome = await redeliverOrderTickets({
-        orderId: parsed.value.orderId,
-        // From the session, never the form. A browser that could name the
-        // organizer could resend another tenant's order.
-        organizerId: staff.organizerId,
-        idempotencyKey: parsed.value.idempotencyKey,
-      });
-      // Provenance comes from the SERVER, never the browser: the key that may have
-      // partially executed is the one this process sent, and a form field claiming to
-      // name it is not evidence of anything.
-      const outstandingResend = unresolvedRedeliveries.find(staff.organizerId, parsed.value.orderId);
-      // Clear ONLY when this response settled the key that was outstanding. A stale
-      // tab or a back-button submit carries an older key, and clearing on its outcome
-      // would discard the entry for a request access has NOT settled — stranding the
-      // partially-executed one and letting the next render mint a fresh key
-      // (ai-review pass 2). Nothing outstanding at all is the ordinary case and
-      // clears nothing.
-      const settledTheOutstandingKey =
-        outstandingResend === undefined ||
-        outstandingResend.idempotencyKey === parsed.value.idempotencyKey;
-      if (outcome.ok) {
-        action = { kind: 'redelivered', redelivery: outcome.value };
-        // Access answered about THIS key — a fresh send or a resumed replay both mean
-        // nothing is left hanging for it.
-        if (settledTheOutstandingKey) {
-          unresolvedRedeliveries.clear(staff.organizerId, parsed.value.orderId);
-        }
-      } else {
-        action = {
-          kind: 'redelivery-refused',
-          message: outcome.message,
-          // Only an ambiguous result may have sent mail. A decided refusal —
-          // not-found, not-yet, too-many, refused — did not, and telling the
-          // operator "this may have gone out" about one of those would stop them
-          // retrying something they should retry.
-          ambiguous: outcome.kind === 'ambiguous',
-        };
-        Astro.response.status = outcome.kind === 'not-found' ? 404 : 200;
-        if (outcome.kind === 'ambiguous') {
-          // Keep the FIRST unsettled key, not this attempt's: only the original can
-          // resume the work access may have half-done.
-          unresolvedRedeliveries.note(staff.organizerId, outstandingResend ?? parsed.value);
-        } else if (settledTheOutstandingKey) {
-          // A decided refusal means access did nothing under THIS key. Only that
-          // clears it — a refusal of some other key says nothing about the one still
-          // outstanding.
-          unresolvedRedeliveries.clear(staff.organizerId, parsed.value.orderId);
-        }
-      }
-      unresolvedResend = unresolvedRedeliveries.find(staff.organizerId, parsed.value.orderId) ?? null;
-    }
-  }
-
-  // 2. Load the view, so the page shows what it is talking about either way.
+  // 2. Load the view, so the page shows what it is talking about either way. Only a
+  //    plain lookup takes its status from the view or reports a lookup refusal.
   const lookup = parseLookup(submitted.order_id, submitted.ticket_ref);
   if (lookup.ok) {
     lookedUp = lookup.value;
     view = await loadOrderConsole(lookup.value);
-    if (!refunding && !resending) {
-      Astro.response.status = view.status;
-      // A plain lookup must surface an outstanding refund too — otherwise the
-      // simplest possible recovery from an ambiguous result ("look it up
-      // again") is the one that offers a freshly keyed refund form.
-      if (lookup.value.orderId) {
-        unresolved = unresolvedRefunds.find(staff.organizerId, lookup.value.orderId) ?? null;
-        // A plain lookup must surface an outstanding RESEND too — otherwise the
-        // simplest recovery from an ambiguous result ("look it up again") is the one
-        // that offers a freshly keyed form, which is a second request.
-        unresolvedResend = unresolvedRedeliveries.find(staff.organizerId, lookup.value.orderId) ?? null;
-      }
-    }
-  } else if (!refunding && !resending) {
+    if (!result) Astro.response.status = view.status;
+  } else if (!result) {
     action = { kind: 'lookup-refused', message: lookup.message };
+  }
+
+  // 3. The saved refund, checked after the lookup on every path. A refund POST whose
+  //    combined lookup fails still recovers its order from the order field alone:
+  //    it is the one path that offered its saved retry without a lookup. Plain
+  //    lookups and resend POSTs keep the lookup's answer (A6).
+  //    When a saved refund exists, ask commerce's staff read, scoped by this
+  //    session's organizer, which refund keys an operator abandoned (TKT-525,
+  //    ADR-087). The retry is keyed by organizer and order and keeps the original
+  //    key, quantity and reason, but the actor is the submitting staff member's, so
+  //    another staff member's retry is a generic 409 and never `refund_abandoned`.
+  //    The read can settle it; the write cannot.
+  refundOrderId = lookedUp.orderId;
+  if (!refundOrderId && refunding) {
+    const orderOnly = parseLookup(submitted.order_id, '');
+    if (orderOnly.ok) refundOrderId = orderOnly.value.orderId;
+  }
+  observedRefund = refundOrderId ? (unresolvedRefunds.find(staff.organizerId, refundOrderId) ?? null) : null;
+  // An invalid refund POST read the saved refund before the lookup, from the same
+  // order field. When the read above finds nothing, that earlier observation stays open:
+  // the entry's expiry or eviction during the lookup is not evidence that it settled
+  // (D49, R7-1). When the read above finds a refund, it is the observation, as on every
+  // other path: replacing it would drop a request saved during the lookup (V7-1).
+  if (!observedRefund && result?.kind === 'refund' && result.observedRefund) observedRefund = result.observedRefund;
+  if (refundOrderId && observedRefund) {
+    abandonedRefundKeys = await confirmedAbandonedRefundKeys({
+      orderId: refundOrderId,
+      organizerId: staff.organizerId,
+      assertion: staff.organizerAssertion,
+    });
   }
 }
 
-/**
- * The one place that decides whether a NEW refund may be offered, and with what.
- *
- * There is a completed order to refund and nothing outstanding on it — while
- * something is outstanding the page offers the retry and only the retry. The
- * key is minted HERE, which is what "per rendered form" means: two concurrent
- * submits of this form carry the same key and commerce replays the second,
- * while a deliberate second refund gets a new form and a new key.
- */
-const refundForm =
-  view?.order?.ok === true && view.order.value.status === 'completed' && !unresolved
-    ? { idempotencyKey: randomUUID(), quantity: submitted.quantity, reason: submitted.reason }
-    : null;
-
-/**
- * Whether a resend may be offered, and with what key.
- *
- * Gated on the same "there is a completed order here" condition as the refund
- * form, and for the same reason: an order the console could not load is one this
- * page cannot describe, and offering an action against it would be offering to
- * act on a guess.
- *
- * Deliberately NOT gated on `unresolved`, unlike the refund. That flag exists
- * because commerce may have MOVED MONEY without telling us; a resend has no such
- * hazard — its worst ambiguous case is one extra mail to the address already on
- * file. Blocking it while a refund is outstanding would withhold the recovery
- * action during exactly the incident where an agent most needs it.
- *
- * The key is minted HERE, per rendered form. Two concurrent submits of one form
- * carry the same key and access replays the second, while a deliberate second
- * resend gets a new form and a new key — which the per-order bound then counts.
- */
-const resendForm =
-  view?.order?.ok === true && view.order.value.status === 'completed'
-    ? // An outstanding key is REUSED, not replaced. Access treats a repeat of the same
-      // key as a resume: it finishes whatever it did not send and re-sends nothing it
-      // already did. A fresh key here would be a second request — it would send every
-      // ticket again and burn another slot of the per-order bound, while the page's own
-      // copy told the operator it was replaying (ai-review F1).
-      { idempotencyKey: unresolvedResend?.idempotencyKey ?? randomUUID(), resuming: unresolvedResend !== null }
-    : null;
+// 4. Every form and every retry instruction, from both trackers and the active refund
+//    claim as they are after the last upstream wait. Nothing below waits or reads a
+//    tracker again.
+const resolved: OrderForms = resolveOrderForms({
+  organizerId: staff.organizerId,
+  action,
+  view,
+  lookupOrderId: lookedUp.orderId,
+  refundOrderId,
+  clearTerms,
+  submittedTerms: { quantity: submitted.quantity, reason: submitted.reason },
+  observedRefund,
+  abandonedRefundKeys,
+  refunds: unresolvedRefunds,
+  resends: unresolvedRedeliveries,
+  mintKey: randomUUID,
+});
+const { refundRetry, refundForm, resendForm, retiredRefund, activeRefund, reconcileRefund, guidance } = resolved;
+action = resolved.action;
+/** One request's terms, as every refund message on this page names them. */
+const terms = (r: { quantity: number; reason: string }) => `${r.quantity} ticket(s), reason “${r.reason}”`;
 ---
 
 <Layout title="Look up an order — Back-office">
@@ -386,6 +277,13 @@ const resendForm =
           {' '}{action.refund.currency} in minor units, in total.
         </p>
         <p class="muted">Refund {action.refund.refundId}</p>
+        {action.joined && (
+          /* This submission sent nothing: it waited for the same key's request. */
+          <p>
+            Another submission of this form was already in progress, so this page sent nothing
+            and shows the result of that submission: {terms(action.request)}.
+          </p>
+        )}
         {action.refund.replay && (
           /* A replay is the SAME refund answered again, not a second one — which
              is what the idempotency key buys. Saying so stops an operator
@@ -408,36 +306,130 @@ const resendForm =
       </>
       )}
       {action.kind === 'refund-refused' && (
+        /* The page's one alert. Each sentence after the message is about THIS action,
+           and a retry instruction appears only when the form it names is rendered. */
         <p class="error" role="alert">
           {action.message}
-          {action.ambiguous && (
-            /* Never "no refund happened": commerce may have applied it. The key
-               below is preserved, so resubmitting is a replay. */
-            <> This refund may or may not have been applied. Submit the same request again — it
-            will replay rather than refund twice.</>
+          {guidance.outcomeUnknown && (
+            /* Never "no refund happened": commerce may have applied it. The resolver
+               decides this from exact-key evidence, not from where an abandonment shows. */
+            <> This refund may or may not have been applied.</>
           )}
+          {action.request && action.joined && action.reason !== 'failed' && (
+            <> Another submission of this form was already in progress, so this page sent
+            nothing and shows the result of that submission: {terms(action.request)}.</>
+          )}
+          {action.request && action.reason === 'claim-blocked' && (
+            /* The blocking request, by key and terms. This response cannot see how it ended. */
+            <> The request in progress: key {action.request.idempotencyKey}, {terms(action.request)}.
+            This page cannot report the outcome of that request.</>
+          )}
+          {action.request && action.reason === 'blocked' && (
+            /* D50. The detail confirmed the blocker abandoned after another response retired it. */
+            <> {guidance.actionAbandoned ? 'The blocking request' : 'The unresolved request'}: {terms(action.request)}.</>
+          )}
+          {action.request && !action.joined && action.reason !== 'claim-blocked' && action.reason !== 'blocked' && (
+            <> Request: {terms(action.request)}.</>
+          )}
+          {action.request && action.reason === 'failed' && <> Request: {terms(action.request)}.</>}
+          {guidance.actionAbandoned && <> {ABANDONED_REFUND_MESSAGE}</>}
+          {guidance.retryExactKey && (
+            /* An unresolved answer, ambiguous or decided: the key is safe to repeat, but
+               Commerce binds it to the original staff member, so a repeat can be refused.
+               Never a replay promise (A4-1, D51). */
+            <> The retry form below carries the same key, so a repeat cannot create a second
+            refund. If another staff member submitted the original request, Commerce can
+            refuse your repeat: ask that staff member to retry it, or reconcile the refund.</>
+          )}
+          {guidance.retryOtherTerms && refundRetry && (
+            /* D55. The saved form has this key with other terms: not a retry of this request.
+               No replay or exact-key guarantee for this request. */
+            <> The retry form below has the same key with different terms: {terms(refundRetry)}.
+            Reconcile this request before you use that form.</>
+          )}
+          {guidance.retrySavedRefund && <> Use the saved request below to retry that refund.</>}
+          {guidance.reconcile && (
+            /* The unsettled key is on no form here: a new submission would be a second
+               request, not a replay. No fresh refund form is rendered beside this (D45). */
+            <> No form on this page carries its key, so a new submission would not replay it.
+            Reconcile this refund before you start another one.</>
+          )}
+          {action.reason === 'claim-blocked' && (guidance.waitForActiveRefund
+            ? <> Wait for that request to finish, then look up the order again before you submit another refund.</>
+            : <> Look up the order again before you submit another refund.</>)}
+          {guidance.newRefundAfterAbandonment && <> {NEW_REFUND_INSTRUCTION}</>}
         </p>
       )}
     </section>
   )}
 
-  {unresolved && (
+  {retiredRefund && (
+    /* Separate from the action result: it names the saved request this response
+       retired, which can differ from the request just attempted (A4). */
+    <section class="refund-result">
+      <h2>Refund</h2>
+      <p role="status" data-refund-notice="retired">
+        An operator recorded the saved refund as abandoned: {terms(retiredRefund)}.
+        {guidance.newRefundAfterRetirement && <> {NEW_REFUND_INSTRUCTION}</>}
+      </p>
+    </section>
+  )}
+
+  {reconcileRefund && (
+    /* D49. A saved refund this page found before its last read, which no exact evidence
+       settled and no form here carries. No fresh refund form is rendered beside it. A
+       status, not an alert: the action alert stays the page's one alert. */
+    <section class="refund-result">
+      <h2>Unresolved refund</h2>
+      <p role="status" data-refund-notice="reconcile">
+        This page found an unresolved refund for this order, but it cannot offer a retry of it
+        now: key {reconcileRefund.idempotencyKey}, {terms(reconcileRefund)}. Commerce did not
+        confirm how this refund ended, so it may have moved money.
+        {guidance.observedRetryOtherTerms && refundRetry
+          ? <> The retry form below has the same key with different terms: {terms(refundRetry)}.
+            Reconcile this refund before you use that form.</>
+          : <> No form on this page carries its key. Reconcile this refund before you start another one.</>}
+      </p>
+    </section>
+  )}
+
+  {activeRefund && guidance.refundInProgress && (
+    /* Every response that finds a refund being sent says so, and names the claim held
+       now. Only a claim refusal whose blocking claim is still held leaves this out:
+       its alert already describes that same claim (D46). */
+    <section class="refund-progress">
+      <h2>Refund in progress</h2>
+      <p role="status" data-refund-notice="in-progress">
+        A refund for this order is in progress: {terms(activeRefund)}. Wait for that request to
+        finish, then look up the order again before you submit another refund.
+      </p>
+    </section>
+  )}
+
+  {refundRetry && (
     /* Rendered from the REQUEST, not from a reloaded order: the outage that lost
        the response may also have taken the read. Same key, same quantity, same
-       reason — so submitting this is a replay commerce recognises, never a
-       second refund. */
+       reason, so Commerce cannot make a second refund under it. A submission of
+       this form while the same key is being sent joins that request's local
+       dispatch and sends nothing. */
     <form method="post" action="" class="refund">
       <input type="hidden" name="_action" value="refund" />
-      <input type="hidden" name="order_id" value={unresolved.orderId} />
-      <input type="hidden" name="ticket_ref" value={submitted.ticket_ref} />
-      <input type="hidden" name="idempotency_key" value={unresolved.idempotencyKey} />
-      <input type="hidden" name="quantity" value={String(unresolved.quantity)} />
-      <input type="hidden" name="reason" value={unresolved.reason} />
+      <input type="hidden" name="order_id" value={refundRetry.orderId} />
+      <input type="hidden" name="ticket_ref" value={lookedUp.ref ?? ''} />
+      <input type="hidden" name="idempotency_key" value={refundRetry.idempotencyKey} />
+      <input type="hidden" name="quantity" value={String(refundRetry.quantity)} />
+      <input type="hidden" name="reason" value={refundRetry.reason} />
       <h2>Retry this refund</h2>
+      <p>Saved request: {terms(refundRetry)}.</p>
       <p>
-        Submitting this again replays the same request — commerce will return the original
-        refund rather than making a second one. Do not start a new refund for this order until
-        this has been resolved.
+        Submitting this sends the original key, quantity and reason again. A repeat under that
+        key cannot create a second refund.
+        {!activeRefund && (
+          /* D58. While a claim is held, staff wait for that request instead (R6-3). */
+          <> If another staff member submitted the original request, Commerce can refuse your
+          repeat: ask that staff member to retry it, or reconcile the refund.</>
+        )}
+        Do not start a new refund for this order until this has been resolved.
       </p>
       <button type="submit">Retry the same refund</button>
     </form>
@@ -449,7 +441,9 @@ const resendForm =
       {action.kind === 'redelivered' && (
         <>
           {/* Access's OWN count, not the number of tickets this page happens to
-              have rendered: on a replay it is the original request's. */}
+              have rendered. On a replay it counts the original request's tickets
+              that are still valid (TKT-526), so it can be smaller than the first
+              answer. */}
           <p>
             {action.redelivery.replay
               ? 'This resend had already been sent — access replayed it rather than sending again.'
@@ -474,8 +468,15 @@ const resendForm =
           {action.ambiguous && (
             <p>
               Access did not confirm the outcome, so the mail <strong>may</strong> have gone out.
-              Submitting the same form again replays the same request rather than sending a second
-              time.
+              {guidance.replay && (
+                /* The resend form below carries this exact key. */
+                <> Submitting the same form again replays the same request rather than sending a
+                second time.</>
+              )}
+              {guidance.reconcile && (
+                <> No form on this page carries its key, so a new submission would not replay it.
+                Check whether the mail arrived before you send it again.</>
+              )}
             </p>
           )}
         </>
@@ -552,5 +553,6 @@ const resendForm =
   .caveat { border-left: 3px solid #a8322d; padding-left: 0.8rem; }
   .refund { max-width: 30rem; }
   .refund-result { border-left: 3px solid var(--accent); padding-left: 0.8rem; margin: 1.5rem 0; }
+  .refund-progress { border-left: 3px solid #a8322d; padding-left: 0.8rem; margin: 1.5rem 0; }
   .ticket { border-top: 1px solid var(--muted); padding-top: 0.5rem; margin-top: 1rem; }
 </style>

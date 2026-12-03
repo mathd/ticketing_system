@@ -17,12 +17,20 @@
 // risk actually has: it is the ORDER that has an outstanding refund, not the
 // person who happened to submit it.
 //
-// **This module has a known expiry: TKT-201.** It exists only because there is
-// no commerce read of an order's refunds — ADR-042 puts it plainly: *"the
-// durable answer is a read, not a store."* Once TKT-201 lands that read, the
-// page can ASK commerce what it applied instead of remembering what it sent, and
-// this becomes an optimisation at best. Whoever lands it should delete this, not
-// extend it.
+// **The saved retry has a known replacement: TKT-201.** It exists only because
+// there is no commerce read of an order's refunds — ADR-042 puts it plainly:
+// *"the durable answer is a read, not a store."* Once TKT-201 lands that read,
+// the page can ASK commerce what it applied instead of remembering what it sent,
+// and the saved retry can go.
+//
+// **The active claim is a separate control and stays (TKT-616, ADR-042).** While
+// one request sends a refund for an order, this process admits no other refund
+// for that order: a submission with the same key waits for the active request and
+// shows its result, and a submission with another key is refused before it
+// reaches Commerce. A read cannot do this, because a read cannot see a request
+// that is still in flight. The claim does not depend on the saved retry: the
+// retry's expiry, eviction or retirement does not end it. Only the request that
+// acquired it ends it, after it has saved or settled its retry.
 //
 // **Limits, stated rather than implied.** This is in-memory, like the session
 // store it sits beside (TKT-190). It does not survive a restart and is not
@@ -30,7 +38,10 @@
 // and a second one would need this in Postgres or Redis. A restart during an
 // outage therefore still loses the key; that residual is named in ADR-042. What
 // it is not is the far larger everyday window of "the operator looked the order
-// up again", which this closes.
+// up again", which this closes. The claim lasts as long as the local dispatch,
+// which the five-second upstream deadline bounds, so a request that this process
+// timed out can still run at Commerce after the claim ends.
+import type { RefundCompletion } from './order-actions';
 import type { RefundInput } from './order-console';
 
 type Entry = { request: RefundInput; recordedAt: number };
@@ -54,10 +65,62 @@ export const UNRESOLVED_TTL_MS = 24 * 60 * 60 * 1000;
  */
 export const MAX_UNRESOLVED = 1000;
 
+/**
+ * The refund one request is sending now, for one organizer and order (TKT-616).
+ *
+ * `completion` always resolves, with the owner's result or with a failure marker. It
+ * never rejects: a rejection that no waiter handles would end the Node process and
+ * lose every claim and saved retry.
+ *
+ * The tracker gives the same object for one claim for as long as that claim is held.
+ * Compare two values by identity to tell a claim from a later claim with the same key.
+ */
+type Claim = {
+  /** The request the owner sends: its exact key and its effective terms. */
+  request: RefundInput;
+  completion: Promise<RefundCompletion>;
+  /**
+   * Commerce's scoped staff detail named this exact key as abandoned while the claim
+   * was held. The owner then does not save a retry for it.
+   */
+  confirmedAbandoned: boolean;
+};
+
+/** The stored claim itself, read-only to everyone but the tracker. */
+export type ActiveRefund = Readonly<Claim>;
+
+/** What only the request that acquired a claim holds. */
+export interface RefundClaimHandle {
+  readonly claim: ActiveRefund;
+  /**
+   * Ends the claim, then resolves its shared completion with `value`, in one turn. A
+   * handle whose claim already ended changes no claim, also when another request now
+   * holds a claim with the same key. Only the first resolution has an effect.
+   */
+  finish(value: RefundCompletion): void;
+}
+
 export interface UnresolvedRefundTracker {
+  /**
+   * Saves `request` as the order's unresolved refund. It replaces any saved entry for
+   * the order, starts a new window from now, and takes the newest eviction position.
+   */
   note(organizerId: string, request: RefundInput): void;
   find(organizerId: string, orderId: string): RefundInput | undefined;
   clear(organizerId: string, orderId: string, idempotencyKey: string): boolean;
+  /** The refund being sent for this order now, or undefined. */
+  active(organizerId: string, orderId: string): ActiveRefund | undefined;
+  /**
+   * Claims the order for `request`. Call it only in the same synchronous turn as an
+   * `active` check that found no claim. It throws when the order is already claimed,
+   * because two owners would send two refunds.
+   */
+  acquire(organizerId: string, request: RefundInput): RefundClaimHandle;
+  /**
+   * Records that Commerce confirmed this exact key as abandoned, on the active claim
+   * that holds it. Returns false when no claim holds this key. The claim stays held.
+   */
+  confirmAbandoned(organizerId: string, orderId: string, idempotencyKey: string): boolean;
 }
 
 /** Creates one isolated tracker. Production owns the instance exported below. */
@@ -65,13 +128,19 @@ export function createUnresolvedRefundTracker(
   clock: () => number = Date.now,
 ): UnresolvedRefundTracker {
   const outstanding = new Map<string, Entry>();
-  const key = (organizerId: string, orderId: string) => `${organizerId} ${orderId}`;
+  const claims = new Map<string, Claim>();
+  // Organizer and order ids are UUIDs, which compare without case: staff A can type
+  // an order in upper case and staff B in lower case (TKT-525).
+  const key = (organizerId: string, orderId: string) =>
+    `${organizerId.toLowerCase()} ${orderId.toLowerCase()}`;
 
   return {
     note(organizerId, request) {
       const k = key(organizerId, request.orderId);
-      // Keep the first key. It is the request that may have moved money.
-      if (outstanding.has(k)) return;
+      // Remove first: a Map keeps the insertion position of a key it already holds,
+      // and the refreshed entry must not be the next one evicted. Removing first also
+      // keeps a refresh in a full map from evicting another entry.
+      outstanding.delete(k);
       if (outstanding.size >= MAX_UNRESOLVED) {
         // Dropping the oldest keeps the new ambiguous request recoverable.
         const oldest = outstanding.keys().next();
@@ -96,8 +165,40 @@ export function createUnresolvedRefundTracker(
       if (outstanding.get(k)?.request.idempotencyKey !== idempotencyKey) return false;
       return outstanding.delete(k);
     },
+
+    active(organizerId, orderId) {
+      return claims.get(key(organizerId, orderId));
+    },
+
+    acquire(organizerId, request) {
+      const k = key(organizerId, request.orderId);
+      if (claims.has(k)) throw new Error('refund claim already held for this organizer and order');
+      let resolve!: (value: RefundCompletion) => void;
+      const completion = new Promise<RefundCompletion>((done) => {
+        resolve = done;
+      });
+      // The resolver stays in this closure: `active` gives this object to joiners and
+      // the page, which must not resolve another request's completion.
+      const claim: Claim = { request, completion, confirmedAbandoned: false };
+      claims.set(k, claim);
+      return {
+        claim,
+        finish(value) {
+          // Identity, not key: a stale handle must not end a later claim on the same key.
+          if (claims.get(k) === claim) claims.delete(k);
+          resolve(value);
+        },
+      };
+    },
+
+    confirmAbandoned(organizerId, orderId, idempotencyKey) {
+      const claim = claims.get(key(organizerId, orderId));
+      if (claim?.request.idempotencyKey !== idempotencyKey) return false;
+      claim.confirmedAbandoned = true;
+      return true;
+    },
   };
 }
 
-/** Unresolved refunds held by this back-office process. */
+/** Unresolved refunds and active refund claims held by this back-office process. */
 export const unresolvedRefunds = createUnresolvedRefundTracker();

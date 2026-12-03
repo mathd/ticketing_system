@@ -63,6 +63,8 @@ func (s *Server) Router(log *slog.Logger, validateResponses bool) http.Handler {
 	r.Post("/internal/psp/void", s.pspVoid)
 	r.Post("/internal/psp/refund", s.pspRefund)
 	r.Post("/internal/psp/partial-refund", s.pspPartialRefund)
+	r.Get("/internal/psp/partial-refund/failure-proof", s.pspPartialRefundFailureProof)
+	r.Post("/internal/psp/partial-refund/abandon", s.pspPartialRefundAbandon)
 	validated, err := contract.RequestValidator(apispec.Spec, r, log, validateResponses)
 	if err != nil {
 		panic(err)
@@ -244,6 +246,21 @@ func (p *settlementPlanRequest) toStorePlan() store.SettlementPlan {
 	return out
 }
 
+// writeResolvedCharge answers a charge from its recorded outcome (TKT-618). Both replay
+// points use it: the lookup before plan validation, and the bind after it. The body is
+// the stored status and fact id with `replay: true` and no `sequence`. The status code is
+// 402 for a decline, 408 for a timeout and 200 for every other status.
+func writeResolvedCharge(w http.ResponseWriter, status string, paymentID uuid.UUID) {
+	code := 200
+	if status == "declined" {
+		code = 402
+	}
+	if status == "timeout" {
+		code = 408
+	}
+	write(w, code, map[string]any{"status": status, "payment_id": paymentID, "replay": true})
+}
+
 func (s *Server) charge(w http.ResponseWriter, r *http.Request) {
 	if !s.authorized(r) {
 		write(w, 401, map[string]string{"error": "unauthorized"})
@@ -258,11 +275,17 @@ func (s *Server) charge(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	// `Amount <= 0`, not `< 0` (TKT-285). A zero charge used to pass here, bind an operation, reach
+	// the provider, and only then be refused by validateConfirmed — leaving a bound operation that
+	// could never resolve. Commerce skips the provider for a zero total, so a zero arriving here is
+	// a caller defect and is refused before the lookup, the bind and the provider. The contract
+	// declares the same bound (`Charge.amount` minimum 1); the validator answers first on the
+	// routed endpoint, and this is the guard for a caller that reaches the handler without it.
 	// One idea of which currencies exist, shared with the journal
 	// (store.SupportedCurrencies). It was a hard-coded "EUR" here against a
 	// three-letter check in the journal, so the boundary and the durable record
 	// disagreed about the assumption they both rest on (ai-review S13).
-	if in.OrderID == uuid.Nil || in.OrganizerID == uuid.Nil || in.BuyerID == uuid.Nil || in.Amount < 0 || !store.SupportedCurrencies[in.Currency] {
+	if in.OrderID == uuid.Nil || in.OrganizerID == uuid.Nil || in.BuyerID == uuid.Nil || in.Amount <= 0 || !store.SupportedCurrencies[in.Currency] {
 		write(w, 400, map[string]string{"error": "invalid charge"})
 		return
 	}
@@ -280,14 +303,7 @@ func (s *Server) charge(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if prior.Resolved {
-			code := 200
-			if prior.Status == "declined" {
-				code = 402
-			}
-			if prior.Status == "timeout" {
-				code = 408
-			}
-			write(w, code, map[string]any{"status": prior.Status, "payment_id": prior.FactID, "replay": true})
+			writeResolvedCharge(w, prior.Status, prior.FactID)
 			return
 		}
 	}
@@ -333,14 +349,7 @@ func (s *Server) charge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if replay {
-		code := 200
-		if boundStatus == "declined" {
-			code = 402
-		}
-		if boundStatus == "timeout" {
-			code = 408
-		}
-		write(w, code, map[string]any{"status": boundStatus, "payment_id": boundID, "replay": true})
+		writeResolvedCharge(w, boundStatus, boundID)
 		return
 	}
 	result, err := s.psp.Authorize(r.Context(), psp.AuthorizeRequest{

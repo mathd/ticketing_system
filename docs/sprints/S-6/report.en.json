@@ -1,0 +1,1337 @@
+{
+ "schemaVersion": 1,
+ "report": {
+  "id": "S-6-release",
+  "version": 1,
+  "language": "en",
+  "generatedAt": "2026-12-02T09:39:19+00:00",
+  "preparedBy": "claude-opus-5-5",
+  "packetDigest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30",
+  "fictional": false
+ },
+ "project": {
+  "key": "TKT",
+  "name": "Ticketing System"
+ },
+ "sprint": {
+  "vault": "sdlc",
+  "key": "S-6",
+  "name": "Sprint 6: finish started reliability work",
+  "goal": "Finish staff inventory replay handling and the runtime fixes for gateway deadlines, tracing, CLI dispatch and Payments startup.",
+  "state": "active",
+  "startDate": "2026-11-30T09:00:00-05:00",
+  "endDate": "2026-12-14T17:00:00-05:00",
+  "scopeDigest": "7bcc57e9b16f10042c1439107b758b68e375e67fb4efa8cd2c54c972f3b789c2",
+  "closureTask": "TKT-614"
+ },
+ "release": {
+  "repository": "https://github.com/mathd/ticketing_system",
+  "base": {
+   "ref": null,
+   "sha": "cd322a4350092e0155f49b4594daea3c69c2d7f6"
+  },
+  "candidate": {
+   "sha": "217b1c74a64751590d01ee291d5c87624b0dcad2",
+   "url": "https://github.com/mathd/ticketing_system/commit/217b1c74a64751590d01ee291d5c87624b0dcad2"
+  },
+  "publishTag": false,
+  "tag": null
+ },
+ "outcome": {
+  "readiness": "ready",
+  "headline": "Sprint 6 finishes staff inventory replay and the gateway, tracing, CLI and Payments runtime fixes, with eight simplification stories and five corrections from the first sprint review. Four refund-recovery cases stay deferred to TKT-626 under amendment 1.",
+  "summary": "All 16 stories are in the candidate 217b1c74. On that candidate the full gate, the PostgreSQL service smoke, the hermetic smoke, host Chrome with real form submissions, a Payments probe without NATS, seven repeats each of the Catalog correction CLI and the scanner camera journey, a red-first run for TKT-313, and the correction mutants all passed.\n\nRound 1 of the sprint review found seven release gaps after all 11 original stories had reached Done (ten through HUMAN_REVIEW; TKT-616 merged by owner decision D61 after its review stopped). The owner added TKT-632 to TKT-636 to fix six of them and accepted the seventh (G1, four refund-recovery cases) as a deferred deviation to TKT-626. Round 2 found no product defect that blocks. Its findings corrected the closure record. Two items are deferred: VER-2 (runbook rows, TKT-639) and VER-A1 (a test fixture gap, TKT-640). One finding is rejected as a judgment that the owner can see: VER-1, the scanner trims a padded camera value before the request.\n\nNo tag is planned. Readiness is the agents' technical claim. The close needs the owner's approval of the exact sprint, approved brief 170b67a6… (amendment 1), scope digest 7bcc57e9…, candidate and report HTML digest."
+ },
+ "scope": {
+  "summary": "The sprint started with 12 members: 11 stories and the closure task TKT-614. Round 1 of the sprint review found seven gaps (G1 to G7) after all 11 original stories had reached Done: ten through HUMAN_REVIEW, and TKT-616 by the owner's decision D61 after its review stopped. Amendment 1 added TKT-632 to TKT-636 to fix G2 to G7 and accepted G1 as a deferred deviation (TKT-626). All 16 stories are delivered in the candidate. Thirteen follow-ups are in the Backlog with no sprint, two of them (TKT-639, TKT-640) from round 2. The start scope digest is c984d13c… (12 members). The amendment 1 scope digest is 7bcc57e9… (17 members). The sprint identity below gives it in full, and the close approval names it. TKT-289, TKT-505 and TKT-492 stay outside the sprint. One maintenance commit (TKT-584, ci(smoke)) is in the range but is not a member.",
+  "items": [
+   {
+    "key": "TKT-313",
+    "title": "opFingerprint joins with %v, so two different staff requests can hash identically (TKT-296 carve-out)",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "The staff group-placement fingerprint frames its free-text parts. A different request under a reused key is a key reuse, not a replay. Red-first proof on the candidate: tkt313-red.log."
+   },
+   {
+    "key": "TKT-336",
+    "title": "Fix validated runtime review findings: gateway deadlines and tracing, CLI arguments, payments broker independence",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Gateway deadlines before and after response headers, trace propagation and redaction, CLI argument dispatch, and Payments startup without NATS. TKT-632 corrected two gaps that round 1 found."
+   },
+   {
+    "key": "TKT-615",
+    "title": "Keep the original ticket resend key when an order UUID changes case",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "A resend retry after a lookup with a different UUID case keeps the original idempotency key."
+   },
+   {
+    "key": "TKT-616",
+    "title": "Extract the refund and resend handlers from the back-office order page",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "The refund and resend handlers moved out of the order page. Four refund-recovery cases are deferred to TKT-626 (amendment 1, G1)."
+   },
+   {
+    "key": "TKT-617",
+    "title": "Share Catalog rule precedence and re-emission pagination",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Catalog rule precedence and re-emission pagination are shared. TKT-634 corrected cancellation on the final empty page."
+   },
+   {
+    "key": "TKT-618",
+    "title": "Consolidate stored reservation and charge replay responses",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "The two replay sites in Commerce (stored reservation) and the two in Payments (stored charge) share one response writer in each service."
+   },
+   {
+    "key": "TKT-619",
+    "title": "Share transaction steps for named-seat and best-available holds",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Named-seat and best-available holds share their transaction steps."
+   },
+   {
+    "key": "TKT-620",
+    "title": "Simplify live admission checks and isolate scanner camera cleanup",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Live admission checks are simpler and the scanner camera cleanup is isolated. TKT-633 corrected detector selection in a frame."
+   },
+   {
+    "key": "TKT-621",
+    "title": "Share the four wire validators used by both storefront seat pickers",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Both storefront seat pickers use four shared wire validators. TKT-635 added a mounted duplicate-response case for each picker."
+   },
+   {
+    "key": "TKT-622",
+    "title": "Move the post-suite smoke checks into named shell sections",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "The post-suite smoke checks are named shell sections, with the same order and output."
+   },
+   {
+    "key": "TKT-613",
+    "title": "S-6: simplify the combined sprint diff before final validation",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "The simplification phase removed duplicate code and test probes: 7 files, +101/−106."
+   },
+   {
+    "key": "TKT-632",
+    "title": "Gateway: no transport replay of proxied writes, and keep headroom for the pre-header 504 (S-6 correction to TKT-336)",
+    "origin": "added",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Correction to TKT-336 from round 1: the gateway does not replay a proxied write, and the configuration keeps headroom for the pre-header 504."
+   },
+   {
+    "key": "TKT-633",
+    "title": "Scanner: submit the first non-blank detector value in a frame (S-6 correction to TKT-620)",
+    "origin": "added",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Correction to TKT-620 from round 1: the camera hook delivers the first non-blank detector value in a frame to the page unchanged. The shared scan path trims it before the request, as it does for pasted input."
+   },
+   {
+    "key": "TKT-634",
+    "title": "Catalog re-emission: a cancellation on the final empty page returns the error (S-6 correction to TKT-617)",
+    "origin": "added",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Correction to TKT-617 from round 1: a cancellation on the final empty re-emission page returns the error."
+   },
+   {
+    "key": "TKT-635",
+    "title": "Storefront pickers: mounted duplicate-response cases in both picker suites (S-6 correction to TKT-621)",
+    "origin": "added",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Correction to TKT-621 from round 1: each mounted picker refuses a duplicate seat response."
+   },
+   {
+    "key": "TKT-636",
+    "title": "Release documentation corrections found by the S-6 review",
+    "origin": "added",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Corrections that round 1 found, in ADR-027, ADR-042, ADR-064, ADR-073, ADR-088, the ADR index, the scanner state model and the NATS and scanner runbooks. No code changes."
+   }
+  ]
+ },
+ "areas": {
+  "implementation": {
+   "status": "passed",
+   "decision": "HUMAN_REVIEW",
+   "round": 2,
+   "reviewers": [
+    "gpt-6.2-sol"
+   ],
+   "findings": {
+    "raised": 4,
+    "resolved": 4,
+    "deferred": 0
+   },
+   "summary": "Round 2 found no product defect. The code follows the approved brief, the final plans and the effective decisions, and the five round 1 corrections close their findings. The four findings were record defects: missing mutation receipts for TKT-632 to TKT-635 (now run on the candidate, C19), the browser run's provenance (C8), a TKT-636 decision that described refund success as key-only (TKT-636 D7 corrects it), and TKT-633's criterion wording (TKT-633 D5). Four simplification cuts that TKT-613 missed are noted for later: about 17 lines in the gateway proxy options, 40 in the Catalog re-emission setup, 45 in the Catalog keyset queries and 5 in the shared HTTP client.",
+   "evidence": [
+    {
+     "label": "Round 2 implementation area record",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "58111f22b486759023fb7050548c3844fa4bd7b6e6a2a6980787313225547ff0"
+     }
+    },
+    {
+     "label": "S-6 round 2 correction record",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "1e6b7dcc755d52c8c9dbf0112dd1e408001773af93edf5f7459ee4708bd6b866"
+     }
+    }
+   ]
+  },
+  "verification": {
+   "status": "passed",
+   "decision": "HUMAN_REVIEW",
+   "round": 2,
+   "reviewers": [
+    "gpt-6.2-sol"
+   ],
+   "findings": {
+    "raised": 7,
+    "resolved": 5,
+    "deferred": 2
+   },
+   "summary": "The candidate receipts prove the release criteria on real PostgreSQL, the hermetic stack and host Chrome, with red-first and mutation evidence for the changed fixtures. VER-1 is rejected as a code defect: the scanner trims a padded camera value before the request, which the approved TKT-633 plan allows and which the scan path did before the sprint; TKT-633 D5 aligns the criterion wording. VER-2 (pre-existing runbook rows without the 30 s condition) and VER-A1 (a fixture gap in the Catalog runner) are deferred to TKT-639 and TKT-640. The other findings were record corrections. Not proven: physical camera capture and native QR detection, HTTP/2 write non-replay on the wire, coverage and complexity.",
+   "evidence": [
+    {
+     "label": "Round 2 verification area record",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "d930e14f6fb07a871a00c30a3d4192037c25e9e52c622f8ab19df41f020d5215"
+     }
+    },
+    {
+     "label": "S-6 round 2 correction record",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "1e6b7dcc755d52c8c9dbf0112dd1e408001773af93edf5f7459ee4708bd6b866"
+     }
+    }
+   ]
+  },
+  "documentation": {
+   "status": "passed",
+   "decision": "HUMAN_REVIEW",
+   "round": 2,
+   "reviewers": [
+    "gpt-6.2-sol"
+   ],
+   "findings": {
+    "raised": 9,
+    "resolved": 9,
+    "deferred": 0
+   },
+   "summary": "The report states the sprint identity, the exact candidate, the scope and the remaining work, the checks with their limits, the measurements that were not taken, and keeps readiness apart from the owner approval. Round 2 found nine report and record defects. The five initial ones were corrected before the audit: the scanner value boundary, the correction mutants, the browser provenance and spec count, the opt-in skip, and the TKT-613 split. The audit found four more in draft 7: review outcomes stated as passes, the brief digest missing from the approval targets, the C19 links and digest locations, and three imprecise change descriptions. This version corrects them. Checked: English text, offline with no scripts, desktop and narrow width, light and dark theme, and print (33 pages; whole rows leave partly empty pages).",
+   "evidence": [
+    {
+     "label": "Round 2 documentation area record",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "c6cb9f01bd785b700dce75f9a77d184b7f27e09c27486d1b30bba7e56078cb0b"
+     }
+    },
+    {
+     "label": "S-6 round 2 correction record",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "1e6b7dcc755d52c8c9dbf0112dd1e408001773af93edf5f7459ee4708bd6b866"
+     }
+    }
+   ]
+  },
+  "retrospective": {
+   "status": "passed",
+   "decision": "HUMAN_REVIEW",
+   "round": 2,
+   "reviewers": [
+    "gpt-6.2-sol"
+   ],
+   "findings": {
+    "raised": 3,
+    "resolved": 3,
+    "deferred": 0
+   },
+   "summary": "All 11 original stories had reached Done, ten through HUMAN_REVIEW and TKT-616 by owner decision after its review stopped, and round 1 still found seven release gaps. Four were criteria without a distinguishing assertion. Most review effort went to two asynchronous stories (TKT-616, TKT-620). The three round 2 findings concerned the closure record: the browser provenance, repeat links missing from condensed review records, and a wrong scope-digest label in the brief prose. Six process trials are proposed. The owner has selected none.",
+   "evidence": [
+    {
+     "label": "Round 2 retrospective area record",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "0379a11b448428f7e582b422420a1d54ade8d05df90f81ae054f7b5c30c51c44"
+     }
+    },
+    {
+     "label": "S-6 round 2 correction record",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "1e6b7dcc755d52c8c9dbf0112dd1e408001773af93edf5f7459ee4708bd6b866"
+     }
+    }
+   ]
+  }
+ },
+ "checks": [
+  {
+   "id": "C1",
+   "name": "Full local gate on the frozen candidate",
+   "kind": "gate",
+   "required": true,
+   "status": "passed",
+   "command": "make check",
+   "detail": "Exit 0. .gate.verdict: PASS exit=0 head=217b1c74a64751590d01ee291d5c87624b0dcad2 tree=ef954906d705315eaccae841dde5c087888a886b. The value after tree= is the gate digest (scripts/gate.sh --digest), not the Git tree. The Git tree is 73ab5fa419317405f4153face2eda0fb91dc3f35. The run started and ended on a clean worktree at the candidate. The gate covers the Go and TypeScript unit tiers, the PostgreSQL smoke tiers, the broker ACL tests and the generated-file checks. It does not run the hermetic smoke or host Chrome; C7 and C8 do. One opt-in test skips by design: TestCheckoutDashboardInducedSignatures (TKT-337, needs SMOKE_CHECKOUT_DASHBOARD_INDUCE=1, about 16 minutes).",
+   "evidence": [
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    },
+    {
+     "label": "Gate log: evidence/gate.log.gz, sha256 dc5fffc7939a…",
+     "url": null
+    },
+    {
+     "label": "Gate verdict: evidence/gate.verdict.gz, sha256 7f7efd8bedd0…",
+     "url": null
+    },
+    {
+     "label": "Full SHA-256 (uncompressed) of each packet receipt: packet § 6 and evidence/runs.json.gz. Of each correction receipt (C19): evidence/corrections-manifest.json.gz",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C2",
+   "name": "TKT-313 staff replay and refusal, and buyer-hold replay compatibility, on real PostgreSQL",
+   "kind": "integration",
+   "required": true,
+   "status": "passed",
+   "command": "env GOFLAGS=-v SMOKE_PARTS=services-inventory\\ services-rest ./scripts/smoke.sh",
+   "detail": "Exit 0. Each named staff and buyer-hold replay test has one --- PASS line and no failure: the shifted free-text boundary is a key reuse, an operational purpose outside the enum is refused, staff replays store the wrapper bytes, and each buyer-hold row class replays on an identical retry. The same run holds the TKT-618 and TKT-619 PostgreSQL tests (C12, C13). Five tests skip: four opt-in volume measurements and the exchanged-order void guard child, which skips on a fixture insert error (TKT-631).",
+   "evidence": [
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    },
+    {
+     "label": "Service smoke log: evidence/smoke-services.log.gz, sha256 78063a7cd127…",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C3",
+   "name": "TKT-313 regression fails first against the old fingerprint",
+   "kind": "integration",
+   "required": true,
+   "status": "passed",
+   "command": "bash /tmp/sdlc-S-6/TKT-614/r2/post.sh (archived as script-post.sh)",
+   "detail": "On the clean candidate with scratch PostgreSQL: the two named tests pass; with reservations.go set back to the pre-TKT-313 unframed join, go vet exits 0 and both tests fail (a different placement replayed the first as a success); after git checkout the file hash is the same as before and both tests pass. The TKT-313 merge worker had the same failure on its merge tree.",
+   "evidence": [
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    },
+    {
+     "label": "Red-first log: evidence/tkt313-red.log.gz, sha256 b56740c9b1c9…",
+     "url": null
+    },
+    {
+     "label": "Script: evidence/script-post.sh.gz, sha256 8816233e7206…",
+     "url": null
+    },
+    {
+     "label": "Merge-time mutation log: evidence/tkt313-merge-M1-grp-place-legacy-unframed-join.log.gz, sha256 7000d2e76aba…",
+     "url": null
+    },
+    {
+     "label": "Regression test at the candidate",
+     "url": "https://github.com/mathd/ticketing_system/blob/217b1c74a64751590d01ee291d5c87624b0dcad2/services/inventory/internal/store/presale_codes_smoke_test.go"
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C4",
+   "name": "Gateway deadlines, write non-replay, tracing, redaction and CLI dispatch (TKT-336, TKT-632)",
+   "kind": "unit",
+   "required": true,
+   "status": "passed",
+   "command": "go test -v -count=1 ./gateway/cmd/gateway -run \\^Test\\(GatewayProxy\\|ProductionProxyRoutesCarryTheResolvedBudget\\|GatewayStartup\\|GatewayCommandRegistry\\|GatewayDefaultTimeoutsDeliverThePreHeader504\\); go test -v -count=1 ./shared/go/runtimecfg -run \\^Test\\(GatewayHTTPDefaultsAndOverrides\\|GatewayProxyTimeoutFromEnv\\|RequireWriteTimeoutAtLeast\\)\\$; go test -v -count=1 ./shared/go/obs -run \\^Test\\(ServerSpan\\|ClientSpan\\|CapabilityPath\\|SetupExportsNoCapability\\); go test -v -count=1 ./shared/go/cmdline -run \\^TestDispatch; go test -v -count=1 ./services/catalog/internal/api -run \\^TestReopenAcceptsTheGatewayEmptyChunkedWrite\\$",
+   "detail": "All five runs exit 0. go-gateway has 35 --- PASS lines. They include the HTTP/1 write non-replay cases (bodyless and body-carrying writes with an idempotency header; GET, HEAD, OPTIONS and TRACE keep the transport retry), the unwritten-write case and the production 30 s / 35 s pre-header 504 (30.03 s). TestTracePropagation passes in the gate and hermetic logs. HTTP/2 write non-replay is covered by the predicate but has no wire test (ADR-073).",
+   "evidence": [
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    },
+    {
+     "label": "evidence/go-gateway.log.gz, sha256 d64f867a594c…",
+     "url": null
+    },
+    {
+     "label": "evidence/go-runtimecfg.log.gz, sha256 0cf9b5b6b4aa…",
+     "url": null
+    },
+    {
+     "label": "evidence/go-obs.log.gz, sha256 7248ff4312ef…",
+     "url": null
+    },
+    {
+     "label": "evidence/go-cmdline.log.gz, sha256 c3c7bd637b6c…",
+     "url": null
+    },
+    {
+     "label": "evidence/go-catalog-framing.log.gz, sha256 18ab830ca5d4…",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C5",
+   "name": "Payments health with PostgreSQL available and NATS absent (TKT-336)",
+   "kind": "integration",
+   "required": true,
+   "status": "passed",
+   "command": "bash /tmp/sdlc-S-6/TKT-614/r2/payments-probe.sh",
+   "detail": "Exit 0. A Compose project with only payments, payments-migrate and postgres. /healthz and /readyz each answered 200 with the db check ok. The project went down with rc 0 and left no containers. TestPaymentsRuntimeDecoupledFromNATS passes in the gate and hermetic logs.",
+   "evidence": [
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    },
+    {
+     "label": "Probe log: evidence/payments-probe.log.gz, sha256 21e4f06fcccb…",
+     "url": null
+    },
+    {
+     "label": "Containers after teardown: evidence/payments-probe-after.txt.gz, sha256 d063e8d9c5f5…",
+     "url": null
+    },
+    {
+     "label": "Script: evidence/script-payments-probe.sh.gz, sha256 a25bb0154585…",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C6",
+   "name": "NATS broker ACLs still hold",
+   "kind": "integration",
+   "required": true,
+   "status": "passed",
+   "command": "make check; make smoke-hermetic",
+   "detail": "18 TestNATS --- PASS lines in each of the gate and hermetic logs, including a Payments connection with zero subject rights and a service that cannot widen its own durable. No --- FAIL line in either log.",
+   "evidence": [
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    },
+    {
+     "label": "Gate log: evidence/gate.log.gz, sha256 dc5fffc7939a…",
+     "url": null
+    },
+    {
+     "label": "Hermetic log: evidence/hermetic.log.gz, sha256 cc7ab71f3a06…",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C7",
+   "name": "Hermetic smoke on the candidate",
+   "kind": "integration",
+   "required": true,
+   "status": "passed",
+   "command": "make smoke-hermetic",
+   "detail": "Exit 0. The post-suite sections run in the same order as in the gate log (TKT-622): Commerce stopped, two journal-verifier starts, verify-lifecycle twice, reconcile-pins twice. The opt-in TestCheckoutDashboardInducedSignatures skips here too.",
+   "evidence": [
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    },
+    {
+     "label": "Hermetic log: evidence/hermetic.log.gz, sha256 cc7ab71f3a06…",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C8",
+   "name": "Maintained host Chrome suite with real form submissions",
+   "kind": "e2e",
+   "required": true,
+   "status": "passed",
+   "command": "make browser",
+   "detail": "Exit 0. 16 specs, 629 PASS lines, no FAIL line, Chrome 158.0.8127.88. It submits the order resend with a mixed-case lookup (TKT-615), both order actions and the refund abandon and redirect flows (TKT-616), and the scanner camera submission with paste precedence (TKT-620). The run started on the clean candidate. The scanner spec writes timing evidence to the tracked file docs/sprints/S-2/evidence/TKT-559-strict-commits.json (test/browser/lib/scanner-timing.mjs:180). So the post-run record shows that file as modified and gate digest d46de260e9ee7bce3c2eccd297cf87e7a834b64d; HEAD and the Git tree are unchanged. TKT-582 (Backlog) tracks this rewrite. The runner then restored the file. The S-2 file digests before and after are equal, and the next run's pre-run record is clean with gate digest ef954906. The round 2 packet (§ 6) said that every post-run record was clean and counted 14 specs. Both statements are wrong, and this row corrects them.",
+   "evidence": [
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    },
+    {
+     "label": "Browser log: evidence/browser.log.gz, sha256 a9637fd2e4a6…",
+     "url": null
+    },
+    {
+     "label": "Run records: evidence/runs.json.gz, sha256 99ed1b848636…",
+     "url": null
+    },
+    {
+     "label": "S-2 evidence digest before: evidence/s2-evidence-before.sha256.gz, sha256 a0dc71db1230…",
+     "url": null
+    },
+    {
+     "label": "S-2 evidence digest after: evidence/s2-evidence-after.sha256.gz, sha256 a0dc71db1230…",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C9",
+   "name": "Back-office refund and resend handlers, and the tests that protect the TKT-613 cuts",
+   "kind": "unit",
+   "required": true,
+   "status": "passed",
+   "command": "pnpm --dir web/backoffice exec vitest run test/order-actions.test.ts test/mutation-pages.test.ts test/upstream-redirects.test.ts test/unresolved-refunds.test.ts; pnpm --dir web/backoffice exec vitest run --reporter=verbose test/unresolved-refunds.test.ts test/order-actions.test.ts test/mutation-pages.test.ts",
+   "detail": "4 files, 265 tests passed. The verbose run names each test that protects a TKT-613 cut (one finish call ends the claim, one stored claim object, the removed duplicate TTL probes): 3 files, 242 tests passed.",
+   "evidence": [
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    },
+    {
+     "label": "evidence/vitest-backoffice.log.gz, sha256 b58df907c6ec…",
+     "url": null
+    },
+    {
+     "label": "Cut-map log: evidence/cutmap-vitest.log.gz, sha256 984913c2c83b…",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C10",
+   "name": "Catalog rule selection and re-emission, including cancellation on the final empty page (TKT-617, TKT-634)",
+   "kind": "unit",
+   "required": true,
+   "status": "passed",
+   "command": "go test -v -count=1 ./services/catalog/internal/store -run \\^Test\\(SelectPricingRule\\|SelectFeeRules\\|SelectSplitSchedule\\|Split\\); go test -v -count=1 ./services/catalog/cmd/catalog -run \\^TestReemit",
+   "detail": "Both runs exit 0. cancellation_during_the_terminal_empty_list passes for each of the three runners. The candidate list queries pass on PostgreSQL in the service smoke.",
+   "evidence": [
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    },
+    {
+     "label": "evidence/go-catalog-store.log.gz, sha256 aaaaeadfe0ae…",
+     "url": null
+    },
+    {
+     "label": "evidence/go-catalog-reemit.log.gz, sha256 34000cbcb662…",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C11",
+   "name": "Catalog correction CLI republishes a rule-enabled slot, seven repeats",
+   "kind": "integration",
+   "required": true,
+   "status": "passed",
+   "command": "bash /tmp/sdlc-S-6/TKT-614/r2/cli-repeats.sh 7",
+   "detail": "Seven runs on one isolated smoke stack built from the candidate's gate artifacts. Each run has exit 0 and one named --- PASS. The stack went down with rc 0. The same test also passes in the gate and hermetic logs.",
+   "evidence": [
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    },
+    {
+     "label": "Repeat runner log: evidence/cli-repeats.log.gz, sha256 78cacda14671…",
+     "url": null
+    },
+    {
+     "label": "Script: evidence/script-cli-repeats.sh.gz, sha256 feec053dbe3e…",
+     "url": null
+    },
+    {
+     "label": "Seven runs: evidence/cli-run-1.log.gz to cli-run-7.log.gz, sha256 d1545135…, e85c0d30…, 9d2a1798…, 7148d948…, 7a975a3f…, 80b686cf…, 71d5e06b…",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C12",
+   "name": "Commerce and Payments replay from the stored row (TKT-618)",
+   "kind": "integration",
+   "required": true,
+   "status": "passed",
+   "command": "env GOFLAGS=-v SMOKE_PARTS=services-inventory\\ services-rest ./scripts/smoke.sh",
+   "detail": "A stored reservation is answered from its row at the initial lookup; an insert loser is answered from the winner's row; capture 200, decline 402 and timeout 408 replay the same answer at the lookup and at the bind. Capture also exercises the lookup-error fallthrough. The TKT-618 coding summary claimed that fallthrough for each outcome; only capture has it (round 1 VER-A6).",
+   "evidence": [
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    },
+    {
+     "label": "Service smoke log: evidence/smoke-services.log.gz, sha256 78063a7cd127…",
+     "url": null
+    },
+    {
+     "label": "Charge replay test at the candidate",
+     "url": "https://github.com/mathd/ticketing_system/blob/217b1c74a64751590d01ee291d5c87624b0dcad2/services/payments/internal/api/settlement_charge_smoke_test.go"
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C13",
+   "name": "Seated and best-available hold transactions (TKT-619)",
+   "kind": "integration",
+   "required": true,
+   "status": "passed",
+   "command": "env GOFLAGS=-v SMOKE_PARTS=services-inventory\\ services-rest ./scripts/smoke.sh",
+   "detail": "Expired replay, rollback on commit failure, capacity, capacity under contention, idempotent seat order, best-available replay, and no double allocation under concurrent overlapping holds all pass on PostgreSQL.",
+   "evidence": [
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    },
+    {
+     "label": "Service smoke log: evidence/smoke-services.log.gz, sha256 78063a7cd127…",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C14",
+   "name": "Live admission and scanner camera, including seven browser repeats (TKT-620, TKT-633)",
+   "kind": "e2e",
+   "required": true,
+   "status": "passed",
+   "command": "pnpm --dir web/scanner exec vitest run src/use-scanner-camera.test.tsx src/App.test.tsx src/App.exit.test.tsx; bash /tmp/sdlc-S-6/TKT-614/r2/journey-repeats.sh 7",
+   "detail": "Scanner unit tier: 3 files, 83 tests passed, including the mixed-result frames that TKT-633 added. The camera hook selects the first detector value with non-whitespace text and delivers it to the page callback unchanged (use-scanner-camera.ts:141). The page then sends it through the scan path that it shares with the paste form, which removes leading and trailing whitespace before the request (entry-scan.ts:162, behavior since the base cd322a43). So the qr_payload of a padded detector value is the trimmed value. A commercial void committed under the ticket lock decides the scan (service smoke). Seven runs of the scanner browser journey on one stack: each exit 0 with one PASS TKT-620 camera-submission and no FAIL. The journeys use fake capture and a detector double; physical capture and native QR detection are not proven (C17).",
+   "evidence": [
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    },
+    {
+     "label": "evidence/vitest-scanner.log.gz, sha256 ac2a148765ae…",
+     "url": null
+    },
+    {
+     "label": "Repeat runner log: evidence/journey-repeats.log.gz, sha256 cca45ddb70d3…",
+     "url": null
+    },
+    {
+     "label": "Script: evidence/script-journey-repeats.sh.gz, sha256 dab23b052053…",
+     "url": null
+    },
+    {
+     "label": "Seven runs: evidence/journey-run-1.log.gz to journey-run-7.log.gz, sha256 b9d7d68e…, 58b90b7a…, a8c49ddc…, de559680…, 7d500ff7…, eecd7539…, b7310519…",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C15",
+   "name": "Storefront picker decoding with the shared wire validators (TKT-621, TKT-635)",
+   "kind": "unit",
+   "required": true,
+   "status": "passed",
+   "command": "pnpm --dir web/storefront exec vitest run test/wire-primitives.test.ts test/HoldPicker.test.tsx test/SeatMapPicker.test.tsx",
+   "detail": "3 files, 145 tests passed, including one mounted duplicate-response case in each picker suite.",
+   "evidence": [
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    },
+    {
+     "label": "evidence/vitest-storefront.log.gz, sha256 a7adb1ad25f7…",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C16",
+   "name": "Post-suite smoke sections keep their order and literals (TKT-622)",
+   "kind": "other",
+   "required": true,
+   "status": "passed",
+   "command": "go test -tags smoke -v -count=1 ./services/payments/internal/store -run \\^TestSmokeJournalKeyLiterals\\(MatchScript\\|GuardDetectsDrift\\)\\$; make check-check-workflow-trigger check-hermetic-workflow-trigger; bash -c for\\ f\\ in\\ scripts/smoke.sh\\ scripts/smoke-journal.sh\\ scripts/smoke-lifecycle.sh\\ scripts/smoke-reconcile-pins.sh\\;\\ do\\ bash\\ -n\\ \\\"\\$f\\\"\\ \\&\\&\\ echo\\ \\\"bash\\ -n\\ OK\\ \\$f\\\"\\ \\|\\|\\ exit\\ 1\\;\\ done",
+   "detail": "The journal key literals match the script and the drift guard detects a change; both workflow trigger checks pass; bash -n passes for the four smoke scripts. The section order in the gate and hermetic logs is the same (C7).",
+   "evidence": [
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    },
+    {
+     "label": "evidence/go-journal-literals.log.gz, sha256 3e85cfe55db6…",
+     "url": null
+    },
+    {
+     "label": "evidence/workflow-triggers.log.gz, sha256 a632ae1c00ad…",
+     "url": null
+    },
+    {
+     "label": "evidence/bash-syntax.log.gz, sha256 4f002f768b22…",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C19",
+   "name": "Required mutants of the correction tickets fail on the candidate, and the TKT-635 suites pass seven times",
+   "kind": "unit",
+   "required": true,
+   "status": "passed",
+   "command": "bash /tmp/sdlc-S-6/TKT-614/r2/corrections.sh; bash /tmp/sdlc-S-6/TKT-614/r2/corrections-tsc.sh (archived as script-corrections.sh and script-corrections-tsc.sh)",
+   "detail": "Run after the review found that the packet cited only green runs for TKT-632 to TKT-635 (IMPL-1, DOC-2). A scratch worktree at the candidate, clean before and after each step. Unmutated controls pass. Each mutant is applied alone and then restored with git checkout. The three direct edits (TKT-632, TKT-633, TKT-634) are confirmed by an equal file SHA-256 before and after; the two picker patches by a clean git status after the restore. TKT-632: removing markWriteNonReplayable from the proxy rewrite fails seven write cases of TestGatewayProxyDoesNotReplayWritesHTTP1. TKT-633: first-result selection fails four hook cases: three mixed-result frames and the all-blank frame. TKT-634: returning nil on the terminal empty page fails cancellation_during_the_terminal_empty_list for all three runners. TKT-635: each call-site bypass fails its mounted duplicate case (HoldPicker, SeatMapPicker). The three TypeScript mutants type-check. Seven clean runs of the three storefront suites: 145 of 145 each. The ticket-level receipts of the same mutants remain in the member records.",
+   "evidence": [
+    {
+     "label": "S-6 round 2 correction record, item 4",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "1e6b7dcc755d52c8c9dbf0112dd1e408001773af93edf5f7459ee4708bd6b866"
+     }
+    },
+    {
+     "label": "evidence/corrections-manifest.json.gz (full receipt digests), sha256 d5bbfea5c8b4…",
+     "url": null
+    },
+    {
+     "label": "Controls: evidence/corr-00-control.log.gz, sha256 a447a9e12d4c…",
+     "url": null
+    },
+    {
+     "label": "evidence/corr-632-bypass-rewrite.log.gz, sha256 f627d9137c56…",
+     "url": null
+    },
+    {
+     "label": "evidence/corr-633-first-result.log.gz, sha256 82c3932880cd…",
+     "url": null
+    },
+    {
+     "label": "evidence/corr-634-drop-terminal-check.log.gz, sha256 3da03c4a10ac…",
+     "url": null
+    },
+    {
+     "label": "evidence/corr-635-holdpicker-bypass.log.gz, sha256 673e80b7e0f8…",
+     "url": null
+    },
+    {
+     "label": "evidence/corr-635-seatmappicker-bypass.log.gz, sha256 a98ad13f9d5e…",
+     "url": null
+    },
+    {
+     "label": "TKT-635 seven runs: evidence/corr-635-repeat-1.log.gz to corr-635-repeat-7.log.gz, sha256 8f932ccc…, 3d6d6323…, 924e8501…, ac821282…, 70addcd7…, ece7e8d1…, c92bb5c3…",
+     "url": null
+    },
+    {
+     "label": "Type-check: evidence/corr-tsc-mutants.log.gz, sha256 6a75db34a45f…",
+     "url": null
+    },
+    {
+     "label": "Script: evidence/script-corrections.sh.gz, sha256 e0165876e997…",
+     "url": null
+    },
+    {
+     "label": "Script: evidence/script-corrections-tsc.sh.gz, sha256 17e3e29e32c0…",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C17",
+   "name": "Physical camera capture and native QR detection",
+   "kind": "manual",
+   "required": false,
+   "status": "not_run",
+   "command": null,
+   "detail": "No camera hardware was available. The browser journeys use fake capture and a detector double.",
+   "evidence": [],
+   "cost": null
+  },
+  {
+   "id": "C18",
+   "name": "LLM product evaluation",
+   "kind": "llm_eval",
+   "required": false,
+   "status": "not_applicable",
+   "command": null,
+   "detail": "No LLM product behavior is in the sprint scope.",
+   "evidence": [],
+   "cost": null
+  }
+ ],
+ "measurements": [
+  {
+   "metric": "Sprint diff size",
+   "scope": "cd322a43..acaaa71b (before) and cd322a43..0776da47 (after the TKT-613 simplification phase)",
+   "baseline": "+12,020/−2,109",
+   "candidate": "+12,015/−2,109",
+   "tool": "git diff --shortstat and --numstat",
+   "observation": "Before: code +2,774/−1,587, tests +8,926/−494, docs +320/−28. After: code +2,752/−1,587, tests +8,943/−494, docs +320/−28. The phase removed 22 added code lines and added 17 test lines. TKT-613's own change is 7 files, +101/−106. The class rule is the one in the next row. The round 2 packet gave only the totals. TKT-632 to TKT-636 merged after the phase. They change 25 files, +1,070/−93 (0776da47..217b1c74). These are raw line counts, including comments and blank lines."
+  },
+  {
+   "metric": "Release diff by class",
+   "scope": "cd322a43..217b1c74, 107 files",
+   "baseline": null,
+   "candidate": "+13,005/−2,122",
+   "tool": "git diff --numstat",
+   "observation": "Code +2,825/−1,588 (41 files); tests +9,743/−494 (50 files); docs +437/−40 (16 files). A path under docs/ is a doc. A _test.go, .test.ts, .test.tsx, test/ or smoke/ path is a test. Every other path is code, shell included. Tests are 75% of the added lines. No baseline: this is the first sprint that records this split."
+  },
+  {
+   "metric": "Plan-review convergence",
+   "scope": "15 closed members with a plan stage (TKT-313 had none)",
+   "baseline": null,
+   "candidate": "22 rounds, 15 tickets",
+   "tool": "Board review records, saved review JSON, review_round.py history (retrospective audit)",
+   "observation": "Rounds to pass: 12 tickets in 1 round, TKT-336 and TKT-617 in 2, TKT-616 in 6; 62 fixed, 2 noted, 1 rejected, 0 deferred. Counted once per finding through priorFinding. Below High, 61 of 64 findings were fixed (95.3%). That share is near 100%, so the cost test may not have run on Low findings; TKT-632 fixed five Low plan findings. TKT-616 round 5 stopped after its initial lens, and its P5-1 is counted with P4-1. TKT-336's September round 1 kept decisions but no finding inventory, so those findings are unknown, not zero. With the TKT-614 plan review: 66 fixed of 69, and 65 of 68 below High. Rejected does not separate a wrong finding from an intentional choice."
+  },
+  {
+   "metric": "Code-review convergence",
+   "scope": "16 closed members",
+   "baseline": null,
+   "candidate": "30 rounds, 16 tickets",
+   "tool": "Board review records, saved review JSON, review_round.py history (retrospective audit)",
+   "observation": "Rounds to pass: 11 tickets in 1 round, TKT-632 in 2, TKT-313 and TKT-636 in 3, TKT-620 in 4 (cap), TKT-616 STOP in 7; 134 fixed, 7 noted, 2 rejected, 13 deferred. 156 distinct findings at member closeout. Below High, 130 of 152 were fixed (85.5%). The count joins repeat links that the condensed board records of TKT-632 (3) and TKT-636 (4) omit, the TKT-616 R6-4 and R5-4 pair, and the TKT-313 legacy call-site finding across rounds 1 and 2. Three deferrals were fixed later in the sprint (two claim-handle deferrals by TKT-613, TKT-620 R4-2 by TKT-633): with them, 137 fixed, 10 deferred and 133 of 152 below High (87.5%). TKT-616 merged after STOP under owner decision D61. The two Gemini focused checks on TKT-616 are not rounds. A deferred finding can still matter."
+  },
+  {
+   "metric": "Sprint-review convergence",
+   "scope": "Four areas, rounds 1 and 2",
+   "baseline": null,
+   "candidate": "2 rounds",
+   "tool": "S-6 sprint-review records",
+   "observation": "Round 1: 31 findings and seven release gaps (G1 to G7). Round 2: the counts are in the review areas. Round 1 found the seven gaps after all 11 original stories were Done. Ten had reached HUMAN_REVIEW, and TKT-616 merged after STOP. The owner added TKT-632 to TKT-636 for G2 to G7 and accepted G1 (TKT-626). The round 1 documentation audit did not run, because the round stopped before a report draft existed."
+  },
+  {
+   "metric": "Observed effort",
+   "scope": "Operations ledger up to the round 2 packet post",
+   "baseline": null,
+   "candidate": null,
+   "tool": "Operations ledger (retrospective audit)",
+   "observation": "Not separable as totals, so no single value. Partial figures: six timed worker windows total 1 h 26 min 58 s. Thirteen timed member gates total 3 h 31 min 8 s, including one failed run. Four timed member Chrome runs total 16 min 3 s. On the candidate, the 20 runs total 51 min 25 s: gate 16 min 19 s, hermetic smoke 9 min 9 s, Chrome 3 min 57 s, Catalog repeats 58 s, scanner repeats 14 min 4 s. CI wait, review-only time and idle time are n/a. Some ledger intervals are duplicated or inverted. Operations overlap, so the sums are not elapsed time. Model spend was not recorded."
+  },
+  {
+   "metric": "Instrumented coverage and complexity",
+   "scope": "Changed Go and TypeScript paths",
+   "baseline": null,
+   "candidate": null,
+   "tool": null,
+   "observation": "Not measured. The checks used no go test -cover, Vitest --coverage or complexity tool."
+  }
+ ],
+ "risks": [
+  {
+   "id": "VER-1",
+   "severity": "Medium",
+   "area": "verification",
+   "title": "The scanner trims a padded camera value before the request, against TKT-633 COS-1's wording \"unchanged\"",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "Rejected as a code defect, as a judgment the owner can see. The approved TKT-633 plan keeps the value unchanged up to the page callback (D1, D2, plan recap). The shared scan path then trims leading and trailing whitespace for camera and paste input; it did so before the sprint (cd322a43). A QR credential has no meaningful surrounding whitespace, and the trim gives one canonical form. TKT-633 D5 aligns the criterion wording. The implementation audit (IMPL-A2) reached the same reading. No code change.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "TKT-633 D5",
+     "url": null,
+     "ref": {
+      "key": "TKT-633",
+      "digest": "21736eb5e344f2db52f3a926fd43475636a8634333919e023264c0adefc1c856"
+     }
+    },
+    {
+     "label": "Round 2 verification area record",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "d930e14f6fb07a871a00c30a3d4192037c25e9e52c622f8ab19df41f020d5215"
+     }
+    }
+   ]
+  },
+  {
+   "id": "VER-2",
+   "severity": "Medium",
+   "area": "verification",
+   "title": "The scanner runbook's offline-admission rows omit the 30 s decision window",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Pre-existing at cd322a43; TKT-636 did not change these rows. The same runbook states the 30 s limit and the late gateway 504, and the scanner shows no offline instruction at or after 30 s. A fix now needs a new candidate and a full review round.",
+   "followup": "TKT-639",
+   "evidence": [
+    {
+     "label": "Round 2 verification area record",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "d930e14f6fb07a871a00c30a3d4192037c25e9e52c622f8ab19df41f020d5215"
+     }
+    },
+    {
+     "label": "S-6 round 2 correction record",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "1e6b7dcc755d52c8c9dbf0112dd1e408001773af93edf5f7459ee4708bd6b866"
+     }
+    }
+   ]
+  },
+  {
+   "id": "VER-A1",
+   "severity": "Low",
+   "area": "verification",
+   "title": "The Catalog runner fixture does not model a failed list that returns nil rows",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "The production runner checks the list error first (reemit_pages.go:60–65). The fixture gap was first noted in TKT-634 A1-1.",
+   "followup": "TKT-640",
+   "evidence": [
+    {
+     "label": "Round 2 verification area record",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "d930e14f6fb07a871a00c30a3d4192037c25e9e52c622f8ab19df41f020d5215"
+     }
+    }
+   ]
+  },
+  {
+   "id": "RETRO-R1-A1",
+   "severity": "Medium",
+   "area": "retrospective",
+   "title": "The action alert can hide the reconciliation notice when the saved retry disappears during the detail read (round 1, G1)",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Amendment 1 accepted this deviation. TKT-616 COS-2 is not claimed for these cases. The back-office code is unchanged since round 1.",
+   "followup": "TKT-626",
+   "evidence": [
+    {
+     "label": "Amendment 1 brief (G1 accepted; TKT-616 D61)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "170b67a6bdb7d2d859778a22ee772a4f6082be69b2c902247439b8794d54a628"
+     }
+    },
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    }
+   ]
+  },
+  {
+   "id": "RETRO-R1-A2",
+   "severity": "Medium",
+   "area": "retrospective",
+   "title": "Alerts and forms can read the same abandoned refund request differently (round 1, G1)",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Amendment 1 accepted this deviation. TKT-616 COS-2 is not claimed for these cases. The back-office code is unchanged since round 1.",
+   "followup": "TKT-626",
+   "evidence": [
+    {
+     "label": "Amendment 1 brief (G1 accepted; TKT-616 D61)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "170b67a6bdb7d2d859778a22ee772a4f6082be69b2c902247439b8794d54a628"
+     }
+    },
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    }
+   ]
+  },
+  {
+   "id": "RETRO-R1-A3",
+   "severity": "Medium",
+   "area": "retrospective",
+   "title": "An invalid submission keeps only the last unresolved refund it observed (round 1, G1)",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Amendment 1 accepted this deviation. TKT-616 COS-2 is not claimed for these cases. The back-office code is unchanged since round 1.",
+   "followup": "TKT-626",
+   "evidence": [
+    {
+     "label": "Amendment 1 brief (G1 accepted; TKT-616 D61)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "170b67a6bdb7d2d859778a22ee772a4f6082be69b2c902247439b8794d54a628"
+     }
+    },
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    }
+   ]
+  },
+  {
+   "id": "VER-R1-A1",
+   "severity": "Medium",
+   "area": "verification",
+   "title": "A refund request that expires during lookup can disappear from the response (round 1, G1)",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Amendment 1 accepted this deviation. TKT-616 COS-2 is not claimed for these cases. The back-office code is unchanged since round 1.",
+   "followup": "TKT-626",
+   "evidence": [
+    {
+     "label": "Amendment 1 brief (G1 accepted; TKT-616 D61)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "170b67a6bdb7d2d859778a22ee772a4f6082be69b2c902247439b8794d54a628"
+     }
+    },
+    {
+     "label": "Round 2 review packet (S-6 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-6",
+      "digest": "398f19007571067c3dbdfaf91a9055f395a39d61f160b62640db9744fa748a30"
+     }
+    }
+   ]
+  }
+ ],
+ "followups": [
+  {
+   "key": "TKT-623",
+   "title": "Staff replay ignores a changed actor or reason under a reused idempotency key",
+   "reason": "TKT-313 ai-review R3-2. A changed actor or reason under a reused key replays; the defect predates the sprint."
+  },
+  {
+   "key": "TKT-624",
+   "title": "Offer the saved resend key after a malformed resend POST",
+   "reason": "TKT-616 plan review: a crafted resend POST case."
+  },
+  {
+   "key": "TKT-625",
+   "title": "Do not restore a refund or resend retry that an overlapping same-key call already settled",
+   "reason": "Refund and resend completion race found during TKT-616; it predates the extraction."
+  },
+  {
+   "key": "TKT-626",
+   "title": "Simplify the order page's refund guidance: list every open refund request once, by key and terms (TKT-616 follow-up)",
+   "reason": "TKT-616 round 7 findings and the G1 deviation (risks RETRO-R1-A1, RETRO-R1-A2, RETRO-R1-A3, VER-R1-A1)."
+  },
+  {
+   "key": "TKT-627",
+   "title": "Seated replay expiry neither reconciles capacity nor checks the claim UPDATE row count (TKT-619 follow-up)",
+   "reason": "TKT-619 review: seated expired replay does not reconcile capacity; it predates the sprint."
+  },
+  {
+   "key": "TKT-628",
+   "title": "Scanner camera: select the first non-blank QR result and clear guidance on a replacement start (TKT-620 follow-up)",
+   "reason": "TKT-620 round 4 Low findings. TKT-633 resolved its R4-2."
+  },
+  {
+   "key": "TKT-629",
+   "title": "Storefront API modules: use the shared wire validators from wire-primitives (TKT-621 follow-up)",
+   "reason": "TKT-621 review: private wire-validator copies stay in the storefront API modules."
+  },
+  {
+   "key": "TKT-630",
+   "title": "Smoke pin reconciliation: assert the expired-claim pin exists before the first reconcile run (TKT-622 follow-up)",
+   "reason": "TKT-622 review: the pin-reconciliation smoke section does not assert the expired-claim pin first."
+  },
+  {
+   "key": "TKT-631",
+   "title": "Commerce void guard test silently skips: the exchanged-order fixture writes a column that does not exist (TKT-614 finding)",
+   "reason": "Check C2: the exchanged-order void guard child test skips on a fixture insert error."
+  },
+  {
+   "key": "TKT-637",
+   "title": "Storefront SSR tests time out at 30 s under gate load (french-pages, page-call-budget)",
+   "reason": "TKT-632 first gate run: storefront SSR tests time out at 30 s under gate load."
+  },
+  {
+   "key": "TKT-638",
+   "title": "Back office: refund comments claim a first-attempt refusal proves nothing moved",
+   "reason": "TKT-636 review: a back-office comment and test name overstate what a first-attempt refusal proves."
+  },
+  {
+   "key": "TKT-639",
+   "title": "Scanner runbook: limit the offline-admission rows to the 30 s decision window (S-6 VER-2)",
+   "reason": "Risk VER-2."
+  },
+  {
+   "key": "TKT-640",
+   "title": "Catalog re-emission runner: a list failure with nil rows and a live context returns the error (S-6 VER-A1)",
+   "reason": "Risk VER-A1."
+  }
+ ],
+ "retrospective": {
+  "summary": "All 11 original stories had reached Done (ten through HUMAN_REVIEW; TKT-616 by owner decision D61 after its review stopped), and round 1 of the sprint review still found seven release gaps: the gateway could replay a write and had no deadline headroom (TKT-336), the camera ignored a usable value after a blank one (TKT-620), a Catalog command lost a cancellation on the last page (TKT-617), the picker tests did not prove both mounted call sites (TKT-621), and release documentation did not match shipped behavior. Four of these are gaps between a stated criterion and the test that claimed it. The owner added five correction tickets, and the round 2 candidate closes them.\n\nTwo stories took most of the review effort. TKT-616 (refund and resend extraction) needed six plan rounds and stopped at seven code rounds; its fixes kept moving a lost request observation from one page message to another. TKT-620 (camera cleanup) reached the four-round cap as cleanup timing and paste precedence changed after each fix. Both are asynchronous request and resource problems that the plans did not specify as schedules. The refund case points to a design problem in how the resolver keeps observations (TKT-626). The other corrections were local.\n\nThe records limit the measurements. Condensed board records lost some repeat links, one legacy round has no finding inventory, and the ledger has duplicated and inverted intervals and no separate CI or idle events. Effort is given as partial figures.\n\nThe candidates below are agent proposals. The owner has made no selection.",
+  "candidates": [
+   {
+    "id": "P1",
+    "type": "skill",
+    "observation": "Four round 1 gaps were criteria without a distinguishing assertion: TKT-617 kept an empty-page path that failed the cancellation criterion (D5), TKT-620 deferred an in-scope camera case at the cap (D11), TKT-621 dropped the component mutations, and the TKT-336 replay test proved only the keyed transport path. TKT-615 and TKT-619 had assertions that could pass on wrong behavior.",
+    "proposal": "In the sdlc-ticket plan template and review guidance, map each criterion to its distinguishing input or schedule, the visible result and one compiling mutation that must fail at the enforcing tier. Measure whether fewer acceptance gaps reach the sprint review.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 2 retrospective area record",
+      "url": null,
+      "ref": {
+       "key": "S-6",
+       "digest": "0379a11b448428f7e582b422420a1d54ade8d05df90f81ae054f7b5c30c51c44"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P2",
+    "type": "skill",
+    "observation": "TKT-616 decisions D34 and D55 to D63 and TKT-620 decisions D8 to D10 show fixes that moved an asynchronous defect instead of removing it.",
+    "proposal": "For an asynchronous change, the plan records what each action owns, which outcome wins, what the user sees and which hand-off can race, and builds deterministic fixtures from that schedule before review. Compare material fix rounds and late timing findings with S-6.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 2 retrospective area record",
+      "url": null,
+      "ref": {
+       "key": "S-6",
+       "digest": "0379a11b448428f7e582b422420a1d54ade8d05df90f81ae054f7b5c30c51c44"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P3",
+    "type": "skill",
+    "observation": "A paraphrased TKT-313 criterion caused an unwarranted finding. The TKT-621 recap caught a copied TKT-615 plan in a brief. TKT-617 and TKT-619 asked the routing question again. TKT-615 paid for a second audit after an empty REVISE.",
+    "proposal": "Generate review briefs from the current ticket and the final plan digest: verbatim criteria, actual author roles, the routing decision, and verdict rules checked before launch. Count discarded calls and stale inputs.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 2 retrospective area record",
+      "url": null,
+      "ref": {
+       "key": "S-6",
+       "digest": "0379a11b448428f7e582b422420a1d54ade8d05df90f81ae054f7b5c30c51c44"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P4",
+    "type": "process",
+    "observation": "The convergence and effort counts needed manual repair: missing repeat links in condensed TKT-632 and TKT-636 records, a duplicated TKT-615 interval, an inverted TKT-616 interval and no separate CI-complete events.",
+    "proposal": "Keep the complete review JSON and validate its history whenever it carries repeat links. Give each ledger operation a unique ID, real start and end times, and separate CI-complete and merge events. Measure whether a later audit can reproduce the totals from the records.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 2 retrospective area record",
+      "url": null,
+      "ref": {
+       "key": "S-6",
+       "digest": "0379a11b448428f7e582b422420a1d54ade8d05df90f81ae054f7b5c30c51c44"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P5",
+    "type": "process",
+    "observation": "Two TKT-313 gates ended with their sessions and gave no verdict. TKT-616 and TKT-620 ran the full Chrome suite many times, and the seven closure scanner repeats took 14 min 4 s for one journey. The scanner spec rewrites tracked S-2 evidence on each run (TKT-582).",
+    "proposal": "Run the gate as a persistent user unit with a fixed verdict path. Add a single-spec entry point to scripts/browser.sh for fixture iteration, and keep the full run as the required proof. Write generated timing evidence to an explicit output path.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 2 retrospective area record",
+      "url": null,
+      "ref": {
+       "key": "S-6",
+       "digest": "0379a11b448428f7e582b422420a1d54ade8d05df90f81ae054f7b5c30c51c44"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P6",
+    "type": "process",
+    "observation": "The exchanged-order void guard case skips after a schema error while its parent passes (TKT-631).",
+    "proposal": "In the test guidance, a required smoke fixture setup fails its own case at the source. Declared opt-in measurements stay visible as skips.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 2 retrospective area record",
+      "url": null,
+      "ref": {
+       "key": "S-6",
+       "digest": "0379a11b448428f7e582b422420a1d54ade8d05df90f81ae054f7b5c30c51c44"
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "decision": {
+  "approval": {
+   "status": "pending",
+   "approver": null,
+   "decidedAt": null,
+   "ref": null,
+   "sprint": null,
+   "scopeDigest": null,
+   "candidate": null,
+   "reportDigest": null,
+   "reportUrl": null,
+   "tag": null,
+   "note": "The owner approves the exact sprint (S-6), approved brief (amendment 1, digest 170b67a6…, given in full as the board reference of the G1 risks), scope digest, candidate and report HTML digest after publication. No tag is planned."
+  },
+  "tagPublication": {
+   "status": "not_required",
+   "tag": null,
+   "candidate": null,
+   "object": null,
+   "verifiedAt": null,
+   "evidence": []
+  }
+ }
+}

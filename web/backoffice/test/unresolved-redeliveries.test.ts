@@ -87,3 +87,125 @@ describe('an unsettled resend keeps its original key', () => {
     expect(redeliveries.find(ORG, 'order-1')?.idempotencyKey).toBe('key-1');
   });
 });
+
+// TKT-615. Organizer and order ids are UUIDs, and the order parser accepts either case.
+// Staff A can submit an order in upper case and staff B look it up in lower case. Both
+// spellings name one order, so both must find the one saved request. A miss renders a
+// fresh key, and a fresh key is a second request: it claims the tickets again and
+// consumes another slot in the per-order bound (ADR-068).
+//
+// Each UUID has hex letters, so its two spellings differ. One UUID varies at a time,
+// with the other held in one spelling, so each component of the key has its own case.
+describe('an unsettled resend is found under any spelling of its UUIDs', () => {
+  const ORG = 'abcdef01-0000-4000-8000-00000000000a';
+  const ORDER = 'fedcba98-7654-4321-8abc-def012345678';
+  // Mixed case on purpose: the saved key is opaque and must come back byte for byte.
+  const KEY = 'AbCdEf01-2345-4678-9aBc-dEf012345678';
+  let now = 1_000_000;
+  let redeliveries = createUnresolvedRedeliveryTracker(() => now);
+
+  beforeEach(() => {
+    now = 1_000_000;
+    redeliveries = createUnresolvedRedeliveryTracker(() => now);
+  });
+
+  const saved = (orderId: string) => ({ orderId, idempotencyKey: KEY });
+
+  it('finds an upper-case order note under the lower-case order', () => {
+    redeliveries.note(ORG, saved(ORDER.toUpperCase()));
+    expect(redeliveries.find(ORG, ORDER)).toEqual({
+      orderId: ORDER.toUpperCase(),
+      idempotencyKey: KEY,
+    });
+  });
+
+  it('finds a lower-case order note under the upper-case order', () => {
+    redeliveries.note(ORG, saved(ORDER));
+    expect(redeliveries.find(ORG, ORDER.toUpperCase())).toEqual({
+      orderId: ORDER,
+      idempotencyKey: KEY,
+    });
+  });
+
+  it('finds an upper-case organizer note under the lower-case organizer', () => {
+    redeliveries.note(ORG.toUpperCase(), saved(ORDER));
+    expect(redeliveries.find(ORG, ORDER)).toEqual({ orderId: ORDER, idempotencyKey: KEY });
+  });
+
+  it('finds a lower-case organizer note under the upper-case organizer', () => {
+    redeliveries.note(ORG, saved(ORDER));
+    expect(redeliveries.find(ORG.toUpperCase(), ORDER)).toEqual({
+      orderId: ORDER,
+      idempotencyKey: KEY,
+    });
+  });
+
+  it('clears the entry under the upper-case order', () => {
+    redeliveries.note(ORG, saved(ORDER));
+    expect(redeliveries.find(ORG, ORDER)).toEqual(saved(ORDER));
+    redeliveries.clear(ORG, ORDER.toUpperCase());
+    expect(redeliveries.find(ORG, ORDER)).toBeUndefined();
+  });
+
+  it('clears the entry under the upper-case organizer', () => {
+    redeliveries.note(ORG, saved(ORDER));
+    expect(redeliveries.find(ORG, ORDER)).toEqual(saved(ORDER));
+    redeliveries.clear(ORG.toUpperCase(), ORDER);
+    expect(redeliveries.find(ORG, ORDER)).toBeUndefined();
+  });
+
+  // Case folding must not merge different UUIDs. A neighbour that shares one component
+  // keeps its own key, before and after the target is cleared.
+  it('keeps an entry per organizer and per order when it folds case', () => {
+    const OTHER_ORG = 'abcdef01-0000-4000-8000-00000000000b';
+    const OTHER_ORDER = 'fedcba98-7654-4321-8abc-def01234567f';
+    redeliveries.note(ORG.toUpperCase(), saved(ORDER.toUpperCase()));
+    redeliveries.note(OTHER_ORG, { orderId: ORDER, idempotencyKey: 'other-organizer-key' });
+    redeliveries.note(ORG, { orderId: OTHER_ORDER, idempotencyKey: 'other-order-key' });
+
+    expect(redeliveries.find(ORG, ORDER)?.idempotencyKey).toBe(KEY);
+    expect(redeliveries.find(OTHER_ORG.toUpperCase(), ORDER)?.idempotencyKey).toBe(
+      'other-organizer-key',
+    );
+    expect(redeliveries.find(ORG, OTHER_ORDER.toUpperCase())?.idempotencyKey).toBe(
+      'other-order-key',
+    );
+
+    redeliveries.clear(ORG, ORDER);
+    expect(redeliveries.find(ORG, ORDER)).toBeUndefined();
+    expect(redeliveries.find(OTHER_ORG, ORDER)?.idempotencyKey).toBe('other-organizer-key');
+    expect(redeliveries.find(ORG, OTHER_ORDER)?.idempotencyKey).toBe('other-order-key');
+  });
+
+  // The first key is the only one access can resume. A later attempt under the other
+  // spelling is the same order, so it must not replace the first.
+  it('keeps the FIRST request when a later note uses the other spelling', () => {
+    redeliveries.note(ORG, saved(ORDER));
+    redeliveries.note(ORG.toUpperCase(), {
+      orderId: ORDER.toUpperCase(),
+      idempotencyKey: 'a-later-key',
+    });
+    expect(redeliveries.find(ORG.toUpperCase(), ORDER.toUpperCase())).toEqual({
+      orderId: ORDER,
+      idempotencyKey: KEY,
+    });
+  });
+
+  it('expires a request found under the other spelling after the TTL and not before', () => {
+    redeliveries.note(ORG, saved(ORDER));
+    now += UNRESOLVED_REDELIVERY_TTL_MS;
+    expect(redeliveries.find(ORG.toUpperCase(), ORDER.toUpperCase())).toEqual(saved(ORDER));
+    now++;
+    expect(redeliveries.find(ORG.toUpperCase(), ORDER.toUpperCase())).toBeUndefined();
+
+    // The expired entry is gone, not only hidden: a replacement is kept and found.
+    redeliveries.note(ORG.toUpperCase(), {
+      orderId: ORDER.toUpperCase(),
+      idempotencyKey: 'the-replacement-key',
+    });
+    expect(redeliveries.find(ORG, ORDER)).toEqual({
+      orderId: ORDER.toUpperCase(),
+      idempotencyKey: 'the-replacement-key',
+    });
+  });
+});

@@ -7,6 +7,7 @@ import {
   type Read,
   boolean,
   currency,
+  fetchUpstream,
   nonNegativeWholeNumber,
   positiveWholeNumber,
   readJson,
@@ -91,10 +92,15 @@ export type Refund = {
  * verify — the refund **may have happened**, and the only honest thing to render
  * is "retry this exact request", with the idempotency key preserved so the retry
  * is a replay rather than a second refund.
+ *
+ * `abandoned` (TKT-525 S2) is a decided refusal with one specific meaning: an
+ * operator recorded the refund behind this key as abandoned, so nothing will
+ * ever move under it. Commerce sends it as a 409 with `code: refund_abandoned`,
+ * and only that combination is read as this kind.
  */
 export type RefundOutcome =
   | { ok: true; value: Refund }
-  | { ok: false; kind: 'not-found' | 'refused' | 'ambiguous'; message: string };
+  | { ok: false; kind: 'not-found' | 'refused' | 'ambiguous' | 'abandoned'; message: string };
 
 export type RefundRequest = {
   orderId: string;
@@ -102,7 +108,12 @@ export type RefundRequest = {
   reason: string;
   /** From the session. Never from the form — see COS-5. */
   actor: string;
-  organizerId: string;
+  /**
+   * The session's organizer assertion (TKT-287). Commerce verifies it with
+   * catalog's public key and takes the organizer from it; the request body names
+   * no organizer at all. Server-side only — never rendered into a page.
+   */
+  assertion: string;
   idempotencyKey: string;
 };
 
@@ -113,7 +124,7 @@ export async function refundOrder(req: RefundRequest): Promise<RefundOutcome> {
   const credential = commerceStaffCredential();
   try {
     return await withUpstreamDeadline(async (signal) => {
-      const res = await fetch(
+      const res = await fetchUpstream(
         `${COMMERCE_URL}/internal/orders/${encodeURIComponent(req.orderId)}/refunds`,
         {
           method: 'POST',
@@ -121,9 +132,9 @@ export async function refundOrder(req: RefundRequest): Promise<RefundOutcome> {
             'content-type': 'application/json',
             'Idempotency-Key': req.idempotencyKey,
             'X-Commerce-Staff-Write-Token': credential,
+            'X-Catalog-Organizer-Assertion': req.assertion,
           },
           body: JSON.stringify({
-            organizer_id: req.organizerId,
             quantity: req.quantity,
             actor: req.actor,
             reason: req.reason,
@@ -134,6 +145,9 @@ export async function refundOrder(req: RefundRequest): Promise<RefundOutcome> {
 
       const message = await commerceMessage(res);
       if (res.status === 404) return { ok: false, kind: 'not-found', message };
+      if (res.status === 409 && (await commerceCode(res)) === 'refund_abandoned') {
+        return { ok: false, kind: 'abandoned', message: ABANDONED_REFUND_MESSAGE };
+      }
       if (res.status === 400 || res.status === 409) {
         return { ok: false, kind: 'refused', message };
       }
@@ -187,8 +201,90 @@ export async function refundOrder(req: RefundRequest): Promise<RefundOutcome> {
     });
   } catch {
     // The request may have reached commerce and been applied. Never "no refund
-    // happened".
+    // happened". A refused redirect lands here too (ADR-088): the first hop
+    // received the POST, and the redirect target's answer is not Commerce's.
     return { ok: false, kind: 'ambiguous', message: 'Commerce could not be reached.' };
+  }
+}
+
+/**
+ * What the page says when commerce settles a refund key as abandoned. It states the
+ * fact only. It does not say that nothing reached the payment provider: a request
+ * admitted before the abandonment can have reached it (ADR-087 §13). The page adds
+ * the instruction to submit a new refund only when it renders a fresh form and no
+ * other refund outcome is unknown (TKT-616).
+ */
+export const ABANDONED_REFUND_MESSAGE = 'An operator recorded this refund as abandoned.';
+
+/** The instruction that follows an abandonment when the page renders a fresh refund form. */
+export const NEW_REFUND_INSTRUCTION = 'If the buyer is still owed, submit a new refund below.';
+
+/**
+ * The idempotency keys of the refunds that commerce's staff order detail reports as
+ * abandoned, for exactly this organizer and order (TKT-525, ADR-087, TKT-616).
+ *
+ * The saved retry keeps the original key, quantity and reason. The actor comes from
+ * the session of the staff member who submits the retry, and commerce fingerprints
+ * the key over the actor too. Another staff member's retry of that key is therefore a
+ * generic 409, not `refund_abandoned`, so the refund write cannot tell this page that
+ * the key is settled. This read can: it is scoped by the session's verified organizer
+ * assertion, not by the actor.
+ *
+ * One answer is one snapshot of the order's refunds. The page tests the key it
+ * finds in its tracker AFTER this wait, so a key that replaced the one seen before
+ * the read is confirmed only when commerce names it.
+ *
+ * Fails closed. Only a readable 200 that names this order and this organizer
+ * supplies keys, and only rows with a string key and `abandoned === true` count. Any
+ * other answer is the empty set. A redirect is refused before its body is read
+ * (ADR-088), so a redirect target cannot confirm anything. The keys keep their exact
+ * bytes: an idempotency key is opaque.
+ */
+export async function confirmedAbandonedRefundKeys(req: {
+  orderId: string;
+  organizerId: string;
+  /** The session's organizer assertion. Server-side only. */
+  assertion: string;
+}): Promise<ReadonlySet<string>> {
+  // OUTSIDE the try: a missing credential is a configuration defect, not "not confirmed".
+  const credential = commerceStaffCredential();
+  try {
+    return await withUpstreamDeadline(async (signal) => {
+      const res = await fetchUpstream(`${COMMERCE_URL}/internal/orders/${encodeURIComponent(req.orderId)}`, {
+        headers: {
+          'X-Commerce-Staff-Write-Token': credential,
+          'X-Catalog-Organizer-Assertion': req.assertion,
+        },
+        signal,
+      });
+      const keys = new Set<string>();
+      if (res.status !== 200) return keys;
+      const b = responseObject(await res.json(), 'staff order detail');
+      // Case-insensitive, as everywhere else on this console: the form accepts an
+      // uppercase UUID, and commerce answers in canonical lowercase (R3-2). A
+      // mismatch throws, and the catch answers the empty set.
+      sameIdentity(uuid(b.order_id, 'order_id'), req.orderId, 'order_id');
+      sameIdentity(uuid(b.organizer_id, 'organizer_id'), req.organizerId, 'organizer_id');
+      if (!Array.isArray(b.refunds)) return keys;
+      for (const f of b.refunds as unknown[]) {
+        if (typeof f !== 'object' || f === null) continue;
+        const r = f as Record<string, unknown>;
+        if (typeof r.idempotency_key === 'string' && r.abandoned === true) keys.add(r.idempotency_key);
+      }
+      return keys;
+    });
+  } catch {
+    return new Set<string>();
+  }
+}
+
+/** Commerce's machine-readable refusal code, or undefined. */
+async function commerceCode(res: Response): Promise<string | undefined> {
+  try {
+    const b = responseObject(await res.clone().json(), 'commerce error');
+    return typeof b.code === 'string' ? b.code : undefined;
+  } catch {
+    return undefined;
   }
 }
 

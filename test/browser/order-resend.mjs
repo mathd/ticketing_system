@@ -28,7 +28,9 @@ const stamp = Date.now();
 const identifier = `order-resend-${stamp}@example.test`;
 const password = 'correct horse battery staple';
 const reservationId = randomUUID();
-const orderId = randomUUID();
+// The first character is a hex letter, so the upper-case lookup below (TKT-615) always
+// changes the spelling. The rest of the spec submits this lower-case form.
+const orderId = `a${randomUUID().slice(1)}`;
 const guestRef = randomUUID();
 const buyerId = randomUUID();
 const slotId = randomUUID();
@@ -215,6 +217,203 @@ try {
     countAccess(
       `lifecycle_events WHERE event_type='redelivered' AND ticket_id IN (${ticketList})`,
     ) === ticketIds.length,
+  );
+
+  // TKT-615: an ambiguous resend, then a lookup of the same order in upper case.
+  //
+  // The lookup must offer the ORIGINAL key. A fresh key is a second request: it claims
+  // the tickets again and consumes another slot in the per-order bound (ADR-068).
+  //
+  // The ambiguity is real, not simulated. Access commits the request and its attempts
+  // before it resolves the address. With this buyer's address empty, the address client
+  // refuses it, Access answers 500, and the page reports an unconfirmed outcome. The
+  // retry then runs with the address restored and must settle the same attempts.
+  await page.goto(PATH, { waitUntil: 'domcontentloaded' });
+  await page.fill('#order_id', orderId);
+  await submitForm(page, page.getByRole('button', { name: 'Look it up' }));
+  const thirdForm = page.locator("form.refund:has(h2:text(\"Re-send this order's tickets\"))");
+  const ambiguousKey = await thirdForm.locator('input[name="idempotency_key"]').inputValue();
+  check(
+    'the lookup before the ambiguous resend mints a new key',
+    /^[0-9a-f-]{36}$/i.test(ambiguousKey) && ambiguousKey !== key && ambiguousKey !== freshKey,
+    ambiguousKey,
+  );
+  // The key comes from the rendered page and is interpolated into the SQL below, which
+  // runs as the postgres role. Stop here unless it is exactly a UUID.
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ambiguousKey)) {
+    throw new Error(`the rendered resend key is not a UUID: ${JSON.stringify(ambiguousKey)}`);
+  }
+
+  sql(PG, 'commerce', `UPDATE buyer_pii SET email = '' WHERE buyer_id = '${buyerId}'`);
+  try {
+    const ambiguousPost = await submitForm(
+      page,
+      thirdForm.getByRole('button', { name: 'Re-send to the address on file' }),
+    );
+    check(
+      'the ambiguous resend posts the lower-case order',
+      new URLSearchParams(ambiguousPost.postData() ?? '').get('order_id') === orderId,
+      ambiguousPost.postData() ?? '',
+    );
+  } finally {
+    sql(PG, 'commerce', `UPDATE buyer_pii SET email = '${buyerEmail}' WHERE buyer_id = '${buyerId}'`);
+  }
+  const ambiguousText = await page.locator('.refund-result').innerText();
+  check(
+    'the page reports the resend as unconfirmed',
+    ambiguousText.includes('may have gone out'),
+    ambiguousText,
+  );
+  const ambiguousRequest = `organizer_id='${ORGANIZER}' AND idempotency_key='${ambiguousKey}'`;
+  check(
+    'Access committed one request under the ambiguous key',
+    countAccess(`redelivery_requests WHERE ${ambiguousRequest} AND order_id='${orderId}'`) === 1,
+  );
+  check(
+    'both attempts under the ambiguous key are pending',
+    countAccess(
+      `redelivery_attempts WHERE ${ambiguousRequest} AND accepted_at IS NULL AND ticket_id IN (${ticketList})`,
+    ) === ticketIds.length,
+  );
+  check(
+    'the ambiguous resend appended no trail events',
+    countAccess(
+      `lifecycle_events WHERE event_type='redelivered' AND ticket_id IN (${ticketList})`,
+    ) === ticketIds.length,
+  );
+
+  const upperOrderId = orderId.toUpperCase();
+  await page.goto(PATH, { waitUntil: 'domcontentloaded' });
+  await page.fill('#order_id', upperOrderId);
+  await submitForm(page, page.getByRole('button', { name: 'Look it up' }));
+  const statusText = await page.locator('body').innerText();
+  check(
+    'the upper-case lookup renders the completed order',
+    statusText.includes('Commerce reports this order as completed'),
+    statusText.includes('Commerce reports this order as completed') ? '' : statusText.slice(0, 400),
+  );
+  const resumeForm = page.locator('form.refund:has(input[name="_action"][value="resend"])');
+  check('the upper-case lookup renders one resend form', (await resumeForm.count()) === 1);
+  const resumeKey = await resumeForm.locator('input[name="idempotency_key"]').inputValue();
+  check('the upper-case lookup offers the ambiguous key', resumeKey === ambiguousKey, resumeKey);
+  const resumeButton = resumeForm.getByRole('button', { name: 'Retry the same resend' });
+  const canResume = resumeKey === ambiguousKey && (await resumeButton.isVisible());
+  check('the upper-case lookup offers the retry, not a fresh resend', canResume);
+
+  if (canResume) {
+    const requestsBefore = countAccess(`redelivery_requests WHERE order_id='${orderId}'`);
+    const redeliveredEvents = (ticketId) =>
+      countAccess(`lifecycle_events WHERE event_type='redelivered' AND ticket_id='${ticketId}'`);
+    const eventsBefore = ticketIds.map(redeliveredEvents);
+    const retry = await submitForm(page, resumeButton);
+    const posted = new URLSearchParams(retry.postData() ?? '');
+    check('the retry posts to the order console', new URL(retry.url()).pathname === PATH, retry.url());
+    check(
+      'the retry posts the resend, the upper-case order and the original key',
+      posted.get('_action') === 'resend' &&
+        posted.get('order_id') === orderId.toUpperCase() &&
+        posted.get('order_id') !== orderId &&
+        posted.get('idempotency_key') === ambiguousKey,
+      retry.postData() ?? '',
+    );
+
+    const retryResult = page.locator('.refund-result');
+    const retryText = (await retryResult.count()) === 1 ? await retryResult.innerText() : '';
+    // Access's count is the one <strong> in the result line; compare it exactly, so 12 or 22 fail.
+    const retryCount = (await retryResult.count()) === 1 ? (await retryResult.locator('strong').innerText()).trim() : '';
+    check('the page reports the resend for exactly 2 tickets', retryCount === String(ticketIds.length), retryText);
+    const nextForm = page.locator("form.refund:has(h2:text(\"Re-send this order's tickets\"))");
+    check(
+      'the page then offers a fresh resend',
+      (await nextForm.count()) === 1 &&
+        (await nextForm.getByRole('button', { name: 'Re-send to the address on file' }).isVisible()) &&
+        (await nextForm.locator('input[name="idempotency_key"]').inputValue()) !== ambiguousKey,
+    );
+
+    // Access's own record. The upstream call runs inside SSR, so only the database
+    // shows the key Access received and what it did under it.
+    check(
+      'the retry created no further request for the order',
+      countAccess(`redelivery_requests WHERE order_id='${orderId}'`) === requestsBefore,
+    );
+    check(
+      'the retry accepted both attempts under the original key',
+      countAccess(
+        `redelivery_attempts WHERE ${ambiguousRequest} AND accepted_at IS NOT NULL AND ticket_id IN (${ticketList})`,
+      ) === ticketIds.length,
+    );
+    ticketIds.forEach((ticketId, i) => {
+      check(
+        `the retry appended one redelivered event for ticket ${i + 1}`,
+        redeliveredEvents(ticketId) === eventsBefore[i] + 1,
+      );
+    });
+  }
+
+  // TKT-616: a decided refusal. Access holds no tickets for this second completed
+  // order, so it answers 503 "tickets not issued yet" before it saves anything, and
+  // the client reads that as `not-yet`. Nothing is left to resume under the refused
+  // key, so the page answers 200, shows Access's message, and offers a FRESH key.
+  const bareReservationId = randomUUID();
+  const bareOrderId = randomUUID();
+  sql(
+    PG,
+    'commerce',
+    `INSERT INTO reservations
+       (id, organizer_id, hold_id, slot_id, ticket_type_id, buyer_id, quantity,
+        unit_amount, total_amount, face_value_amount, currency, status)
+     VALUES
+       ('${bareReservationId}', '${ORGANIZER}', '${randomUUID()}', '${slotId}',
+        '${ticketTypeId}', '${buyerId}', 1, 1250, 1250, 1250, 'EUR', 'completed');
+     INSERT INTO orders
+       (id, reservation_id, status, idempotency_key, request_fingerprint, guest_order_ref)
+     VALUES
+       ('${bareOrderId}', '${bareReservationId}', 'completed', 'browser-resend-bare-${stamp}',
+        'browser-resend-bare-${stamp}', '${randomUUID()}');`,
+  );
+  await page.goto(PATH, { waitUntil: 'domcontentloaded' });
+  await page.fill('#order_id', bareOrderId);
+  await submitForm(page, page.getByRole('button', { name: 'Look it up' }));
+  const bareForm = page.locator('form.refund:has(input[name="_action"][value="resend"])');
+  check('the order without tickets renders one resend form', (await bareForm.count()) === 1);
+  const refusedKey = await bareForm.locator('input[name="idempotency_key"]').inputValue();
+
+  const refusedPost = await submitForm(
+    page,
+    bareForm.getByRole('button', { name: 'Re-send to the address on file' }),
+  );
+  const refusedFields = new URLSearchParams(refusedPost.postData() ?? '');
+  check(
+    'the refused resend posts its order and key to the order console',
+    new URL(refusedPost.url()).pathname === PATH &&
+      refusedFields.get('_action') === 'resend' &&
+      refusedFields.get('order_id') === bareOrderId &&
+      refusedFields.get('idempotency_key') === refusedKey,
+    `${refusedPost.url()} ${refusedPost.postData() ?? ''}`,
+  );
+  const refusedStatus = (await refusedPost.response())?.status();
+  check('the Back Office answers 200 for the decided refusal', refusedStatus === 200, String(refusedStatus));
+  const refusal = page.locator('.refund-result p.error');
+  const refusalText = (await refusal.count()) === 1 ? (await refusal.innerText()).trim() : '';
+  check('the page shows the Access refusal exactly', refusalText === 'tickets not issued yet', refusalText);
+  const afterRefusal = page.locator('form.refund:has(input[name="_action"][value="resend"])');
+  const afterKey = (await afterRefusal.count()) === 1
+    ? await afterRefusal.locator('input[name="idempotency_key"]').inputValue()
+    : '';
+  check(
+    'the page then offers a fresh resend key',
+    /^[0-9a-f-]{36}$/i.test(afterKey) &&
+      afterKey !== refusedKey &&
+      (await afterRefusal.getByRole('button', { name: 'Re-send to the address on file' }).isVisible()),
+    `${refusedKey} -> ${afterKey}`,
+  );
+  check(
+    'the page does not say the refused mail may have gone out',
+    !(await page.locator('.refund-result').innerText()).includes('may have gone out'),
+  );
+  check(
+    'Access saved no resend request for the order without tickets',
+    countAccess(`redelivery_requests WHERE order_id='${bareOrderId}'`) === 0,
   );
 } finally {
   await browser.close();

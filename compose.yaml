@@ -59,7 +59,10 @@ x-go-service: &go-service
 
 services:
   postgres:
-    image: postgres:18.4-bookworm@sha256:1961f96e6029a02c3812d7cb329a3b03a3ac2bb067058dec17b0f5596aca9296
+    # Hold on PostgreSQL 18. TKT-597 does the upgrade to 19. A major upgrade
+    # needs pg_upgrade or a dump and restore of existing volumes. It also
+    # needs an ADR-007 amendment and a new check of the PostgreSQL ADR claims.
+    image: postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
     restart: unless-stopped
     environment:
       # No committed password (ai-review S11). The superuser's was the literal
@@ -92,7 +95,7 @@ services:
       start_period: 30s
 
   nats:
-    image: nats:2.14.4-alpine3.22@sha256:f2123f533c2b0cada0a5c5ec434fb2b8cfe1cf220215ef9d7517e1372917ad66
+    image: nats:2.15.3-alpine3.22@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
     restart: unless-stopped
     # file-backed JetStream store on a named volume: streams survive
     # container recreation (ADR-007 durability)
@@ -103,15 +106,12 @@ services:
     environment:
       # NATS server publisher ACL credentials (TKT-170, ADR-072).
       # Held by nats to configure per-user authorization in nats-server.conf.
-      # NATS_INVENTORY_REPROCESS_PASSWORD is intentionally delivered ONLY here
-      # and never to the inventory container.
       # Wrapped in quotes so NATS internal config lexer (conf/parse.go parseEnv)
       # parses environment variable expansions as strings even when a random hex
       # draw resembles scientific notation (e.g. 34e084f3).
       NATS_ADMIN_PASSWORD: "\"${NATS_ADMIN_PASSWORD:?no default is shipped - run 'make up' once to generate a local credential}\""
       NATS_CATALOG_PASSWORD: "\"${NATS_CATALOG_PASSWORD:?no default is shipped - run 'make up' once to generate a local credential}\""
       NATS_INVENTORY_PASSWORD: "\"${NATS_INVENTORY_PASSWORD:?no default is shipped - run 'make up' once to generate a local credential}\""
-      NATS_INVENTORY_REPROCESS_PASSWORD: "\"${NATS_INVENTORY_REPROCESS_PASSWORD:?no default is shipped - run 'make up' once to generate a local credential}\""
       NATS_COMMERCE_PASSWORD: "\"${NATS_COMMERCE_PASSWORD:?no default is shipped - run 'make up' once to generate a local credential}\""
       NATS_PAYMENTS_PASSWORD: "\"${NATS_PAYMENTS_PASSWORD:?no default is shipped - run 'make up' once to generate a local credential}\""
       NATS_ACCESS_PASSWORD: "\"${NATS_ACCESS_PASSWORD:?no default is shipped - run 'make up' once to generate a local credential}\""
@@ -123,8 +123,25 @@ services:
 
   # One-shot: provisions the PLATFORM stream (ADR-007) at stack init.
   # Idempotent; the smoke suite asserts the stream EXISTS, it no longer creates it.
+  #
+  # It also pre-provisions the two PLURAL-filter service durables (TKT-327, ADR-034
+  # amendment): inventory-catalog-offering and access-ticket-issuer. Those services
+  # hold no CREATE grant for them, because a plural-filter create request carries
+  # its filters in the BODY, where no subject permission can constrain them
+  # (ADR-072 §5). Each service binds to its durable and refuses to start when the
+  # durable is missing or differs from its consumerConfig(). The configs are the
+  # committed files in deploy/nats/consumers/; a change to a consumer's config
+  # changes the code and its file together (a unit test per service compares the
+  # default file with the code).
+  #
+  # INFO first, ADD only when absent: an existing durable (one the old service
+  # code created, or one from an earlier run) keeps its cursor and is NOT updated
+  # here. If it differs, the service refuses it and an operator reconciles it
+  # (docs/development.md). access's file is selectable because its BackOff must
+  # agree with ACCESS_EVENT_RETRY_BACKOFF; scripts/stack-env.sh selects the
+  # .smoke.json variant for the isolated stacks.
   nats-init:
-    image: natsio/nats-box:0.19.7@sha256:ffce8bd103383f179f8c7f11cf645726acf5d17280706c530c3b342dbe16334c
+    image: natsio/nats-box:0.20.2@sha256:5162fca0f56ebe6f78e612e1ded143ce978e088393476033020e6251358dba6f
     depends_on:
       nats:
         condition: service_healthy
@@ -132,6 +149,8 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     environment:
       NATS_ADMIN_PASSWORD: ${NATS_ADMIN_PASSWORD:?no default is shipped - run 'make up' once to generate a local credential}
+    volumes:
+      - ./deploy/nats/consumers:/consumers:ro
     command:
       # set -e: each provisioning compound must fail the init job itself —
       # without it, only the LAST compound's status survives the semicolons
@@ -141,6 +160,12 @@ services:
         nats --server nats://platform-admin:${NATS_ADMIN_PASSWORD}@nats:4222 stream info PLATFORM >/dev/null 2>&1 ||
         nats --server nats://platform-admin:${NATS_ADMIN_PASSWORD}@nats:4222 stream add PLATFORM
         --subjects "platform.>" --storage file --retention limits --defaults;
+        nats --server nats://platform-admin:${NATS_ADMIN_PASSWORD}@nats:4222 consumer info PLATFORM inventory-catalog-offering >/dev/null 2>&1 ||
+        nats --server nats://platform-admin:${NATS_ADMIN_PASSWORD}@nats:4222 consumer add PLATFORM inventory-catalog-offering
+        --config /consumers/inventory-catalog-offering.json;
+        nats --server nats://platform-admin:${NATS_ADMIN_PASSWORD}@nats:4222 consumer info PLATFORM access-ticket-issuer >/dev/null 2>&1 ||
+        nats --server nats://platform-admin:${NATS_ADMIN_PASSWORD}@nats:4222 consumer add PLATFORM access-ticket-issuer
+        --config /consumers/${NATS_ACCESS_TICKET_ISSUER_CONFIG:-access-ticket-issuer.json};
         nats --server nats://platform-admin:${NATS_ADMIN_PASSWORD}@nats:4222 consumer info PLATFORM access-lifecycle-integrity-operator >/dev/null 2>&1 ||
         nats --server nats://platform-admin:${NATS_ADMIN_PASSWORD}@nats:4222 consumer add PLATFORM access-lifecycle-integrity-operator
         --filter "platform.access.lifecycle-integrity.alarm" --pull --deliver all --ack explicit --defaults;
@@ -152,8 +177,20 @@ services:
         --filter "platform.access.admission-policy-conflict.alarm" --pull --deliver all --ack explicit --defaults
 
   lgtm:
-    image: grafana/otel-lgtm:0.30.0@sha256:46ca028e294bd728e8e930a28e887f640a8f2a9533cc283f79bcc6ab73d2ffd8
+    image: grafana/otel-lgtm:0.41.1@sha256:1b852b77d7bcadb7699bfe7c78a51d059dff85168de674728cf7abf4474645e5
     restart: unless-stopped
+    # TKT-337: the versioned checkout-path dashboard. Mount the provider as ONE
+    # file: a directory mount over the image's provisioning/dashboards would
+    # hide the image's own provider files. Grafana reads the provider at start-up
+    # and then polls /ticketing-dashboards for changes to the JSON.
+    # TKT-338: the local checkout-path 5xx alert rule, also ONE file, beside the
+    # image's alerting sample. Grafana reads it at start-up only, so an edit
+    # (in place: a new inode breaks the file mount) needs
+    # `docker compose restart lgtm`.
+    volumes:
+      - ./deploy/grafana/provisioning/dashboards/checkout-path.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/checkout-path.yaml:ro
+      - ./deploy/grafana/dashboards:/ticketing-dashboards:ro
+      - ./deploy/grafana/provisioning/alerting/checkout-5xx.yaml:/otel-lgtm/grafana/conf/provisioning/alerting/checkout-5xx.yaml:ro
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:3000/api/health || exit 1"]
       interval: 10s
@@ -184,12 +221,13 @@ services:
       # Held by catalog and the back office and nothing else — deliberately NOT in
       # the shared &go-env anchor, which every service inherits.
       CATALOG_STAFF_WRITE_TOKEN: ${CATALOG_STAFF_WRITE_TOKEN:?no default is shipped - run 'make up' once to generate a local credential}
-      # TKT-245: the key catalog SIGNS organizer assertions with. Held by catalog
-      # alone — the back office receives minted assertions in the sign-in
-      # response and never the key, which is what makes the assertion a boundary
-      # rather than a formality. Catalog refuses to start when it equals either
-      # credential above.
-      CATALOG_ORGANIZER_ASSERTION_KEY: ${CATALOG_ORGANIZER_ASSERTION_KEY:?no default is shipped - run 'make up' once to generate a local signing key}
+      # TKT-245, TKT-287: the Ed25519 seed catalog SIGNS organizer assertions
+      # with. Held by catalog alone — the back office receives minted assertions
+      # in the sign-in response and never the key, and other services get only
+      # the public half (COMMERCE_ORGANIZER_ASSERTION_PUBLIC_KEYS), which mints
+      # nothing. Catalog refuses to start when it equals either credential above.
+      CATALOG_ORGANIZER_ASSERTION_SIGNING_KEY: ${CATALOG_ORGANIZER_ASSERTION_SIGNING_KEY:?run `make up` once to generate local signing keys}
+      CATALOG_ORGANIZER_ASSERTION_KID: ${CATALOG_ORGANIZER_ASSERTION_KID:-catalog-org/local-v1}
     # Catalog's internal surface is deliberately not routed through the gateway
     # (public edge), same as inventory's. Since TKT-210 that surface includes the
     # cache kill-switch (GET/PUT /internal/cache-control), which an operator must be
@@ -257,10 +295,15 @@ services:
       # money credential alongside the shared one (ai-review S8). It refuses to
       # start if any two of its four credentials are equal.
       PAYMENTS_INTERNAL_TOKEN: ${PAYMENTS_INTERNAL_TOKEN:?no default is shipped - run 'make up' once to generate a local credential}
-      # TKT-194: the back office's credential, checked on the staff refund and on
-      # nothing else. Held by commerce and the back office only — deliberately NOT
+      # TKT-194: the back office's credential, checked on the staff refund, void
+      # and order read, each only with a verified organizer assertion (TKT-287). Held by commerce and the back office only — deliberately NOT
       # in the shared &go-env anchor.
       COMMERCE_STAFF_WRITE_TOKEN: ${COMMERCE_STAFF_WRITE_TOKEN:?no default is shipped - run 'make up' once to generate a local credential}
+      # TKT-287: catalog's PUBLIC organizer-assertion keyring. With it commerce
+      # verifies which organizer a staff refund, void or order read is for. A
+      # public key mints nothing: catalog's signing seed must never appear in this
+      # service's environment, and smoke_test.go asserts that on the rendered config.
+      COMMERCE_ORGANIZER_ASSERTION_PUBLIC_KEYS: ${COMMERCE_ORGANIZER_ASSERTION_PUBLIC_KEYS:?run `make up` once to generate local signing keys}
       # The HMAC key for customer checkout assertions (TKT-221). Commerce-only:
       # nothing else mints or verifies them, and the storefront deliberately gets
       # NO credential (ADR-049 §1) — it forwards an assertion the customer earned
@@ -290,16 +333,14 @@ services:
   payments:
     <<: *go-service
     depends_on:
-      <<: *go-deps
+      postgres:
+        condition: service_healthy
       payments-migrate:
         condition: service_completed_successfully
     build: { context: ., dockerfile: build/go.Dockerfile, args: { PKG: ticketing/services/payments/cmd/payments } }
     environment:
       <<: *go-env
       DATABASE_URL: postgres://payments:${PAYMENTS_DB_PASSWORD}@postgres:5432/payments
-      # Per-service NATS credential (TKT-170, ADR-072). Held by payments alone —
-      # deliberately NOT in the shared &go-env anchor. Publishes and subscribes nothing.
-      NATS_URL: nats://payments:${NATS_PAYMENTS_PASSWORD:?no default is shipped - run 'make up' once to generate a local credential}@nats:4222
       # Payments authenticates its internal surface on THIS, not on the shared
       # INTERNAL_SERVICE_TOKEN every service holds (ai-review S8). Commerce is the
       # only caller and holds both; nothing else needs the money surface.
@@ -344,7 +385,7 @@ services:
     environment:
       # DDL only, so no lifecycle key material here: migrate cannot sign, and
       # giving it the seed would imply it could.
-      DATABASE_URL: postgres://access:${ACCESS_DB_PASSWORD}@postgres:5432/access
+      DATABASE_URL: postgres://access:${ACCESS_DB_PASSWORD}@postgres:5432/access?sslmode=disable
 
   # Adopts pre-0003 lifecycle history into the signed chain (ADR-021 §D9).
   #
@@ -365,7 +406,7 @@ services:
       access-migrate:
         condition: service_completed_successfully
     environment:
-      DATABASE_URL: postgres://access:${ACCESS_DB_PASSWORD}@postgres:5432/access
+      DATABASE_URL: postgres://access:${ACCESS_DB_PASSWORD}@postgres:5432/access?sslmode=disable
       ACCESS_LIFECYCLE_PRIVATE_KEY: ${ACCESS_LIFECYCLE_PRIVATE_KEY:?run `make up` once to generate local signing keys}
       ACCESS_LIFECYCLE_KID: ${ACCESS_LIFECYCLE_KID:-access-lifecycle/local-v1}
       ACCESS_LIFECYCLE_PUBLIC_KEYS: ${ACCESS_LIFECYCLE_PUBLIC_KEYS:?run `make up` once to generate local signing keys}
@@ -383,11 +424,16 @@ services:
     build: { context: ., dockerfile: build/go.Dockerfile, args: { PKG: ticketing/services/access/cmd/access } }
     environment:
       <<: *go-env
-      DATABASE_URL: postgres://access:${ACCESS_DB_PASSWORD}@postgres:5432/access
+      # Explicit sslmode=disable on all three Access URLs: every Access command
+      # refuses any other form (TKT-557, ADR-085 D21). This PostgreSQL has no TLS.
+      DATABASE_URL: postgres://access:${ACCESS_DB_PASSWORD}@postgres:5432/access?sslmode=disable
       # Per-service NATS publisher/subscriber credential (TKT-170, ADR-072). Held by
       # access alone — deliberately NOT in the shared &go-env anchor.
       NATS_URL: nats://access:${NATS_ACCESS_PASSWORD:?no default is shipped - run 'make up' once to generate a local credential}@nats:4222
       COMMERCE_URL: http://commerce:8080
+      # The ticket bundle's performance time zones (TKT-365, ADR-083). Access refuses
+      # to start without it.
+      CATALOG_URL: http://catalog:8080
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
       # No default: `make up` mints this pair per clone (ai-review S5). Until
       # then an all-zero Ed25519 seed shipped as an ACTIVE default, so anyone
@@ -546,6 +592,12 @@ services:
       - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
     environment:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
+      # The same local export cadence as the &go-env services (TKT-337, decision D1).
+      # At the SDK default of 60 s the gateway's dashboard panels lag the other
+      # services by up to a minute, and a 1-minute rate() never shows the gateway.
+      OTEL_METRIC_EXPORT_INTERVAL: "5000"
+      OTEL_BSP_SCHEDULE_DELAY: "1000"
+      OTEL_BLRP_SCHEDULE_DELAY: "1000"
       CATALOG_URL: http://catalog:8080
       INVENTORY_URL: http://inventory:8080
       COMMERCE_URL: http://commerce:8080
@@ -556,8 +608,13 @@ services:
       BACKOFFICE_URL: http://backoffice:8080
       HTTP_READ_HEADER_TIMEOUT: ${HTTP_READ_HEADER_TIMEOUT:-5s}
       HTTP_READ_TIMEOUT: ${HTTP_READ_TIMEOUT:-15s}
-      HTTP_WRITE_TIMEOUT: ${HTTP_WRITE_TIMEOUT:-30s}
+      # The gateway's defaults differ from the &go-env services (TKT-336, ADR-073):
+      # 30s <= GATEWAY_PROXY_TIMEOUT and GATEWAY_PROXY_TIMEOUT + 5s <= HTTP_WRITE_TIMEOUT
+      # (TKT-632). A shared HTTP_WRITE_TIMEOUT override still reaches the gateway; with
+      # the default proxy budget, an override below 35s stops it.
+      HTTP_WRITE_TIMEOUT: ${HTTP_WRITE_TIMEOUT:-35s}
       HTTP_IDLE_TIMEOUT: ${HTTP_IDLE_TIMEOUT:-60s}
+      GATEWAY_PROXY_TIMEOUT: ${GATEWAY_PROXY_TIMEOUT:-30s}
     depends_on:
       catalog: { condition: service_healthy }
       inventory: { condition: service_healthy }

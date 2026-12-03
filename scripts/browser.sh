@@ -28,6 +28,17 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # its own slot so the two stacks can be up at once in one worktree (TKT-228).
 . "$ROOT/scripts/stack-env.sh" browser
 
+# The origin commerce builds password-reset links on (TKT-366). compose.yaml defaults
+# PUBLIC_BASE_URL to http://localhost:8080, which is NOT this stack: it is the gateway of
+# a developer's `make up` stack, when one is running. The reset spec follows the link
+# exactly as it is stored in mail_outbox, so with the default it would open the link on
+# the developer's stack, not on this one. Point it at this stack's own gateway.
+#
+# Here and not in stack-env.sh, so the smoke stack is unchanged: no smoke test follows a
+# mailed link, it only reads the token out of it. Access gets the same value; it only
+# hashes the ticket link into a log line, so no spec reads it.
+export PUBLIC_BASE_URL="http://localhost:${GATEWAY_PORT}"
+
 # Fast path only (host-built artifacts, compose.smoke.yaml), deliberately not
 # `make up`. Same images, same wiring, same gateway — only the build source
 # differs, and none of what this gate checks lives in the build, so paying for
@@ -130,6 +141,14 @@ run_specs() {
   access="$(compose ps -q access)"
   [ -n "$access" ] || { echo "browser: access container not found" >&2; exit 1; }
 
+  # The back office container, for refund-redirected.mjs (TKT-602): it starts a
+  # second back office on the host with this one's staff credentials, read from
+  # the container's configuration so no credential goes on a command line, and
+  # points it at the published service ports below.
+  local backoffice
+  backoffice="$(compose ps -q backoffice)"
+  [ -n "$backoffice" ] || { echo "browser: backoffice container not found" >&2; exit 1; }
+
   local failed=0
   for spec in "${specs[@]}"; do
     echo "=== $(basename "$spec")"
@@ -139,6 +158,8 @@ run_specs() {
         INTERNAL_SERVICE_TOKEN="$INTERNAL_SERVICE_TOKEN" node "$spec" || failed=1
     else
       BASE="http://localhost:${GATEWAY_PORT}" POSTGRES_CONTAINER="$pg" CATALOG_CONTAINER="$catalog" ACCESS_CONTAINER="$access" \
+        BACKOFFICE_CONTAINER="$backoffice" CATALOG_PORT="$CATALOG_PORT" INVENTORY_PORT="$INVENTORY_PORT" \
+        COMMERCE_PORT="$COMMERCE_PORT" ACCESS_PORT="$ACCESS_PORT" \
         node "$spec" || failed=1
     fi
   done

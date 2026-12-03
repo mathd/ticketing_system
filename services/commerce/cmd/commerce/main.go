@@ -35,6 +35,7 @@ import (
 	"ticketing/shared/httpx"
 	"ticketing/shared/mail"
 	"ticketing/shared/obs"
+	"ticketing/shared/organizerassertion"
 	"ticketing/shared/runtimecfg"
 )
 
@@ -59,12 +60,17 @@ func main() {
 
 // subcommands keeps operator commands in the path main executes. The parked-order and
 // wedged-exchange commands are the supported way to resume work that automated recovery
-// has stopped claiming (TKT-146 and TKT-255).
+// has stopped claiming (TKT-146 and TKT-255). record-refund-outcome records an operator's
+// outcome for a failed post-purchase refund (TKT-525). list-settled-unswitched-exchanges lists
+// settled exchanges whose ticket switch never happened, and abandon-exchange abandons one whose
+// source Access admitted (TKT-498).
 type commandCallbacks struct {
 	migrate                                                      func() error
 	healthcheck                                                  func() int
 	enrolReseller, revokeReseller, listResellers                 func([]string) error
 	listParked, unparkOrder, listWedgedExchanges, unwindExchange func([]string) error
+	recordRefundOutcome                                          func([]string) error
+	listSettledUnswitchedExchanges, abandonExchange              func([]string) error
 }
 
 func productionCommandCallbacks() commandCallbacks {
@@ -73,6 +79,9 @@ func productionCommandCallbacks() commandCallbacks {
 		enrolReseller: enrolReseller, revokeReseller: revokeReseller, listResellers: listResellers,
 		listParked: listParked, unparkOrder: unparkOrder,
 		listWedgedExchanges: listWedgedExchanges, unwindExchange: unwindExchange,
+		recordRefundOutcome:            recordRefundOutcome,
+		listSettledUnswitchedExchanges: listSettledUnswitchedExchanges,
+		abandonExchange:                abandonExchange,
 	}
 }
 
@@ -91,6 +100,10 @@ func commandRegistry(callbacks commandCallbacks) cmdline.Registry {
 		"unpark-order":          cmdline.WithArgs(callbacks.unparkOrder),
 		"list-wedged-exchanges": cmdline.WithArgs(callbacks.listWedgedExchanges),
 		"unwind-exchange":       cmdline.WithArgs(callbacks.unwindExchange),
+		"record-refund-outcome": cmdline.WithArgs(callbacks.recordRefundOutcome),
+		// TKT-498: settled exchanges whose ticket switch never happened.
+		"list-settled-unswitched-exchanges": cmdline.WithArgs(callbacks.listSettledUnswitchedExchanges),
+		"abandon-exchange":                  cmdline.WithArgs(callbacks.abandonExchange),
 	}
 }
 
@@ -139,10 +152,32 @@ func port() string {
 
 // staffWriteTokenEnv names the back office's commerce credential (TKT-194).
 // It opens three operations — the staff refund, the comped-order void (TKT-171)
-// and the staff order read (TKT-201) — where INTERNAL_SERVICE_TOKEN opens every
+// and the staff order read (TKT-201), each only with a verified organizer
+// assertion since TKT-287 — where INTERNAL_SERVICE_TOKEN opens every
 // service's internal surface. The narrow set is the point, and
 // api/staff_credential_test.go is what keeps it narrow.
 const staffWriteTokenEnv = "COMMERCE_STAFF_WRITE_TOKEN"
+
+// organizerAssertionKeysEnv names catalog's PUBLIC organizer-assertion keyring
+// (TKT-287, ADR-058): `kid=<raw-standard-base64 Ed25519 public key>,…`. With it,
+// commerce verifies which organizer a staff refund, void or order read is for.
+// Public keys mint nothing, so commerce holds no organizer-assertion secret.
+const organizerAssertionKeysEnv = "COMMERCE_ORGANIZER_ASSERTION_PUBLIC_KEYS"
+
+// organizerAssertionsFromEnv loads the keyring. Required: without it every staff
+// operation answers 404, which is indistinguishable from "no such order" and
+// would arrive as a support ticket rather than a deployment failure.
+func organizerAssertionsFromEnv() (*organizerassertion.Verifier, error) {
+	raw := os.Getenv(organizerAssertionKeysEnv)
+	if raw == "" {
+		return nil, fmt.Errorf("%s required", organizerAssertionKeysEnv)
+	}
+	verifier, err := organizerassertion.ParseKeyring(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", organizerAssertionKeysEnv, err)
+	}
+	return verifier, nil
+}
 
 // assertionKeyEnv names the HMAC key for customer checkout assertions (TKT-221).
 // It lets a holder attribute a checkout to any customer, and nothing else.
@@ -339,6 +374,10 @@ func run() error {
 	if err := credentialsAreDistinct(token, staffWriteToken, assertionKey, paymentsToken); err != nil {
 		return err
 	}
+	organizerAssertions, err := organizerAssertionsFromEnv()
+	if err != nil {
+		return err
+	}
 	httpConfig, err := runtimecfg.HTTPFromEnv()
 	if err != nil {
 		return fmt.Errorf("http configuration: %w", err)
@@ -455,6 +494,7 @@ func run() error {
 		PaymentsToken:        paymentsToken,
 		MoneyEvidence:        commerceapi.NewMoneyEvidence(exchangeunwind.NewHTTPPayments(paymentsURL, paymentsToken, paymentsEvidenceTimeout)),
 		StaffWriteToken:      staffWriteToken,
+		OrganizerAssertions:  organizerAssertions,
 		CustomerAssertionKey: assertionKey,
 		Publisher:            publisher,
 	})

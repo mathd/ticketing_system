@@ -154,6 +154,8 @@ gate is still standing behind.
   costing more) · no authoring API, so schedules can only be created through the store, which means
   the feature is real and unreachable from outside until a back-office ticket · `kind` is
   unenforced metadata and a determined operator can still misclassify.
+  **Update (TKT-617):** the three resolvers now share the comparison and loss reasons; see the
+  TKT-617 amendment in ADR-046 §7.
 - **Not decided here:** the ledger and its integrity claim (TKT-217) · payout execution, bank details,
   KYC · what a refund or exchange does to an already-attributed split — which is the same carve-out
   TKT-6 named, now with a concrete consequence: TKT-215 leaves a refund under-refunding the buyer by

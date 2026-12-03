@@ -225,26 +225,28 @@ We adopt allocation rows with derived usage. Specifics:
       behind an on-sale must not lose the hold to the wait, and decision-time (`clock_timestamp()`)
       would refuse exactly those in-flight finalizes. The trade is asymmetric on purpose — the cost
       of the alternative is a lost sale on a money path, the cost of this rule is a stale read.
-      **Accepted residual, stated by path — it is sharper than "the next click fails".** A replay
-      can return, with a success status, a hold whose wall-clock TTL has already elapsed. What the
-      buyer then sees is not a live hold: commerce passes inventory's `expires_at`/`server_time`
-      pair straight through, `server_time` is the advancing `clock_timestamp()` taken *after* the
-      lock wait, and the storefront's countdown is `max(0, expires_at - server_time)` — so the
-      buyer's remaining time is **zero on arrival**. What they actually see is worse than an
-      immediate expiry notice: `HoldPicker` sets the "held" status unconditionally on a successful
-      reserve, while the countdown and the checkout form render only when `remaining > 0`, so the
-      page reads as *held* with no timer and no way to pay until a tick flips it to expired. And
-      because the reserve idempotency key is derived from the terms and is stable while they do not
-      change, pressing Reserve again **replays the same dead hold** and reproduces the same
-      response; the buyer cannot get a fresh hold for the same seats without changing the terms or
-      reloading. Meanwhile `liveClaims` — on `now()` in the *next* transaction, so it sees the
-      elapsed TTL — no longer counts the claim, and the stock is resellable to someone else. The
-      admitted hold is therefore not merely stale: it is a success response over inventory that has
-      already been released, with a retry path that returns it again.
-      **This is the weakest part of the rule and is recorded as such, not blessed.** The storefront
-      behaviour above is a defect of its own — a zero-duration reservation should enter the expired
-      state synchronously and rotate its key — and it is not fixed here because this ticket changes
-      no code. `sweepExpired` and every capacity read are unchanged by this rule.
+      **Accepted residual, stated by path (updated for TKT-289).** A replay can still return, with
+      a success status, a hold whose wall-clock TTL has already elapsed: commerce passes
+      inventory's `expires_at`/`server_time` pair straight through, `server_time` is the advancing
+      `clock_timestamp()` taken *after* the lock wait, and the storefront's countdown is
+      `max(0, expires_at - server_time)` — so the buyer's remaining time is **zero on arrival**.
+      Meanwhile `liveClaims` — on `now()` in the *next* transaction, so it sees the elapsed TTL —
+      no longer counts the claim, and the stock is resellable to someone else; `sweepExpired` and
+      every capacity read are unchanged by this rule. The admitted hold is therefore still a
+      success response over inventory that has already been released.
+      **Storefront mitigation and its limits (TKT-289).** When a decoded zero-duration 201 is the
+      *first* usable response for the mounted island's current reserve-key entry (before checkout has
+      ever been exposed for that key), `HoldPicker` enters `Hold expired` synchronously without
+      installing a hold or registering a countdown interval, and clears only that unexposed key
+      entry so the next same-selection Reserve lazily mints a fresh key. That gives the buyer a new
+      attempt, not a guaranteed hold: the retry still depends on current capacity and can be
+      refused (for example, a public GA `sold_out` 409; see
+      [ADR-082](./ADR-082-ga-sellout-refusal-code.md#decision)). Later zero-duration replays of a
+      key that already exposed checkout keep that key and stay on the existing response path, so a
+      same-selection retry replays that key. This retains the key only: it does not preserve or
+      recover a checkout outcome, which TKT-505 owns. Seated expiry refusals never reach the
+      decoded-success branch. This remains the weakest part of the replay-admission rule and is
+      recorded as such, not blessed.
       **Pinned by test, in the manner of ADR-021's rollback-gap test — but unevenly, and the gap
       is named rather than papered over.** Both live in
       `services/inventory/internal/store/buyer_ttl_clock_smoke_test.go`.
@@ -256,8 +258,14 @@ We adopt allocation rows with derived usage. Specifics:
           way, and asserts only that `server_time` predates the lock release. It covers admission
           **indirectly**, because `Transition` decides on `ServerTime`; a refactor that gave that
           path a separate decision-time liveness snapshot while keeping its response clock would
-          move the money-path behaviour with this test still green. No test closes that gap today.
-      Both go red if the clock they *do* pin moves — that is the designed signal, not a regression.
+          move the money-path behaviour with this test still green.
+        - `TestTransitionJudgesLivenessOnTransactionStartTime` closes that gap (TKT-288): it
+          queues a finalize on the pool lock before the hold expires, releases the lock after
+          expiry, and asserts the claim is admitted into `finalizing`. Executed mutation: scanning
+          `clock_timestamp()` into `snapshotTime` in `Transition`'s claim read turns this test red
+          (refused, status `expired`) while `TestTransitionKeepsTransactionStartClockDeliberately`
+          stays green.
+      All three go red if the clock they *do* pin moves — that is the designed signal, not a regression.
       A ticket that changes this rule updates them consciously and amends this bullet; it never
       deletes them to make a change pass.
     - **Boundaries — `clock_timestamp()`.** The allocation release predicate and the sales

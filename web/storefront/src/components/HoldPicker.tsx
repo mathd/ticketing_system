@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { components } from '../lib/commerce-api-types.gen';
 import { formatMoney } from '../lib/format';
-import { UI_STRINGS } from '../lib/locales';
-import { dateTimeField, uuidField } from '../lib/wire-primitives';
+import { UI_STRINGS, fill, plural } from '../lib/locales';
+import { dateTimeField, isObject, objectBody, stringArray, stringField, uuidField } from '../lib/wire-primitives';
 import SeatMapPicker, { type SeatMapHandle, type SeatSelection } from './SeatMapPicker';
 
 // slotId + seatMapId together mean "this performance is seated" (TKT-174). Their
@@ -19,6 +19,7 @@ type Props = {
 };
 type Reservation = components['schemas']['Reservation'];
 type OrderResult = components['schemas']['OrderResult'];
+type OrderFailure = components['schemas']['OrderFailure'];
 type ReservationRefusal =
   | { error: string; code: 'seat_taken'; seat_identities: string[] }
   | {
@@ -30,26 +31,6 @@ type FeeEntry = NonNullable<Reservation['fee_breakdown']>[number];
 type Hold = Pick<Reservation, 'hold_id' | 'expires_at' | 'server_time'>;
 
 const CURRENCY = /^[A-Z]{3}$/;
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function objectBody(value: unknown, name: string): Record<string, unknown> {
-  if (!isObject(value)) throw new TypeError(`${name} must be an object`);
-  return value;
-}
-
-function stringField(value: unknown, name: string, maximumLength?: number): string {
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    (maximumLength !== undefined && [...value].length > maximumLength)
-  ) {
-    throw new TypeError(`${name} must be a non-empty string${maximumLength ? ` of at most ${maximumLength} characters` : ''}`);
-  }
-  return value;
-}
 
 /**
  * This storefront stores displayed money in a JavaScript number. Commerce can
@@ -67,13 +48,6 @@ function moneyAmount(value: unknown, name: string): number {
 function currencyField(value: unknown, name: string): string {
   const result = stringField(value, name);
   if (!CURRENCY.test(result)) throw new TypeError(`${name} must be an ISO currency code`);
-  return result;
-}
-
-function stringArray(value: unknown, name: string, maximumLength: number): string[] {
-  if (!Array.isArray(value)) throw new TypeError(`${name} must be an array`);
-  const result = value.map((item, index) => stringField(item, `${name}[${index}]`, maximumLength));
-  if (new Set(result).size !== result.length) throw new TypeError(`${name} must not contain duplicates`);
   return result;
 }
 
@@ -169,6 +143,13 @@ function decodeReservationRefusal(
   };
 }
 
+// isSoldOutRefusal reads commerce's GA sellout (TKT-341, ADR-082): a 409 body with a
+// string `error` and EXACTLY `code: "sold_out"`. Anything else, including a body that
+// does not parse, is not a sellout and keeps the neutral refusal.
+function isSoldOutRefusal(value: unknown): boolean {
+  return isObject(value) && typeof value.error === 'string' && value.code === 'sold_out';
+}
+
 function decodeOrderResult(value: unknown): OrderResult {
   const body = objectBody(value, 'order result');
   if (body.status !== 'completed') throw new TypeError('order result status must be completed');
@@ -177,6 +158,21 @@ function decodeOrderResult(value: unknown): OrderResult {
     guest_order_ref: uuidField(body.guest_order_ref, 'guest_order_ref'),
     status: body.status,
   };
+}
+
+// isReleasedCheckout reads commerce's answer for a checkout it released (TKT-503,
+// ADR-016 `not_attempted`): HTTP 408, an object body, `status: "timeout"` and a string
+// `order_id`. `replay` and other fields are optional. Any other 408, including one whose
+// body does not parse, keeps the hold and the ambiguous "being checked" message, because
+// nothing here proves that the checkout ended.
+function isReleasedCheckout(
+  httpStatus: number,
+  value: unknown,
+): value is Pick<OrderFailure, 'order_id' | 'status'> {
+  if (httpStatus !== 408) return false;
+  if (!isObject(value)) return false;
+  if (value.status !== 'timeout') return false;
+  return typeof value.order_id === 'string';
 }
 
 export function remainingMilliseconds(hold: Pick<Hold, 'expires_at' | 'server_time'>): number {
@@ -207,11 +203,19 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [reservation, setReservation] = useState<Reservation | null>(null);
-  const [name, setName] = useState('Test Buyer');
+  // The testbed's initial buyer name, in the page's language (TKT-365). Only the initial
+  // value: once the buyer types, the field holds their data.
+  const [name, setName] = useState(() => UI_STRINGS[locale].testBuyerName);
   const [email, setEmail] = useState('buyer@example.test');
   const [paymentToken, setPaymentToken] = useState('fake-ok');
   const [ticketLink, setTicketLink] = useState<string | null>(null);
   const deadline = useRef(0);
+  // Set synchronously, before the first setter, when checkout ends the hold: a confirmed
+  // order (TKT-513), a decline or a released checkout (TKT-503). A countdown tick queued
+  // before React commits that result must not restore the countdown or show the expiry
+  // message over it. The next accepted hold clears the flag, so its countdown runs. After
+  // a confirmation the ticket link keeps Reserve disabled, so the flag stays set.
+  const holdEnded = useRef(false);
   const map = useRef<SeatMapHandle>(null);
   // One string table. There used to be a second, inline one here, and the two had
   // colliding keys with different meanings (`tickets` was "Tickets" in one and "View my
@@ -230,14 +234,14 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
   // So the key is bound to the TERMS, not to the click: the same request replays under
   // the same key, and changing the selection mints a new one (reusing it there is what
   // commerce answers with "idempotency key reused with different terms").
-  const reserveKey = useRef<{ terms: string; key: string } | null>(null);
+  const reserveKey = useRef<{ terms: string; key: string; hasUsableResponse: boolean } | null>(null);
   const checkoutKeys = useRef(new Map<string, string>());
 
-  function keyForTerms(terms: string): string {
+  function keyForTerms(terms: string) {
     if (reserveKey.current?.terms !== terms) {
-      reserveKey.current = { terms, key: crypto.randomUUID() };
+      reserveKey.current = { terms, key: crypto.randomUUID(), hasUsableResponse: false };
     }
-    return reserveKey.current.key;
+    return reserveKey.current;
   }
 
   function keyForReservation(reservationId: string): string {
@@ -251,6 +255,7 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
   useEffect(() => {
     if (holdId === null) return;
     const timer = window.setInterval(() => {
+      if (holdEnded.current) return;
       const next = Math.max(0, deadline.current - performance.now());
       setRemaining(next);
       if (next === 0) {
@@ -270,42 +275,67 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
       const claim = seated
         ? { organizer_id: organizerId, ticket_type_id: ticketTypeId, seat_identities: requestedSeats }
         : { organizer_id: organizerId, ticket_type_id: ticketTypeId, quantity };
+      const entry = keyForTerms(reservationTerms(seated, selection.seats, quantity));
       const response = await fetch('/api/commerce/reservations', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Idempotency-Key': keyForTerms(reservationTerms(seated, selection.seats, quantity)),
+          'Idempotency-Key': entry.key,
         },
         body: JSON.stringify(claim),
       });
       if (!response.ok) {
+        // A 409 body is read ONCE, here, and both branches below decide on that one
+        // value. A body that does not parse reads as null: it is neither a seat
+        // refusal nor a sellout.
+        const refusalBody: unknown = response.status === 409
+          ? await response.json().catch(() => null)
+          : null;
         // TKT-173 answers a contended selection by NAME. Handing those identities to
         // the map is the whole point of it going to that trouble: the buyer sees
         // exactly which seats they lost, keeps the ones they did not, and the map
         // re-renders rather than going stale under a generic error.
         if (seated && response.status === 409) {
-          const refusal = decodeReservationRefusal(
-            await response.json().catch(() => null),
-            requestedSeats ?? [],
-          );
+          const refusal = decodeReservationRefusal(refusalBody, requestedSeats ?? []);
           if (refusal?.code === 'seat_taken') {
             map.current?.applyConflict(refusal.seat_identities);
-            setStatus(t.seatsNoLongerAvailable.replace('{seats}', refusal.seat_identities.join(', ')));
+            setStatus(plural(locale, t.seatsNoLongerAvailable, refusal.seat_identities.length, {
+              seats: refusal.seat_identities.join(', '),
+            }));
             return;
           }
           // An orphan refusal names seats that are FREE and that the buyer did not
           // request. They must NOT go through the conflict channel: marking them
           // unavailable would remove the buyer's only repair, which is to add one.
           if (refusal?.code === 'orphaned_seats' && refusal.seat_identities?.length) {
-            setStatus(t.seatsWouldStrand.replace('{seats}', refusal.seat_identities.join(', ')));
+            setStatus(plural(locale, t.seatsWouldStrand, refusal.seat_identities.length, {
+              seats: refusal.seat_identities.join(', '),
+            }));
             return;
           }
+        }
+        // GA only, like commerce: a seated refusal keeps the mapping above. No
+        // waitlist action yet; a later story adds it behind an account check.
+        if (!seated && isSoldOutRefusal(refusalBody)) {
+          setStatus(t.soldOut); return;
         }
         setStatus(t.quantityUnavailable); return;
       }
       const hold = decodeReservation(await response.json(), requestedSeats);
       const duration = remainingMilliseconds(hold);
+      // TKT-289 (D8/D13): when the first usable response for an unexposed reserve key
+      // arrives already expired, show `Hold expired` immediately without installing a hold
+      // or countdown interval, and clear only that entry if it is still current.
+      if (duration === 0 && !entry.hasUsableResponse) {
+        if (reserveKey.current === entry) {
+          reserveKey.current = null;
+          setStatus(t.holdExpired);
+        }
+        return;
+      }
+      entry.hasUsableResponse = true;
       deadline.current = performance.now() + duration;
+      holdEnded.current = false;
       setRemaining(duration); setHoldId(hold.hold_id); setReservation(hold); setStatus(t.heldFor);
     } catch { setStatus(t.serviceUnavailable); }
     finally { setBusy(false); }
@@ -333,9 +363,22 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
       const body: unknown = await response.json().catch(() => undefined);
       if (response.ok) {
         const result = decodeOrderResult(body);
-        setRemaining(0); setTicketLink(`/${locale}/tickets/${result.guest_order_ref}`); setStatus(t.orderConfirmed); return;
+        // A completed order is terminal: stop the countdown and drop the hold.
+        holdEnded.current = true;
+        setRemaining(0); setHoldId(null); setTicketLink(`/${locale}/tickets/${result.guest_order_ref}`); setStatus(t.orderConfirmed); return;
       }
-      if (response.status === 402 || response.status === 408) { setReservation(null); setHoldId(null); setRemaining(null); setStatus(t.paymentDeclined); return; }
+      const released = isReleasedCheckout(response.status, body);
+      if (response.status === 402 || released) {
+        // Before any setter: a countdown tick that runs before React commits this
+        // branch must not restore the countdown or replace the message at the deadline.
+        holdEnded.current = true;
+        setReservation(null); setHoldId(null); setRemaining(null);
+        // Commerce released this hold. A replay of the cached reserve key would return the
+        // released reservation, so the same selection must ask for a new hold. Reserve is
+        // disabled while this request runs, so no reserve call can read the old key.
+        if (released) reserveKey.current = null;
+        setStatus(released ? t.paymentNotCompleted : t.paymentDeclined); return;
+      }
       // 401 = the customer assertion was refused (expired, or signed with a key
       // that has since rotated). It is NOT the payment-uncertainty answer, which
       // is what this fell through to before — a lie in the frightening direction.
@@ -374,13 +417,14 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
     {seated
       ? <SeatMapPicker ref={map} organizerId={organizerId} slotId={slotId!} seatMapId={seatMapId!} locale={locale} onSelectionChange={onSelectionChange} />
       : <label>{t.quantity} <input aria-label={t.quantity} type="number" min="1" max="50" value={quantity} onChange={(e) => setQuantity(Math.max(1, Math.min(50, Number(e.target.value))))} /></label>}
-    <button type="button" disabled={busy || holding || (seated && !selection.claimable)} onClick={reserve}>{seated ? t.reserveSeats : t.reserve}</button>
-    <span aria-live="polite">{status}{remaining !== null && remaining > 0 ? ` ${seconds}s` : ''}</span>
+    <button type="button" disabled={busy || holding || ticketLink !== null || (seated && !selection.claimable)} onClick={reserve}>{seated ? t.reserveSeats : t.reserve}</button>
+    <span aria-live="polite">{status}{remaining !== null && remaining > 0 ? ` ${fill(t.holdCountdown, { n: seconds })}` : ''}</span>
     {ticketLink && <a href={ticketLink}>{t.viewMyTickets}</a>}
     {reservation && remaining !== null && remaining > 0 && <div className="checkout-form">
       <label>{t.nameLabel} <input aria-label={t.nameLabel} value={name} onChange={(e) => setName(e.target.value)} /></label>
       <label>{t.emailLabel} <input aria-label={t.emailLabel} type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
-      <label>Fake payment <select aria-label="Fake payment" value={paymentToken} onChange={(e) => setPaymentToken(e.target.value)}><option value="fake-ok">Success</option><option value="fake-decline">Decline</option><option value="fake-timeout">Timeout</option></select></label>
+      {/* The option values are payment tokens and stay untranslated (TKT-365). */}
+      <label>{t.fakePaymentLabel} <select aria-label={t.fakePaymentLabel} value={paymentToken} onChange={(e) => setPaymentToken(e.target.value)}><option value="fake-ok">{t.fakePaymentSuccess}</option><option value="fake-decline">{t.fakePaymentDecline}</option><option value="fake-timeout">{t.fakePaymentTimeout}</option></select></label>
       <button type="button" disabled={busy} onClick={checkout}>{t.pay} {formatMoney(reservation.amount, reservation.currency, locale)}</button>
     </div>}
   </div>;
