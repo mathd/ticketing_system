@@ -220,6 +220,30 @@ describe('reserve idempotency', () => {
     const [first, second] = keysFor(stub, '/reservations');
     expect(second).not.toBe(first);
   });
+
+  it('sends one Reserve POST and stays disabled until it settles', async () => {
+    let rejectReserve: (err: Error) => void = () => {};
+    const pending = new Promise<Response>((_resolve, reject) => { rejectReserve = reject; });
+    const stub = vi.fn(() => pending);
+    mountGA(stub);
+
+    const reserve = screen.getByRole('button', { name: 'Reserve' }) as HTMLButtonElement;
+    expect(reserve.disabled).toBe(false);
+
+    await act(async () => {
+      fireEvent.click(reserve);
+      fireEvent.click(reserve);
+    });
+
+    expect(keysFor(stub, '/reservations').length).toBe(1);
+    expect(reserve.disabled).toBe(true);
+
+    await act(async () => {
+      rejectReserve(new TypeError('network'));
+    });
+    await screen.findByText('Service unavailable');
+    await waitFor(() => expect(reserve.disabled).toBe(false));
+  });
 });
 
 describe('commerce response decoding', () => {
@@ -476,6 +500,38 @@ describe('checkout idempotency', () => {
     // Distinct keyspaces: commerce derives the reservation id from one and the order's
     // stored key from the other, so sharing a value would collide two identities.
     expect(keysFor(stub, '/checkout')[0]).not.toBe(keysFor(stub, '/reservations')[0]);
+  });
+
+  it('sends one checkout POST for two Pay clicks in one act', async () => {
+    let resolveCheckout: (response: Response) => void = () => {};
+    const pendingCheckout = new Promise<Response>((resolve) => { resolveCheckout = resolve; });
+    const stub = vi.fn(async (url: RequestInfo | URL) => {
+      if (String(url).includes('/reservations')) {
+        return new Response(JSON.stringify(heldReservation({ status: undefined })), { status: 201 });
+      }
+      return pendingCheckout;
+    });
+    mountGA(stub);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reserve' }));
+    const pay = await screen.findByRole('button', { name: /^Pay / }) as HTMLButtonElement;
+    await waitFor(() => expect(pay.disabled).toBe(false));
+
+    await act(async () => {
+      fireEvent.click(pay);
+      fireEvent.click(pay);
+    });
+
+    expect(keysFor(stub, '/checkout').length).toBe(1);
+    expect(pay.disabled).toBe(true);
+
+    await act(async () => {
+      resolveCheckout(
+        new Response(JSON.stringify({ error: 'this order is being recovered; retry shortly' }), { status: 409 }),
+      );
+    });
+    await screen.findByText(/This order is being finalised — try again in a moment\./);
+    await waitFor(() => expect(pay.disabled).toBe(false));
   });
 });
 
@@ -871,7 +927,7 @@ describe('expired first reservation response', () => {
   // Contract-valid GA Reservation 201 response (ADR-028: omits `status` and `seats`).
   function reservationCreated(
     expiresAt: string,
-    overrides: { server_time?: string; reservation_id?: string; hold_id?: string } = {},
+    overrides: { server_time?: string; reservation_id?: string; hold_id?: string; amount?: number } = {},
   ) {
     return new Response(
       JSON.stringify(heldReservation({ status: undefined, server_time: SERVER_TIME, expires_at: expiresAt, ...overrides })),
@@ -1086,69 +1142,105 @@ describe('expired first reservation response', () => {
     },
   );
 
-  // D13. Two clicks in one act before React commits busy=true capture the same entry.
-  // If a newer entry is later minted, the stale expired 201 must neither retire the newer
-  // key nor overwrite its status with `Hold expired`.
-  it('ignores a stale expired 201 after a newer key entry has been minted (D13)', async () => {
-    let rejectFirst: (err: Error) => void = () => {};
-    let resolveSecond: (response: Response) => void = () => {};
-    const firstPending = new Promise<Response>((_resolve, reject) => { rejectFirst = reject; });
-    const secondPending = new Promise<Response>((resolve) => { resolveSecond = resolve; });
+  // TKT-646. Shared request exclusivity stops two Reserve clicks in one act from
+  // overlapping, so a duplicate expired replay for an exposed key (A) cannot run in
+  // parallel and later overwrite a newer live hold (B) or its Pay form.
+  it('keeps the newer Pay form when a duplicate expired replay would arrive late', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    const baseTime = Date.parse(SERVER_TIME);
+    const originalExpiry = new Date(baseTime + HOLD_MS).toISOString();
+    const holdBServerTime = new Date(baseTime + 3_000).toISOString();
+    const holdBExpiry = new Date(baseTime + 13_000).toISOString();
 
-    let calls = 0;
-    const stub = vi.fn(async () => {
-      calls += 1;
-      if (calls === 1) return firstPending;
-      if (calls === 2) return secondPending;
-      if (calls === 3) throw new TypeError('network');
-      return nextReservation();
+    let resolveReplay1: (response: Response) => void = () => {};
+    let resolveReplay2: (response: Response) => void = () => {};
+    const replay1Pending = new Promise<Response>((resolve) => { resolveReplay1 = resolve; });
+    const replay2Pending = new Promise<Response>((resolve) => { resolveReplay2 = resolve; });
+
+    let qty1Calls = 0;
+    const stub = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body)) as { quantity: number };
+      if (payload.quantity === 1) {
+        qty1Calls += 1;
+        if (qty1Calls === 1) return reservationCreated(originalExpiry);
+        if (qty1Calls === 2) return replay1Pending;
+        if (qty1Calls === 3) return replay2Pending;
+        throw new Error(`unexpected qty=1 reserve call #${qty1Calls}`);
+      }
+      if (payload.quantity === 2) {
+        return reservationCreated(holdBExpiry, {
+          server_time: holdBServerTime,
+          reservation_id: RESERVATION_2,
+          hold_id: HOLD_2,
+          amount: 5000,
+        });
+      }
+      throw new Error(`unexpected quantity ${payload.quantity}`);
     });
     mountGA(stub);
 
+    // Expose Pay for short hold A (qty=1, €25.00), then expire A with the fake clock.
+    await act(async () => { fireEvent.click(reserveButton()); });
+    await until(() => screen.queryByRole('button', { name: 'Pay €25.00' }) !== null, 'hold A Pay button');
+
+    await advance(HOLD_MS + 250);
+    expect(liveText(), 'status after hold A expires').toBe('Hold expired');
+    expect(checkoutForms(), 'checkout forms after hold A expires').toBe(0);
+    expect(reserveButton().disabled, 'Reserve enabled after hold A expires').toBe(false);
+
+    // Click Reserve twice in one act to replay A. Soft assertion lets base and mutant
+    // runs continue through hold B to the late-replay stale-write check below.
     await act(async () => {
       fireEvent.click(reserveButton());
       fireEvent.click(reserveButton());
     });
-    expect(keysFor(stub, '/reservations').length).toBe(2);
-    const [k1a, k1b] = keysFor(stub, '/reservations');
-    expect(k1a).not.toBe('');
-    expect(k1b).toBe(k1a);
+    const countAfterDoubleClick = keysFor(stub, '/reservations').length;
+    expect.soft(countAfterDoubleClick, 'total POSTs after double-clicking Reserve to replay A').toBe(2);
 
-    // First overlapping call fails so Reserve becomes clickable again.
+    // Change quantity to 2 while the first replay is pending: Reserve stays disabled and count stays fixed.
     await act(async () => {
-      rejectFirst(new TypeError('network'));
+      fireEvent.change(screen.getByLabelText('Quantity'), { target: { value: '2' } });
+    });
+    expect(reserveButton().disabled, 'Reserve stays disabled while replay is pending').toBe(true);
+    expect(keysFor(stub, '/reservations').length, 'changing quantity sends no reserve POST').toBe(countAfterDoubleClick);
+
+    // Settle the first replay with A's original IDs and expiry and a later server_time.
+    await act(async () => {
+      resolveReplay1(reservationCreated(originalExpiry, {
+        server_time: new Date(baseTime + 2_000).toISOString(),
+      }));
       for (let turn = 0; turn < 3; turn += 1) await realTurn();
     });
-    expect(liveText()).toBe('Service unavailable');
-    expect(reserveButton().disabled).toBe(false);
+    await until(() => !reserveButton().disabled, 'Reserve re-enabled after replay 1 settles');
 
-    // Change quantity and click Reserve to mint a newer entry; keep call #3 failing so Reserve stays clickable.
-    fireEvent.change(screen.getByLabelText('Quantity'), { target: { value: '2' } });
-    fireEvent.click(reserveButton());
-    await waitFor(() => {
-      expect(keysFor(stub, '/reservations').length).toBe(3);
-      expect(reserveButton().disabled).toBe(false);
-    });
-    expect(liveText()).toBe('Service unavailable');
-    const k2 = keysFor(stub, '/reservations')[2];
-    expect(k2).not.toBe('');
-    expect(k2).not.toBe(k1a);
-
-    // Stale second call (capturing entry #1) now settles with an expired 201.
-    await act(async () => {
-      resolveSecond(reservationCreated(PAST_EXPIRY));
-      for (let turn = 0; turn < 3; turn += 1) await realTurn();
-    });
-
-    expect.soft(liveText(), 'stale expired 201 must keep the newer status intact').toBe('Service unavailable');
-    expect(reserveButton().disabled).toBe(false);
-
-    // Next submit with the same newer terms (qty:2) must reuse k2.
-    fireEvent.click(reserveButton());
-    await screen.findByRole('button', { name: /^Pay / });
+    // Submit quantity 2 after settlement; wait for hold B through the DOM rather than POST count.
+    await act(async () => { fireEvent.click(reserveButton()); });
+    await until(() => screen.queryByRole('button', { name: 'Pay €50.00' }) !== null, 'hold B Pay button');
+    expect(liveText(), 'hold B countdown status before late duplicate barrier').toBe('Held for 10s');
 
     const keys = keysFor(stub, '/reservations');
-    expect(keys.length).toBe(4);
-    expect(keys[3], 'stale expired 201 must not retire the newer entry key').toBe(k2);
+    const bodies = bodiesFor(stub, '/reservations');
+    const keyA = keys[0];
+    const replayKey = keys[1];
+    const keyB = keys[keys.length - 1];
+    expect((JSON.parse(bodies[0]) as { quantity: number }).quantity, 'hold A request quantity').toBe(1);
+    expect((JSON.parse(bodies[1]) as { quantity: number }).quantity, 'hold A replay request quantity').toBe(1);
+    expect((JSON.parse(bodies[bodies.length - 1]) as { quantity: number }).quantity, 'hold B request quantity').toBe(2);
+    expect(keyA).not.toBe('');
+    expect(replayKey, 'hold A replay reuses hold A key').toBe(keyA);
+    expect(keyB).not.toBe('');
+    expect(keyB, 'hold B mints a fresh key').not.toBe(keyA);
+
+    // Release the deferred duplicate A response after B renders and drain the act turn barrier.
+    await act(async () => {
+      resolveReplay2(reservationCreated(originalExpiry, {
+        server_time: new Date(baseTime + 4_000).toISOString(),
+      }));
+      for (let turn = 0; turn < 3; turn += 1) await realTurn();
+    });
+
+    expect.soft(liveText(), 'hold B countdown status after late duplicate replay').toBe('Held for 10s');
+    expect.soft(checkoutForms(), 'hold B checkout form count after late duplicate replay').toBe(1);
+    expect(screen.queryByRole('button', { name: 'Pay €50.00' }), 'hold B Pay button after late duplicate replay').not.toBeNull();
   });
 });
