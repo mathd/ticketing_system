@@ -93,6 +93,13 @@ function keysFor(stub: ReturnType<typeof vi.fn>, path: string): string[] {
     .map(([, init]) => new Headers((init as RequestInit).headers).get('Idempotency-Key') ?? '');
 }
 
+/** Every request method sent to a given path, in order. */
+function methodsFor(stub: ReturnType<typeof vi.fn>, path: string): string[] {
+  return stub.mock.calls
+    .filter(([url]) => String(url).includes(path))
+    .map(([, init]) => String((init as RequestInit | undefined)?.method));
+}
+
 /** Every request body sent to a given path, in order. */
 function bodiesFor(stub: ReturnType<typeof vi.fn>, path: string): string[] {
   return stub.mock.calls
@@ -862,6 +869,8 @@ describe('a released checkout says the order was not completed', () => {
     fireEvent.click(reserveButton());
     await waitFor(() => expect(keysFor(stub, '/reservations').length).toBe(2));
 
+    expect(methodsFor(stub, '/checkout')).toEqual(['POST']);
+    expect(methodsFor(stub, '/reservations')).toEqual(['POST', 'POST']);
     const bodies = bodiesFor(stub, '/reservations');
     expect(bodies.length).toBe(2);
     expect(bodies[1]).toBe(bodies[0]);
@@ -888,6 +897,8 @@ describe('a released checkout says the order was not completed', () => {
     fireEvent.click(reserveSeats());
     await waitFor(() => expect(keysFor(stub, '/reservations').length).toBe(2));
 
+    expect(methodsFor(stub, '/checkout')).toEqual(['POST']);
+    expect(methodsFor(stub, '/reservations')).toEqual(['POST', 'POST']);
     const bodies = bodiesFor(stub, '/reservations');
     expect(bodies.length).toBe(2);
     expect(bodies[1]).toBe(bodies[0]);

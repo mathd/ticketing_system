@@ -268,6 +268,7 @@ We adopt allocation rows with derived usage. Specifics:
       All three go red if the clock they *do* pin moves — that is the designed signal, not a regression.
       A ticket that changes this rule updates them consciously and amends this bullet; it never
       deletes them to make a change pass.
+
       **Checkout-driven key retirement (TKT-503, TKT-645).** Separately from the reserve-response
       rule above, `HoldPicker` clears its reserve-key entry when `/checkout` ends the hold with
       HTTP 402 or a released HTTP 408 carrying `status: "timeout"` and a string `order_id`. Commerce
