@@ -247,6 +247,13 @@ We adopt allocation rows with derived usage. Specifics:
       recover a checkout outcome, which TKT-505 owns. Seated expiry refusals never reach the
       decoded-success branch. This remains the weakest part of the replay-admission rule and is
       recorded as such, not blessed.
+      **Checkout-driven key retirement (TKT-503, TKT-645).** Separately from that reserve-response
+      rule, `HoldPicker` clears its reserve-key entry when `/checkout` ends the hold with HTTP 402
+      or a released HTTP 408 carrying `status: "timeout"` and a string `order_id` — the terminal
+      answers Commerce emits only after releasing the claim (see
+      [ADR-016](./ADR-016-checkout-recovery-state-machine.md), TKT-145 amendment). The next
+      Reserve therefore mints a fresh key for the same GA quantity or seat selection, while the
+      zero-duration 201 rule above remains unchanged for reserve responses.
       **Pinned by test, in the manner of ADR-021's rollback-gap test — but unevenly, and the gap
       is named rather than papered over.** Both live in
       `services/inventory/internal/store/buyer_ttl_clock_smoke_test.go`.
