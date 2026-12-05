@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -67,7 +66,7 @@ func TestTheRefundClaimsWorkIsBoundedByTheBatchNotTheRejectedPrefix(t *testing.T
 	analyze(t, db, ctx, "reservations")
 
 	node := explainQueueScan(t, db, ctx, claimOutstandingReversalsSQL,
-		"order_refunds_reversal_queue_idx", 16)
+		"order_refunds", "order_refunds_reversal_queue_idx", 16)
 
 	assertBoundedByBatch(t, node, 16)
 }
@@ -85,7 +84,7 @@ func TestTheExchangeClaimsWorkIsBoundedByTheBatchNotTheRejectedPrefix(t *testing
 	analyze(t, db, ctx, "reservations")
 
 	node := explainQueueScan(t, db, ctx, claimOutstandingExchangeReversalsSQL,
-		"order_exchanges_reversal_queue_idx", 16)
+		"order_exchanges", "order_exchanges_reversal_queue_idx", 16)
 
 	assertBoundedByBatch(t, node, 16)
 }
@@ -193,13 +192,13 @@ func assertBoundedByBatch(t *testing.T, node map[string]any, batch int) {
 	}
 }
 
-// explainQueueScan EXPLAINs sql with a rolled-back transaction and returns the plan node
-// for the queue index scan.
+// explainQueueScan EXPLAINs sql with a rolled-back transaction, verifies that relation is never
+// sequentially scanned, and returns the plan node for the queue index scan.
 //
 // EXPLAIN (ANALYZE) EXECUTES the statement, and this one LEASES rows. That is why it runs
 // inside a transaction that always rolls back: the lease writes must not survive into the
 // next test's fixture.
-func explainQueueScan(t *testing.T, db *sql.DB, ctx context.Context, sql, index string, batch int) map[string]any {
+func explainQueueScan(t *testing.T, db *sql.DB, ctx context.Context, sql, relation, index string, batch int) map[string]any {
 	t.Helper()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -218,20 +217,26 @@ func explainQueueScan(t *testing.T, db *sql.DB, ctx context.Context, sql, index 
 	if err := json.Unmarshal([]byte(raw), &plans); err != nil {
 		t.Fatalf("parse plan JSON: %v", err)
 	}
-	node := findNode(plans[0].Plan, index)
+	node := findNode(plans[0].Plan, func(n map[string]any) bool { return n["Index Name"] == index })
 	if node == nil {
 		t.Fatalf("the plan does not reach the queue through %s, so this test cannot say what "+
 			"it is about. Plan:\n%s", index, raw)
 	}
-	if strings.Contains(raw, `"Node Type": "Seq Scan"`) {
-		t.Errorf("the plan contains a sequential scan:\n%s", raw)
+	// Only a sequential scan of the QUEUE reads the rejected prefix. The claimed rows are
+	// hydrated from orders and reservations after the LIMIT, and a sequential scan of those
+	// small tables is the planner's choice once they have statistics (TKT-529). Walk the whole
+	// plan: the claimed UPDATE touches the queue again, and a queue scan there is unbounded.
+	if seq := findNode(plans[0].Plan, func(n map[string]any) bool {
+		return n["Node Type"] == "Seq Scan" && n["Relation Name"] == relation
+	}); seq != nil {
+		t.Errorf("the plan contains a sequential scan on %s:\n%s", relation, raw)
 	}
 	return node
 }
 
-// findNode walks the plan tree for the node whose Index Name is index.
-func findNode(n map[string]any, index string) map[string]any {
-	if name, _ := n["Index Name"].(string); name == index {
+// findNode walks the plan tree depth first and returns the first node for which matches is true.
+func findNode(n map[string]any, matches func(map[string]any) bool) map[string]any {
+	if matches(n) {
 		return n
 	}
 	subs, ok := n["Plans"].([]any)
@@ -240,7 +245,7 @@ func findNode(n map[string]any, index string) map[string]any {
 	}
 	for _, s := range subs {
 		if m, ok := s.(map[string]any); ok {
-			if got := findNode(m, index); got != nil {
+			if got := findNode(m, matches); got != nil {
 				return got
 			}
 		}
