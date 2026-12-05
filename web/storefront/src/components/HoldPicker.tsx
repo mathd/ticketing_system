@@ -202,6 +202,9 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
   const [holdId, setHoldId] = useState<string | null>(null);
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
+  // Shared synchronous request lock for reserve() and checkout(): React state `busy`
+  // does not disable controls until commit, so same-task clicks overlap without it.
+  const inFlight = useRef(false);
   const [reservation, setReservation] = useState<Reservation | null>(null);
   // The testbed's initial buyer name, in the page's language (TKT-365). Only the initial
   // value: once the buyer types, the field holds their data.
@@ -267,8 +270,10 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
   }, [holdId, t.holdExpired]);
 
   async function reserve() {
-    setBusy(true); setStatus('');
+    if (inFlight.current) return;
+    inFlight.current = true;
     try {
+      setBusy(true); setStatus('');
       const requestedSeats = seated ? [...selection.seats] : undefined;
       // Exactly one of quantity or seat_identities — the contract rejects both and
       // neither, and so does the handler.
@@ -323,14 +328,14 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
       }
       const hold = decodeReservation(await response.json(), requestedSeats);
       const duration = remainingMilliseconds(hold);
-      // TKT-289 (D8/D13): when the first usable response for an unexposed reserve key
-      // arrives already expired, show `Hold expired` immediately without installing a hold
-      // or countdown interval, and clear only that entry if it is still current.
+      // TKT-289 (D8) / TKT-646 (D4): when the first usable response for an unexposed
+      // reserve key arrives already expired, show `Hold expired` immediately without
+      // installing a hold or countdown interval, and clear the entry. The shared
+      // `inFlight` lock serializes all `reserveKey` writers so `entry` stays current;
+      // removing that lock requires a fresh key-ownership audit.
       if (duration === 0 && !entry.hasUsableResponse) {
-        if (reserveKey.current === entry) {
-          reserveKey.current = null;
-          setStatus(t.holdExpired);
-        }
+        reserveKey.current = null;
+        setStatus(t.holdExpired);
         return;
       }
       entry.hasUsableResponse = true;
@@ -338,13 +343,15 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
       holdEnded.current = false;
       setRemaining(duration); setHoldId(hold.hold_id); setReservation(hold); setStatus(t.heldFor);
     } catch { setStatus(t.serviceUnavailable); }
-    finally { setBusy(false); }
+    finally { inFlight.current = false; setBusy(false); }
   }
 
   async function checkout() {
+    if (inFlight.current) return;
     if (!reservation) return;
-    setBusy(true); setStatus('');
+    inFlight.current = true;
     try {
+      setBusy(true); setStatus('');
       // Posts to the storefront's own bridge, not straight to commerce (TKT-221).
       // The session cookie is httpOnly, so this island cannot know who is signed
       // in — and must not: the proof of identity is added server-side, where the
@@ -374,8 +381,8 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
         holdEnded.current = true;
         setReservation(null); setHoldId(null); setRemaining(null);
         // Commerce released this hold. A replay of the cached reserve key would return the
-        // released reservation, so the same selection must ask for a new hold. Reserve is
-        // disabled while this request runs, so no reserve call can read the old key.
+        // released reservation, so the same selection must ask for a new hold. The shared
+        // `inFlight` lock prevents any reserve call from running while this checkout runs.
         if (released) reserveKey.current = null;
         setStatus(released ? t.paymentNotCompleted : t.paymentDeclined); return;
       }
@@ -408,7 +415,7 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
       if (response.status === 409) { setStatus(t.checkoutRetryShortly); return; }
       setStatus(t.paymentChecking);
     } catch { setStatus(t.paymentChecking); }
-    finally { setBusy(false); }
+    finally { inFlight.current = false; setBusy(false); }
   }
 
   const seconds = Math.ceil((remaining ?? 0) / 1000);
