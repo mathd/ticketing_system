@@ -161,6 +161,8 @@ async function selectAndReserve(
   fireEvent.click(reserve);
 }
 
+const reserveSeats = () => screen.getByRole('button', { name: 'Reserve seats' }) as HTMLButtonElement;
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -814,6 +816,10 @@ describe('a released checkout says the order was not completed', () => {
     checkoutBody: Record<string, unknown>,
   ): ReturnType<typeof vi.fn> {
     const seatFields = seated ? { seats: [SEAT_IDENTITY] } : {};
+    const created = (extra: Record<string, unknown> = {}) => new Response(
+      JSON.stringify(heldReservation({ status: undefined, ...seatFields, ...extra })),
+      { status: 201 },
+    );
     let firstKey: string | null = null;
     return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -827,23 +833,15 @@ describe('a released checkout says the order was not completed', () => {
         const key = new Headers(init?.headers).get('Idempotency-Key') ?? '';
         if (firstKey === null) {
           firstKey = key;
-          return new Response(JSON.stringify(heldReservation({ status: undefined, ...seatFields })), { status: 201 });
+          return created();
         }
         if (key !== firstKey) {
-          return new Response(
-            JSON.stringify(heldReservation({
-              status: undefined, reservation_id: RESERVATION_2, hold_id: HOLD_2, ...seatFields,
-            })),
-            { status: 201 },
-          );
+          return created({ reservation_id: RESERVATION_2, hold_id: HOLD_2 });
         }
         if (seated) {
           return new Response(JSON.stringify({ error: 'inventory unavailable' }), { status: 409 });
         }
-        return new Response(
-          JSON.stringify(heldReservation({ status: undefined, server_time: '2026-08-03T12:00:05.000Z' })),
-          { status: 201 },
-        );
+        return created({ server_time: '2026-08-03T12:00:05.000Z' });
       }
       if (url.includes('/checkout')) {
         return new Response(JSON.stringify(checkoutBody), { status: 402 });
@@ -886,7 +884,6 @@ describe('a released checkout says the order was not completed', () => {
     const stub = retryAfter402Fetch(true, { order_id: ORDER, status: 'refunded', replay: true });
     await selectAndReserve(stub);
     fireEvent.click(await screen.findByRole('button', { name: /^Pay / }));
-    const reserveSeats = () => screen.getByRole('button', { name: 'Reserve seats' }) as HTMLButtonElement;
     await waitFor(() => {
       expect(liveText()).toBe(DECLINED);
       expect(keysFor(stub, '/checkout').length).toBe(1);
@@ -1023,7 +1020,7 @@ describe('a released checkout says the order was not completed', () => {
   });
 });
 
-// TKT-289 (D8/D13), TKT-643 (D1-D6). When the first usable reservation response for a
+// TKT-289 (D8), TKT-646 (D4), TKT-643 (D1-D6). When the first usable reservation response for a
 // reserve-key entry arrives already expired (duration === 0), HoldPicker shows `Hold expired`
 // immediately, installs no hold or 250 ms interval, and clears only that unexposed key entry
 // so the next same-selection Reserve mints a fresh key. Transport/decode failures do not
@@ -1453,12 +1450,11 @@ describe('expired first reservation response', () => {
   // TKT-654 owns the Commerce machine code.
   function seatedResidualFetch(handlers: {
     onFirstKey: (attempt: number) => Promise<Response> | Response;
-    onFreshKey: (attempt: number) => Promise<Response> | Response;
+    onFreshKey: () => Response;
     onCheckout?: () => Promise<Response> | Response;
   }): ReturnType<typeof vi.fn> {
     let firstKey = '';
     let firstKeyAttempts = 0;
-    let freshKeyAttempts = 0;
     return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes('/api/catalog/public/seat-maps/')) {
@@ -1487,13 +1483,25 @@ describe('expired first reservation response', () => {
           firstKeyAttempts += 1;
           return handlers.onFirstKey(firstKeyAttempts);
         }
-        freshKeyAttempts += 1;
-        return handlers.onFreshKey(freshKeyAttempts);
+        return handlers.onFreshKey();
       }
       if (url.includes('/checkout') && handlers.onCheckout) {
         return handlers.onCheckout();
       }
       throw new Error(`unexpected fetch ${url}`);
+    });
+  }
+
+  function expectSeatedReservationPosts(stub: ReturnType<typeof vi.fn>) {
+    expect(methodsFor(stub, '/reservations'), 'reservation HTTP methods').toEqual(['POST', 'POST', 'POST']);
+    const bodies = bodiesFor(stub, '/reservations');
+    expect(bodies.length, 'reservation POST count').toBe(3);
+    expect(bodies[1], 'second reservation POST sends identical body').toBe(bodies[0]);
+    expect(bodies[2], 'third reservation POST sends identical body').toBe(bodies[0]);
+    expect(JSON.parse(bodies[0]), 'first reservation request body').toEqual({
+      organizer_id: ORG,
+      ticket_type_id: TT,
+      seat_identities: [SEAT_IDENTITY],
     });
   }
 
@@ -1523,8 +1531,6 @@ describe('expired first reservation response', () => {
           { status: 503, headers: { 'content-type': 'application/json' } },
         ),
       });
-
-      const reserveSeats = () => screen.getByRole('button', { name: 'Reserve seats' }) as HTMLButtonElement;
 
       mountSeated(stub);
       await until(
@@ -1585,16 +1591,7 @@ describe('expired first reservation response', () => {
       ]);
 
       await until(() => !reserveSeats().disabled, 'second code-less 409 refusal to settle');
-      expect(methodsFor(stub, '/reservations'), 'reservation HTTP methods').toEqual(['POST', 'POST', 'POST']);
-      const bodies = bodiesFor(stub, '/reservations');
-      expect(bodies.length, 'reservation POST count').toBe(3);
-      expect(bodies[1], 'second reservation POST sends identical body').toBe(bodies[0]);
-      expect(bodies[2], 'third reservation POST sends identical body').toBe(bodies[0]);
-      expect(JSON.parse(bodies[0]), 'first reservation request body').toEqual({
-        organizer_id: ORG,
-        ticket_type_id: TT,
-        seat_identities: [SEAT_IDENTITY],
-      });
+      expectSeatedReservationPosts(stub);
       expect(liveText(), 'status after second code-less 409').toBe('Quantity unavailable');
       expect(checkoutForms(), 'checkout forms after second code-less 409').toBe(0);
       expect(screen.queryByRole('button', { name: /^Pay / }), 'Pay absent after second code-less 409').toBeNull();
@@ -1632,8 +1629,6 @@ describe('expired first reservation response', () => {
       ),
     });
 
-    const reserveSeats = () => screen.getByRole('button', { name: 'Reserve seats' }) as HTMLButtonElement;
-
     await selectAndReserve(stub);
     await waitFor(() => {
       expect(liveText()).toBe('Service unavailable');
@@ -1660,16 +1655,7 @@ describe('expired first reservation response', () => {
     expect(screen.queryByRole('button', { name: /^Pay / }), 'Pay visible after recovered hold').not.toBeNull();
     expect(checkoutForms(), 'checkout forms after recovered hold').toBe(1);
 
-    expect(methodsFor(stub, '/reservations'), 'reservation HTTP methods').toEqual(['POST', 'POST', 'POST']);
-    const bodies = bodiesFor(stub, '/reservations');
-    expect(bodies.length, 'reservation POST count').toBe(3);
-    expect(bodies[1], 'second reservation POST sends identical body').toBe(bodies[0]);
-    expect(bodies[2], 'third reservation POST sends identical body').toBe(bodies[0]);
-    expect(JSON.parse(bodies[0]), 'first reservation request body').toEqual({
-      organizer_id: ORG,
-      ticket_type_id: TT,
-      seat_identities: [SEAT_IDENTITY],
-    });
+    expectSeatedReservationPosts(stub);
     const sentKeys = keysFor(stub, '/reservations');
     expect(sentKeys[0], 'first reserve key is nonempty').not.toBe('');
     expect(sentKeys, 'original key retained across lost response and transient pin refusal').toEqual([
