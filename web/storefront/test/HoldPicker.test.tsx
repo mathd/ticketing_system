@@ -860,11 +860,7 @@ describe('a released checkout says the order was not completed', () => {
     });
 
     fireEvent.click(reserveButton());
-    await waitFor(() => {
-      expect(keysFor(stub, '/reservations').length).toBe(2);
-      expect(liveText()).not.toBe('');
-      expect(liveText()).not.toBe(DECLINED);
-    });
+    await waitFor(() => expect(keysFor(stub, '/reservations').length).toBe(2));
 
     const bodies = bodiesFor(stub, '/reservations');
     expect(bodies.length).toBe(2);
@@ -874,6 +870,7 @@ describe('a released checkout says the order was not completed', () => {
     expect(first).not.toBe('');
     expect(second).not.toBe('');
     expect(second, 'a replayed reserve key after 402 replays the released claim').not.toBe(first);
+    expect(await screen.findByRole('button', { name: /^Pay / }), 'the fresh hold renders Pay').toBeTruthy();
   });
 
   it('uses a fresh reserve key after 402 for the same seated selection', async () => {
@@ -889,11 +886,7 @@ describe('a released checkout says the order was not completed', () => {
     });
 
     fireEvent.click(reserveSeats());
-    await waitFor(() => {
-      expect(keysFor(stub, '/reservations').length).toBe(2);
-      expect(liveText()).not.toBe('');
-      expect(liveText()).not.toBe(DECLINED);
-    });
+    await waitFor(() => expect(keysFor(stub, '/reservations').length).toBe(2));
 
     const bodies = bodiesFor(stub, '/reservations');
     expect(bodies.length).toBe(2);
@@ -903,6 +896,7 @@ describe('a released checkout says the order was not completed', () => {
     expect(first).not.toBe('');
     expect(second).not.toBe('');
     expect(second, 'a replayed reserve key after 402 is refused by seated inventory').not.toBe(first);
+    expect(await screen.findByRole('button', { name: /^Pay / }), 'the fresh hold renders Pay').toBeTruthy();
   });
 
   it.each([
