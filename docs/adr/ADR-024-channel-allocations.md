@@ -234,19 +234,25 @@ We adopt allocation rows with derived usage. Specifics:
       no longer counts the claim, and the stock is resellable to someone else; `sweepExpired` and
       every capacity read are unchanged by this rule. The admitted hold is therefore still a
       success response over inventory that has already been released.
-      **Storefront mitigation and its limits (TKT-289, TKT-643).** When a decoded zero-duration 201
-      is the first usable response for the mounted island's current reserve-key entry, `HoldPicker`
-      shows `Hold expired` and clears the entry without installing a hold or registering a
-      countdown interval. When a live hold counts down to expiry and the island has sent no
-      checkout request for that reservation, the next same-selection Reserve press retires the key
-      before sending the request. Both cases mint a fresh key for the next same-selection request.
-      A new hold still depends on current capacity and can be refused, for example with a public GA
-      `sold_out` 409. See [ADR-082](./ADR-082-ga-sellout-refusal-code.md#decision).
+      **Storefront mitigation and its limits (TKT-289, TKT-643, TKT-644).** When a decoded
+      zero-duration 201 is the first usable response for the mounted island's current reserve-key
+      entry, `HoldPicker` shows `Hold expired` and clears the entry without installing a hold or
+      registering a countdown interval. When a live hold counts down to expiry and the island has
+      sent no checkout request for that reservation, the next same-selection Reserve press
+      retires the key before sending the request. Both cases mint a fresh key for the next
+      same-selection request. A new hold still depends on current capacity and can be refused,
+      for example with a public GA `sold_out` 409. See
+      [ADR-082](./ADR-082-ga-sellout-refusal-code.md#decision).
       If the island sent a checkout request and the outcome is undecided, subsequent same-selection
       Reserve presses keep the key. Later zero-duration 201 replays of that key use the existing
       response path. A 402 or qualifying released 408 clears the key through the checkout response
       path. Confirmation disables Reserve for the rest of the mount. TKT-505 owns recovery of
-      undecided checkout outcomes. Seated expiry refusals never reach the decoded-success branch.
+      undecided checkout outcomes. A same-selection seated Reserve cannot replay the old key after
+      countdown expiry with no checkout sent, after a 402, or after a qualifying released 408.
+      If the first Reserve response was lost, or a sent checkout remains undecided, a subsequent
+      code-less seated 409 keeps the key and shows `Quantity unavailable`. If the hold has expired
+      or been released, the buyer can remain stuck on the same seat selection. TKT-654 owns the
+      Commerce refusal code to distinguish a spent key from a temporary refusal.
       This remains the weakest part of the replay-admission rule and is recorded as such, not
       blessed.
       **Pinned by test, in the manner of ADR-021's rollback-gap test — but unevenly, and the gap
