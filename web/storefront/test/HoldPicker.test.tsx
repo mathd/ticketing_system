@@ -30,6 +30,8 @@ const SECTION = '00000000-0000-0000-0000-000000000011';
 const ROW = '00000000-0000-0000-0000-000000000012';
 const SEAT = '00000000-0000-0000-0000-000000000013';
 const SECOND_SEAT = '00000000-0000-0000-0000-000000000014';
+const RESERVATION_2 = '00000000-0000-0000-0000-000000000015';
+const HOLD_2 = '00000000-0000-0000-0000-000000000016';
 const SEAT_IDENTITY = 'Stalls/A/1';
 const SECOND_SEAT_IDENTITY = 'Stalls/A/2';
 
@@ -89,6 +91,13 @@ function keysFor(stub: ReturnType<typeof vi.fn>, path: string): string[] {
   return stub.mock.calls
     .filter(([url]) => String(url).includes(path))
     .map(([, init]) => new Headers((init as RequestInit).headers).get('Idempotency-Key') ?? '');
+}
+
+/** Every request method sent to a given path, in order. */
+function methodsFor(stub: ReturnType<typeof vi.fn>, path: string): string[] {
+  return stub.mock.calls
+    .filter(([url]) => String(url).includes(path))
+    .map(([, init]) => String((init as RequestInit | undefined)?.method));
 }
 
 /** Every request body sent to a given path, in order. */
@@ -725,6 +734,7 @@ describe('a confirmed checkout stays confirmed', () => {
 // retry replays the same checkout.
 describe('a released checkout says the order was not completed', () => {
   const NOT_COMPLETED = 'Your order was not completed. Please select your tickets again.';
+  const DECLINED = 'Payment declined — try again';
   const RELEASED = { order_id: ORDER, status: 'timeout', replay: false, error: 'payment timed out' };
   const HOLD_MS = 1_000;
 
@@ -799,6 +809,107 @@ describe('a released checkout says the order was not completed', () => {
     expect(second, 'a replayed reserve key returns the released reservation').not.toBe(first);
   });
 
+  function retryAfter402Fetch(
+    seated: boolean,
+    checkoutBody: Record<string, unknown>,
+  ): ReturnType<typeof vi.fn> {
+    const seatFields = seated ? { seats: [SEAT_IDENTITY] } : {};
+    let firstKey: string | null = null;
+    return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (seated && url.includes('/api/catalog/public/seat-maps/')) {
+        return new Response(JSON.stringify(seatGeometry()), { status: 200 });
+      }
+      if (seated && url.includes('/seat-occupancy')) {
+        return new Response(JSON.stringify(seatOccupancy()), { status: 200 });
+      }
+      if (url.includes('/reservations')) {
+        const key = new Headers(init?.headers).get('Idempotency-Key') ?? '';
+        if (firstKey === null) {
+          firstKey = key;
+          return new Response(JSON.stringify(heldReservation({ status: undefined, ...seatFields })), { status: 201 });
+        }
+        if (key !== firstKey) {
+          return new Response(
+            JSON.stringify(heldReservation({
+              status: undefined, reservation_id: RESERVATION_2, hold_id: HOLD_2, ...seatFields,
+            })),
+            { status: 201 },
+          );
+        }
+        if (seated) {
+          return new Response(JSON.stringify({ error: 'inventory unavailable' }), { status: 409 });
+        }
+        return new Response(
+          JSON.stringify(heldReservation({ status: undefined, server_time: '2026-08-03T12:00:05.000Z' })),
+          { status: 201 },
+        );
+      }
+      if (url.includes('/checkout')) {
+        return new Response(JSON.stringify(checkoutBody), { status: 402 });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+  }
+
+  it('uses a fresh reserve key after 402 for the same GA quantity', async () => {
+    const stub = retryAfter402Fetch(false, { order_id: ORDER, status: 'declined', replay: false });
+    mountGA(stub);
+    fireEvent.click(reserveButton());
+    const pay = await screen.findByRole('button', { name: /^Pay / });
+    fireEvent.change(screen.getByLabelText('Fake payment'), { target: { value: 'fake-decline' } });
+    fireEvent.click(pay);
+    await waitFor(() => {
+      expect(liveText()).toBe(DECLINED);
+      expect(keysFor(stub, '/checkout').length).toBe(1);
+      expect(checkoutForms()).toBe(0);
+      expect(reserveButton().disabled).toBe(false);
+    });
+
+    fireEvent.click(reserveButton());
+    await waitFor(() => expect(keysFor(stub, '/reservations').length).toBe(2));
+
+    expect(methodsFor(stub, '/checkout')).toEqual(['POST']);
+    expect(methodsFor(stub, '/reservations')).toEqual(['POST', 'POST']);
+    const bodies = bodiesFor(stub, '/reservations');
+    expect(bodies.length).toBe(2);
+    expect(bodies[1]).toBe(bodies[0]);
+    expect((JSON.parse(bodies[0]) as { quantity: number }).quantity).toBe(1);
+    const [first, second] = keysFor(stub, '/reservations');
+    expect(first).not.toBe('');
+    expect(second).not.toBe('');
+    expect(second, 'a replayed reserve key after 402 replays the released claim').not.toBe(first);
+    expect(await screen.findByRole('button', { name: /^Pay / }), 'the fresh hold renders Pay').toBeTruthy();
+  });
+
+  it('uses a fresh reserve key after 402 for the same seated selection', async () => {
+    const stub = retryAfter402Fetch(true, { order_id: ORDER, status: 'refunded', replay: true });
+    await selectAndReserve(stub);
+    fireEvent.click(await screen.findByRole('button', { name: /^Pay / }));
+    const reserveSeats = () => screen.getByRole('button', { name: 'Reserve seats' }) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(liveText()).toBe(DECLINED);
+      expect(keysFor(stub, '/checkout').length).toBe(1);
+      expect(checkoutForms()).toBe(0);
+      expect(reserveSeats().disabled).toBe(false);
+    });
+
+    fireEvent.click(reserveSeats());
+    await waitFor(() => expect(keysFor(stub, '/reservations').length).toBe(2));
+
+    expect(methodsFor(stub, '/checkout')).toEqual(['POST']);
+    expect(methodsFor(stub, '/reservations')).toEqual(['POST', 'POST']);
+    const bodies = bodiesFor(stub, '/reservations');
+    expect(bodies.length).toBe(2);
+    expect(bodies[1]).toBe(bodies[0]);
+    expect((JSON.parse(bodies[0]) as { seat_identities: string[] }).seat_identities).toEqual([SEAT_IDENTITY]);
+    const [first, second] = keysFor(stub, '/reservations');
+    expect(first).not.toBe('');
+    expect(second).not.toBe('');
+    expect(second, 'a replayed reserve key after 402 is refused by seated inventory').not.toBe(first);
+    expect(await screen.findByRole('button', { name: /^Pay / }), 'the fresh hold renders Pay').toBeTruthy();
+  });
+
   it.each([
     ['a 408 body that is not JSON', 408, () => '<html>Gateway Timeout</html>'],
     ['a 408 with another status', 408, () => JSON.stringify({ ...RELEASED, status: 'failed' })],
@@ -835,7 +946,6 @@ describe('a released checkout says the order was not completed', () => {
   // holds that window open deterministically, as in the TKT-513 D2 test. The 402 decline
   // shares the guard, so it gets the same window. Its body stays timeout-shaped: only the
   // status selects the branch.
-  const DECLINED = 'Payment declined — try again';
   it.each([
     ['a countdown tick', 'released 408', 408, 250, NOT_COMPLETED],
     ['the old hold deadline', 'released 408', 408, HOLD_MS + 250, NOT_COMPLETED],
@@ -918,8 +1028,6 @@ describe('a released checkout says the order was not completed', () => {
 // the entry, and once a live response exposes checkout, later zero-duration replays keep
 // the key.
 describe('expired first reservation response', () => {
-  const RESERVATION_2 = '00000000-0000-0000-0000-000000000015';
-  const HOLD_2 = '00000000-0000-0000-0000-000000000016';
   const HOLD_MS = 1_000;
   const SERVER_TIME = '2026-08-03T12:00:00.000Z';
   const PAST_EXPIRY = '2026-08-03T11:59:55.000Z';

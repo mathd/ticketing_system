@@ -58,6 +58,7 @@ async function reserve(page, scenario, { installClock = false } = {}) {
   );
   await page.getByLabel('Name').fill('Browser Buyer');
   await page.getByLabel('Email').fill(`buyer-${stamp}@example.test`);
+  return response;
 }
 
 // TKT-341 / ADR-082. Click the real Reserve control and return the refusal the page
@@ -294,6 +295,121 @@ try {
     } finally {
       await buyer.close();
     }
+  }
+
+  // TKT-645. Same-quantity Reserve after a 402 decline must mint a fresh key and take
+  // a new hold: a replayed GA key also answers 201 and renders Pay, so both the browser
+  // Idempotency-Key header and inventory availability distinguish a new hold from a replay.
+  const retryContext = await browser.newContext({ baseURL: BASE });
+  try {
+    const retryPage = await retryContext.newPage();
+    const retryOffer = await publishOffer(retryPage, check, {
+      identifier,
+      password,
+      capacity: 1,
+      nameEn: `Browser decline retry ${stamp}`,
+      nameFr: `Nouvelle tentative refus ${stamp}`,
+      startsAt,
+      timezone: 'UTC',
+    });
+    await waitForOffer(retryPage, {
+      eventId: retryOffer.eventId,
+      performanceId: retryOffer.performanceId,
+      capacity: 1,
+      locale: 'en',
+      reserveLabel: 'Reserve',
+    });
+
+    const firstReserve = await reserve(retryPage, 'same-quantity Reserve after a decline (initial)');
+    check(
+      'same-quantity Reserve after a decline: initial Reserve answers 201',
+      firstReserve.status() === 201,
+      `${firstReserve.status()}`,
+    );
+    check(
+      'same-quantity Reserve after a decline: initial Reserve renders Pay',
+      await retryPage.getByRole('button', { name: /^Pay / }).isVisible(),
+    );
+    await waitForAvailability(retryPage, retryOffer.performanceId, {
+      capacity: 1,
+      held: 1,
+      confirmed: 0,
+      available: 0,
+      offering_status: 'open',
+    });
+
+    await retryPage.getByLabel('Fake payment').selectOption('fake-decline');
+    const declineCheckoutPromise = retryPage.waitForResponse((response) =>
+      response.request().method() === 'POST' && new URL(response.url()).pathname === '/checkout');
+    await retryPage.getByRole('button', { name: /^Pay / }).click();
+    const declineCheckout = await declineCheckoutPromise;
+    check(
+      'same-quantity Reserve after a decline: declined Pay answers 402',
+      declineCheckout.status() === 402,
+      `${declineCheckout.status()} ${await declineCheckout.text()}`,
+    );
+    const declinedMessage = retryPage.getByText('Payment declined — try again', { exact: true });
+    await declinedMessage.waitFor();
+    check('same-quantity Reserve after a decline: shows the exact decline message', await declinedMessage.isVisible());
+    check('same-quantity Reserve after a decline: closes the checkout form', (await retryPage.locator('.checkout-form').count()) === 0);
+    check(
+      'same-quantity Reserve after a decline: enables Reserve',
+      await retryPage.getByRole('button', { name: 'Reserve', exact: true }).isEnabled(),
+    );
+    await waitForAvailability(retryPage, retryOffer.performanceId, {
+      capacity: 1,
+      held: 0,
+      confirmed: 0,
+      available: 1,
+      offering_status: 'open',
+    });
+
+    const secondReserve = await reserve(retryPage, 'same-quantity Reserve after a decline');
+    check(
+      'same-quantity Reserve after a decline: retry Reserve answers 201',
+      secondReserve.status() === 201,
+      `${secondReserve.status()}`,
+    );
+    check(
+      'same-quantity Reserve after a decline: retry Reserve renders Pay',
+      await retryPage.getByRole('button', { name: /^Pay / }).isVisible(),
+    );
+    const firstBody = firstReserve.request().postData() ?? '';
+    const secondBody = secondReserve.request().postData() ?? '';
+    const firstKey = firstReserve.request().headers()['idempotency-key'] ?? '';
+    const secondKey = secondReserve.request().headers()['idempotency-key'] ?? '';
+    check(
+      'same-quantity Reserve after a decline: sends identical reservation terms',
+      firstBody !== '' && secondBody === firstBody,
+      JSON.stringify({ firstBody, secondBody }),
+    );
+    check(
+      'same-quantity Reserve after a decline: sends a fresh nonempty Idempotency-Key',
+      firstKey !== '' && secondKey !== '' && secondKey !== firstKey,
+      JSON.stringify({ firstKey, secondKey }),
+    );
+    try {
+      const heldAvailability = await waitForAvailability(retryPage, retryOffer.performanceId, {
+        capacity: 1,
+        held: 1,
+        confirmed: 0,
+        available: 0,
+        offering_status: 'open',
+      });
+      check(
+        'same-quantity Reserve after a decline: takes a new hold in inventory',
+        true,
+        JSON.stringify(heldAvailability),
+      );
+    } catch (error) {
+      check(
+        'same-quantity Reserve after a decline: takes a new hold in inventory',
+        false,
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  } finally {
+    await retryContext.close();
   }
 } finally {
   await browser.close();

@@ -268,6 +268,18 @@ We adopt allocation rows with derived usage. Specifics:
       All three go red if the clock they *do* pin moves — that is the designed signal, not a regression.
       A ticket that changes this rule updates them consciously and amends this bullet; it never
       deletes them to make a change pass.
+
+      **Checkout-driven key retirement (TKT-503, TKT-645).** Separately from the reserve-response
+      rule above, `HoldPicker` clears its reserve-key entry when `/checkout` ends the hold with
+      HTTP 402 or a released HTTP 408 carrying `status: "timeout"` and a string `order_id`. Commerce
+      sends these terminal answers only after the inventory release obligation is satisfied (the
+      claim was released, or was already expired or missing; see
+      [ADR-016](./ADR-016-checkout-recovery-state-machine.md), TKT-145 amendment), so no order can
+      complete behind the old key. The next Reserve therefore mints a fresh key for the same GA
+      quantity or seat selection. Pinned by the `HoldPicker.test.tsx` rows "uses a fresh reserve
+      key after 402 for the same GA quantity" and "… for the same seated selection", and by the
+      `test/browser/checkout.mjs` scenario "same-quantity Reserve after a decline", which checks a
+      fresh key and `held: 1` in Inventory.
     - **Boundaries — `clock_timestamp()`.** The allocation release predicate and the sales
       windows (ADR-054), unchanged and for the reason given above.
     - **Not a grant:** group-reservation *placement* stores a staff-supplied **absolute**

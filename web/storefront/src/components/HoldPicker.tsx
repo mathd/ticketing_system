@@ -380,10 +380,9 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
         // branch must not restore the countdown or replace the message at the deadline.
         holdEnded.current = true;
         setReservation(null); setHoldId(null); setRemaining(null);
-        // Commerce released this hold. A replay of the cached reserve key would return the
-        // released reservation, so the same selection must ask for a new hold. The shared
-        // `inFlight` lock prevents any reserve call from running while this checkout runs.
-        if (released) reserveKey.current = null;
+        // Commerce has released the hold. The old key can only replay it or be refused.
+        // The shared inFlight lock prevents Reserve from replacing the key during checkout.
+        reserveKey.current = null;
         setStatus(released ? t.paymentNotCompleted : t.paymentDeclined); return;
       }
       // 401 = the customer assertion was refused (expired, or signed with a key
