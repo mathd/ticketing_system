@@ -58,6 +58,14 @@ func TestTheRefundClaimsWorkIsBoundedByTheBatchNotTheRejectedPrefix(t *testing.T
 	db, ctx := outboxDB(t)
 	seedRejectedPrefix(t, db, ctx, "refund-prefix", rejectedPrefixRows, 32)
 
+	// Auto-analyze gives the small join tables statistics after about 50 changed rows. With
+	// statistics, the planner can hydrate the claimed rows with a sequential scan on
+	// orders/reservations — the state that made this test flaky (TKT-529). Force that state
+	// here so the gate always sees it. ANALYZE is not the fix: it makes the old global check
+	// fail.
+	analyze(t, db, ctx, "orders")
+	analyze(t, db, ctx, "reservations")
+
 	node := explainQueueScan(t, db, ctx, claimOutstandingReversalsSQL,
 		"order_refunds_reversal_queue_idx", 16)
 
@@ -70,6 +78,11 @@ func TestTheRefundClaimsWorkIsBoundedByTheBatchNotTheRejectedPrefix(t *testing.T
 func TestTheExchangeClaimsWorkIsBoundedByTheBatchNotTheRejectedPrefix(t *testing.T) {
 	db, ctx := outboxDB(t)
 	seedExchangeRejectedPrefix(t, db, ctx, "exchange-prefix", rejectedPrefixRows, 32)
+
+	// The seed adds 5,000 rows to orders/reservations, so ANALYZE refreshes their statistics
+	// and removes an auto-analyze race; here it does not force the small-table state.
+	analyze(t, db, ctx, "orders")
+	analyze(t, db, ctx, "reservations")
 
 	node := explainQueueScan(t, db, ctx, claimOutstandingExchangeReversalsSQL,
 		"order_exchanges_reversal_queue_idx", 16)
