@@ -249,10 +249,14 @@ We adopt allocation rows with derived usage. Specifics:
       path. Confirmation disables Reserve for the rest of the mount. TKT-505 owns recovery of
       undecided checkout outcomes. A same-selection seated Reserve cannot replay the old key after
       countdown expiry with no checkout sent, after a 402, or after a qualifying released 408.
-      If the first Reserve response was lost, or a sent checkout remains undecided, a subsequent
-      code-less seated 409 keeps the key and shows `Quantity unavailable`. If the hold has expired
-      or been released, the buyer can remain stuck on the same seat selection. TKT-654 owns the
-      Commerce refusal code to distinguish a spent key from a temporary refusal.
+      Inventory refuses a seated replay of an expired or released claim, and Commerce returns that
+      refusal as a code-less 409, so it never reaches the decoded-success branch. A temporary pin
+      failure while the hold stays live produces the same 409, so the island cannot treat it as
+      proof that the hold is gone. If the first Reserve response was lost, or a sent checkout
+      remains undecided, a subsequent code-less seated 409 keeps the key and shows
+      `Quantity unavailable`. If the hold has expired or been released, the buyer can remain stuck
+      on the same seat selection. TKT-654 owns the Commerce refusal code to distinguish a spent key
+      from a temporary refusal.
       This remains the weakest part of the replay-admission rule and is recorded as such, not
       blessed.
       **Pinned by test, in the manner of ADR-021's rollback-gap test — but unevenly, and the gap

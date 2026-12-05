@@ -908,6 +908,8 @@ describe('a released checkout says the order was not completed', () => {
     expect(second).not.toBe('');
     expect(second, 'a replayed reserve key after 402 is refused by seated inventory').not.toBe(first);
     expect(await screen.findByRole('button', { name: /^Pay / }), 'the fresh hold renders Pay').toBeTruthy();
+    expect(methodsFor(stub, '/reservations'), 'reservation methods after the fresh hold settles').toEqual(['POST', 'POST']);
+    expect(keysFor(stub, '/reservations'), 'reservation keys after the fresh hold settles').toEqual([first, second]);
   });
 
   it.each([
@@ -1283,6 +1285,11 @@ describe('expired first reservation response', () => {
 
         await until(() => screen.queryByRole('button', { name: /^Pay / }) !== null, 'second live Pay button');
         expect(checkoutForms(), 'checkout form after fresh hold').toBe(1);
+        expect(methodsFor(stub, '/reservations'), 'reservation methods after the fresh hold settles').toEqual(['POST', 'POST']);
+        expect(keysFor(stub, '/reservations'), 'reservation keys after the fresh hold settles').toEqual([
+          sentFirstKey,
+          sentSecondKey,
+        ]);
         expect(countdownRegistrations(setIntervalSpy), '250 ms countdown registrations after second live hold').toBe(2);
       } finally {
         setIntervalSpy.mockRestore();
@@ -1440,7 +1447,10 @@ describe('expired first reservation response', () => {
 
   // TKT-644 (D2-D4). Seated residual proofs: code-less 409s keep the reserve key
   // after an undecided checkout (TKT-505 boundary) and after a lost first response
-  // followed by a transient pin failure (ADR-031; TKT-654 owns the machine code).
+  // followed by a transient pin failure. Inventory keeps the hold live on that failure
+  // and a same-key retry re-pins it (services/inventory/internal/api/server.go,
+  // pin_unavailable branch). ADR-031's "releases the hold" wording is stale (TKT-652).
+  // TKT-654 owns the Commerce machine code.
   function seatedResidualFetch(handlers: {
     onFirstKey: (attempt: number) => Promise<Response> | Response;
     onFreshKey: (attempt: number) => Promise<Response> | Response;
@@ -1461,7 +1471,11 @@ describe('expired first reservation response', () => {
         return new Response(JSON.stringify(occupancy), { status: 200 });
       }
       if (url.includes('/reservations')) {
-        const key = new Headers(init?.headers).get('Idempotency-Key') ?? '';
+        const key = new Headers(init?.headers).get('Idempotency-Key')?.trim() ?? '';
+        if (key === '') {
+          // Commerce refuses a missing key before any hold (server.go reserveWithScope).
+          return new Response(JSON.stringify({ error: 'Idempotency-Key required' }), { status: 400 });
+        }
         if (!firstKey) {
           firstKey = key;
         }
@@ -1530,6 +1544,7 @@ describe('expired first reservation response', () => {
       );
       const sentCheckoutKeys = keysFor(stub, '/checkout');
       expect(sentCheckoutKeys.length, 'checkout POST count').toBe(1);
+      expect(methodsFor(stub, '/checkout'), 'checkout HTTP methods').toEqual(['POST']);
       expect(sentCheckoutKeys[0], 'checkout Idempotency-Key is nonempty').not.toBe('');
       expect(
         (JSON.parse(bodiesFor(stub, '/checkout')[0]) as { reservation_id: string }).reservation_id,
