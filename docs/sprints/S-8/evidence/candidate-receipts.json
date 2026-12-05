@@ -1,0 +1,240 @@
+{
+  "candidate": "9203006a1c7a74d71414bcea2704ccc86b3ade37",
+  "packetDigest": "1529a60e38b5710a746bc5287b40b216102fff7a6474b7579ecc8482d75f30e0",
+  "packetPath": "packet.md.gz",
+  "note": "Receipts from the candidate checks on 9203006a (runs.json indexes them). runs.json is frozen; its two gate entries carry the pre-gate step's times and exit. gate-attempts.json gives the correct gate start, verdict read time and exit (IMPL-A1, VER-3, DOC-4, RETRO-2). gate-1/ is the failed first attempt, gate-2/ the passing attempt. review/ holds the review prompt and input identities (VER-A2), the runner briefs, the audit materials and the lens results. Report-head and squash gate receipts are not in this bundle. page-check.txt is the report author's page check of report HTML be2abd52\u2026 (the version the fact check read).",
+  "receipts": [
+    {
+      "path": "browser.log.gz",
+      "sha256Uncompressed": "d14d4d76f55379092944a4f8955d2771e3ce38f765ff552a9d38f296829e07a8"
+    },
+    {
+      "path": "commerce.log.gz",
+      "sha256Uncompressed": "45f7b6f290565f25b2bf23c28d66da99acd55d6de9d03efe2441f557fa3c4f5b"
+    },
+    {
+      "path": "cutoff.sha256.gz",
+      "sha256Uncompressed": "20dd21b18fb4390aa7e50c1fb63b3b760668c961efa69409942dce922a7f22f1"
+    },
+    {
+      "path": "deps.log.gz",
+      "sha256Uncompressed": "aa7ca181e2973e67f00feeed916e974014e3876cf63dc8001f71d6b7660c474d"
+    },
+    {
+      "path": "effective-config.json.gz",
+      "sha256Uncompressed": "60781c221e1dcbb493c6008cbac22513620125c5d4e4586027d3f9de35f1b4de"
+    },
+    {
+      "path": "gate-1/diagnosis.txt.gz",
+      "sha256Uncompressed": "9cb81fc6741e0017cda706717bd098d95b51376a8a600dfdd76d107a895571f0"
+    },
+    {
+      "path": "gate-1/gate-pre.log.gz",
+      "sha256Uncompressed": "e0a27a724e5c574f207445704b83d1981ce65fe9addb2833e2cd218463181162"
+    },
+    {
+      "path": "gate-1/gate-start.gz",
+      "sha256Uncompressed": "7ca76d1be64617c4bd8c1135efbe8192105b6777e10c9a9885ed872c5ce75a66"
+    },
+    {
+      "path": "gate-1/gate.log.gz",
+      "sha256Uncompressed": "343cbe2de06ad9a3f234ac195400ba9106af39726213dd94a0709034977f4771"
+    },
+    {
+      "path": "gate-1/gate.verdict.gz",
+      "sha256Uncompressed": "255c4d342205812e3e7b34a1b4dd690a45999e1d12891f8cde7c07c56b479e98"
+    },
+    {
+      "path": "gate-1/read-at.txt.gz",
+      "sha256Uncompressed": "06f78aec9d24adcc05a04ce5c9f3a782c09a93fa56cac0e44c818e56093ca204"
+    },
+    {
+      "path": "gate-2/gate-pre.log.gz",
+      "sha256Uncompressed": "e0a27a724e5c574f207445704b83d1981ce65fe9addb2833e2cd218463181162"
+    },
+    {
+      "path": "gate-2/gate-start.gz",
+      "sha256Uncompressed": "70de83a34e0c7cb1ab9e08ce328727bd7668c3f72bad3155700377f5885e4127"
+    },
+    {
+      "path": "gate-2/gate.log.gz",
+      "sha256Uncompressed": "c9e6706e69f3e8aac80c6f71597838b15eac93a048ba58e870084ced21324ad4"
+    },
+    {
+      "path": "gate-2/gate.verdict.gz",
+      "sha256Uncompressed": "e708a6c80352b99c6bb1e20bf485fcf84a4d700a6b273b89303959df8a71b449"
+    },
+    {
+      "path": "gate-2/read-at.txt.gz",
+      "sha256Uncompressed": "8a4d3399d39da77da394b336f445b0e759beef262c8d07ebd9237f84b9316981"
+    },
+    {
+      "path": "gate-attempts.json.gz",
+      "sha256Uncompressed": "55438849115ad348aa7449e8b5a4f1c8fc43d661b19faa56295ccf226b49f117"
+    },
+    {
+      "path": "hermetic.log.gz",
+      "sha256Uncompressed": "28331fbb3fabb5b7d6f1f74cc903c39a626a76f296359ad430564ee7acef56e7"
+    },
+    {
+      "path": "hold-picker.log.gz",
+      "sha256Uncompressed": "13a30f6a181c923890658d44bbf7db09963b909995e46417ed15ad7cf11970f7"
+    },
+    {
+      "path": "inputs.sha256.gz",
+      "sha256Uncompressed": "9aa15051bf785fcf47b620a27bfb5fbf4ca5beae8fd49a3efa78e3b825fb4fc0"
+    },
+    {
+      "path": "metrics-at-cutoff.json.gz",
+      "sha256Uncompressed": "1452f2df1267684e270caf5cddc027d68ccf8b9682e54b2e0b46813e0c3896b7"
+    },
+    {
+      "path": "operations-at-cutoff.jsonl.gz",
+      "sha256Uncompressed": "6bb9516817a999e34a55a8f9d4e0306fd3b28bf376f5b2d9e3593743b4166c05"
+    },
+    {
+      "path": "packet.md.gz",
+      "sha256Uncompressed": "1529a60e38b5710a746bc5287b40b216102fff7a6474b7579ecc8482d75f30e0"
+    },
+    {
+      "path": "page-check.txt.gz",
+      "sha256Uncompressed": "946a3e372241e250e31517576cd10ea60260b2491c12404571508f6da3726141"
+    },
+    {
+      "path": "preflight.log.gz",
+      "sha256Uncompressed": "687c5a0de6b3ee7a19c3912c3cbb907e015b13434a7bd248f5f7b9a635cc1796"
+    },
+    {
+      "path": "review/audit-materials.md.gz",
+      "sha256Uncompressed": "9161a0ea9b675ce9f891f65f58b6557202a917906338e45a66913b3e47621480"
+    },
+    {
+      "path": "review/briefs/brief-documentation-audit.md.gz",
+      "sha256Uncompressed": "216e08421632481bac52ffbfc858abdaad16c7bc640d9591dd1d129dd1fdcb21"
+    },
+    {
+      "path": "review/briefs/brief-documentation-initial.md.gz",
+      "sha256Uncompressed": "fd82bc22a6a4019962c16f2bef819a92fd6557ac699d05a7d521bbb47051b719"
+    },
+    {
+      "path": "review/briefs/brief-implementation-audit.md.gz",
+      "sha256Uncompressed": "3733e80ef6a2b8ad82f26b362c8cc4a84c3528d6040993f1215ed4355b1d40c0"
+    },
+    {
+      "path": "review/briefs/brief-implementation-initial.md.gz",
+      "sha256Uncompressed": "4499a6256b0b7e679e315df7e4de69efb8dd38c69f7933b4b499458de1ea2474"
+    },
+    {
+      "path": "review/briefs/brief-retrospective-audit.md.gz",
+      "sha256Uncompressed": "ac77d13dc950a101bf1e8402cfe89071b006f97217f610b1a857fe918baf8c2b"
+    },
+    {
+      "path": "review/briefs/brief-retrospective-initial.md.gz",
+      "sha256Uncompressed": "ea32fcd4c893338100e61b43779cd79eb824e27a5fb3604f19d212b1b03d429c"
+    },
+    {
+      "path": "review/briefs/brief-verification-audit.md.gz",
+      "sha256Uncompressed": "adf5b0cc01f571cd4931c14b461a1af585ab002c44a1080f36ffb1a31246c6f7"
+    },
+    {
+      "path": "review/briefs/brief-verification-initial.md.gz",
+      "sha256Uncompressed": "d0279cba62d7f5bbf46f24c9ce8246bde2ab4c67519c05faf5e4863056f16666"
+    },
+    {
+      "path": "review/doc-audit-supplements/evid-digests.txt.gz",
+      "sha256Uncompressed": "eb6421d2bfff39ca9519b935b3538b096a7c2ecdf416c4068e4ea75e53106bff"
+    },
+    {
+      "path": "review/doc-audit-supplements/render.audit.json.gz",
+      "sha256Uncompressed": "475d1704315adca70f16085cd0c748a9ce4f30b248fd171b8808181a2654bd3d"
+    },
+    {
+      "path": "review/doc-audit-supplements/report.en.audit.html.gz",
+      "sha256Uncompressed": "44cef7ae38840c3740561cae0bce5d4e916ef5662667d583a9df0c450cf5f2c8"
+    },
+    {
+      "path": "review/doc-audit-supplements/report.en.audit.json.gz",
+      "sha256Uncompressed": "41047de6b76e2a7e54d4a9ba940030338bd38828634c64f65b65ef538d4c9636"
+    },
+    {
+      "path": "review/doc-audit-supplements/review-r1-implementation.json.gz",
+      "sha256Uncompressed": "2949411b46acb209473c7c4d289a252620135ef944ce4eca8ffabd009d225321"
+    },
+    {
+      "path": "review/doc-audit-supplements/review-r1-retrospective.json.gz",
+      "sha256Uncompressed": "484ac1a1a90cc769b4595e35f556a9411f31ee06d92f12e9cd7f257a731c778c"
+    },
+    {
+      "path": "review/doc-audit-supplements/review-r1-verification.json.gz",
+      "sha256Uncompressed": "801ff59d4ca81ba616948f00c3698d897b63341d937d827a294535d5bf27d5c7"
+    },
+    {
+      "path": "review/doc-audit-supplements/s8-brief-amendment-2.md.gz",
+      "sha256Uncompressed": "20c3b1ac3e67388821a9ca124359afcef8adc5a4f9490581b671efa5119d6ffa"
+    },
+    {
+      "path": "review/results/documentation-audit.json.gz",
+      "sha256Uncompressed": "c5b6d516efc2fe52fa9c2f2cc5b45b9e285cdb3e0318fd44ceff6dfa81b27299"
+    },
+    {
+      "path": "review/results/documentation-initial.json.gz",
+      "sha256Uncompressed": "a39120fbc6a1aa093f837a30e6bdc1ba5f9ea0ed442f40630a8307b4fe980471"
+    },
+    {
+      "path": "review/results/implementation-audit.json.gz",
+      "sha256Uncompressed": "af8fa5708fbcc600df089cea461e6845d0b83a334663dbaf89549586d9ac4240"
+    },
+    {
+      "path": "review/results/implementation-initial.json.gz",
+      "sha256Uncompressed": "801f4f47171a2d3994d010e90a2a7cb46f790f5119fcb8ddc1a05c2d350692e3"
+    },
+    {
+      "path": "review/results/retrospective-audit.json.gz",
+      "sha256Uncompressed": "77a2a4723e13a22e193e2e59e2d6c053c4768b38bf9feb49ca4a30f8d6c7bf89"
+    },
+    {
+      "path": "review/results/retrospective-initial.json.gz",
+      "sha256Uncompressed": "4a084f509e3b9960e007f86a58b6159b19243d606120c00cdb218395a4ce9d5e"
+    },
+    {
+      "path": "review/results/verification-audit.json.gz",
+      "sha256Uncompressed": "f9e164e166dcd2ffccb5df92e351a7b954f30d1f65f2e8abac75ef07be2a3d2e"
+    },
+    {
+      "path": "review/results/verification-initial.json.gz",
+      "sha256Uncompressed": "e9d18ce58feb26bf444aade4227c61adc87692856a49668c65f31012229fe20d"
+    },
+    {
+      "path": "review/review-inputs.sha256.gz",
+      "sha256Uncompressed": "6530b7f2334f2e90dab3991c4ddef5d2454343a29478cde3b2cd3b2b863db66b"
+    },
+    {
+      "path": "runs.json.gz",
+      "sha256Uncompressed": "ef503d58933646aaa240190ee2779cda55cdf0e4166fe445ec514bfa370433a7"
+    },
+    {
+      "path": "s2-after.sha256.gz",
+      "sha256Uncompressed": "a0dc71db1230ab0dd9a9a81d93bec4c9c508a4ac1429453fb7a24c207886c5d6"
+    },
+    {
+      "path": "s2-before.sha256.gz",
+      "sha256Uncompressed": "a0dc71db1230ab0dd9a9a81d93bec4c9c508a4ac1429453fb7a24c207886c5d6"
+    },
+    {
+      "path": "specs.observed.gz",
+      "sha256Uncompressed": "40387f082970399b14bafa6000ac7aa6a5f1620bee989f4eb6a8ed64e9d4e4b6"
+    },
+    {
+      "path": "storefront-build.log.gz",
+      "sha256Uncompressed": "a387983485ca04558f62e7940b7a4085d16c538ebd2bb28ff1aa3970645c8db2"
+    },
+    {
+      "path": "storefront-tsc.log.gz",
+      "sha256Uncompressed": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "versions.txt.gz",
+      "sha256Uncompressed": "d5b4d22f5d6255d01cb3f2975d4ce561515649cbc31ec09de1be1be43d098f0e"
+    }
+  ]
+}

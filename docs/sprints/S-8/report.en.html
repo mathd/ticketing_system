@@ -1,0 +1,550 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex">
+<meta name="generator" content="sdlc-sprint-review report schema 1">
+<title>Sprint 8: the buyer can retry the same selection after any hold end | Sprint release report</title>
+<style>
+/* A plain work document: verdict and blockers first, then the evidence, one readable column at a time.
+   All colours, sizes and spacing live here; fragments from the generator only use the class names below. */
+:root {
+  --paper: #ffffff;
+  --surface: #f6f7f9;
+  --ink: #111418;
+  --ink-2: #363c44;
+  --ink-3: #565d66;
+  --rule: #e1e4e8;
+  --rule-2: #c3c8ce;
+  --human: #1f3fae;
+  --human-bg: #f0f4fd;
+  --good: #0f6b39;
+  --good-bg: #e8f4ec;
+  --bad: #b3261e;
+  --bad-bg: #fcecea;
+  --warn: #8a5300;
+  --warn-bg: #fdf2de;
+  --muted: #565d66;
+  --muted-bg: #eef0f2;
+  --select: #c9d4f7;
+  --link-line: rgba(31, 63, 174, .45);
+  --head-bg: rgba(255, 255, 255, .97);
+  --human-rule: #cdd8f6;
+  --row-hover: #fafbfc;
+  --fict-bg: #fbe7a6;
+  --fict-rule: #e3c25c;
+  --fict-ink: #3f2b00;
+  color-scheme: light;
+  --text: system-ui, -apple-system, "Segoe UI", "Helvetica Neue", "Noto Sans", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --radius: 6px;
+  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 24px; --s-6: 32px; --s-7: 48px; --s-8: 64px;
+  --fs-xs: .8125rem;  /* 13px: captions, table headers */
+  --fs-sm: .9375rem;  /* 15px: tables, fact lists */
+  --fs-md: 1rem;      /* 16px: body */
+  --fs-lg: 1.25rem;   /* 20px: headline */
+  --fs-xl: 1.5rem;    /* 24px: section titles */
+  --measure: 68ch;
+}
+/* Dark palette, chosen on its own (not an inversion). Applies on screen when the reader picks Dark,
+   or picks System / nothing while the OS is dark. Print always uses the light palette above. */
+@media screen and (prefers-color-scheme: dark) {
+  :root:not(:has(#theme-light:checked)) {
+    --paper: #14171b; --surface: #1c2026; --ink: #e6e8eb; --ink-2: #c4c9d0; --ink-3: #a3aab3;
+    --rule: #2d333b; --rule-2: #3d444d; --human: #8fa8ff; --human-bg: #1a2240; --human-rule: #2f3d73;
+    --good: #5cc98a; --good-bg: #12301f; --bad: #ff8a80; --bad-bg: #3a1714; --warn: #f0b75a; --warn-bg: #36260a;
+    --muted: #a3aab3; --muted-bg: #262b32; --select: #2f3d73; --link-line: rgba(143, 168, 255, .5);
+    --head-bg: rgba(20, 23, 27, .96); --row-hover: #191d22; --fict-bg: #3a2f0c; --fict-rule: #6b5714; --fict-ink: #f6e3a6;
+    color-scheme: dark;
+  }
+}
+@media screen {
+  :root:has(#theme-dark:checked) {
+    --paper: #14171b; --surface: #1c2026; --ink: #e6e8eb; --ink-2: #c4c9d0; --ink-3: #a3aab3;
+    --rule: #2d333b; --rule-2: #3d444d; --human: #8fa8ff; --human-bg: #1a2240; --human-rule: #2f3d73;
+    --good: #5cc98a; --good-bg: #12301f; --bad: #ff8a80; --bad-bg: #3a1714; --warn: #f0b75a; --warn-bg: #36260a;
+    --muted: #a3aab3; --muted-bg: #262b32; --select: #2f3d73; --link-line: rgba(143, 168, 255, .5);
+    --head-bg: rgba(20, 23, 27, .96); --row-hover: #191d22; --fict-bg: #3a2f0c; --fict-rule: #6b5714; --fict-ink: #f6e3a6;
+    color-scheme: dark;
+  }
+}
+@page { size: A4; margin: 14mm 14mm 16mm; }
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; scroll-padding-top: 4.5rem; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 400 var(--fs-md)/1.6 var(--text); font-variant-numeric: tabular-nums; }
+::selection { background: var(--select); color: var(--ink); }
+a { color: var(--human); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .18em; text-decoration-color: var(--link-line); }
+a:hover { text-decoration-color: currentColor; text-decoration-thickness: 2px; }
+a:focus-visible { outline: 2px solid var(--human); outline-offset: 2px; border-radius: 2px; }
+code, .mono { font-family: var(--mono); font-size: .875em; overflow-wrap: anywhere; }
+h1, h2, h3 { margin: 0; color: var(--ink); font-weight: 700; line-height: 1.25; text-wrap: balance; }
+p { margin: 0; }
+.wrap { max-width: 72rem; margin: 0 auto; padding-inline: var(--s-6); }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Fictional notice */
+.fictional { margin: 0; padding: var(--s-2) var(--s-6); background: var(--fict-bg); border-bottom: 1px solid var(--fict-rule); text-align: center; font-size: var(--fs-xs); font-weight: 600; color: var(--fict-ink); }
+.fictional span { padding: 0; background: none; color: inherit; }
+
+/* Running head and contents */
+.runhead { position: sticky; top: 0; z-index: 2; background: var(--head-bg); border-bottom: 1px solid var(--rule); }
+.runhead .wrap { display: flex; align-items: center; justify-content: space-between; gap: var(--s-5); min-height: 48px; }
+.runhead-id { flex: none; max-width: 40%; font-size: var(--fs-xs); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.runhead-id b { color: var(--ink); font-weight: 600; }
+.contents { flex: 1 1 auto; display: flex; justify-content: flex-end; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.contents::-webkit-scrollbar { display: none; }
+.contents ul { display: flex; gap: var(--s-1); margin: 0; padding: 0; list-style: none; font-size: var(--fs-xs); white-space: nowrap; }
+.contents a { display: block; padding: var(--s-3) var(--s-2); color: var(--ink-2); text-decoration: none; border-radius: 4px; }
+.contents a:hover { color: var(--ink); background: var(--surface); }
+
+/* Theme switch: three real radios, no script (the report's CSP forbids scripts). The page reacts through :has(). */
+.theme { position: relative; flex: none; display: flex; gap: 2px; margin: 0; padding: 2px; min-width: 0; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--surface); }
+.theme input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none; }
+.theme label { display: block; padding: 4px var(--s-2); border-radius: 4px; font-size: .75rem; font-weight: 600; line-height: 1.5; color: var(--ink-2); white-space: nowrap; cursor: pointer; }
+.theme label:hover { color: var(--ink); }
+.theme input:checked + label { background: var(--paper); color: var(--ink); box-shadow: 0 0 0 1px var(--rule-2); }
+.theme input:focus-visible + label { outline: 2px solid var(--human); outline-offset: 1px; }
+
+/* Masthead: sprint name, goal, one row of identifiers */
+.masthead { padding-top: var(--s-7); padding-bottom: var(--s-6); }
+.kicker { margin-bottom: var(--s-2); font-size: var(--fs-xs); font-weight: 600; color: var(--ink-3); }
+h1 { font-size: clamp(2rem, 4.5vw, 2.75rem); line-height: 1.15; letter-spacing: -.01em; }
+.goal { margin-top: var(--s-3); max-width: var(--measure); font-size: 1.125rem; color: var(--ink-2); }
+.goal b { margin-right: var(--s-2); font-weight: 600; color: var(--ink-3); }
+.titleblock { display: flex; flex-wrap: wrap; gap: var(--s-3) var(--s-6); margin: var(--s-5) 0 0; padding-top: var(--s-4); border-top: 1px solid var(--rule); }
+.titleblock div { min-width: 0; max-width: 100%; }
+.titleblock dt { font-size: var(--fs-xs); color: var(--ink-3); }
+.titleblock dd { margin: 2px 0 0; font-size: var(--fs-sm); font-weight: 600; overflow-wrap: anywhere; }
+.titleblock code { font-size: .8125rem; font-weight: 500; }
+
+/* Overview: verdict beside the three totals, then the four reviews */
+.overview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); border: 1px solid var(--rule-2); border-radius: var(--radius); overflow: hidden; }
+.verdict-card { display: flex; flex-direction: column; gap: var(--s-1); padding: var(--s-5); background: var(--tone-bg); border-left: 6px solid var(--tone); }
+.verdict-card h3 { font-size: var(--fs-xs); font-weight: 600; color: var(--ink-2); }
+.verdict { font-size: clamp(2rem, 4vw, 2.5rem); font-weight: 800; line-height: 1.1; color: var(--tone); }
+.verdict-note { margin-top: var(--s-1); font-size: var(--fs-xs); color: var(--ink-2); }
+.gates { display: grid; margin: 0; padding: 0; list-style: none; }
+.gates--totals { grid-template-columns: repeat(3, minmax(0, 1fr)); border-left: 1px solid var(--rule-2); }
+.gates--areas { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: var(--s-3); border: 1px solid var(--rule); border-radius: var(--radius); overflow: hidden; }
+.gate { min-width: 0; border-right: 1px solid var(--rule); }
+.gate:last-child { border-right: 0; }
+.gate a { display: flex; flex-direction: column; gap: 2px; height: 100%; padding: var(--s-5); color: inherit; text-decoration: none; }
+.gates--areas .gate a { padding: var(--s-3) var(--s-4); }
+.gate a:hover { background: var(--surface); }
+.gate a:hover .gate-name { text-decoration: underline; }
+.gate-name { display: block; font-size: var(--fs-xs); font-weight: 600; color: var(--ink-2); }
+.gates--totals .gate-value { order: -1; display: block; font-size: 2rem; font-weight: 700; line-height: 1.15; white-space: nowrap; }
+.gates--areas .gate-value { display: block; font-size: var(--fs-sm); }
+.gate-sub { display: block; font-size: var(--fs-xs); color: var(--ink-3); }
+.gate.is-bad .gate-value { color: var(--bad); }
+.ticks { display: flex; flex-wrap: wrap; gap: 3px; margin-top: var(--s-2); }
+
+/* Brief: what happened on the left; what holds it and who signs on the right */
+.brief { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(18rem, 1fr); gap: var(--s-6) var(--s-7); padding-top: var(--s-6); }
+.headline { margin-bottom: var(--s-4); max-width: var(--measure); font-size: var(--fs-lg); line-height: 1.45; font-weight: 600; text-wrap: pretty; }
+.prose p { margin: 0 0 var(--s-3); max-width: var(--measure); text-wrap: pretty; }
+.prose p:last-child { margin-bottom: 0; }
+.brief-side { display: flex; flex-direction: column; gap: var(--s-5); min-width: 0; }
+.holds h3, .human h3 { margin-bottom: var(--s-2); font-size: var(--fs-md); }
+.holds h3 + p { font-size: var(--fs-sm); color: var(--ink-2); }
+.holds ul + h3 { margin-top: var(--s-5); }
+.hold-list { display: grid; grid-template-columns: max-content minmax(0, 1fr) auto; column-gap: var(--s-3); margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--rule); }
+.hold { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; row-gap: var(--s-1); padding: var(--s-2) 0; border-bottom: 1px solid var(--rule); font-size: var(--fs-sm); }
+.hold-id { font-weight: 600; overflow-wrap: anywhere; }
+.hold-meta { display: flex; flex-wrap: wrap; justify-content: end; gap: var(--s-1) var(--s-3); }
+.human { padding: var(--s-4) var(--s-5) var(--s-5); background: var(--human-bg); border: 1px solid var(--human-rule); border-radius: var(--radius); }
+.human h3 { color: var(--human); }
+.sign + .sign { margin-top: var(--s-4); }
+.sign-label { font-size: var(--fs-xs); font-weight: 600; color: var(--ink-2); }
+.sign-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-3); margin-top: var(--s-1); padding-bottom: var(--s-2); border-bottom: 1px solid var(--ink-3); font-size: var(--fs-md); }
+.signer { font-weight: 600; color: var(--human); }
+.sign-detail { margin-top: var(--s-2); font-size: var(--fs-xs); color: var(--ink-2); }
+.sign-detail p { margin: 0 0 var(--s-1); }
+.sign-detail .sign-label { margin-top: var(--s-3); }
+.sign-targets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-2) var(--s-4); margin: var(--s-1) 0 0; }
+.sign-targets .wide { grid-column: 1 / -1; }
+.sign-targets dt { font-size: .75rem; color: var(--ink-3); }
+.sign-targets dd { margin: 0; min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
+.sign-targets code { font-size: .75rem; }
+
+/* Status marks: shape and word carry the state, colour repeats it */
+.chip { display: inline-flex; align-items: center; gap: .45em; padding: 1px .55em; border-radius: 4px; background: var(--muted-bg); color: var(--muted); font-size: .875em; font-weight: 600; line-height: 1.5; white-space: nowrap; }
+.chip::before, .tick { content: ""; flex: none; display: inline-block; width: .6em; height: .6em; border: 1.5px solid currentColor; }
+.chip--good { color: var(--good); background: var(--good-bg); }
+.chip--bad { color: var(--bad); background: var(--bad-bg); }
+.chip--warn { color: var(--warn); background: var(--warn-bg); }
+.chip--info, .chip--muted { color: var(--muted); background: var(--muted-bg); }
+.chip--good::before, .tick--good { background: currentColor; }
+.chip--bad::before, .tick--bad { background: currentColor; transform: rotate(45deg) scale(.85); }
+.chip--warn::before, .tick--warn { background: linear-gradient(135deg, currentColor 50%, transparent 50%); }
+.chip--info::before, .tick--info { border-radius: 50%; }
+.chip--muted::before, .tick--muted { border-style: dotted; }
+.tick { width: 10px; height: 10px; }
+.tick--good { color: var(--good); }
+.tick--bad { color: var(--bad); }
+.tick--warn { color: var(--warn); }
+.tick--info, .tick--muted, .tick--open { color: var(--ink-3); }
+
+/* Sections */
+.section { padding-top: var(--s-8); }
+.section-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--s-2) var(--s-6); margin-bottom: var(--s-3); padding-top: var(--s-4); border-top: 2px solid var(--ink); }
+.section-head h2 { font-size: var(--fs-xl); }
+.section-head p { padding: 2px var(--s-2); border-radius: 4px; background: var(--surface); font-size: var(--fs-xs); color: var(--ink-2); }
+.section-intro { margin: 0 0 var(--s-4); max-width: var(--measure); font-size: var(--fs-sm); color: var(--ink-3); }
+.section > .prose { margin-bottom: var(--s-4); }
+.sub-title { margin: var(--s-7) 0 var(--s-3); font-size: var(--fs-lg); }
+.sub { display: block; margin-top: 2px; font-size: var(--fs-xs); color: var(--ink-3); }
+
+/* Tables */
+.table-wrap { margin: var(--s-4) 0 0; }
+table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); line-height: 1.55; }
+th, td { padding: var(--s-3) var(--s-4) var(--s-3) 0; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
+th:first-child, td:first-child { padding-left: var(--s-3); }
+th:last-child, td:last-child { padding-right: var(--s-3); }
+thead th { padding-top: var(--s-2); padding-bottom: var(--s-2); background: var(--surface); border-bottom: 1px solid var(--rule-2); font-size: var(--fs-xs); font-weight: 600; color: var(--ink-2); }
+tbody tr:hover > td { background: var(--row-hover); }
+.num { text-align: right; white-space: nowrap; }
+.num .sub { white-space: normal; overflow-wrap: anywhere; }
+tfoot th, tfoot td { border-bottom: 0; border-top: 1px solid var(--rule-2); font-weight: 700; }
+td code { font-size: .8125rem; }
+td p { margin: 0 0 var(--s-1); max-width: 60ch; }
+td p:last-of-type { margin-bottom: 0; }
+.key { white-space: nowrap; font-weight: 600; }
+tr.is-empty td { color: var(--ink-3); }
+tr.is-blocking > td, tbody tr.is-blocking:hover > td { background: var(--bad-bg); }
+tr.is-blocking > td:first-child { box-shadow: inset 4px 0 0 var(--bad); }
+th.human-col, td.human-col { padding-left: var(--s-4); border-left: 2px solid var(--human); background: var(--human-bg); }
+thead th.human-col { width: 11rem; color: var(--human); background: var(--human-bg); }
+.evidence { margin: var(--s-2) 0 0; padding: 0; list-style: none; font-size: var(--fs-xs); }
+.evidence li { padding: 1px 0; overflow-wrap: anywhere; }
+.evidence li::before { content: ""; display: inline-block; width: .55em; margin-right: .45em; border-top: 1px solid var(--ink-3); vertical-align: middle; }
+
+/* Review areas: one card each, two per row */
+.areas { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-4); margin-top: var(--s-4); }
+.area { display: flex; flex-direction: column; gap: var(--s-3); min-width: 0; padding: var(--s-4) var(--s-5) var(--s-5); border: 1px solid var(--rule); border-radius: var(--radius); }
+.area-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-1) var(--s-3); padding-bottom: var(--s-3); border-bottom: 1px solid var(--rule); }
+.area h3 { font-size: 1.125rem; }
+.area-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-2) var(--s-4); align-content: start; margin: 0; font-size: var(--fs-sm); }
+.area-facts .wide { grid-column: 1 / -1; }
+.area-facts dt { font-size: .75rem; color: var(--ink-3); }
+.area-facts dd { margin: 0; overflow-wrap: anywhere; }
+.area .prose p { font-size: var(--fs-sm); }
+.fticks { display: inline-flex; flex-wrap: wrap; gap: 3px; margin-right: var(--s-2); vertical-align: -1px; }
+
+/* Fact lists */
+.facts { display: grid; grid-template-columns: minmax(10rem, 14rem) minmax(0, 1fr); margin: 0; border-top: 1px solid var(--rule-2); }
+.facts div { display: contents; }
+.facts dt, .facts dd { padding: var(--s-2) 0; border-bottom: 1px solid var(--rule); }
+.facts dt { padding-right: var(--s-5); font-size: var(--fs-sm); color: var(--ink-3); }
+.facts dd { margin: 0; min-width: 0; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.facts dd p { margin: 0 0 var(--s-1); }
+.facts dd p:last-child { margin-bottom: 0; }
+.decision-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 0 var(--s-7); }
+.decision-grid .facts { border-top: 2px solid var(--human); }
+.digest { font-size: .8125rem; }
+
+/* Follow-ups and colophon */
+.followups { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--rule-2); }
+.followups li { padding: var(--s-2) 0; border-bottom: 1px solid var(--rule); font-size: var(--fs-sm); }
+.followups .key { margin-right: var(--s-3); }
+.colophon { margin-top: var(--s-8); padding-top: var(--s-4); padding-bottom: var(--s-7); border-top: 1px solid var(--rule); font-size: var(--fs-xs); color: var(--ink-3); }
+.colophon p { margin: 0 0 var(--s-1); }
+
+.is-ready { --tone: var(--good); --tone-bg: var(--good-bg); }
+.is-incomplete { --tone: var(--warn); --tone-bg: var(--warn-bg); }
+.is-blocked { --tone: var(--bad); --tone-bg: var(--bad-bg); }
+
+@media (max-width: 64rem) {
+  .runhead { position: static; }
+  .runhead .wrap { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: var(--s-4); padding-top: var(--s-2); }
+  .runhead-id { max-width: none; grid-row: 1; grid-column: 1; }
+  .theme { grid-row: 1; grid-column: 2; }
+  .contents { grid-row: 2; grid-column: 1 / -1; justify-content: flex-start; }
+  .contents a { padding-inline: 0; margin-right: var(--s-4); }
+  .overview { grid-template-columns: minmax(0, 1fr); }
+  .gates--totals { border-left: 0; border-top: 1px solid var(--rule-2); }
+  .gates--areas { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .gates--areas .gate:nth-child(2) { border-right: 0; }
+  .gates--areas .gate:nth-child(n+3) { border-top: 1px solid var(--rule); }
+  .brief { grid-template-columns: minmax(0, 1fr); }
+  .decision-grid { grid-template-columns: minmax(0, 1fr); gap: var(--s-5); }
+}
+@media (max-width: 48rem) {
+  .areas { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 40rem) {
+  .theme label { display: flex; align-items: center; min-height: 40px; padding-inline: var(--s-3); font-size: var(--fs-xs); }
+  .wrap { padding-inline: var(--s-4); }
+  .fictional { padding-inline: var(--s-4); text-align: left; }
+  .masthead { padding-top: var(--s-6); }
+  .verdict-card { padding: var(--s-4); }
+  .gates--totals { grid-template-columns: minmax(0, 1fr); }
+  .gates--totals .gate { border-right: 0; border-bottom: 1px solid var(--rule); }
+  .gates--totals .gate:last-child { border-bottom: 0; }
+  .gates--totals .gate a { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--s-4); padding: var(--s-3) var(--s-4); }
+  .gates--totals .gate-value { grid-column: 2; grid-row: 1 / span 3; align-self: center; font-size: 1.5rem; }
+  .gates--areas { grid-template-columns: minmax(0, 1fr); }
+  .gates--areas .gate { border-right: 0; }
+  .gates--areas .gate + .gate { border-top: 1px solid var(--rule); }
+  .human { padding: var(--s-4); }
+  .headline { font-size: 1.125rem; }
+  .area { padding: var(--s-4); }
+  .facts { grid-template-columns: minmax(0, 1fr); }
+  .facts dt { padding-bottom: 0; border-bottom: 0; }
+  .facts dd { padding-top: 2px; }
+  /* Narrow tables become labelled records */
+  .table-wrap thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .table-wrap table, .table-wrap tbody, .table-wrap tfoot, .table-wrap tr, .table-wrap th, .table-wrap td { display: block; }
+  .table-wrap tr { padding: var(--s-3) 0; border-bottom: 1px solid var(--rule); }
+  .table-wrap td, .table-wrap tfoot th, .table-wrap th:first-child, .table-wrap td:first-child, .table-wrap td:last-child { padding: 2px 0; border: 0; text-align: left; background: none; }
+  .table-wrap td[data-label]::before { content: attr(data-label); display: block; margin-top: var(--s-1); font-size: .75rem; color: var(--ink-3); }
+  .table-wrap td:first-child { font-weight: 600; }
+  .table-wrap td:first-child::before { display: none; }
+  .table-wrap tfoot tr { display: flex; justify-content: space-between; border-top: 1px solid var(--rule-2); }
+  tr.is-blocking { padding-inline: var(--s-3); background: var(--bad-bg); box-shadow: inset 4px 0 0 var(--bad); }
+  tr.is-blocking > td, tbody tr.is-blocking:hover > td { background: none; }
+  tr.is-blocking > td:first-child { box-shadow: none; }
+  td.human-col { margin-top: var(--s-2); padding: var(--s-2) var(--s-3) !important; border-left: 2px solid var(--human) !important; background: var(--human-bg) !important; }
+}
+@media print {
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  html { scroll-padding-top: 0; }
+  body { font-size: 10pt; line-height: 1.5; }
+  .wrap { max-width: none; padding-inline: 0; }
+  .fictional { padding: 3pt 6pt; border: 1px solid #e3c25c; }
+  .runhead { position: static; border-bottom: 1px solid var(--rule); }
+  .runhead .wrap { min-height: 0; }
+  .runhead-id { max-width: none; padding: 3pt 0; }
+  .contents, .theme { display: none; }
+  .masthead { padding-top: 12pt; padding-bottom: 10pt; }
+  h1 { font-size: 22pt; }
+  .goal { font-size: 11pt; }
+  .titleblock { margin-top: 10pt; padding-top: 8pt; }
+  .overview { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); break-inside: avoid; }
+  .gates--totals { border-left: 1px solid var(--rule-2); border-top: 0; }
+  .verdict-card { padding: 10pt 12pt; }
+  .verdict { font-size: 24pt; }
+  .gate a { padding: 10pt 12pt; }
+  .gates--totals .gate-value { font-size: 18pt; }
+  .gates--areas { grid-template-columns: repeat(4, minmax(0, 1fr)); break-inside: avoid; }
+  .gates--areas .gate { border-top: 0 !important; border-right: 1px solid var(--rule) !important; }
+  .gates--areas .gate:last-child { border-right: 0 !important; }
+  .gates--areas .gate a { padding: 6pt 8pt; }
+  /* One column: a two-column brief leaves half a page blank when it continues on the next sheet */
+  .brief { grid-template-columns: minmax(0, 1fr); gap: 12pt; padding-top: 14pt; }
+  .headline { font-size: 12pt; }
+  .holds h3, .human { break-inside: avoid; }
+  .hold { break-inside: avoid; }
+  .section { padding-top: 20pt; }
+  .section-head { break-after: avoid; }
+  .section-head h2 { font-size: 15pt; }
+  .section-intro, .sub-title, .section > .prose { break-after: avoid; }
+  .section-head, .section-intro, .sub-title, .section > .prose p { break-inside: avoid; }
+  .section > .table-wrap, .section > .areas, .section > .facts, .followups, .decision-grid { break-before: avoid; }
+  tbody tr:first-child, .area:nth-child(-n+2), .followups li:first-child { break-before: avoid; }
+  .areas { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8pt; }
+  .area { padding: 8pt 10pt; break-inside: avoid; }
+  .decision-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 16pt; }
+  table { font-size: 9pt; }
+  th, td { padding: 5pt 8pt 5pt 0; }
+  tbody tr:hover > td { background: none; }
+  tr, .facts dt, .facts dd, .followups li { break-inside: avoid; }
+  /* A footer group repeats on each page; print the total once, after the last row */
+  tfoot { display: table-row-group; }
+  tbody:has(+ tfoot) tr:last-child { break-after: avoid; }
+  tfoot tr { break-before: avoid; }
+  .facts { grid-template-columns: fit-content(14em) minmax(0, 1fr); }
+  .facts dt, .facts dd { padding: 4pt 0; }
+  .facts dt { padding-right: 12pt; }
+  #identity { break-inside: avoid; }
+  .colophon { break-before: avoid; margin-top: 18pt; padding-bottom: 0; }
+  a { color: inherit; text-decoration: none; }
+  .facts a[href]::after, .evidence a[href]::after, .followups a[href]::after, .sign-detail a[href]::after { content: " <" attr(href) ">"; font-size: .78em; color: var(--ink-3); overflow-wrap: anywhere; }
+}
+</style>
+</head>
+<body class="is-ready">
+
+<header class="runhead">
+  <div class="wrap">
+    <p class="runhead-id"><b>Ticketing System</b> · Sprint release report · S-8-release · v1</p>
+    <nav class="contents" aria-label="Contents">
+      <ul>
+        <li><a href="#outcome">Outcome</a></li>
+        <li><a href="#decision">Human decision</a></li>
+        <li><a href="#scope">Scope</a></li>
+        <li><a href="#risks">Risks and follow-ups</a></li>
+        <li><a href="#reviews">Reviews</a></li>
+        <li><a href="#checks">Checks and costs</a></li>
+        <li><a href="#measurements">Measurements</a></li>
+        <li><a href="#retrospective">Retrospective</a></li>
+        <li><a href="#identity">Sprint and release</a></li>
+      </ul>
+    </nav>
+    <fieldset class="theme">
+      <legend class="visually-hidden">Theme</legend>
+      <input type="radio" name="theme" id="theme-system" value="system" checked><label for="theme-system">System</label>
+      <input type="radio" name="theme" id="theme-light" value="light"><label for="theme-light">Light</label>
+      <input type="radio" name="theme" id="theme-dark" value="dark"><label for="theme-dark">Dark</label>
+    </fieldset>
+  </div>
+</header>
+
+<div class="masthead wrap">
+  <p class="kicker">Sprint release report</p>
+  <h1>Sprint 8: the buyer can retry the same selection after any hold end</h1>
+  <p class="goal"><b>Goal</b>After a hold ends by countdown expiry, a refused seated replay or a 402 decline, Reserve for the same selection asks for a new hold instead of replaying the dead one, and a stale Reserve completion never overwrites a newer hold (TKT-646, TKT-645, TKT-643, TKT-644).</p>
+  <dl class="titleblock">
+    <div><dt>Dates</dt><dd>2026-12-07 to 2026-12-21</dd></div>
+    <div><dt>Sprint</dt><dd><code>S-8</code> · Active</dd></div>
+    <div><dt>Closure task</dt><dd><code>TKT-650</code></dd></div>
+    <div><dt>Proposed tag</dt><dd><code>No tag planned</code></dd></div>
+    <div><dt>Base</dt><dd><code>0f3c3df14720</code></dd></div>
+    <div><dt>Candidate</dt><dd><a href="https://github.com/mathd/ticketing_system/commit/9203006a1c7a74d71414bcea2704ccc86b3ade37" rel="noreferrer"><code>9203006a1c7a74d71414bcea2704ccc86b3ade37</code></a></dd></div>
+    <div><dt>Report</dt><dd>S-8-release · v1</dd></div>
+  </dl>
+</div>
+
+<main class="wrap">
+  <section id="outcome" aria-labelledby="h-outcome">
+    <h2 id="h-outcome" class="visually-hidden">Outcome</h2>
+    <div class="overview">
+      <div class="verdict-card">
+        <h3>Technical readiness</h3>
+        <p class="verdict">Ready</p>
+        <p class="verdict-note">The agents&#x27; assessment. It does not approve the release.</p>
+      </div>
+      <ul class="gates gates--totals"><li class="gate"><a href="#scope"><span class="gate-name">Scope</span><span class="gate-value">6 / 6</span><span class="gate-sub">Items delivered</span><span class="ticks" aria-hidden="true"><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i></span></a></li><li class="gate"><a href="#checks"><span class="gate-name">Checks and costs</span><span class="gate-value">9 / 9</span><span class="gate-sub">Required checks passed<br>Measured run cost Not recorded</span><span class="ticks" aria-hidden="true"><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i></span></a></li><li class="gate"><a href="#risks"><span class="gate-name">Risks and follow-ups</span><span class="gate-value">0</span><span class="gate-sub">Unresolved blocking risks</span></a></li></ul>
+    </div>
+    <ul class="gates gates--areas" aria-label="Reviews"><li class="gate"><a href="#area-implementation"><span class="gate-name">Implementation</span><span class="gate-value"><span class="chip chip--good">Passed</span></span><span class="gate-sub">Round 1</span></a></li><li class="gate"><a href="#area-verification"><span class="gate-name">Verification</span><span class="gate-value"><span class="chip chip--good">Passed</span></span><span class="gate-sub">Round 1</span></a></li><li class="gate"><a href="#area-documentation"><span class="gate-name">Documentation</span><span class="gate-value"><span class="chip chip--good">Passed</span></span><span class="gate-sub">Round 1</span></a></li><li class="gate"><a href="#area-retrospective"><span class="gate-name">Retrospective</span><span class="gate-value"><span class="chip chip--good">Passed</span></span><span class="gate-sub">Round 1</span></a></li></ul>
+    <div class="brief">
+      <div>
+        <p class="headline">Sprint 8 lets a buyer reserve the same selection again after a countdown expiry with no checkout sent and after a 402 decline, and stops a second Reserve or Pay request while one is in flight. By owner amendment 2, a refused seated replay still keeps the key, and TKT-654 owns that retry.</p>
+        <div class="prose"><p>Six delivered members are in the candidate 9203006a: TKT-646, the added TKT-529, TKT-645, TKT-643, TKT-644 and the simplification TKT-649. The closure task TKT-650 publishes this report after it. The only production change is HoldPicker.tsx (+49/−20): one in-flight lock shared by Reserve and Pay, key retirement after a countdown expiry with no checkout sent, and key retirement after any 402.</p><p>The owner amended the release acceptance (brief amendment 2, 2026-12-05). TKT-644 delivered proof and an ADR-024 residual, not a fresh hold: after a code-less seated 409 the next Reserve replays the same key, so a buyer can stay stuck on those seats. TKT-654 owns that change (R1). The test gaps VER-1, VER-2 and VER-A1 stay open as residual risks in TKT-655.</p><p>On the candidate the full gate (second attempt, after a known web/scanner flake in the first), the hermetic smoke, 19 host Chrome specs with real submissions, the 86-case HoldPicker suite and the TKT-529 Commerce scan tests passed. Host Chrome proves the GA countdown retry, the GA 402 retry and same-task double-click suppression. The component suite proves the seated retries, key retention after an undecided checkout and request serialization. The stale overwrite itself was seen only in historical base and mutation runs.</p><p>The sprint review found no Critical or High finding. By owner choice (TKT-650 D8), one bounded fact check of the final report bytes runs before the merge in a fresh Claude Opus 5.5 context. That is the report author&#x27;s model, so the check is not independent; its result is in the separate S-8 report-check record. The independent review rests on the four gpt-6.2-sol area pairs.</p></div>
+      </div>
+      <div class="brief-side">
+        <div class="holds"><h3>Nothing blocks release</h3><p>Every review passed. Every required check passed or does not apply. No unresolved risk blocks the release.</p></div>
+        <div class="human">
+          <h3>Human decision</h3>
+          <div class="sign"><p class="sign-label">Human approval</p><p class="sign-line"><span class="chip chip--warn">Pending</span></p><div class="sign-detail"><p>The owner approves the exact sprint (S-8), brief amendment 2 (sha256 20c3b1ac…; full digest in the C11 evidence), scope digest, candidate and report HTML digest after publication. No tag is planned. The pre-merge report fact check is the owner-chosen same-model check (TKT-650 D8, a fresh Claude Opus 5.5 context); it is not an independent review, and its result is in the S-8 report-check record.</p><p class="sign-label">A decision must name</p><dl class="sign-targets"><div><dt>Sprint</dt><dd><code>S-8</code></dd></div><div class="wide"><dt>Scope digest</dt><dd><code>aea4e71b09484189fc87218f00b9350e9fa9b5a4943cadf55fdd608a7a34cc9f</code></dd></div><div><dt>Proposed tag</dt><dd>No tag planned</dd></div><div class="wide"><dt>Candidate</dt><dd><code>9203006a1c7a74d71414bcea2704ccc86b3ade37</code></dd></div><div class="wide"><dt>Report</dt><dd>The HTML digest of one report version</dd></div></dl></div></div><div class="sign"><p class="sign-label">Release tag No tag planned</p><p class="sign-line"><span class="chip chip--muted">No tag planned</span></p></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="decision" class="section" aria-labelledby="h-decision">
+    <div class="section-head"><h2 id="h-decision">Human decision</h2></div>
+    <p class="section-intro">Only a named human can approve the release. A decision names the sprint, the scope digest, the exact candidate, the HTML digest of one report version and the tag.</p>
+    <div class="decision-grid">
+      <dl class="facts">
+        <div><dt>Human approval</dt><dd><span class="chip chip--warn">Pending</span></dd></div>
+        <div><dt>Decided by</dt><dd>Not recorded</dd></div>
+        <div><dt>Decided at</dt><dd>Not recorded</dd></div>
+        <div><dt>Reference</dt><dd>Not recorded</dd></div>
+        <div><dt>Note</dt><dd><p>The owner approves the exact sprint (S-8), brief amendment 2 (sha256 20c3b1ac…; full digest in the C11 evidence), scope digest, candidate and report HTML digest after publication. No tag is planned. The pre-merge report fact check is the owner-chosen same-model check (TKT-650 D8, a fresh Claude Opus 5.5 context); it is not an independent review, and its result is in the S-8 report-check record.</p></dd></div>
+      </dl>
+      <dl class="facts">
+        <div><dt>Sprint in decision</dt><dd>Not recorded</dd></div>
+        <div><dt>Scope digest in decision</dt><dd>Not recorded</dd></div>
+        <div><dt>Candidate in decision</dt><dd>Not recorded</dd></div>
+        <div><dt>Report HTML digest in decision</dt><dd>Not recorded</dd></div>
+        <div><dt>Tag in decision</dt><dd>Not recorded</dd></div>
+        <div><dt>Release tag</dt><dd><span class="chip chip--muted">No tag planned</span> </dd></div>
+        <div><dt>Sprint state</dt><dd><span class="chip chip--info">Active</span></dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section id="scope" class="section" aria-labelledby="h-scope">
+    <div class="section-head"><h2 id="h-scope">Scope</h2><p>Items delivered <b>6 / 6</b></p></div>
+    <div class="prose"><p>Seven members: six delivered work items and the closure task TKT-650. Six were planned. Amendment 1 (owner, 2026-12-05) added TKT-529 after the TKT-645 merge gate failed three times on known flakes. Amendment 2 (owner, 2026-12-05) accepted the delivered subset after the sprint review: the fresh hold after a refused seated replay is not in this release (TKT-654). Nothing was removed. Outside S-8: a second hold while the first checkout&#x27;s outcome is unknown (TKT-505), Inventory reconciliation (TKT-627), Commerce contract changes, new buyer copy and dependency updates.</p></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">Item</th><th scope="col">Title</th><th scope="col">Outcome</th><th scope="col">Note</th></tr></thead>
+        <tbody><tr><td data-label="Item"><span class="key">TKT-646</span></td><td data-label="Title">A stale Reserve completion overwrites a newer hold and re-enables Reserve early<span class="sub">Origin: Planned</span></td><td data-label="Outcome"><span class="chip chip--good">Delivered</span></td><td data-label="Note">One in-flight lock shared by Reserve and Pay. The edit-time display mismatch is TKT-653. PR #585.</td></tr><tr><td data-label="Item"><span class="key">TKT-529</span></td><td data-label="Title">TestTheRefundClaimsWorkIsBoundedByTheBatchNotTheRejectedPrefix is flaky on the smoke stack<span class="sub">Origin: Added</span></td><td data-label="Outcome"><span class="chip chip--good">Delivered</span></td><td data-label="Note">Added by amendment 1. The sequential-scan guard now checks the queue relation anywhere in the plan. PR #587.</td></tr><tr><td data-label="Item"><span class="key">TKT-645</span></td><td data-label="Title">Same-selection Reserve after a 402 decline replays the released claim<span class="sub">Origin: Planned</span></td><td data-label="Outcome"><span class="chip chip--good">Delivered</span></td><td data-label="Note">Every 402 and the qualifying 408 retire the key. PR #586.</td></tr><tr><td data-label="Item"><span class="key">TKT-643</span></td><td data-label="Title">Same-selection Reserve after an ordinary countdown expiry replays the dead hold<span class="sub">Origin: Planned</span></td><td data-label="Outcome"><span class="chip chip--good">Delivered</span></td><td data-label="Note">The key is retired after expiry when no checkout was sent and kept after an undecided checkout. PR #588.</td></tr><tr><td data-label="Item"><span class="key">TKT-644</span></td><td data-label="Title">Seats refused on an expired replay leave the buyer without a same-selection retry<span class="sub">Origin: Planned</span></td><td data-label="Outcome"><span class="chip chip--good">Delivered</span></td><td data-label="Note">Owner option (a): component proof that the key is kept after a code-less seated 409, and the ADR-024 residual. No production change. The fresh hold after that refusal is deferred behavior in TKT-654 (R1). PR #589.</td></tr><tr><td data-label="Item"><span class="key">TKT-649</span></td><td data-label="Title">Simplify the S-8 sprint diff<span class="sub">Origin: Planned</span></td><td data-label="Outcome"><span class="chip chip--good">Delivered</span></td><td data-label="Note">HoldPicker.test.tsx +27/−41. PR #590.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="risks" class="section" aria-labelledby="h-risks">
+    <div class="section-head"><h2 id="h-risks">Risks and follow-ups</h2><p>Unresolved blocking risks <b>0</b></p></div>
+    <p class="section-intro">An unresolved Critical or High risk blocks readiness, also when it is deferred. An open risk marked blocking also blocks readiness.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">ID</th><th scope="col">Risk</th><th scope="col">Severity</th><th scope="col">Status</th><th scope="col">Resolution</th></tr></thead>
+        <tbody><tr id="risk-0"><td data-label="ID"><span class="key">R1</span></td><td data-label="Risk">After a code-less seated 409, the next Reserve replays the same key, so the buyer can stay stuck on those seats<span class="sub">Area: Implementation</span><ul class="evidence"><li>TKT-644 D2, owner decision &quot;(a) Proof + residual (Recommended)&quot; <code>TKT-644 sha256:7668ccd972890cfe17034c4640c3c8a473acace03c2ffd26a03ff6c4c39248d6</code></li><li>S-8 brief amendment 2 (owner, 2026-12-05) <code>S-8 sha256:20c3b1ac3e67388821a9ca124359afcef8adc5a4f9490581b671efa5119d6ffa</code></li><li><a href="https://github.com/mathd/ticketing_system/blob/9203006a1c7a74d71414bcea2704ccc86b3ade37/docs/adr/ADR-024-channel-allocations.md#L237" rel="noreferrer">ADR-024 residual</a></li></ul></td><td data-label="Severity"><span class="chip chip--warn">Medium</span></td><td data-label="Status"><span class="chip chip--muted">Deferred</span></td><td data-label="Resolution">Accepted by the owner for this release (TKT-644 D2, brief amendment 2). Commerce answers a spent seated claim and a transient pin failure with the same code-less 409, so the storefront cannot tell them apart. After a transient pin failure the hold stays live in Inventory. Retiring the key on that answer would abandon the route back to that live hold, and a new key can contend with the buyer&#x27;s own seats until the hold expires (TKT-644 D4). ADR-024 states the residual.<span class="sub"><code>TKT-654</code></span></td></tr><tr id="risk-1"><td data-label="ID"><span class="key">IMPL-1</span></td><td data-label="Risk">The goal and TKT-650 condition 1 still asked for a fresh hold after a refused seated replay<span class="sub">Area: Implementation</span><ul class="evidence"><li>Initial lens result, implementation <code>S-8 sha256:cbe64ccf3dc4162734e16eb62d223a343302d04c5caba7bce4b4ee5edd450a8f</code></li><li>S-8 brief amendment 2 (owner, 2026-12-05) <code>S-8 sha256:20c3b1ac3e67388821a9ca124359afcef8adc5a4f9490581b671efa5119d6ffa</code></li></ul></td><td data-label="Severity"><span class="chip chip--warn">Medium</span></td><td data-label="Status"><span class="chip chip--good">Resolved</span></td><td data-label="Resolution">The owner amended the release acceptance to the delivered subset (amendment 2). The report marks the clause undelivered (C11) and R1 carries the buyer impact.<span class="sub"><code>TKT-654</code></span></td></tr><tr id="risk-2"><td data-label="ID"><span class="key">IMPL-2</span></td><td data-label="Risk">No host Chrome proof for the seated cases or for key retention after an undecided checkout<span class="sub">Area: Implementation</span><ul class="evidence"><li>Initial lens result, implementation <code>S-8 sha256:cbe64ccf3dc4162734e16eb62d223a343302d04c5caba7bce4b4ee5edd450a8f</code></li><li>Decision audit result, implementation <code>S-8 sha256:bf162511f0abac0f1148b5d7abc736679d091bd9f0e14543c11320024ccf2fb2</code></li><li>S-8 brief amendment 2 (owner, 2026-12-05) <code>S-8 sha256:20c3b1ac3e67388821a9ca124359afcef8adc5a4f9490581b671efa5119d6ffa</code></li></ul></td><td data-label="Severity"><span class="chip chip--warn">Medium</span></td><td data-label="Status"><span class="chip chip--good">Resolved</span></td><td data-label="Resolution">Rejected as a release blocker, with the audit&#x27;s agreement. Plan v3 A3 and amendment 2 assign this proof to the component tier; C3 and C4 state each tier.</td></tr><tr id="risk-3"><td data-label="ID"><span class="key">VER-1</span></td><td data-label="Risk">No retention row covers Commerce&#x27;s 202 payment_unknown answer<span class="sub">Area: Verification</span><ul class="evidence"><li>Initial lens result, verification <code>S-8 sha256:63e86558f9618789f07e42772edfcde2876170937cb90e3db8dbb6272e301043</code></li><li>S-8 brief amendment 2 (owner, 2026-12-05) <code>S-8 sha256:20c3b1ac3e67388821a9ca124359afcef8adc5a4f9490581b671efa5119d6ffa</code></li></ul></td><td data-label="Severity"><span class="chip chip--warn">Medium</span></td><td data-label="Status"><span class="chip chip--muted">Deferred</span></td><td data-label="Resolution">Test-only change; the closure adds no test change. Accepted as a residual risk by amendment 2.<span class="sub"><code>TKT-655</code></span></td></tr><tr id="risk-4"><td data-label="ID"><span class="key">VER-2</span></td><td data-label="Risk">The stale-reply case does not assert that Reserve stays disabled at the final barrier<span class="sub">Area: Verification</span><ul class="evidence"><li>Initial lens result, verification <code>S-8 sha256:63e86558f9618789f07e42772edfcde2876170937cb90e3db8dbb6272e301043</code></li><li>S-8 brief amendment 2 (owner, 2026-12-05) <code>S-8 sha256:20c3b1ac3e67388821a9ca124359afcef8adc5a4f9490581b671efa5119d6ffa</code></li></ul></td><td data-label="Severity"><span class="chip chip--muted">Low</span></td><td data-label="Status"><span class="chip chip--muted">Deferred</span></td><td data-label="Resolution">Test-only change, accepted as a residual risk by amendment 2.<span class="sub"><code>TKT-655</code></span></td></tr><tr id="risk-5"><td data-label="ID"><span class="key">VER-A1</span></td><td data-label="Risk">The GA retention rows count requests by URL and do not check the HTTP method<span class="sub">Area: Verification</span><ul class="evidence"><li>Decision audit result, verification <code>S-8 sha256:f1edfafd09963d157c55c974ff3e56f66ff66538d0299d5ffa9bbbc1e28614d8</code></li><li>S-8 brief amendment 2 (owner, 2026-12-05) <code>S-8 sha256:20c3b1ac3e67388821a9ca124359afcef8adc5a4f9490581b671efa5119d6ffa</code></li></ul></td><td data-label="Severity"><span class="chip chip--muted">Low</span></td><td data-label="Status"><span class="chip chip--muted">Deferred</span></td><td data-label="Resolution">Test-only change, accepted as a residual risk by amendment 2.<span class="sub"><code>TKT-655</code></span></td></tr><tr id="risk-6"><td data-label="ID"><span class="key">R2</span></td><td data-label="Risk">A quantity edit during a pending Reserve shows a hold for the old quantity while the input shows the new one<span class="sub">Area: Implementation</span><ul class="evidence"><li>TKT-646 D8 <code>TKT-646 sha256:ca8be879f360246d361d6c3c614d532d713aabc4f876b64924ddc9e6c75aa19f</code></li></ul></td><td data-label="Severity"><span class="chip chip--warn">Medium</span></td><td data-label="Status"><span class="chip chip--muted">Deferred</span></td><td data-label="Resolution">Pre-existing display mismatch found by TKT-646 AI review (R1). TKT-646 protects the newer accepted hold; the edit-time display waits for TKT-653.<span class="sub"><code>TKT-653</code></span></td></tr><tr id="risk-7"><td data-label="ID"><span class="key">R3</span></td><td data-label="Risk">web/scanner jsdom tests fail under gate load (gate attempt 1)<span class="sub">Area: Verification</span><ul class="evidence"><li>Receipt in evidence/gate-1/gate.verdict.gz, uncompressed sha256 255c4d342205812e3e7b34a1b4dd690a45999e1d12891f8cde7c07c56b479e98</li><li>Receipt in evidence/gate-1/gate.log.gz, uncompressed sha256 343cbe2de06ad9a3f234ac195400ba9106af39726213dd94a0709034977f4771</li><li>Receipt in evidence/gate-1/diagnosis.txt.gz, uncompressed sha256 9cb81fc6741e0017cda706717bd098d95b51376a8a600dfdd76d107a895571f0</li></ul></td><td data-label="Severity"><span class="chip chip--muted">Low</span></td><td data-label="Status"><span class="chip chip--muted">Deferred</span></td><td data-label="Resolution">Known flake outside the candidate diff. It failed one TKT-645 gate and closure gate attempt 1.<span class="sub"><code>TKT-606</code></span></td></tr><tr id="risk-8"><td data-label="ID"><span class="key">R4</span></td><td data-label="Risk">ADR-010 and ADR-031 describe seated replay and transient pin behavior that the code does not have<span class="sub">Area: Documentation</span><ul class="evidence"><li>TKT-652 comment for ADR-031 <code>TKT-652 sha256:05873e6ea7268666074e77706b7cb5e86052e713f3274ddf7545674ab1a507a6</code></li></ul></td><td data-label="Severity"><span class="chip chip--muted">Low</span></td><td data-label="Status"><span class="chip chip--muted">Deferred</span></td><td data-label="Resolution">ADR-010 says a seated replay returns the terminal claim; the code refuses it. ADR-031:64-66 says a transient pin failure releases the hold; the handler keeps it. TKT-652 owns both (DOC-3).<span class="sub"><code>TKT-652</code></span></td></tr><tr id="risk-9"><td data-label="ID"><span class="key">R5</span></td><td data-label="Risk">This report page scrolls sideways below about 560 px wide<span class="sub">Area: Documentation</span><ul class="evidence"><li>Receipt in evidence/page-check.txt.gz, uncompressed sha256 946a3e372241e250e31517576cd10ea60260b2491c12404571508f6da3726141</li><li>Decision audit result, documentation (page check follows it) <code>S-8 sha256:4dc9d4a7467823f84dfd4a106d95a800e492e67190a1a93dc0c5e2dbc95ec2b4</code></li></ul></td><td data-label="Severity"><span class="chip chip--muted">Low</span></td><td data-label="Status"><span class="chip chip--muted">Deferred</span></td><td data-label="Resolution">Found by the primary-agent page check. The template does not wrap long unbroken tokens in tables and the masthead: the TKT-529 title (a test name), the C5 test names. The text stays readable with a horizontal scroll. Renderer change outside the closure scope.<span class="sub"><code>TKT-656</code></span></td></tr><tr id="risk-10"><td data-label="ID"><span class="key">IMPL-A1</span></td><td data-label="Risk">The run index gives the pre-gate step&#x27;s times and exit for both gate attempts<span class="sub">Area: Implementation</span><ul class="evidence"><li>Receipt in evidence/gate-attempts.json.gz, uncompressed sha256 55438849115ad348aa7449e8b5a4f1c8fc43d661b19faa56295ccf226b49f117</li><li>Receipt in evidence/runs.json.gz, uncompressed sha256 ef503d58933646aaa240190ee2779cda55cdf0e4166fe445ec514bfa370433a7</li><li>Decision audit result, implementation <code>S-8 sha256:bf162511f0abac0f1148b5d7abc736679d091bd9f0e14543c11320024ccf2fb2</code></li></ul></td><td data-label="Severity"><span class="chip chip--muted">Low</span></td><td data-label="Status"><span class="chip chip--good">Resolved</span></td><td data-label="Resolution">gate-attempts.json.gz is published beside the frozen index with the gate-start, read-at and verdict values (C1).</td></tr><tr id="risk-11"><td data-label="ID"><span class="key">VER-3</span></td><td data-label="Risk">The run index attributes preflight metadata to the gate<span class="sub">Area: Verification</span><ul class="evidence"><li>Receipt in evidence/gate-attempts.json.gz, uncompressed sha256 55438849115ad348aa7449e8b5a4f1c8fc43d661b19faa56295ccf226b49f117</li><li>Initial lens result, verification <code>S-8 sha256:63e86558f9618789f07e42772edfcde2876170937cb90e3db8dbb6272e301043</code></li></ul></td><td data-label="Severity"><span class="chip chip--muted">Low</span></td><td data-label="Status"><span class="chip chip--good">Resolved</span></td><td data-label="Resolution">Same correction as IMPL-A1 (C1).</td></tr><tr id="risk-12"><td data-label="ID"><span class="key">VER-A2</span></td><td data-label="Risk">The frozen evidence did not identify the review prompts<span class="sub">Area: Verification</span><ul class="evidence"><li>Receipt in evidence/review/review-inputs.sha256.gz, uncompressed sha256 6530b7f2334f2e90dab3991c4ddef5d2454343a29478cde3b2cd3b2b863db66b</li><li>Decision audit result, verification <code>S-8 sha256:f1edfafd09963d157c55c974ff3e56f66ff66538d0299d5ffa9bbbc1e28614d8</code></li></ul></td><td data-label="Severity"><span class="chip chip--muted">Low</span></td><td data-label="Status"><span class="chip chip--good">Resolved</span></td><td data-label="Resolution">review/review-inputs.sha256.gz lists the template, brief, audit-material and lens-result digests, the documentation audit supplements (DOC-A3) and the unpinned inputs.</td></tr><tr id="risk-13"><td data-label="ID"><span class="key">DOC-1</span></td><td data-label="Risk">The packet presented a member delivery decision as a change of the release criteria<span class="sub">Area: Documentation</span><ul class="evidence"><li>Initial lens result, documentation <code>S-8 sha256:7376583f2d6176e223980d8ad644a12cbe76fdb9fb49887ee42360a0750a5bc5</code></li><li>S-8 brief amendment 2 (owner, 2026-12-05) <code>S-8 sha256:20c3b1ac3e67388821a9ca124359afcef8adc5a4f9490581b671efa5119d6ffa</code></li></ul></td><td data-label="Severity"><span class="chip chip--warn">Medium</span></td><td data-label="Status"><span class="chip chip--good">Resolved</span></td><td data-label="Resolution">The owner amended the release acceptance (amendment 2). The report names the clause undelivered (C11, R1).</td></tr><tr id="risk-14"><td data-label="ID"><span class="key">DOC-2</span></td><td data-label="Risk">The packet overstated the event that the candidate tests observe<span class="sub">Area: Documentation</span><ul class="evidence"><li>Initial lens result, documentation <code>S-8 sha256:7376583f2d6176e223980d8ad644a12cbe76fdb9fb49887ee42360a0750a5bc5</code></li></ul></td><td data-label="Severity"><span class="chip chip--muted">Low</span></td><td data-label="Status"><span class="chip chip--good">Resolved</span></td><td data-label="Resolution">C3 and C4 say both tiers prove serialization and give the stale overwrite to the historical base and mutation runs (C7).</td></tr><tr id="risk-15"><td data-label="ID"><span class="key">DOC-3</span></td><td data-label="Risk">The packet omitted the ADR-031 contradiction tracked by TKT-652<span class="sub">Area: Documentation</span><ul class="evidence"><li>Initial lens result, documentation <code>S-8 sha256:7376583f2d6176e223980d8ad644a12cbe76fdb9fb49887ee42360a0750a5bc5</code></li><li>TKT-652 comment for ADR-031 <code>TKT-652 sha256:05873e6ea7268666074e77706b7cb5e86052e713f3274ddf7545674ab1a507a6</code></li></ul></td><td data-label="Severity"><span class="chip chip--muted">Low</span></td><td data-label="Status"><span class="chip chip--good">Resolved</span></td><td data-label="Resolution">R4 names both ADR discrepancies and cites the TKT-652 comment.</td></tr><tr id="risk-16"><td data-label="ID"><span class="key">DOC-4</span></td><td data-label="Risk">The run index labels preflight timing and exit as gate results<span class="sub">Area: Documentation</span><ul class="evidence"><li>Receipt in evidence/gate-attempts.json.gz, uncompressed sha256 55438849115ad348aa7449e8b5a4f1c8fc43d661b19faa56295ccf226b49f117</li><li>Initial lens result, documentation <code>S-8 sha256:7376583f2d6176e223980d8ad644a12cbe76fdb9fb49887ee42360a0750a5bc5</code></li></ul></td><td data-label="Severity"><span class="chip chip--muted">Low</span></td><td data-label="Status"><span class="chip chip--good">Resolved</span></td><td data-label="Resolution">Same correction as IMPL-A1 (C1).</td></tr><tr id="risk-17"><td data-label="ID"><span class="key">RETRO-1</span></td><td data-label="Risk">The packet credited the component test with a stale reply that the passing path never produces<span class="sub">Area: Retrospective</span><ul class="evidence"><li>Initial lens result, retrospective <code>S-8 sha256:a7a603d0a50cc02a8f84ef6ceb32d41c3721b4a1456c1df9127602f5f1e83c36</code></li></ul></td><td data-label="Severity"><span class="chip chip--warn">Medium</span></td><td data-label="Status"><span class="chip chip--good">Resolved</span></td><td data-label="Resolution">C3 and C4 state the corrected claim (DOC-2).</td></tr><tr id="risk-18"><td data-label="ID"><span class="key">RETRO-2</span></td><td data-label="Risk">The run index labels the gate attempts with pre-gate metadata<span class="sub">Area: Retrospective</span><ul class="evidence"><li>Receipt in evidence/gate-attempts.json.gz, uncompressed sha256 55438849115ad348aa7449e8b5a4f1c8fc43d661b19faa56295ccf226b49f117</li><li>Initial lens result, retrospective <code>S-8 sha256:a7a603d0a50cc02a8f84ef6ceb32d41c3721b4a1456c1df9127602f5f1e83c36</code></li></ul></td><td data-label="Severity"><span class="chip chip--muted">Low</span></td><td data-label="Status"><span class="chip chip--good">Resolved</span></td><td data-label="Resolution">Same correction as IMPL-A1 (C1).</td></tr><tr id="risk-19"><td data-label="ID"><span class="key">RETRO-A1</span></td><td data-label="Risk">The packet counted TKT-645 AI-review label time as a merge hold<span class="sub">Area: Retrospective</span><ul class="evidence"><li>Decision audit result, retrospective <code>S-8 sha256:1c75929c30b0a0a825fac9d9e51678baf144ba4f8ed883759c5e6abdbf9522f4</code></li><li>Receipt in evidence/operations-at-cutoff.jsonl.gz, uncompressed sha256 6bb9516817a999e34a55a8f9d4e0306fd3b28bf376f5b2d9e3593743b4166c05</li></ul></td><td data-label="Severity"><span class="chip chip--muted">Low</span></td><td data-label="Status"><span class="chip chip--good">Resolved</span></td><td data-label="Resolution">The board-time measurement gives 3h30m18s as AI-review label time, 40m54s as the measured review interval and the merge wait as unknown.</td></tr><tr id="risk-20"><td data-label="ID"><span class="key">DOC-A1</span></td><td data-label="Risk">The draft said the final fact check had run<span class="sub">Area: Documentation</span><ul class="evidence"><li>Decision audit result, documentation <code>S-8 sha256:4dc9d4a7467823f84dfd4a106d95a800e492e67190a1a93dc0c5e2dbc95ec2b4</code></li><li>Round 1 documentation record <code>S-8 sha256:500f4d75dcfa6827895d9e36acedd7f373565dc52943a4402e5a878dce916212</code></li></ul></td><td data-label="Severity"><span class="chip chip--warn">Medium</span></td><td data-label="Status"><span class="chip chip--good">Resolved</span></td><td data-label="Resolution">The outcome summary and approval note now say D8 requires one pre-merge check in a fresh Claude Opus 5.5 context, not independent, with its result in the S-8 report-check record.</td></tr><tr id="risk-21"><td data-label="ID"><span class="key">DOC-A2</span></td><td data-label="Risk">The area summaries did not cite their round records<span class="sub">Area: Documentation</span><ul class="evidence"><li>Decision audit result, documentation <code>S-8 sha256:4dc9d4a7467823f84dfd4a106d95a800e492e67190a1a93dc0c5e2dbc95ec2b4</code></li><li>Round 1 documentation record <code>S-8 sha256:500f4d75dcfa6827895d9e36acedd7f373565dc52943a4402e5a878dce916212</code></li></ul></td><td data-label="Severity"><span class="chip chip--warn">Medium</span></td><td data-label="Status"><span class="chip chip--good">Resolved</span></td><td data-label="Resolution">Each area and C9 cite the posted S-8 sprint-review/review record by digest.</td></tr><tr id="risk-22"><td data-label="ID"><span class="key">DOC-A3</span></td><td data-label="Risk">The review input index omitted the documentation audit supplements<span class="sub">Area: Documentation</span><ul class="evidence"><li>Decision audit result, documentation <code>S-8 sha256:4dc9d4a7467823f84dfd4a106d95a800e492e67190a1a93dc0c5e2dbc95ec2b4</code></li><li>Round 1 documentation record <code>S-8 sha256:500f4d75dcfa6827895d9e36acedd7f373565dc52943a4402e5a878dce916212</code></li></ul></td><td data-label="Severity"><span class="chip chip--muted">Low</span></td><td data-label="Status"><span class="chip chip--good">Resolved</span></td><td data-label="Resolution">review/review-inputs.sha256.gz indexes them, with copies in review/doc-audit-supplements/.</td></tr><tr id="risk-23"><td data-label="ID"><span class="key">DOC-A4</span></td><td data-label="Risk">R1 gave the wrong reason why retiring the key is unsafe<span class="sub">Area: Documentation</span><ul class="evidence"><li>Decision audit result, documentation <code>S-8 sha256:4dc9d4a7467823f84dfd4a106d95a800e492e67190a1a93dc0c5e2dbc95ec2b4</code></li><li>Round 1 documentation record <code>S-8 sha256:500f4d75dcfa6827895d9e36acedd7f373565dc52943a4402e5a878dce916212</code></li></ul></td><td data-label="Severity"><span class="chip chip--muted">Low</span></td><td data-label="Status"><span class="chip chip--good">Resolved</span></td><td data-label="Resolution">R1 now says the key is the route back to a live hold, and a new key can contend with the buyer&#x27;s own seats.</td></tr><tr id="risk-24"><td data-label="ID"><span class="key">DOC-A5</span></td><td data-label="Risk">The retrospective gave no observed implementation time<span class="sub">Area: Documentation</span><ul class="evidence"><li>Decision audit result, documentation <code>S-8 sha256:4dc9d4a7467823f84dfd4a106d95a800e492e67190a1a93dc0c5e2dbc95ec2b4</code></li><li>Round 1 documentation record <code>S-8 sha256:500f4d75dcfa6827895d9e36acedd7f373565dc52943a4402e5a878dce916212</code></li></ul></td><td data-label="Severity"><span class="chip chip--muted">Low</span></td><td data-label="Status"><span class="chip chip--good">Resolved</span></td><td data-label="Resolution">The summary gives TKT-644&#x27;s 3m50s ledger interval and marks the sprint total n/a.</td></tr></tbody>
+      </table>
+    </div>
+    <h3 class="sub-title">Follow-up work</h3>
+    <ul class="followups"><li><span class="key">TKT-654</span>Commerce machine code for a spent seated reserve key, so the storefront can retire it (TKT-644 option b)<span class="sub">R1, IMPL-1 and check C11: the fresh hold after a refused seated replay.</span></li><li><span class="key">TKT-655</span>HoldPicker retention tests: 202 payment_unknown row, POST method checks and final Reserve state (S-8 review VER-1, VER-2, VER-A1)<span class="sub">VER-1, VER-2 and VER-A1. Filed from this review.</span></li><li><span class="key">TKT-653</span>A quantity edit during a pending Reserve shows a hold for the old quantity while the input shows the new one<span class="sub">R2 (TKT-646 AI review R1).</span></li><li><span class="key">TKT-652</span>ADR-010 says a seated replay returns the terminal claim, but the seated code refuses it<span class="sub">R4 and DOC-3, including ADR-031:64-66.</span></li><li><span class="key">TKT-656</span>Release report template: long unbroken tokens cause a horizontal scroll at narrow widths<span class="sub">R5: primary-agent page check of this report.</span></li><li><span class="key">TKT-606</span>web/scanner App jsdom tests time out or miss text under make check load (different tests per run)<span class="sub">R3: closure gate attempt 1.</span></li></ul>
+  </section>
+
+  <section id="reviews" class="section" aria-labelledby="h-reviews">
+    <div class="section-head"><h2 id="h-reviews">Reviews</h2></div>
+    <p class="section-intro">Four independent reviews of the same candidate. A review result is not a human approval.</p>
+    <div class="areas"><article class="area" id="area-implementation"><div class="area-head"><h3>Implementation</h3><span class="chip chip--good">Passed</span></div><dl class="area-facts"><div><dt>Decision</dt><dd><code>HUMAN_REVIEW</code></dd></div><div><dt>Round</dt><dd>1</dd></div><div class="wide"><dt>Reviewers</dt><dd>gpt-6.2-sol</dd></div><div class="wide"><dt>Findings raised / resolved / deferred</dt><dd><span class="fticks" aria-hidden="true"><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i></span>3 / 3 / 0</dd></div></dl><div class="prose"><p>The reviewers traced Reserve and Pay through the storefront, Commerce and Inventory paths at 9203006a and found no product defect. The one production change is a shared in-flight lock and new key-retirement rules in HoldPicker.tsx (+49/−20); no service contract changed. IMPL-1 (Medium): the sprint goal and TKT-650 condition 1 still asked for a fresh hold after a refused seated replay, which TKT-644 did not deliver. The owner amended the release acceptance to the delivered subset (amendment 2), and TKT-654 owns the behavior. IMPL-2 (Medium) asked for host Chrome proof of the seated cases and of key retention after an undecided checkout. It is rejected as a release blocker: plan v3 A3 and amendment 2 assign that proof to the component tier, and this report states the tier of each claim (C3, C4). The audit added IMPL-A1 (Low): the run index gives the pre-gate step&#x27;s times and exit for both gate attempts. The gate-attempts receipt corrects it (C1). The audit also names two possible test cuts that TKT-649 did not take, with no defect.</p></div><div><ul class="evidence"><li>S-8 review packet, round 1 (S-8 sprint-review summary) <code>S-8 sha256:1529a60e38b5710a746bc5287b40b216102fff7a6474b7579ecc8482d75f30e0</code></li><li>Initial lens result, implementation <code>S-8 sha256:cbe64ccf3dc4162734e16eb62d223a343302d04c5caba7bce4b4ee5edd450a8f</code></li><li>Decision audit result, implementation <code>S-8 sha256:bf162511f0abac0f1148b5d7abc736679d091bd9f0e14543c11320024ccf2fb2</code></li><li>Round 1 implementation record <code>S-8 sha256:209b06d68b680445fde73fb4278373ec077d7efcca0700d8c49f5923dc52d03a</code></li></ul></div></article><article class="area" id="area-verification"><div class="area-head"><h3>Verification</h3><span class="chip chip--good">Passed</span></div><dl class="area-facts"><div><dt>Decision</dt><dd><code>HUMAN_REVIEW</code></dd></div><div><dt>Round</dt><dd>1</dd></div><div class="wide"><dt>Reviewers</dt><dd>gpt-6.2-sol</dd></div><div class="wide"><dt>Findings raised / resolved / deferred</dt><dd><span class="fticks" aria-hidden="true"><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--warn"></i><i class="tick tick--warn"></i><i class="tick tick--warn"></i></span>5 / 2 / 3</dd></div></dl><div class="prose"><p>Each release criterion of the amended brief has proof on the frozen candidate at the tier this report names. The reviewers verified the packet bytes, all 21 indexed receipt hashes and the six closeouts, and ran the 86-case HoldPicker suite again (86 of 86). VER-1 (Medium): no retention row covers Commerce&#x27;s 202 payment_unknown answer; VER-2 (Low): the stale-reply case does not assert that Reserve stays disabled at the final barrier; VER-A1 (Low): the GA retention rows count requests by URL and do not check the HTTP method. The closure adds no test change, so these three are deferred to TKT-655 and listed as residual risks (amendment 2). VER-3 (Low) and VER-A2 (Low) are fixed in the published evidence: gate-attempts.json.gz gives the real gate times and verdicts, and review/review-inputs.sha256.gz gives the prompt and input identities of the eight review calls.</p></div><div><ul class="evidence"><li>S-8 review packet, round 1 (S-8 sprint-review summary) <code>S-8 sha256:1529a60e38b5710a746bc5287b40b216102fff7a6474b7579ecc8482d75f30e0</code></li><li>Initial lens result, verification <code>S-8 sha256:63e86558f9618789f07e42772edfcde2876170937cb90e3db8dbb6272e301043</code></li><li>Decision audit result, verification <code>S-8 sha256:f1edfafd09963d157c55c974ff3e56f66ff66538d0299d5ffa9bbbc1e28614d8</code></li><li>Round 1 verification record <code>S-8 sha256:13a11216dc43e126ccab628925c9b21d58b8be1e3c6dee9c7fcb343c4e7f1a42</code></li></ul></div></article><article class="area" id="area-documentation"><div class="area-head"><h3>Documentation</h3><span class="chip chip--good">Passed</span></div><dl class="area-facts"><div><dt>Decision</dt><dd><code>HUMAN_REVIEW</code></dd></div><div><dt>Round</dt><dd>1</dd></div><div class="wide"><dt>Reviewers</dt><dd>gpt-6.2-sol</dd></div><div class="wide"><dt>Findings raised / resolved / deferred</dt><dd><span class="fticks" aria-hidden="true"><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i></span>9 / 9 / 0</dd></div></dl><div class="prose"><p>The initial lens found DOC-1 (Medium): the packet presented the TKT-644 delivery decision as a change of the release criteria; DOC-2, DOC-3 and DOC-4 (Low): an overstated stale-reply claim, the omitted ADR-031 contradiction and the mislabeled gate attempts. The audit read the report draft and confirmed that the delivered subset and its proof tiers match owner amendment 2. It added DOC-A1 and DOC-A2 (Medium): the draft said the final fact check had run, and the areas did not cite their round records; and DOC-A3 to DOC-A5 (Low): incomplete review input index, a wrong reason for R1, and no observed implementation time. All nine are fixed in this report and the published evidence.</p></div><div><ul class="evidence"><li>S-8 review packet, round 1 (S-8 sprint-review summary) <code>S-8 sha256:1529a60e38b5710a746bc5287b40b216102fff7a6474b7579ecc8482d75f30e0</code></li><li>Initial lens result, documentation <code>S-8 sha256:7376583f2d6176e223980d8ad644a12cbe76fdb9fb49887ee42360a0750a5bc5</code></li><li>Decision audit result, documentation <code>S-8 sha256:4dc9d4a7467823f84dfd4a106d95a800e492e67190a1a93dc0c5e2dbc95ec2b4</code></li><li>Round 1 documentation record <code>S-8 sha256:500f4d75dcfa6827895d9e36acedd7f373565dc52943a4402e5a878dce916212</code></li></ul></div></article><article class="area" id="area-retrospective"><div class="area-head"><h3>Retrospective</h3><span class="chip chip--good">Passed</span></div><dl class="area-facts"><div><dt>Decision</dt><dd><code>HUMAN_REVIEW</code></dd></div><div><dt>Round</dt><dd>1</dd></div><div class="wide"><dt>Reviewers</dt><dd>gpt-6.2-sol</dd></div><div class="wide"><dt>Findings raised / resolved / deferred</dt><dd><span class="fticks" aria-hidden="true"><i class="tick tick--good"></i><i class="tick tick--good"></i><i class="tick tick--good"></i></span>3 / 3 / 0</dd></div></dl><div class="prose"><p>The reviewers checked the cutoff records: six committed members, one added (TKT-529), none removed, complete membership and no history gaps. RETRO-1 (Medium): the packet credited the component test with a late stale reply that the passing path never produces. On the candidate, both tiers prove that the second request is not sent; the stale overwrite was seen only in historical base and mutation runs (C3, C4). RETRO-2 (Low): the run index mislabels the gate attempts (fixed by gate-attempts.json.gz, C1). RETRO-A1 (Low): the packet called 3h30m18s of TKT-645 AI-review label time a merge hold. The measurements now give the label time, the measured review interval (40m54s) and an unknown merge wait. The area proposes seven process trials for the owner to select.</p></div><div><ul class="evidence"><li>S-8 review packet, round 1 (S-8 sprint-review summary) <code>S-8 sha256:1529a60e38b5710a746bc5287b40b216102fff7a6474b7579ecc8482d75f30e0</code></li><li>Initial lens result, retrospective <code>S-8 sha256:a7a603d0a50cc02a8f84ef6ceb32d41c3721b4a1456c1df9127602f5f1e83c36</code></li><li>Decision audit result, retrospective <code>S-8 sha256:1c75929c30b0a0a825fac9d9e51678baf144ba4f8ed883759c5e6abdbf9522f4</code></li><li>Round 1 retrospective record <code>S-8 sha256:583d00424dcd73c0417f15fc95e744cb7f298cca31a3e5636840b4f9ac676cfe</code></li></ul></div></article></div>
+  </section>
+
+  <section id="checks" class="section" aria-labelledby="h-checks">
+    <div class="section-head"><h2 id="h-checks">Checks and costs</h2><p>Required checks passed <b>9 / 9</b></p></div>
+    <p class="section-intro">Required: 9 passed, 0 not applicable, 0 failed or not run. Optional: 3.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">Check</th><th scope="col">Status</th><th scope="col">Result or reason</th><th scope="col" class="num">Cost</th></tr></thead>
+        <tbody><tr id="check-0"><td data-label="Check"><span class="key">C1</span> Full local gate on the candidate<span class="sub">Local gate · Required</span></td><td data-label="Status"><span class="chip chip--good">Passed</span></td><td data-label="Result or reason"><p>Attempt 2 passed: gate start 15:38:32Z, verdict read 16:03:23Z on 2026-12-05 (24m51s). .gate.verdict: PASS exit=0 head=9203006a1c7a74d71414bcea2704ccc86b3ade37 tree=ad67e7b6765993ce469335c2041ab7ea2c1b18c3. The value after tree= is the gate digest (scripts/gate.sh --digest), not the Git tree (807030484463147c98777254e917a71f21c86d2b). Smoke ran on slot 17 with the parts services-inventory, services-rest, e2e and e2e-slow. Attempt 1 failed on the same head and gate digest: gate start 15:32:36Z, verdict read 15:38:09Z (5m33s), FAIL exit=2. Only the web/scanner tests failed, 3 of 2132 (Testing Library element not found in App.guards, App.sync and App.test). The candidate changes no web/scanner file. The pattern matches TKT-606, a known flake under gate load. Attempt 2 ran the same command with no change. Correction: the frozen run index (runs.json) lists the pre-gate step&#x27;s times and exit 0 for both attempts. The gate-attempts.json receipt gives the correct values from gate-start, read-at.txt and gate.verdict (IMPL-A1, VER-3, DOC-4, RETRO-2). A Linux and Windows listener check found all slot ports free before and after each stack.</p><span class="sub"><code>make check</code></span><ul class="evidence"><li>S-8 review packet, round 1 (S-8 sprint-review summary) <code>S-8 sha256:1529a60e38b5710a746bc5287b40b216102fff7a6474b7579ecc8482d75f30e0</code></li><li>Receipt in evidence/gate-2/gate.verdict.gz, uncompressed sha256 e708a6c80352b99c6bb1e20bf485fcf84a4d700a6b273b89303959df8a71b449</li><li>Receipt in evidence/gate-2/gate.log.gz, uncompressed sha256 c9e6706e69f3e8aac80c6f71597838b15eac93a048ba58e870084ced21324ad4</li><li>Receipt in evidence/gate-2/gate-start.gz, uncompressed sha256 70de83a34e0c7cb1ab9e08ce328727bd7668c3f72bad3155700377f5885e4127</li><li>Receipt in evidence/gate-2/read-at.txt.gz, uncompressed sha256 8a4d3399d39da77da394b336f445b0e759beef262c8d07ebd9237f84b9316981</li><li>Receipt in evidence/gate-1/gate.verdict.gz, uncompressed sha256 255c4d342205812e3e7b34a1b4dd690a45999e1d12891f8cde7c07c56b479e98</li><li>Receipt in evidence/gate-1/gate.log.gz, uncompressed sha256 343cbe2de06ad9a3f234ac195400ba9106af39726213dd94a0709034977f4771</li><li>Receipt in evidence/gate-1/diagnosis.txt.gz, uncompressed sha256 9cb81fc6741e0017cda706717bd098d95b51376a8a600dfdd76d107a895571f0</li><li>Receipt in evidence/gate-attempts.json.gz, uncompressed sha256 55438849115ad348aa7449e8b5a4f1c8fc43d661b19faa56295ccf226b49f117</li><li>Receipt in evidence/runs.json.gz, uncompressed sha256 ef503d58933646aaa240190ee2779cda55cdf0e4166fe445ec514bfa370433a7</li></ul></td><td class="num" data-label="Cost">Not recorded</td></tr><tr id="check-1"><td data-label="Check"><span class="key">C2</span> Hermetic smoke on Docker-built images<span class="sub">End-to-end · Required</span></td><td data-label="Status"><span class="chip chip--good">Passed</span></td><td data-label="Result or reason"><p>Exit 0, 16:09:52Z to 16:24:16Z, slot 17. Parts e2e and e2e-slow; ok ticketing/smoke 512.699s. The fake payment provider; no paid call.</p><span class="sub"><code>STRIPE_SECRET_KEY=fake make smoke-hermetic</code></span><ul class="evidence"><li>S-8 review packet, round 1 (S-8 sprint-review summary) <code>S-8 sha256:1529a60e38b5710a746bc5287b40b216102fff7a6474b7579ecc8482d75f30e0</code></li><li>Receipt in evidence/hermetic.log.gz, uncompressed sha256 28331fbb3fabb5b7d6f1f74cc903c39a626a76f296359ad430564ee7acef56e7</li></ul></td><td class="num" data-label="Cost">Not recorded</td></tr><tr id="check-2"><td data-label="Check"><span class="key">C3</span> Submitting browser suite in host Chrome<span class="sub">End-to-end · Required</span></td><td data-label="Status"><span class="chip chip--good">Passed</span></td><td data-label="Result or reason"><p>Exit 0, 16:24:17Z to 16:31:32Z, slot 26, Google Chrome 158.0.8127.107, 19 of 19 spec entrypoints, no FAIL line.</p><p>Countdown retry, GA (countdown-expired-reserve.mjs): the first reservation POST is route-fulfilled with a contract-valid 201 that expires about 2 s after server_time (injected; it never reaches Commerce). The page shows exactly &quot;Hold expired&quot;, removes the checkout form and enables Reserve. The second Reserve from the same mount sends identical terms with a distinct nonempty key, reaches Commerce, gets 201 and shows Pay.</p><p>402 retry, GA (checkout.mjs): a real fake-decline Pay answers 402 with the exact decline message. The retry Reserve sends identical terms with a fresh nonempty key, answers 201, shows Pay and takes a new hold in Inventory.</p><p>Request ownership (reserve-request-ownership.mjs): two same-task Reserve clicks send one reservation POST (in-page fetch count 1, route count 1); the count stays one after the 201 settles; Pay submits through /checkout and the page shows Order confirmed. On the candidate the shared lock stops the second request, so Chrome sees no late stale reply. Chrome proves double-click suppression, not the stale-reply sequence (DOC-2, RETRO-1).</p><p>No regression: expired-first-reserve.mjs shows exactly &quot;Hold expired&quot;; checkout.mjs gets 408 through the storefront bridge for a released checkout and a released Payer.</p><p>Not in Chrome: the seated cases and key retention after an undecided checkout (C4). Browser listeners see the browser request to /checkout, not the upstream call that the SSR bridge makes.</p><span class="sub"><code>STRIPE_SECRET_KEY=fake make browser</code></span><ul class="evidence"><li>S-8 review packet, round 1 (S-8 sprint-review summary) <code>S-8 sha256:1529a60e38b5710a746bc5287b40b216102fff7a6474b7579ecc8482d75f30e0</code></li><li>Receipt in evidence/browser.log.gz, uncompressed sha256 d14d4d76f55379092944a4f8955d2771e3ce38f765ff552a9d38f296829e07a8</li><li>Receipt in evidence/specs.observed.gz, uncompressed sha256 40387f082970399b14bafa6000ac7aa6a5f1620bee989f4eb6a8ed64e9d4e4b6</li><li><a href="https://github.com/mathd/ticketing_system/blob/9203006a1c7a74d71414bcea2704ccc86b3ade37/test/browser/countdown-expired-reserve.mjs" rel="noreferrer">countdown-expired-reserve.mjs</a></li><li><a href="https://github.com/mathd/ticketing_system/blob/9203006a1c7a74d71414bcea2704ccc86b3ade37/test/browser/reserve-request-ownership.mjs" rel="noreferrer">reserve-request-ownership.mjs</a></li></ul></td><td class="num" data-label="Cost">Not recorded</td></tr><tr id="check-3"><td data-label="Check"><span class="key">C4</span> HoldPicker component suite<span class="sub">Unit · Required</span></td><td data-label="Status"><span class="chip chip--good">Passed</span></td><td data-label="Result or reason"><p>86 of 86 passed at 15:32:17Z to 15:32:29Z; the verification reviewer ran it again with the same result. This tier owns: the seated countdown retry and the seated 402 retry (new key); key retention after an undecided checkout (503, 409 checkoutRetryShortly, 401 signInAgain) and the seated undecided-checkout 409 case; the kept seated key after a code-less 409 and the recovered seated hold after a lost response and a transient pin refusal (TKT-644). Request ownership: one request in flight, Reserve disabled until settlement, no request on a quantity edit, and the newer countdown and Pay intact across the deferred-response barrier. On the candidate the lock prevents the second request, so this test also proves serialization; the stale overwrite was observed only in historical runs: at the TKT-646 base and when TKT-646 and TKT-643 removed the lock in their mutation runs (C7). Gaps, deferred to TKT-655: no row for 202 payment_unknown (VER-1), no Reserve-disabled assertion at the final barrier (VER-2), no HTTP method check in the GA retention counts (VER-A1).</p><span class="sub"><code>pnpm --filter storefront exec vitest run test/HoldPicker.test.tsx --reporter=verbose</code></span><ul class="evidence"><li>S-8 review packet, round 1 (S-8 sprint-review summary) <code>S-8 sha256:1529a60e38b5710a746bc5287b40b216102fff7a6474b7579ecc8482d75f30e0</code></li><li>Receipt in evidence/hold-picker.log.gz, uncompressed sha256 13a30f6a181c923890658d44bbf7db09963b909995e46417ed15ad7cf11970f7</li><li><a href="https://github.com/mathd/ticketing_system/blob/9203006a1c7a74d71414bcea2704ccc86b3ade37/web/storefront/test/HoldPicker.test.tsx" rel="noreferrer">HoldPicker.test.tsx</a></li><li>TKT-646 PO validation (base overwrite) <code>TKT-646 sha256:f2188615f677ccec3dbf7ece9d587a67cfcdd6c5a19bb34b94789f106979134e</code></li></ul></td><td class="num" data-label="Cost">Not recorded</td></tr><tr id="check-4"><td data-label="Check"><span class="key">C5</span> Commerce reversal-claim scan tests (TKT-529)<span class="sub">Integration · Required</span></td><td data-label="Status"><span class="chip chip--good">Passed</span></td><td data-label="Result or reason"><p>Exit 0, 16:03:28Z to 16:09:52Z, slot 17. --- PASS: TestTheRefundClaimsWorkIsBoundedByTheBatchNotTheRejectedPrefix (0.74s), TestTheExchangeClaimsWorkIsBoundedByTheBatchNotTheRejectedPrefix (0.96s), TestAQueueRowMovedAcrossThePredicateByUpdateIsClaimedCorrectly (0.07s).</p><span class="sub"><code>GOFLAGS=-v SMOKE_PARTS=services-rest ./scripts/smoke.sh</code></span><ul class="evidence"><li>S-8 review packet, round 1 (S-8 sprint-review summary) <code>S-8 sha256:1529a60e38b5710a746bc5287b40b216102fff7a6474b7579ecc8482d75f30e0</code></li><li>Receipt in evidence/commerce.log.gz, uncompressed sha256 45f7b6f290565f25b2bf23c28d66da99acd55d6de9d03efe2441f557fa3c4f5b</li><li><a href="https://github.com/mathd/ticketing_system/blob/9203006a1c7a74d71414bcea2704ccc86b3ade37/services/commerce/internal/store/reversal_claim_scan_smoke_test.go" rel="noreferrer">reversal_claim_scan_smoke_test.go</a></li></ul></td><td class="num" data-label="Cost">Not recorded</td></tr><tr id="check-5"><td data-label="Check"><span class="key">C6</span> Storefront build and type check<span class="sub">Other · Required</span></td><td data-label="Status"><span class="chip chip--good">Passed</span></td><td data-label="Result or reason"><p>Both passed at 15:32:17Z to 15:32:29Z. The type check printed nothing (empty receipt). The gate (C1) also built the storefront.</p><span class="sub"><code>pnpm --filter storefront build &amp;&amp; pnpm --filter storefront exec tsc --noEmit</code></span><ul class="evidence"><li>S-8 review packet, round 1 (S-8 sprint-review summary) <code>S-8 sha256:1529a60e38b5710a746bc5287b40b216102fff7a6474b7579ecc8482d75f30e0</code></li><li>Receipt in evidence/storefront-build.log.gz, uncompressed sha256 a387983485ca04558f62e7940b7a4085d16c538ebd2bb28ff1aa3970645c8db2</li><li>Receipt in evidence/storefront-tsc.log.gz, uncompressed sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855</li></ul></td><td class="num" data-label="Cost">Not recorded</td></tr><tr id="check-6"><td data-label="Check"><span class="key">C7</span> Member mutation and repeat evidence (historical)<span class="sub">Other · Required</span></td><td data-label="Status"><span class="chip chip--good">Passed</span></td><td data-label="Result or reason"><p>From the member closeouts; not run again on the candidate. TKT-646: removing the reserve() lock fails cases R and S, removing the checkout() lock fails case P, Chrome base and Reserve-mutation builds fail; 6 of 6 restored. TKT-645: restoring the old release guard fails the GA and seated 402 rows on key equality, Chrome base and mutation builds show held 0; 6 of 6. TKT-643: three predicate and retirement mutations each fail their named rows, the Chrome mutation fails the key check; 7 of 7 component and 7 of 7 Chrome. TKT-644: sent-checkout-red and transient-pin-red each fail only their case; 7 runs of 86 of 86. TKT-529: five mutations fail; 8 of 8 store-package runs. TKT-649: five red runs on the final test shape, 7 runs of 86 of 86 restored. No fixture changed after the TKT-649 runs.</p><ul class="evidence"><li>S-8 review packet, round 1 (S-8 sprint-review summary) <code>S-8 sha256:1529a60e38b5710a746bc5287b40b216102fff7a6474b7579ecc8482d75f30e0</code></li><li>TKT-646 closeout <code>TKT-646 sha256:f076e754bc77074e114871635271a4a40a61ba0b3d666abd9132af9f5680a0fd</code></li><li>TKT-529 closeout <code>TKT-529 sha256:5ae9fb1d6a8e0477cb8115c4772ca993775f0aba9789a7390931d0803d295e8c</code></li><li>TKT-645 closeout <code>TKT-645 sha256:ee1912b9a6762ee7a4214eb8568034f81f4d574419fb13acd849e12f09ebc538</code></li><li>TKT-643 closeout <code>TKT-643 sha256:005fd41d3e53a2c1ab822daec4d4c5d1b9f251e6528756c5066c5d5013580852</code></li><li>TKT-644 closeout <code>TKT-644 sha256:6304cd8963e5fcb99f57236d97ca458ddcdd052b08200217a214a62ebda68037</code></li><li>TKT-649 closeout <code>TKT-649 sha256:115af86b194aec217fc39d08cea4726db8fd1a2d5cba6936adc2689137badc5c</code></li></ul></td><td class="num" data-label="Cost">Not recorded</td></tr><tr id="check-7"><td data-label="Check"><span class="key">C8</span> Protected S-2 evidence file kept intact<span class="sub">Other · Required</span></td><td data-label="Status"><span class="chip chip--good">Passed</span></td><td data-label="Result or reason"><p>sha256 677c6e65… (full digest in the receipts) before the browser run. The run rewrote the file; the pre-run bytes were restored, the hash after is the same and git status is clean.</p><span class="sub"><code>sha256sum docs/sprints/S-2/evidence/TKT-559-strict-commits.json</code></span><ul class="evidence"><li>S-8 review packet, round 1 (S-8 sprint-review summary) <code>S-8 sha256:1529a60e38b5710a746bc5287b40b216102fff7a6474b7579ecc8482d75f30e0</code></li><li>Receipt in evidence/s2-before.sha256.gz, uncompressed sha256 a0dc71db1230ab0dd9a9a81d93bec4c9c508a4ac1429453fb7a24c207886c5d6</li><li>Receipt in evidence/s2-after.sha256.gz, uncompressed sha256 a0dc71db1230ab0dd9a9a81d93bec4c9c508a4ac1429453fb7a24c207886c5d6</li></ul></td><td class="num" data-label="Cost">Not recorded</td></tr><tr id="check-8"><td data-label="Check"><span class="key">C9</span> Four-area sprint review, round 1<span class="sub">Manual · Required</span></td><td data-label="Status"><span class="chip chip--good">Passed</span></td><td data-label="Result or reason"><p>Round 1. Four areas, each with a blind initial lens and a decision audit by gpt-6.2-sol (codex, T3, reasoning effort high), independent of the authors gemini-4-neon and claude-opus-5-5. Eight calls, the budget of the brief. All four areas: HUMAN_REVIEW from review_round.py, and HUMAN_REVIEW from sprint-round over the four records. No Critical or High finding. Prompt and input identities: review/review-inputs.sha256.gz (VER-A2).</p><ul class="evidence"><li>S-8 review packet, round 1 (S-8 sprint-review summary) <code>S-8 sha256:1529a60e38b5710a746bc5287b40b216102fff7a6474b7579ecc8482d75f30e0</code></li><li>Receipt in evidence/review/review-inputs.sha256.gz, uncompressed sha256 6530b7f2334f2e90dab3991c4ddef5d2454343a29478cde3b2cd3b2b863db66b</li><li>Round 1 implementation record <code>S-8 sha256:209b06d68b680445fde73fb4278373ec077d7efcca0700d8c49f5923dc52d03a</code></li><li>Round 1 verification record <code>S-8 sha256:13a11216dc43e126ccab628925c9b21d58b8be1e3c6dee9c7fcb343c4e7f1a42</code></li><li>Round 1 documentation record <code>S-8 sha256:500f4d75dcfa6827895d9e36acedd7f373565dc52943a4402e5a878dce916212</code></li><li>Round 1 retrospective record <code>S-8 sha256:583d00424dcd73c0417f15fc95e744cb7f298cca31a3e5636840b4f9ac676cfe</code></li></ul></td><td class="num" data-label="Cost">Not recorded</td></tr><tr id="check-9"><td data-label="Check"><span class="key">C10</span> Seated browser journey<span class="sub">End-to-end · Optional</span></td><td data-label="Status"><span class="chip chip--warn">Not run</span></td><td data-label="Result or reason"><p>No seated browser spec exists, and the fixture cannot expire a seated hold in Chrome. The brief asks for it only if the fixture supports it; the component tier owns the seated proof (C4).</p></td><td class="num" data-label="Cost">Not recorded</td></tr><tr id="check-10"><td data-label="Check"><span class="key">C11</span> Fresh hold after a refused seated replay<span class="sub">Unit · Optional</span></td><td data-label="Status"><span class="chip chip--muted">Not applicable</span></td><td data-label="Result or reason"><p>Removed from the release criteria by brief amendment 2. The candidate keeps the key after a code-less seated 409 (TKT-644 D2). TKT-654 owns the change.</p><ul class="evidence"><li>S-8 brief amendment 2 (owner, 2026-12-05) <code>S-8 sha256:20c3b1ac3e67388821a9ca124359afcef8adc5a4f9490581b671efa5119d6ffa</code></li><li>TKT-644 D2, owner decision &quot;(a) Proof + residual (Recommended)&quot; <code>TKT-644 sha256:7668ccd972890cfe17034c4640c3c8a473acace03c2ffd26a03ff6c4c39248d6</code></li></ul></td><td class="num" data-label="Cost">Not recorded</td></tr><tr id="check-11"><td data-label="Check"><span class="key">C12</span> LLM product evaluation<span class="sub">LLM evaluation · Optional</span></td><td data-label="Status"><span class="chip chip--muted">Not applicable</span></td><td data-label="Result or reason"><p>No LLM product behavior is in the sprint scope. Zero paid calls.</p></td><td class="num" data-label="Cost">Not recorded</td></tr></tbody>
+        <tfoot><tr><th scope="row" colspan="3">Total measured cost</th><td class="num">Not recorded</td></tr></tfoot>
+      </table>
+    </div>
+  </section>
+
+  <section id="measurements" class="section" aria-labelledby="h-measurements">
+    <div class="section-head"><h2 id="h-measurements">Measurements</h2></div>
+    <p class="section-intro">These values are observations to investigate, not targets. When a value is not recorded, the observation gives the reason.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">Metric</th><th scope="col" class="num">Baseline</th><th scope="col" class="num">Candidate</th><th scope="col">Observation</th></tr></thead>
+        <tbody><tr><td data-label="Metric">Release diff by class<span class="sub">0f3c3df1..9203006a, 7 files</span></td><td class="num" data-label="Baseline">Not recorded</td><td class="num" data-label="Candidate">+1312/−157</td><td data-label="Observation">Product code +49/−20 (1 file, HoldPicker.tsx). Tests +1226/−124 (5 files: HoldPicker.test.tsx +746/−111, checkout.mjs +116, countdown-expired-reserve.mjs +158, reserve-request-ownership.mjs +175, reversal_claim_scan_smoke_test.go +31/−13). Docs +37/−13 (ADR-024). Raw line counts.<span class="sub">Tool: git diff --numstat</span></td></tr><tr><td data-label="Metric">Sprint diff size (TKT-649 simplification)<span class="sub">0f3c3df1..fb905af6 (before) and 0f3c3df1..9203006a (after)</span></td><td class="num" data-label="Baseline">+1326/−157</td><td class="num" data-label="Candidate">+1312/−157</td><td data-label="Observation">TKT-649 changed one file, HoldPicker.test.tsx, +27/−41 (14 net test lines removed). Product code and ADR-024 did not change. The implementation audit names two further cuts (about eight lines) with no defect.<span class="sub">Tool: git diff --shortstat</span></td></tr><tr><td data-label="Metric">Plan-review convergence<span class="sub">TKT-529, TKT-643, TKT-644, TKT-645, TKT-646, TKT-649 (and TKT-650)</span></td><td class="num" data-label="Baseline">Not recorded</td><td class="num" data-label="Candidate">3, 1, 1, 1, 2, 2 rounds</td><td data-label="Observation">Final dispositions for the six delivered members: 16 fixed, 1 noted, 0 rejected, 0 deferred; 11 of 12 below High fixed (92%). With TKT-650 (2 rounds, 5 fixed): 21 fixed, 1 noted; 14 of 15 below High fixed. The records hold no priorFinding links, so each finding counts once. rejected does not separate a wrong finding from a deliberate choice; deferred does not measure importance.<span class="sub">Tool: kind=review records on each ticket</span></td></tr><tr><td data-label="Metric">AI-review convergence<span class="sub">the six delivered members</span></td><td class="num" data-label="Baseline">Not recorded</td><td class="num" data-label="Candidate">1 round each, 20 findings</td><td data-label="Observation">17 fixed, 2 noted, 0 rejected, 1 deferred (TKT-646 R1 to TKT-653). All 20 below High; 85% fixed. TKT-650 had no separate AI review at the cutoff; the four sprint-review areas are its independent review.<span class="sub">Tool: kind=review records on each ticket</span></td></tr><tr><td data-label="Metric">Board time per member at the data cutoff<span class="sub">S-8 membership to 2026-12-05T16:31:49Z</span></td><td class="num" data-label="Baseline">Not recorded</td><td class="num" data-label="Candidate">Planning / Building</td><td data-label="Observation">TKT-646 40m23s / 42m58s. TKT-529 53m48s / 32m55s. TKT-645 22m51s / 4h06m15s: 3h30m18s of that is AI-review label time, which includes review, fixes, gate reruns and the merge hold; the measured review interval is 40m54s and the exact merge wait is unknown (RETRO-A1). TKT-643 37m00s / 56m09s. TKT-644 24m49s / 56m25s. TKT-649 40m12s / 38m29s (its closeout gives 38m01s; its coding label included review). TKT-650 3h32m46s / 59m41s at the cutoff.<span class="sub">Tool: GET /metrics?sprint=S-8 (metrics-at-cutoff.json), operations ledger</span></td></tr><tr><td data-label="Metric">Instrumented coverage and complexity<span class="sub">storefront and Commerce changes</span></td><td class="num" data-label="Baseline">Not recorded</td><td class="num" data-label="Candidate">Not recorded</td><td data-label="Observation">Not measured. No coverage or complexity tool ran in S-8.<span class="sub">Tool: Not recorded</span></td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="retrospective" class="section" aria-labelledby="h-retrospective">
+    <div class="section-head"><h2 id="h-retrospective">Retrospective</h2></div>
+    <div class="prose"><p>All six delivered members passed AI review in one round; plan review took 1 to 3 rounds. The repeated causes were retry fixtures that did not check the full request trace or the answering layer, receipts that named the wrong run or scope, and a release clause that changed in shaping while the brief kept it. The review records point to a shared verification-evidence problem across stories; the seated refusal is a separate contract limit that the owner routed to TKT-654.</p><p>Data cutoff 2026-12-05T16:31:49Z. Board status time, not active work, except where the ledger times an operation. Implementation: the ledger times one implementation call end to end, TKT-644 (3m50s, 04:25:24 to 04:29:14 Toronto). TKT-645, TKT-643 and TKT-649 have a logged start but no end, so their implementation sits inside combined Building time; an exact sprint total is n/a. Review: TKT-645 AI review measured 40m54s from the first lens start to completion; TKT-644 logged 8m51s across its two review calls inside a 51m12s review-labelled period that also held fixes and gate waits. CI wait: TKT-645 waited on three failed gates (TKT-606 once, TKT-529 twice); the exact merge wait is unknown. Verification on the candidate: about 59 minutes of serial runs (15:32:15Z to 16:31:32Z, both gate attempts included). Unexplained idle: n/a, the ledger cannot separate it. TKT-650 work after the cutoff is excluded.</p><p>Every candidate below is a proposal. The owner has not selected any (humanChoice pending).</p></div>
+    <p class="section-intro">The agents recommend. The human choice column shows the actual selection.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">Observation</th><th scope="col">Proposal</th><th scope="col">Agent recommendation</th><th scope="col" class="human-col">Human choice</th></tr></thead>
+        <tbody><tr><td data-label="Observation"><span class="key">P1</span> TKT-529 found missing database settings in plan-review round 2. TKT-643 spent about nine minutes on its runner path before review and passed in one round. TKT-649 preflight passed and review still caught harmful cuts.<ul class="evidence"><li>Initial lens result, retrospective <code>S-8 sha256:a7a603d0a50cc02a8f84ef6ceb32d41c3721b4a1456c1df9127602f5f1e83c36</code></li><li>TKT-529 closeout <code>TKT-529 sha256:5ae9fb1d6a8e0477cb8115c4772ca993775f0aba9789a7390931d0803d295e8c</code></li><li>TKT-643 closeout <code>TKT-643 sha256:005fd41d3e53a2c1ab822daec4d4c5d1b9f251e6528756c5066c5d5013580852</code></li></ul></td><td data-label="Proposal">In ticket planning, run the riskiest verification command against the intended fixture before the first plan-review lens. Track preflight time against review repeats caused by command or fixture faults.<span class="sub">Process</span></td><td data-label="Agent recommendation"><span class="chip chip--info">Trial</span></td><td class="human-col" data-label="Human choice"><span class="chip chip--warn">Pending</span></td></tr><tr><td data-label="Observation"><span class="key">P2</span> TKT-643 R1 missed the claim refusal after a 401. TKT-644 A1 copied a handler answer that the public router intercepts. TKT-643 R2 and TKT-644 R2 checked incomplete request traces, and TKT-645 A2 missed the HTTP method. VER-A1 found the same gap in this release.<ul class="evidence"><li>Decision audit result, retrospective <code>S-8 sha256:1c75929c30b0a0a825fac9d9e51678baf144ba4f8ed883759c5e6abdbf9522f4</code></li><li>Decision audit result, verification <code>S-8 sha256:f1edfafd09963d157c55c974ff3e56f66ff66538d0299d5ffa9bbbc1e28614d8</code></li></ul></td><td data-label="Proposal">Add a retry-fixture checklist to docs/testing.md: name the server claim state and the layer that answers, and check the HTTP method and the complete request trace after the final visible result. Test it on the next retry ticket with one distinguishing mutation for each changed assertion.<span class="sub">Process</span></td><td data-label="Agent recommendation"><span class="chip chip--info">Trial</span></td><td class="human-col" data-label="Human choice"><span class="chip chip--warn">Pending</span></td></tr><tr><td data-label="Observation"><span class="key">P3</span> TKT-529 sat Ready for 53 days and failed the TKT-645 gate twice before the owner added it. TKT-606 failed that gate once and closure gate attempt 1.<ul class="evidence"><li>Initial lens result, retrospective <code>S-8 sha256:a7a603d0a50cc02a8f84ef6ceb32d41c3721b4a1456c1df9127602f5f1e83c36</code></li><li>TKT-645 closeout <code>TKT-645 sha256:ee1912b9a6762ee7a4214eb8568034f81f4d574419fb13acd849e12f09ebc538</code></li><li>Receipt in evidence/gate-1/gate.verdict.gz, uncompressed sha256 255c4d342205812e3e7b34a1b4dd690a45999e1d12891f8cde7c07c56b479e98</li></ul></td><td data-label="Proposal">In sprint preparation, list the known gate flakes for owner selection as members or accepted risks. Measure failed gate attempts and merge delay from timestamps.<span class="sub">Process</span></td><td data-label="Agent recommendation"><span class="chip chip--info">Trial</span></td><td class="human-col" data-label="Human choice"><span class="chip chip--warn">Pending</span></td></tr><tr><td data-label="Observation"><span class="key">P4</span> TKT-529 logged an unmodified run under a mutation name after a failed edit. TKT-643 credited the wrong log. TKT-645 supplied a 12-spec receipt for an 18-spec head. TKT-646 needed the audit to get repeat receipts. The closure run index mislabeled both gate attempts (RETRO-2).<ul class="evidence"><li>Initial lens result, retrospective <code>S-8 sha256:a7a603d0a50cc02a8f84ef6ceb32d41c3721b4a1456c1df9127602f5f1e83c36</code></li><li>Receipt in evidence/gate-attempts.json.gz, uncompressed sha256 55438849115ad348aa7449e8b5a4f1c8fc43d661b19faa56295ccf226b49f117</li></ul></td><td data-label="Proposal">Use one receipt format in ticket verification and closure: command, head, executed scope, verdict and receipt path; for a mutation, verify the diff before the run. Track mismatches caught before review against the time to record them.<span class="sub">Agent skill</span></td><td data-label="Agent recommendation"><span class="chip chip--info">Trial</span></td><td class="human-col" data-label="Human choice"><span class="chip chip--warn">Pending</span></td></tr><tr><td data-label="Observation"><span class="key">P5</span> TKT-646 clarified the protected hold during AI review. TKT-644 changed the seated outcome once shaping traced the refusal, but the sprint goal kept the original clause until amendment 2 (IMPL-1, DOC-1). TKT-649 plan review saved a required ADR sentence and separate mutation failures.<ul class="evidence"><li>Decision audit result, retrospective <code>S-8 sha256:1c75929c30b0a0a825fac9d9e51678baf144ba4f8ed883759c5e6abdbf9522f4</code></li><li>S-8 brief amendment 2 (owner, 2026-12-05) <code>S-8 sha256:20c3b1ac3e67388821a9ca124359afcef8adc5a4f9490581b671efa5119d6ffa</code></li><li>TKT-644 D2, owner decision &quot;(a) Proof + residual (Recommended)&quot; <code>TKT-644 sha256:7668ccd972890cfe17034c4640c3c8a473acace03c2ffd26a03ff6c4c39248d6</code></li></ul></td><td data-label="Proposal">Make a release-clause proof map at shaping and reuse it in simplification and closure: one proof owner and tier per clause, or an owner-approved exception that updates the brief at once. Track how many clauses change after the first review.<span class="sub">Agent skill</span></td><td data-label="Agent recommendation"><span class="chip chip--info">Trial</span></td><td class="human-col" data-label="Human choice"><span class="chip chip--warn">Pending</span></td></tr><tr><td data-label="Observation"><span class="key">P6</span> TKT-643 R3 and TKT-645 R4 and A3 found proof attached to the wrong paragraph in nested ADR-024 lists.<ul class="evidence"><li>Initial lens result, retrospective <code>S-8 sha256:a7a603d0a50cc02a8f84ef6ceb32d41c3721b4a1456c1df9127602f5f1e83c36</code></li></ul></td><td data-label="Proposal">In documentation review of a nested ADR edit, check the rendered parent paragraph and list. Track recurrence.<span class="sub">Agent skill</span></td><td data-label="Agent recommendation"><span class="chip chip--info">Trial</span></td><td class="human-col" data-label="Human choice"><span class="chip chip--warn">Pending</span></td></tr><tr><td data-label="Observation"><span class="key">P7</span> Plan review fixed 21 of 22 final dispositions and AI review 17 of 20, nearly all below High. TKT-645 R2, TKT-529 plan R3-A1 and TKT-649 plan A2 show the cost test applied, but the records do not show it for most fixes.<ul class="evidence"><li>Decision audit result, retrospective <code>S-8 sha256:1c75929c30b0a0a825fac9d9e51678baf144ba4f8ed883759c5e6abdbf9522f4</code></li></ul></td><td data-label="Proposal">Add a one-line consequence and fix-cost field to each review disposition. Check whether it reduces Low plan churn without missing a required proof.<span class="sub">Process</span></td><td data-label="Agent recommendation"><span class="chip chip--info">Trial</span></td><td class="human-col" data-label="Human choice"><span class="chip chip--warn">Pending</span></td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="identity" class="section" aria-labelledby="h-identity">
+    <div class="section-head"><h2 id="h-identity">Sprint and release</h2></div>
+    <dl class="facts">
+      <div><dt>Vault</dt><dd>sdlc</dd></div>
+      <div><dt>Sprint</dt><dd><code>S-8</code></dd></div>
+      <div><dt>Sprint state</dt><dd><span class="chip chip--info">Active</span></dd></div>
+      <div><dt>Scope digest</dt><dd><code class="digest">aea4e71b09484189fc87218f00b9350e9fa9b5a4943cadf55fdd608a7a34cc9f</code></dd></div>
+      <div><dt>Closure task</dt><dd><code>TKT-650</code></dd></div>
+      <div><dt>Repository</dt><dd><a href="https://github.com/mathd/ticketing_system" rel="noreferrer">https://github.com/mathd/ticketing_system</a></dd></div>
+      <div><dt>Base</dt><dd><code>0f3c3df147201cf8314d92a838059a463f2e3d2d</code></dd></div>
+      <div><dt>Candidate</dt><dd><a href="https://github.com/mathd/ticketing_system/commit/9203006a1c7a74d71414bcea2704ccc86b3ade37" rel="noreferrer">9203006a1c7a74d71414bcea2704ccc86b3ade37</a></dd></div>
+      <div><dt>Proposed tag</dt><dd><code>No tag planned</code></dd></div>
+      <div><dt>Report</dt><dd>S-8-release · v1</dd></div>
+      <div><dt>Review packet SHA-256</dt><dd><code>1529a60e38b5710a746bc5287b40b216102fff7a6474b7579ecc8482d75f30e0</code></dd></div>
+      <div><dt>Source data SHA-256</dt><dd><code class="digest">604f1d66472b9c3dbbe086996227c199147ef7a12b26bef2cd5fca6226307fde</code></dd></div>
+    </dl>
+  </section>
+</main>
+
+<footer class="colophon wrap">
+  <p>Source data SHA-256 <code>604f1d66472b9c3dbbe086996227c199147ef7a12b26bef2cd5fca6226307fde</code>. The HTML digest of this file is recorded outside it, on the sprint note and on the closure task.</p>
+  <p>Generated 2026-12-05T18:04:05Z. Schema version 1.</p>
+</footer>
+</body>
+</html>
