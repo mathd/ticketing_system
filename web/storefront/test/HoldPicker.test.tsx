@@ -1473,8 +1473,12 @@ describe('expired first reservation response', () => {
       if (url.includes('/reservations')) {
         const key = new Headers(init?.headers).get('Idempotency-Key')?.trim() ?? '';
         if (key === '') {
-          // Commerce refuses a missing key before any hold (server.go reserveWithScope).
-          return new Response(JSON.stringify({ error: 'Idempotency-Key required' }), { status: 400 });
+          // Unexpected fixture input: HoldPicker always sends a key. Refuse it before any
+          // scenario branch; this body is a test diagnostic, not Commerce's public 400.
+          return new Response(
+            JSON.stringify({ error: 'test fixture: reservation POST without an Idempotency-Key' }),
+            { status: 400 },
+          );
         }
         if (!firstKey) {
           firstKey = key;
