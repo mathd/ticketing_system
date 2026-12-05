@@ -1021,21 +1021,28 @@ describe('a released checkout says the order was not completed', () => {
   });
 });
 
-// TKT-289 (D8/D13). When the first usable reservation response for a reserve-key entry
-// arrives already expired (duration === 0), HoldPicker shows `Hold expired` immediately,
-// installs no hold or 250 ms interval, and clears only that unexposed key entry so the
-// next same-selection Reserve mints a fresh key. Transport/decode failures do not consume
-// the entry, and once a live response exposes checkout, later zero-duration replays keep
-// the key.
+// TKT-289 (D8/D13), TKT-643 (D1-D6). When the first usable reservation response for a
+// reserve-key entry arrives already expired (duration === 0), HoldPicker shows `Hold expired`
+// immediately, installs no hold or 250 ms interval, and clears only that unexposed key entry
+// so the next same-selection Reserve mints a fresh key. Transport/decode failures do not
+// consume the entry. After an ordinary countdown expiry with no checkout sent for that
+// reservation, the next same-selection Reserve retires the key; once a checkout request was
+// sent and remains undecided, later zero-duration replays keep the key.
 describe('expired first reservation response', () => {
   const HOLD_MS = 1_000;
   const SERVER_TIME = '2026-08-03T12:00:00.000Z';
   const PAST_EXPIRY = '2026-08-03T11:59:55.000Z';
 
-  // Contract-valid GA Reservation 201 response (ADR-028: omits `status` and `seats`).
+  // Contract-valid Reservation 201 response (ADR-028: omits `status`; omits `seats` for GA).
   function reservationCreated(
     expiresAt: string,
-    overrides: { server_time?: string; reservation_id?: string; hold_id?: string; amount?: number } = {},
+    overrides: {
+      server_time?: string;
+      reservation_id?: string;
+      hold_id?: string;
+      amount?: number;
+      seats?: string[];
+    } = {},
   ) {
     return new Response(
       JSON.stringify(heldReservation({ status: undefined, server_time: SERVER_TIME, expires_at: expiresAt, ...overrides })),
@@ -1175,84 +1182,266 @@ describe('expired first reservation response', () => {
   );
 
   it.each([
-    ['after an uncertain Pay', true],
-    ['without Pay (exposure alone is sufficient)', false],
-  ])(
-    'keeps the reserve key across later zero-duration replays once a live hold exposed checkout (%s)',
-    async (_label, attemptUncertainPay) => {
+    ['GA', false],
+    ['seated', true],
+  ] as const)(
+    'rotates the reserve key after ordinary countdown expiry without Pay (%s)',
+    async (_label, seated) => {
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
-      const baseTime = Date.parse(SERVER_TIME);
-      const originalExpiry = new Date(baseTime + HOLD_MS).toISOString();
-      let reserveCalls = 0;
+      const setIntervalSpy = vi.spyOn(window, 'setInterval');
+      try {
+        const baseTime = Date.parse(SERVER_TIME);
+        const originalExpiry = new Date(baseTime + HOLD_MS).toISOString();
+        const replayServerTime = new Date(baseTime + 2_000).toISOString();
+        const nextExpiry = new Date(baseTime + 12_000).toISOString();
+        const requestedSeats = [SEAT_IDENTITY, SECOND_SEAT_IDENTITY];
+        let firstKey = '';
 
-      const stub = vi.fn(async (input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url.includes('/reservations')) {
-          reserveCalls += 1;
-          // Keep the original expiry; strictly advance server_time past it on each replay.
-          const serverTime = reserveCalls === 1
-            ? SERVER_TIME
-            : new Date(baseTime + reserveCalls * 1_000).toISOString();
-          return reservationCreated(originalExpiry, { server_time: serverTime });
+        const stub = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (seated && url.includes('/api/catalog/public/seat-maps/')) {
+            return new Response(JSON.stringify(seatGeometry()), { status: 200 });
+          }
+          if (seated && url.includes('/seat-occupancy')) {
+            return new Response(JSON.stringify(seatOccupancy()), { status: 200 });
+          }
+          if (url.includes('/reservations')) {
+            const key = new Headers(init?.headers).get('Idempotency-Key') ?? '';
+            if (!firstKey) {
+              firstKey = key;
+              return reservationCreated(originalExpiry, seated ? { seats: requestedSeats } : {});
+            }
+            if (key === firstKey) {
+              return seated
+                ? new Response(JSON.stringify({ error: 'inventory unavailable' }), { status: 409 })
+                : reservationCreated(originalExpiry, { server_time: replayServerTime });
+            }
+            return reservationCreated(nextExpiry, {
+              server_time: replayServerTime,
+              reservation_id: RESERVATION_2,
+              hold_id: HOLD_2,
+              ...(seated ? { seats: requestedSeats } : {}),
+            });
+          }
+          throw new Error(`unexpected fetch ${url}`);
+        });
+
+        const reserveControl = () =>
+          screen.getByRole('button', { name: seated ? 'Reserve seats' : 'Reserve' }) as HTMLButtonElement;
+
+        if (seated) {
+          mountSeated(stub);
+          await until(
+            () =>
+              screen.queryByRole('button', { name: /Stalls, row A, seat 1, Available/ }) !== null &&
+              screen.queryByRole('button', { name: /Stalls, row A, seat 2, Available/ }) !== null,
+            'available seat buttons',
+          );
+          await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: /Stalls, row A, seat 1, Available/ }));
+            fireEvent.click(screen.getByRole('button', { name: /Stalls, row A, seat 2, Available/ }));
+          });
+          await until(() => !reserveControl().disabled, 'Reserve seats enabled');
+        } else {
+          mountGA(stub);
         }
-        if (url.includes('/checkout')) {
-          return new Response('gateway unavailable', { status: 503 });
-        }
-        throw new Error(`unexpected fetch ${url}`);
-      });
-      mountGA(stub);
 
-      await act(async () => { fireEvent.click(reserveButton()); });
-      await until(() => screen.queryByRole('button', { name: /^Pay / }) !== null, 'the Pay button');
+        await act(async () => { fireEvent.click(reserveControl()); });
+        await until(() => screen.queryByRole('button', { name: /^Pay / }) !== null, 'first live Pay button');
+        expect(screen.queryByRole('button', { name: /^Pay / }), 'Pay visible on live hold').not.toBeNull();
+        expect(reserveControl().disabled, 'Reserve disabled while live hold is active').toBe(true);
+        expect(countdownRegistrations(setIntervalSpy), '250 ms countdown registrations after first live hold').toBe(1);
 
-      if (attemptUncertainPay) {
+        await advance(750);
+        expect(reserveControl().disabled, 'Reserve still disabled before countdown deadline').toBe(true);
+
+        await advance(500);
+        expect(liveText(), 'status after ordinary countdown expiry').toBe('Hold expired');
+        expect(checkoutForms(), 'checkout forms after ordinary countdown expiry').toBe(0);
+        expect(screen.queryByRole('button', { name: /^Pay / }), 'Pay absent after ordinary countdown expiry').toBeNull();
+        expect(reserveControl().disabled, 'Reserve enabled after ordinary countdown expiry').toBe(false);
+
+        await act(async () => { fireEvent.click(reserveControl()); });
+        await until(() => keysFor(stub, '/reservations').length === 2, 'second reservation POST');
+
+        expect(keysFor(stub, '/reservations').length, 'reservation POST count').toBe(2);
+        expect(methodsFor(stub, '/reservations'), 'reservation HTTP methods').toEqual(['POST', 'POST']);
+        expect(keysFor(stub, '/checkout').length, 'checkout POST count').toBe(0);
+
+        const bodies = bodiesFor(stub, '/reservations');
+        expect(bodies[1], 'same-selection retry sends byte-identical body').toBe(bodies[0]);
+        expect(JSON.parse(bodies[0])).toEqual(
+          seated
+            ? { organizer_id: ORG, ticket_type_id: TT, seat_identities: requestedSeats }
+            : { organizer_id: ORG, ticket_type_id: TT, quantity: 1 },
+        );
+
+        const [sentFirstKey, sentSecondKey] = keysFor(stub, '/reservations');
+        expect(sentFirstKey).not.toBe('');
+        expect(sentSecondKey).not.toBe('');
+        expect(sentSecondKey, 'TKT-643 rotation after ordinary expiry').not.toBe(sentFirstKey);
+
+        await until(() => screen.queryByRole('button', { name: /^Pay / }) !== null, 'second live Pay button');
+        expect(checkoutForms(), 'checkout form after fresh hold').toBe(1);
+        expect(countdownRegistrations(setIntervalSpy), '250 ms countdown registrations after second live hold').toBe(2);
+      } finally {
+        setIntervalSpy.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    [
+      '503 being checked',
+      503,
+      'the payment outcome is unknown; it is being checked',
+      /^Payment status is being checked \d+s$/,
+      false,
+    ],
+    [
+      '409 checkoutRetryShortly',
+      409,
+      'this order is being recovered; retry shortly',
+      /^This order is being finalised — try again in a moment\. \d+s$/,
+      false,
+    ],
+    [
+      // Commerce refuses the assertion before checkout runs, so Inventory still marks the GA
+      // claim held. The first post-expiry Reserve with that key expires the claim and gets a
+      // code-less 409; only later replays are zero-duration 201s (ai-review R1).
+      '401 signInAgain',
+      401,
+      'invalid customer assertion',
+      /^Your sign-in has expired\. Sign in again, then try once more — and check your tickets first in case this purchase already went through\. \d+s$/,
+      true,
+    ],
+  ] as const)(
+    'keeps the reserve key after a sent checkout across later zero-duration replays (%s)',
+    async (_label, checkoutStatus, checkoutError, expectedStatusPattern, refuseFirstReplay) => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+      const setIntervalSpy = vi.spyOn(window, 'setInterval');
+      try {
+        const baseTime = Date.parse(SERVER_TIME);
+        const originalExpiry = new Date(baseTime + HOLD_MS).toISOString();
+        let firstKey = '';
+        let originalKeyCalls = 0;
+        let freshKeyCalls = 0;
+
+        const stub = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.includes('/reservations')) {
+            const key = new Headers(init?.headers).get('Idempotency-Key') ?? '';
+            if (!firstKey) {
+              firstKey = key;
+              originalKeyCalls = 1;
+              return reservationCreated(originalExpiry);
+            }
+            if (key === firstKey) {
+              originalKeyCalls += 1;
+              if (refuseFirstReplay && originalKeyCalls === 2) {
+                return new Response(JSON.stringify({ error: 'inventory unavailable' }), { status: 409 });
+              }
+              // Keep the original IDs and expiry; advance server_time to +2,000 ms then +3,000 ms.
+              const serverTime = new Date(baseTime + originalKeyCalls * 1_000).toISOString();
+              return reservationCreated(originalExpiry, { server_time: serverTime });
+            }
+            freshKeyCalls += 1;
+            const freshServerTime = new Date(baseTime + (freshKeyCalls + 1) * 1_000).toISOString();
+            const freshExpiry = new Date(baseTime + (freshKeyCalls + 11) * 1_000).toISOString();
+            return reservationCreated(freshExpiry, {
+              server_time: freshServerTime,
+              reservation_id: RESERVATION_2,
+              hold_id: HOLD_2,
+            });
+          }
+          if (url.includes('/checkout')) {
+            return new Response(JSON.stringify({ error: checkoutError }), {
+              status: checkoutStatus,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          throw new Error(`unexpected fetch ${url}`);
+        });
+        mountGA(stub);
+
+        await act(async () => { fireEvent.click(reserveButton()); });
+        await until(() => screen.queryByRole('button', { name: /^Pay / }) !== null, 'the Pay button');
+        expect(countdownRegistrations(setIntervalSpy), '250 ms countdown registrations after live hold').toBe(1);
+
         const payButton = () => screen.getByRole('button', { name: /^Pay / }) as HTMLButtonElement;
         await act(async () => { fireEvent.click(payButton()); });
         await until(
           () => keysFor(stub, '/checkout').length === 1 && !payButton().disabled,
-          'the uncertain checkout response',
+          'the undecided checkout response',
         );
-        expect(liveText(), 'uncertain checkout status while hold is live').toMatch(
-          /^Payment status is being checked \d+s$/,
-        );
+        const sentCheckoutKeys = keysFor(stub, '/checkout');
+        expect(sentCheckoutKeys.length, 'checkout POST count').toBe(1);
+        expect(sentCheckoutKeys[0], 'checkout Idempotency-Key is nonempty').not.toBe('');
+        expect(
+          (JSON.parse(bodiesFor(stub, '/checkout')[0]) as { reservation_id: string }).reservation_id,
+          'checkout targets original reservation',
+        ).toBe(RESERVATION);
+        expect(liveText(), 'undecided checkout status while hold is live').toMatch(expectedStatusPattern);
+
+        // Advance both clocks past the 1,000 ms deadline so the countdown expires and Reserve re-enables.
+        await advance(HOLD_MS + 250);
+        expect(liveText(), 'status after countdown expiry').toBe('Hold expired');
+        expect(checkoutForms(), 'checkout forms after countdown expiry').toBe(0);
+        expect(reserveButton().disabled, 'Reserve enabled after countdown expiry').toBe(false);
+
+        // GA refusal of the first post-expiry Reserve (401 row only): the code-less 409 must
+        // not discard the key.
+        const refusals = refuseFirstReplay ? 1 : 0;
+        if (refuseFirstReplay) {
+          await act(async () => { fireEvent.click(reserveButton()); });
+          await until(() => keysFor(stub, '/reservations').length === 2, 'refused post-expiry reservation POST');
+          const [refusedFirstKey, refusedKey] = keysFor(stub, '/reservations');
+          expect(refusedFirstKey).not.toBe('');
+          expect(refusedKey, 'TKT-643 retained key after sent checkout').toBe(refusedFirstKey);
+          await until(() => !reserveButton().disabled, 'the code-less 409 refusal to settle');
+          expect(liveText(), 'status after the code-less 409 refusal').toBe('Quantity unavailable');
+          expect(checkoutForms(), 'checkout forms after the code-less 409 refusal').toBe(0);
+        }
+
+        // First zero-duration replay: check key retention before waiting for replay UI.
+        await act(async () => { fireEvent.click(reserveButton()); });
+        await until(() => keysFor(stub, '/reservations').length === 2 + refusals, 'first replay reservation POST');
+        const sentFirstKey = keysFor(stub, '/reservations')[0];
+        const sentSecondKey = keysFor(stub, '/reservations')[1 + refusals];
+        expect(sentFirstKey).not.toBe('');
+        expect(sentSecondKey, 'TKT-643 retained key after sent checkout').toBe(sentFirstKey);
+
+        await until(() => !reserveButton().disabled, 'the first zero-duration replay to settle');
+        expect(bodiesFor(stub, '/reservations')[1 + refusals], 'first replay sends identical body').toBe(bodiesFor(stub, '/reservations')[0]);
+        expect(liveText(), 'status after the first zero-duration replay').toBe('Held for');
+        expect(checkoutForms(), 'checkout forms after the first zero-duration replay').toBe(0);
+        expect(screen.queryByRole('button', { name: /^Pay / }), 'Pay absent after the first replay').toBeNull();
+        expect(countdownRegistrations(setIntervalSpy), 'no new countdown registration after first replay').toBe(1);
+        expect(keysFor(stub, '/checkout').length, 'still one checkout POST after first replay').toBe(1);
+
+        // Second zero-duration replay: must STILL carry the original key.
+        await act(async () => { fireEvent.click(reserveButton()); });
+        await until(() => keysFor(stub, '/reservations').length === 3 + refusals, 'second replay reservation POST');
+        const sentThirdKey = keysFor(stub, '/reservations')[2 + refusals];
+        expect(sentThirdKey, 'TKT-643 retained key after sent checkout').toBe(sentFirstKey);
+
+        await until(() => !reserveButton().disabled, 'the second zero-duration replay to settle');
+        expect(bodiesFor(stub, '/reservations')[2 + refusals], 'second replay sends identical body').toBe(bodiesFor(stub, '/reservations')[0]);
+        expect(liveText(), 'status after the second zero-duration replay').toBe('Held for');
+        expect(checkoutForms(), 'checkout forms after the second zero-duration replay').toBe(0);
+        expect(screen.queryByRole('button', { name: /^Pay / }), 'Pay absent after the second replay').toBeNull();
+        expect(countdownRegistrations(setIntervalSpy), 'no new countdown registration after second replay').toBe(1);
+        expect(keysFor(stub, '/checkout').length, 'still one checkout POST after second replay').toBe(1);
+      } finally {
+        setIntervalSpy.mockRestore();
       }
-
-      // Advance both clocks past the 1,000 ms deadline so the countdown expires and Reserve re-enables.
-      await advance(HOLD_MS + 250);
-      expect(liveText(), 'status after countdown expiry').toBe('Hold expired');
-      expect(checkoutForms(), 'checkout forms after countdown expiry').toBe(0);
-      expect(reserveButton().disabled, 'Reserve enabled after countdown expiry').toBe(false);
-
-      // First zero-duration replay.
-      await act(async () => { fireEvent.click(reserveButton()); });
-      await until(
-        () => keysFor(stub, '/reservations').length === 2 && !reserveButton().disabled,
-        'the first zero-duration replay',
-      );
-      // D10: a later zero-duration replay stays on the existing response path.
-      expect(liveText(), 'status after the first zero-duration replay').toBe('Held for');
-
-      // Second zero-duration replay: must STILL carry the original key.
-      await act(async () => { fireEvent.click(reserveButton()); });
-      await until(
-        () => keysFor(stub, '/reservations').length === 3 && !reserveButton().disabled,
-        'the second zero-duration replay',
-      );
-
-      const [firstKey, secondKey, thirdKey] = keysFor(stub, '/reservations');
-      expect(firstKey).not.toBe('');
-      expect(secondKey, 'first replay after live hold keeps the key').toBe(firstKey);
-      expect(thirdKey, 'second replay after zero-duration replay keeps the key').toBe(firstKey);
-
-      const bodies = bodiesFor(stub, '/reservations');
-      expect(bodies[1]).toBe(bodies[0]);
-      expect(bodies[2]).toBe(bodies[0]);
     },
   );
 
-  // TKT-646. Shared request exclusivity stops two Reserve clicks in one act from
-  // overlapping, so a duplicate expired replay for an exposed key (A) cannot run in
-  // parallel and later overwrite a newer live hold (B) or its Pay form.
+  // TKT-646 (adapted for TKT-643 D6). Shared request exclusivity stops two Reserve clicks
+  // in one act from overlapping, so a duplicate expired replay for a key with a sent
+  // undecided checkout (A) cannot run in parallel and later overwrite a newer live hold (B)
+  // or its Pay form.
   it('keeps the newer Pay form when a duplicate expired replay would arrive late', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
     const baseTime = Date.parse(SERVER_TIME);
@@ -1266,7 +1455,14 @@ describe('expired first reservation response', () => {
     const replay2Pending = new Promise<Response>((resolve) => { resolveReplay2 = resolve; });
 
     let qty1Calls = 0;
-    const stub = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const stub = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/checkout')) {
+        return new Response(
+          JSON.stringify({ error: 'the payment outcome is unknown; it is being checked' }),
+          { status: 503, headers: { 'content-type': 'application/json' } },
+        );
+      }
       const payload = JSON.parse(String(init?.body)) as { quantity: number };
       if (payload.quantity === 1) {
         qty1Calls += 1;
@@ -1287,9 +1483,20 @@ describe('expired first reservation response', () => {
     });
     mountGA(stub);
 
-    // Expose Pay for short hold A (qty=1, €25.00), then expire A with the fake clock.
+    // Expose Pay for short hold A (qty=1, €25.00), send an undecided 503 checkout so A's
+    // reserve key stays bound across expiry, then expire A with the fake clock.
     await act(async () => { fireEvent.click(reserveButton()); });
     await until(() => screen.queryByRole('button', { name: 'Pay €25.00' }) !== null, 'hold A Pay button');
+
+    const payButton = () => screen.getByRole('button', { name: 'Pay €25.00' }) as HTMLButtonElement;
+    await act(async () => { fireEvent.click(payButton()); });
+    await until(
+      () => keysFor(stub, '/checkout').length === 1 && !payButton().disabled,
+      'hold A undecided checkout response',
+    );
+    expect(liveText(), 'hold A undecided checkout status before expiry').toMatch(
+      /^Payment status is being checked \d+s$/,
+    );
 
     await advance(HOLD_MS + 250);
     expect(liveText(), 'status after hold A expires').toBe('Hold expired');

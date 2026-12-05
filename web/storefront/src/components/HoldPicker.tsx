@@ -235,14 +235,27 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
   // the buyer can never finish paying an order they may already have been charged for.
   //
   // So the key is bound to the TERMS, not to the click: the same request replays under
-  // the same key, and changing the selection mints a new one (reusing it there is what
-  // commerce answers with "idempotency key reused with different terms").
-  const reserveKey = useRef<{ terms: string; key: string; hasUsableResponse: boolean } | null>(null);
+  // the same key subject to the retirement rules (an expired first usable response, an
+  // ordinary countdown expiry with no checkout sent for that reservation, or a 402 /
+  // qualifying released 408 checkout), and changing the selection mints a new one
+  // (reusing it there is what commerce answers with "idempotency key reused with
+  // different terms").
+  const reserveKey = useRef<{
+    terms: string;
+    key: string;
+    hasUsableResponse: boolean;
+    reservationId: string;
+  } | null>(null);
   const checkoutKeys = useRef(new Map<string, string>());
 
   function keyForTerms(terms: string) {
     if (reserveKey.current?.terms !== terms) {
-      reserveKey.current = { terms, key: crypto.randomUUID(), hasUsableResponse: false };
+      reserveKey.current = {
+        terms,
+        key: crypto.randomUUID(),
+        hasUsableResponse: false,
+        reservationId: '',
+      };
     }
     return reserveKey.current;
   }
@@ -280,7 +293,16 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
       const claim = seated
         ? { organizer_id: organizerId, ticket_type_id: ticketTypeId, seat_identities: requestedSeats }
         : { organizer_id: organizerId, ticket_type_id: ticketTypeId, quantity };
-      const entry = keyForTerms(reservationTerms(seated, selection.seats, quantity));
+      const terms = reservationTerms(seated, selection.seats, quantity);
+      const previousEntry = reserveKey.current;
+      if (
+        previousEntry?.terms === terms &&
+        previousEntry.hasUsableResponse &&
+        !checkoutKeys.current.has(previousEntry.reservationId)
+      ) {
+        reserveKey.current = null;
+      }
+      const entry = keyForTerms(terms);
       const response = await fetch('/api/commerce/reservations', {
         method: 'POST',
         headers: {
@@ -339,6 +361,7 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
         return;
       }
       entry.hasUsableResponse = true;
+      entry.reservationId = hold.reservation_id;
       deadline.current = performance.now() + duration;
       holdEnded.current = false;
       setRemaining(duration); setHoldId(hold.hold_id); setReservation(hold); setStatus(t.heldFor);
