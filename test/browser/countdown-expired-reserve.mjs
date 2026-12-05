@@ -52,10 +52,6 @@ try {
   const page = await buyer.newPage();
   const baseOrigin = new URL(BASE).origin;
   const recorded = [];
-  let resolveSecondRequest;
-  const secondRequestArrived = new Promise((resolve) => {
-    resolveSecondRequest = resolve;
-  });
 
   // Scope the intercept to the exact same-origin reservation POST. Fulfill only the first
   // submit with a contract-valid live 201 expiring 2,000 ms after server_time; pass the
@@ -89,7 +85,6 @@ try {
         });
         return;
       }
-      if (recorded.length === 2) resolveSecondRequest();
       await route.continue();
     },
   );
@@ -123,12 +118,9 @@ try {
   );
   check('countdown expiry re-enables Reserve', await reserve.isEnabled());
 
-  // Second Reserve on the same mount with quantity untouched: reaches real Commerce.
-  const secondResponsePromise = reservationPost();
-  await reserve.click();
-  await secondRequestArrived;
-
-  check('exactly two reservation POSTs were sent from the single mount', recorded.length === 2, `count=${recorded.length}`);
+  // Second Reserve on the same mount with quantity untouched: reaches real Commerce. The
+  // click and the bounded response wait run together, so a missing POST fails inside `try`.
+  const [secondResponse] = await Promise.all([reservationPost(), reserve.click()]);
   const [firstPost, secondPost] = recorded;
   check(
     'both Reserve submits carry identical terms',
@@ -146,11 +138,12 @@ try {
     JSON.stringify({ first: firstPost?.key, second: secondPost?.key }),
   );
 
-  const secondResponse = await secondResponsePromise;
   const secondText = await secondResponse.text();
   check('second Reserve reaches Commerce and returns 201', secondResponse.status() === 201, `${secondResponse.status()} ${secondText}`);
   await page.locator('.checkout-form').waitFor();
   check('second Reserve renders a visible Pay control', await pay.isVisible());
+  // Count after the second hold renders, so a late extra POST cannot slip past the check.
+  check('exactly two reservation POSTs were sent from the single mount', recorded.length === 2, `count=${recorded.length}`);
 
   await waitForAvailability(page, performanceId, {
     capacity: FIXTURE_CAPACITY,

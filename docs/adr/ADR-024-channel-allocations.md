@@ -242,7 +242,6 @@ We adopt allocation rows with derived usage. Specifics:
       before sending the request. Both cases mint a fresh key for the next same-selection request.
       A new hold still depends on current capacity and can be refused, for example with a public GA
       `sold_out` 409. See [ADR-082](./ADR-082-ga-sellout-refusal-code.md#decision).
-
       If the island sent a checkout request and the outcome is undecided, subsequent same-selection
       Reserve presses keep the key. Later zero-duration 201 replays of that key use the existing
       response path. A 402 or qualifying released 408 clears the key through the checkout response

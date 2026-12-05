@@ -1296,22 +1296,28 @@ describe('expired first reservation response', () => {
       503,
       'the payment outcome is unknown; it is being checked',
       /^Payment status is being checked \d+s$/,
+      false,
     ],
     [
       '409 checkoutRetryShortly',
       409,
       'this order is being recovered; retry shortly',
       /^This order is being finalised — try again in a moment\. \d+s$/,
+      false,
     ],
     [
+      // Commerce refuses the assertion before checkout runs, so Inventory still marks the GA
+      // claim held. The first post-expiry Reserve with that key expires the claim and gets a
+      // code-less 409; only later replays are zero-duration 201s (ai-review R1).
       '401 signInAgain',
       401,
       'invalid customer assertion',
       /^Your sign-in has expired\. Sign in again, then try once more — and check your tickets first in case this purchase already went through\. \d+s$/,
+      true,
     ],
   ] as const)(
     'keeps the reserve key after a sent checkout across later zero-duration replays (%s)',
-    async (_label, checkoutStatus, checkoutError, expectedStatusPattern) => {
+    async (_label, checkoutStatus, checkoutError, expectedStatusPattern, refuseFirstReplay) => {
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
       const setIntervalSpy = vi.spyOn(window, 'setInterval');
       try {
@@ -1332,6 +1338,9 @@ describe('expired first reservation response', () => {
             }
             if (key === firstKey) {
               originalKeyCalls += 1;
+              if (refuseFirstReplay && originalKeyCalls === 2) {
+                return new Response(JSON.stringify({ error: 'inventory unavailable' }), { status: 409 });
+              }
               // Keep the original IDs and expiry; advance server_time to +2,000 ms then +3,000 ms.
               const serverTime = new Date(baseTime + originalKeyCalls * 1_000).toISOString();
               return reservationCreated(originalExpiry, { server_time: serverTime });
@@ -1380,15 +1389,30 @@ describe('expired first reservation response', () => {
         expect(checkoutForms(), 'checkout forms after countdown expiry').toBe(0);
         expect(reserveButton().disabled, 'Reserve enabled after countdown expiry').toBe(false);
 
+        // GA refusal of the first post-expiry Reserve (401 row only): the code-less 409 must
+        // not discard the key.
+        const refusals = refuseFirstReplay ? 1 : 0;
+        if (refuseFirstReplay) {
+          await act(async () => { fireEvent.click(reserveButton()); });
+          await until(() => keysFor(stub, '/reservations').length === 2, 'refused post-expiry reservation POST');
+          const [refusedFirstKey, refusedKey] = keysFor(stub, '/reservations');
+          expect(refusedFirstKey).not.toBe('');
+          expect(refusedKey, 'TKT-643 retained key after sent checkout').toBe(refusedFirstKey);
+          await until(() => !reserveButton().disabled, 'the code-less 409 refusal to settle');
+          expect(liveText(), 'status after the code-less 409 refusal').toBe('Quantity unavailable');
+          expect(checkoutForms(), 'checkout forms after the code-less 409 refusal').toBe(0);
+        }
+
         // First zero-duration replay: check key retention before waiting for replay UI.
         await act(async () => { fireEvent.click(reserveButton()); });
-        await until(() => keysFor(stub, '/reservations').length === 2, 'first replay reservation POST');
-        const [sentFirstKey, sentSecondKey] = keysFor(stub, '/reservations');
+        await until(() => keysFor(stub, '/reservations').length === 2 + refusals, 'first replay reservation POST');
+        const sentFirstKey = keysFor(stub, '/reservations')[0];
+        const sentSecondKey = keysFor(stub, '/reservations')[1 + refusals];
         expect(sentFirstKey).not.toBe('');
         expect(sentSecondKey, 'TKT-643 retained key after sent checkout').toBe(sentFirstKey);
 
         await until(() => !reserveButton().disabled, 'the first zero-duration replay to settle');
-        expect(bodiesFor(stub, '/reservations')[1], 'first replay sends identical body').toBe(bodiesFor(stub, '/reservations')[0]);
+        expect(bodiesFor(stub, '/reservations')[1 + refusals], 'first replay sends identical body').toBe(bodiesFor(stub, '/reservations')[0]);
         expect(liveText(), 'status after the first zero-duration replay').toBe('Held for');
         expect(checkoutForms(), 'checkout forms after the first zero-duration replay').toBe(0);
         expect(screen.queryByRole('button', { name: /^Pay / }), 'Pay absent after the first replay').toBeNull();
@@ -1397,12 +1421,12 @@ describe('expired first reservation response', () => {
 
         // Second zero-duration replay: must STILL carry the original key.
         await act(async () => { fireEvent.click(reserveButton()); });
-        await until(() => keysFor(stub, '/reservations').length === 3, 'second replay reservation POST');
-        const sentThirdKey = keysFor(stub, '/reservations')[2];
+        await until(() => keysFor(stub, '/reservations').length === 3 + refusals, 'second replay reservation POST');
+        const sentThirdKey = keysFor(stub, '/reservations')[2 + refusals];
         expect(sentThirdKey, 'TKT-643 retained key after sent checkout').toBe(sentFirstKey);
 
         await until(() => !reserveButton().disabled, 'the second zero-duration replay to settle');
-        expect(bodiesFor(stub, '/reservations')[2], 'second replay sends identical body').toBe(bodiesFor(stub, '/reservations')[0]);
+        expect(bodiesFor(stub, '/reservations')[2 + refusals], 'second replay sends identical body').toBe(bodiesFor(stub, '/reservations')[0]);
         expect(liveText(), 'status after the second zero-duration replay').toBe('Held for');
         expect(checkoutForms(), 'checkout forms after the second zero-duration replay').toBe(0);
         expect(screen.queryByRole('button', { name: /^Pay / }), 'Pay absent after the second replay').toBeNull();
