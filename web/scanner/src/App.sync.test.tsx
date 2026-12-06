@@ -199,7 +199,7 @@ describe('aggregate reconciliation reporting', () => {
     expect(screen.queryByText(/^Completed batches:/)).toBeNull()
     await waitFor(async () => expect(await storedRows()).toStrictEqual(expectedMixedRows(fixture, 105)), { timeout: BOUND_MS })
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Sync queued scans' })).toBeNull(), { timeout: BOUND_MS })
-  }, 15_000)
+  })
 
   it.each(['transport', '500', '401', 'malformed', 'write', 'incompatible'] as const)('retains applied-batch totals when the next batch fails: %s', async failure => {
     const { fixture, second } = await startMixedSync()
@@ -241,7 +241,7 @@ describe('aggregate reconciliation reporting', () => {
     expectRejectionWarnings(fixture, 100)
     expect(screen.queryByText(mixedSyncNote)).toBeNull()
     await waitFor(async () => expect(await storedRows()).toStrictEqual(expected), { timeout: BOUND_MS })
-  }, 15_000)
+  })
 
   it('replaces the partial report at automatic retry start even if that retry applies nothing', async () => {
     const { fixture, held, second } = await startMixedSync()
@@ -261,7 +261,7 @@ describe('aggregate reconciliation reporting', () => {
     expect(screen.queryByText(/^Completed batches:/)).toBeNull()
     expectRejectionWarnings(fixture, 0)
     expect(await storedRows()).toStrictEqual(expectedMixedRows(fixture, 100))
-  }, 15_000)
+  })
 
   it('keeps the final report and rejection warning when an online retry reads an empty queue', async () => {
     const reconcile = vi.fn((body: ReconcileBody) => Promise.resolve(Response.json({
@@ -1718,7 +1718,7 @@ describe('shared queue refresh, carried failures and sync lifecycle (TKT-512)', 
       expect(held).toHaveLength(2)
       await act(async () => { second.answer(mixedResponse(second.body, fixture)) })
       await readsSettled()
-    }, 15_000)
+    })
   })
 
   describe('T2 observation order and captured failures', () => {
@@ -2573,7 +2573,7 @@ describe('shared queue refresh, carried failures and sync lifecycle (TKT-512)', 
         if (upgradeStarted) (await boundedReal(upgraded.promise, 'drain cleanup')).close()
         instrument.restore()
       }
-    }, 15_000)
+    })
 
     it.each(['empty', 'rejected', 'no token'] as const)('waiting clears when the held queue read settles %s, and no request follows', async (outcome) => {
       render(<App />)
@@ -2806,7 +2806,7 @@ describe('shared queue refresh, carried failures and sync lifecycle (TKT-512)', 
         expect(reconcileCalls(fetchMock)).toBe(1)
         expect(await storedRows()).toHaveLength(2)
       } finally { instrument.restore() }
-    }, 15_000)
+    })
 
     it.each(['recovery', 'queue'] as const)('holds the real recovery and queue transactions separately, with waiting starting during %s', async waitingStage => {
       render(<App />)
@@ -2901,7 +2901,7 @@ describe('shared queue refresh, carried failures and sync lifecycle (TKT-512)', 
         for (const spy of spies) spy.mockRestore()
         instrument.restore()
       }
-    }, 15_000)
+    })
   })
 
   describe('publication after the store is replaced or the lifecycle ends', () => {
@@ -3212,7 +3212,7 @@ describe('shared queue refresh, carried failures and sync lifecycle (TKT-512)', 
         expect(reconcileCalls(fetchMock)).toBe(1)
         expect(sentTokens(fetchMock)).toStrictEqual(['paired-device-token'])
       } finally { instrument.restore() }
-    }, 15_000)
+    })
 
     it('a request made before a replacement survives into the follow-up, which sends the remaining row with the replacement token', async () => {
       render(<App />)
@@ -3450,7 +3450,7 @@ describe('shared queue refresh, carried failures and sync lifecycle (TKT-512)', 
       expect(screen.getByText(partialSyncNote)).toBeDefined()
       expectRejectionWarnings(fixture, 100)
       expect(held).toHaveLength(2)
-    }, 15_000)
+    })
 
     it('cleanup while the second batch is in flight keeps the first batch reports and applies nothing from the second', async () => {
       const { fixture, held, second } = await startMixedSync()
@@ -3460,7 +3460,7 @@ describe('shared queue refresh, carried failures and sync lifecycle (TKT-512)', 
       await settle()
       expect(await storedRows()).toStrictEqual(expectedMixedRows(fixture, 100))
       expect(held).toHaveLength(2)
-    }, 15_000)
+    })
 
     it('a remount on the same page keeps a protected pending row and the queued control, and the page lock stays held', async () => {
       render(<App />)
