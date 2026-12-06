@@ -719,15 +719,6 @@ func seatedHoldSpent(err error, status int, body []byte) bool {
 	return *refusal.Code == "hold_spent"
 }
 
-// writeHoldSpent answers a spent seated hold. The body is static: inventory's message
-// and any extra field never reach a public caller (TKT-654).
-func writeHoldSpent(w http.ResponseWriter) {
-	write(w, http.StatusConflict, map[string]string{
-		"error": "the hold for this reservation has ended",
-		"code":  "hold_spent",
-	})
-}
-
 // reservationID derives the reservation a given idempotency key names.
 //
 // organizer + key for a public sale, and organizer + RESELLER + key for a partner one
@@ -1325,9 +1316,13 @@ func seatedInventoryRefusal(w http.ResponseWriter, err error, code int, body []b
 	}
 	// A spent seated key (TKT-654): the claim elapsed, was released or was already
 	// expired, so a replay of this key can never succeed. The storefront retires the
-	// key on this code only. Every predicate is in seatedHoldSpent.
+	// key on this code only. Every predicate is in seatedHoldSpent. The body is static:
+	// inventory's message and any extra field never reach a public caller.
 	if seatedHoldSpent(err, code, body) {
-		writeHoldSpent(w)
+		write(w, http.StatusConflict, map[string]string{
+			"error": "the hold for this reservation has ended",
+			"code":  "hold_spent",
+		})
 		return
 	}
 	// Everything else keeps the GA path's existing collapsed shape: capacity refusals,

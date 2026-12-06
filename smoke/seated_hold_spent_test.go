@@ -4,7 +4,6 @@ package smoke_test
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -21,42 +20,14 @@ import (
 // The provisioning probe holds Stalls/A/3, which neither variant uses, so each variant
 // starts with no live hold on its seat.
 func TestSeatedSpentHoldReplayReturnsHoldSpentAndFreshKeySucceeds(t *testing.T) {
-	catalog := gatewayURL + "/api/catalog"
+	_, _, ticketTypeID := createRuleOffSeatedPerformance(t, 1, 3)
 	suffix := uuid.NewString()[:8]
-
-	venue := created(t, catalog+"/venues", map[string]any{
-		"name": "Spent Hold " + suffix, "ga_capacity": 50})
-	event := created(t, catalog+"/events", map[string]any{
-		"name": map[string]string{"fr": "Concert " + suffix, "en": "Concert " + suffix}})
-	seatMap := created(t, catalog+"/venues/"+fmt.Sprint(venue["id"])+"/seat-maps", map[string]any{
-		"name": "Stalls " + suffix})
-	section := created(t, catalog+"/seat-maps/"+fmt.Sprint(seatMap["id"])+"/sections", map[string]any{
-		"name": "Stalls", "position": 1})
-	row := created(t, catalog+"/seat-maps/"+fmt.Sprint(seatMap["id"])+"/rows", map[string]any{
-		"section_id": section["id"], "label": "A", "position": 1})
-	for i := 1; i <= 3; i++ {
-		created(t, catalog+"/seat-maps/"+fmt.Sprint(seatMap["id"])+"/seats", map[string]any{
-			"row_id": row["id"], "label": fmt.Sprint(i), "position": i})
-	}
-	if code, body := postJSON(t, catalog+"/seat-maps/"+fmt.Sprint(seatMap["id"])+"/publish", nil); code != http.StatusOK {
-		t.Fatalf("publish seat map: %d %s", code, body)
-	}
-	perf := created(t, catalog+"/performances", map[string]any{
-		"event_id": event["id"], "venue_id": venue["id"],
-		"starts_at": "2026-11-05T20:00:00Z", "timezone": "UTC", "seat_map_id": seatMap["id"]})
-	tt := created(t, catalog+"/ticket-types", map[string]any{
-		"performance_id": perf["id"],
-		"name":           map[string]string{"fr": "Place", "en": "Seat"},
-		"price":          map[string]any{"amount": 3000, "currency": "EUR"}})
-	if code, body := postJSON(t, fmt.Sprintf("%s/performances/%v/publish", catalog, perf["id"]), nil); code != http.StatusOK {
-		t.Fatalf("publish performance: %d %s", code, body)
-	}
 
 	reservations := gatewayURL + "/api/commerce/reservations"
 	reserve := func(t *testing.T, key, seat string) (int, []byte) {
 		t.Helper()
 		return postWithKey(t, reservations, key, map[string]any{
-			"organizer_id": organizerID, "ticket_type_id": tt["id"],
+			"organizer_id": organizerID, "ticket_type_id": ticketTypeID,
 			"seat_identities": []string{seat}})
 	}
 	// Inventory provisions the seated pool asynchronously off the publication event.
