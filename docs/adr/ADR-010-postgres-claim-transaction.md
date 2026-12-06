@@ -24,8 +24,59 @@ quantity may never exceed pool capacity.
 
 Hold creation requires an organizer-scoped idempotency key. Its canonical request fingerprint is
 persisted: the same key and request replay the original result; the same key with different input
-conflicts. A key is single-use across the claim's full lifecycle: replay after release or expiry
-returns that terminal claim and never creates a new reservation. Catalog publication provisions a generic dated-slot `capacity` snapshot over JetStream;
+conflicts. A key is single-use across the claim's full lifecycle and never creates a second
+reservation. For buyer holds (`CreateHold`, `CreateSeatHold` and `CreateBestAvailableSeatHold`),
+replay after release or expiry differs across three shipped cases. All lines in this list are at
+`cd9610b8`.
+
+- **Seated holds (`CreateSeatHold`, `CreateBestAvailableSeatHold`).** A replay of an elapsed
+  `held` claim, a released claim or an already-expired claim is refused with
+  `ErrSeatClaimSpent`, which wraps `ErrConflict`
+  (`services/inventory/internal/store/store.go:109`). The refusals are in `CreateSeatHold`
+  (`services/inventory/internal/store/seat_claims.go:714`, `:721`, `:727`, `:728`) and in
+  `CreateBestAvailableSeatHold` (`:1627`, `:1634`, `:1636`, `:1637`). The replay first moves an
+  elapsed `held` claim to `expired` in its own transaction (`expireSeatedReplay`, `:866`). The
+  reason for the refusal: returning the claim would re-pin seats that are free again and report
+  a false success. Pinned by `TestSeatedExpiredReplay`, in both seated modes and with its
+  `/released` subtests (`services/inventory/internal/store/seat_claims_smoke_test.go`), and by
+  `TestBestAvailableReplayRefusesATerminalClaimWithLiveSeats`
+  (`services/inventory/internal/store/best_available_smoke_test.go`), which asserts
+  `ErrConflict`, not the sentinel.
+  The best-available path also refuses a replay whose claim's seat rows are not all live, or
+  whose live count differs from its quantity, with a bare `ErrConflict`
+  (`services/inventory/internal/store/seat_claims.go:1663`, `:1664`). In practice this is a
+  confirmed claim after a full refund return, or a skew that the schema permits; a partial
+  return of a seated claim is refused
+  (`services/inventory/internal/store/refund_returns.go:132`). Such a claim is spent in the
+  [ADR-061](ADR-061-best-available-seat-selection.md) sense, but not `ErrSeatClaimSpent`.
+  Pinned by `TestBestAvailableReplayRefusesAFullyReturnedClaim`,
+  `TestBestAvailableReplayRefusesAPartiallyReleasedClaim`,
+  `TestBestAvailableReplayRefusesASurplusReleasedRow` and
+  `TestBestAvailableReplayRefusesAMissingRow`
+  (`services/inventory/internal/store/best_available_smoke_test.go`), and by
+  `TestBestAvailableFullyReturnedConfirmedClaimStaysBareConflict`
+  (`services/inventory/internal/store/seat_claims_smoke_test.go`). The named-seat path has no
+  seat-row check. [ADR-031](ADR-031-seat-claim-pin-coordination.md) decision 3 states which
+  seated replays reach the pin and how Inventory maps each refusal to HTTP.
+  [ADR-024](ADR-024-channel-allocations.md) states the Commerce and storefront `hold_spent`
+  contract.
+- **GA `CreateHold`, claim already persisted as `released` or `expired`.** The replay returns
+  that claim (`services/inventory/internal/store/store.go:651`). No test pins this branch at
+  `cd9610b8`. This text records it as shipped and does not decide it.
+- **GA `CreateHold`, `held` claim past `expires_at` at transaction start.** `Claim.expired`
+  (`services/inventory/internal/store/store.go:256`) is true, so the replay expires the claim
+  (`:639`) and is refused with `ErrConflict` (`:649`). Pinned by
+  `TestADifferentRequestUnderAnExpiredClaimsKeyIsAKeyReuse`
+  (`services/inventory/internal/store/fingerprint_replay_smoke_test.go`), where the owner's own
+  retry gets `ErrConflict`.
+
+Staff-scope holds (operational holds, [ADR-023](ADR-023-operational-holds-and-conversion.md);
+group reservations, [ADR-027](ADR-027-group-agency-reservations.md)) are not in these cases. Their
+replay reads the `claim_history` idempotency registry (`registryLookup`,
+`services/inventory/internal/store/operational.go:142`) and returns the recorded creation
+outcome. This text does not change or judge that path.
+
+Catalog publication provisions a generic dated-slot `capacity` snapshot over JetStream;
 the durable inventory consumer records event IDs and never reads the catalog database.
 
 ## Consequences
@@ -36,3 +87,16 @@ the durable inventory consumer records event IDs and never reads the catalog dat
   silently overwrite a pool that already has claims.
 - Quantity pools are the first adapter. Reserved seats, date ranges, and entitlements reuse the
   lifecycle and lock ordering but add their own resource constraints.
+
+## Amendment — replay after release or expiry (TKT-652, 2026-12-06)
+
+The Decision section said that a replay after release or expiry "returns that terminal claim".
+The shipped code does that only for a GA claim already persisted as `released` or `expired`. It
+refuses a seated replay of a spent claim with `ErrSeatClaimSpent`, refuses a best-available
+replay with seat rows that are not all live with a bare `ErrConflict`, and expires and refuses
+a GA replay of an elapsed `held` claim with `ErrConflict`. The ADR text was wrong and the code
+is right: returning a spent seated claim would re-pin seats that are free again and report a
+false success. TKT-652 replaced the sentence in place with these three buyer-hold cases and
+names the test that pins each case; the GA persisted-terminal case has no pinning test. The
+amended text also says that staff-scope holds replay from the idempotency registry. The cited
+lines are at `cd9610b8`. TKT-652 changes no code, test or contract behavior.

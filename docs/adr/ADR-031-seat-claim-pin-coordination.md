@@ -61,15 +61,81 @@ distributed transaction.
 3. **Pin coordination = hold-then-pin + a replay-re-pin invariant.** After the hold
    commits, the caller batch-pins the seats. **A success response is returned only after
    the pins exist, and an idempotent replay re-asserts the batch pin before returning the
-   claim** — so commerce can never hold a claim id whose seats were not pinned. A
-   *deterministic* pin rejection (a seat absent from the current published map) releases
-   the hold and returns 409; a *transient* failure releases the hold and returns 503, and a
-   same-key retry re-pins. Confirm/finalize keep the pins (the seat is still held/sold);
-   release/expiry unpin.
+   claim** — so commerce can never hold a claim id whose seats were not pinned. Both seated
+   entry points use one caller, `finishSeatHold`
+   (`services/inventory/internal/api/server.go:468`; all lines in decisions 3 and 4 are at
+   `cd9610b8`). It pins at `:529` for a fresh hold and for a replay. Pinned by
+   `TestCreateSeatHoldReplayRepins`
+   (`services/inventory/internal/api/seat_handler_smoke_test.go`) and
+   `TestBestAvailableHandlerReplayRePinsTheOriginalSeats`
+   (`services/inventory/internal/api/best_available_handler_smoke_test.go`).
+
+   **Which replays reach the pin (TKT-652).** The store decides this for each entry point,
+   before `finishSeatHold` pins:
+   - Named-seat `CreateSeatHold` refuses a replay of an elapsed `held` claim, a released claim
+     or an already-expired claim with `ErrSeatClaimSpent`, which wraps `ErrConflict`
+     (`services/inventory/internal/store/seat_claims.go:714`, `:721`, `:727`, `:728`).
+     Returning such a claim would re-pin seats that are free again and report a false
+     success. It replays every other claim, unexpired `held`, `finalizing` or `confirmed`
+     (`:731`), and `finishSeatHold` re-pins the requested seats. This includes a confirmed
+     claim whose seat rows a full refund return released
+     (`services/inventory/internal/store/refund_returns.go:134`): that replay answers success
+     and re-pins seats that are free again. TKT-662 owns this known gap. This decision records
+     it as shipped.
+   - Best-available `CreateBestAvailableSeatHold` refuses the same three cases with
+     `ErrSeatClaimSpent` (`services/inventory/internal/store/seat_claims.go:1627`, `:1634`,
+     `:1636`, `:1637`), for the same reason. It also refuses a replay whose claim's seat rows
+     are not all live, or whose live count differs from its quantity, with a bare
+     `ErrConflict` (`:1663`, `:1664`). Such a claim is spent in the
+     [ADR-061](ADR-061-best-available-seat-selection.md) sense, but not `ErrSeatClaimSpent`.
+     Otherwise it replays the claim's own seat rows (`:1667`).
+
+   `finishSeatHold` answers `ErrSeatClaimSpent` with `409` and `code: "hold_spent"`
+   (`services/inventory/internal/api/server.go:516`, `:517`), and a bare `ErrConflict` with the
+   code-less `409` of `problem` (`:520`). Both return before `PinSeats` (`:529`).
+   [ADR-024](ADR-024-channel-allocations.md) states the Commerce and storefront `hold_spent`
+   contract.
+
+   **What each test pins.** At `cd9610b8`, the Inventory handler test pins `hold_spent` only for
+   a named-seat released replay (`TestCreateSeatHoldDeterministicRejectReleasesAndBlocksReplay`,
+   `services/inventory/internal/api/seat_handler_smoke_test.go`). The elapsed, already-expired
+   and best-available cases reach the same `finishSeatHold` branch through the store sentinel
+   that `TestSeatedExpiredReplay` pins in both seated modes
+   (`services/inventory/internal/store/seat_claims_smoke_test.go`). No handler test sends a
+   best-available spent replay. `TestOfferingStateProblemsAreDistinguishable`
+   (`services/inventory/internal/api/server_test.go`) pins only that `problem` stays code-less,
+   also for `ErrSeatClaimSpent`. `TestBestAvailableReplayRefusesATerminalClaimWithLiveSeats`
+   (`services/inventory/internal/store/best_available_smoke_test.go`) pins the terminal-status
+   refusal as `ErrConflict`, not the sentinel.
+   `TestBestAvailableFullyReturnedConfirmedClaimStaysBareConflict` (same file as
+   `TestSeatedExpiredReplay`) pins that a fully returned best-available claim stays a bare
+   `ErrConflict`. No test pins the named-seat replay that TKT-662 owns.
+
+   **Pin failure.** A *deterministic* pin rejection (`consumer.ErrSeatPinRejected`: a seat
+   absent from the current published map) releases the hold and answers `409` with
+   `code: "seat_unavailable"` (`services/inventory/internal/api/server.go:530`, `:534`,
+   `:535`). Pinned by `TestCreateSeatHoldDeterministicRejectReleasesAndBlocksReplay`. A
+   *transient* pin failure keeps the hold live and answers `503` with
+   `code: "pin_unavailable"` (`:542`). A same-key retry replays the live claim and re-pins it,
+   and the TTL reclaims the hold if the buyer abandons it. Releasing the hold would break that
+   retry. Under a concurrent same-key request that pinned successfully, it would also free
+   seats under a request that returned success. Pinned by
+   `TestCreateSeatHoldTransientFailKeepsHoldForRetry`
+   (`services/inventory/internal/api/seat_handler_smoke_test.go`). Confirm/finalize keep the
+   pins (the seat is still held/sold); release/expiry unpin, within the limit that decision 4
+   states.
 
 4. **No worktree/outbox/worker.** Catalog unpins for released/expired holds are fired
    best-effort by the post-commit caller from the swept set the store returns. This fits
-   ADR-010's sweeper-free grain (expired capacity is reclaimed on the next mutation).
+   ADR-010's sweeper-free grain (expired capacity is reclaimed on the next mutation). A claim
+   that a seated replay expires in its own transaction (`expireSeatedReplay`,
+   `services/inventory/internal/store/seat_claims.go:866`) gives no swept set, because both
+   replay-expiry branches return an empty `SeatHold` (`:721`, `:1634`) and only the fresh-hold
+   paths fill the `ExpiredPins` (`:741`, `:851`, `:1676`, `:1787`) that `finishSeatHold` unpins
+   (`services/inventory/internal/api/server.go:525`); so that request does not unpin, and the
+   pin, if it landed, waits for the operator `reconcile-pins` command (TKT-112 amendment) and
+   fails safe ("Leaked pins fail safe" below). TKT-627 owns seated expiry reconciliation on
+   this path ([ADR-024](ADR-024-channel-allocations.md)).
 
 ## Consequences
 
@@ -175,6 +241,22 @@ Catalog now enforces field bounds and declares the pin operations in OpenAPI:
    a 1656-byte row, and 500 of those plus the page envelope give 828511. The per-term arithmetic is
    in the constant's comment; a test re-derives the field bounds from the committed spec.
    Adaptive page halving is retained as defence in depth against deployment skew.
+
+## Amendment — transient pin failure and replay-re-pin scope (TKT-652, 2026-12-06)
+
+Decision 3 said that a *transient* pin failure releases the hold and returns 503. The shipped
+code keeps the hold live and answers `503` with `code: "pin_unavailable"`, so that a same-key
+retry replays the live claim and re-pins it; only a deterministic rejection releases the hold.
+Decision 3 also stated the replay-re-pin invariant without saying which replays reach the pin.
+TKT-652 rewrote decision 3 in place. It now states, for each seated entry point, which replays
+the store refuses before the pin (`hold_spent`, or a code-less `409` when a best-available claim
+has seat rows that are not all live), which replays it accepts and re-pins, and which test pins
+each case. This includes the named-seat replay of a fully returned confirmed claim, which
+answers success and re-pins seats that are free again; TKT-662 owns that gap, and this
+amendment records it as shipped without a judgement. Decision 4 got one sentence: a replay that
+expires its own claim does not unpin, and the operator `reconcile-pins` command covers that pin.
+In each divergence the ADR text was wrong and the code is right. The cited lines are at
+`cd9610b8`. TKT-652 changes no code, test or contract behavior.
 
 ## References
 
