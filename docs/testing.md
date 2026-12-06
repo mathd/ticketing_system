@@ -32,6 +32,89 @@ Markdown checks confirm file targets, not heading fragments or external URLs.
 | build | `go build` + `go vet` per module | Scanner: `tsc -b && vite build`; Storefront and Back Office: `astro sync && tsc --noEmit && astro build` |
 | smoke | `smoke/` suite via `scripts/smoke.sh` | — |
 
+## Scanner test budgets (TKT-606)
+
+`make check` runs its stages in order, so Go tests finish before TS tests start. The contention
+is inside `test-ts`: `pnpm -r test` starts `web/backoffice`, `web/scanner`, and `web/storefront`
+together. In `vitest run`, each suite starts `cores - 1` workers (15 per suite, about 45 Vitest
+workers on a 16-core host). Other host load adds to that pressure. Under CPU starvation, the
+scanner tests failed in different places on each run, and each failure was a fixed real-time
+limit that expired.
+
+Four shared real-time limits govern `web/scanner` waits, hooks, and tests. The two single-wait
+limits (`asyncUtilTimeout` and `BOUND_MS`) stay below `hookTimeout` and `testTimeout`, so a
+stalled wait reports its own diagnostic (DOM dump or wait label) before Vitest stops the hook or
+test. The margin column compares each limit with 11,786 ms, the largest passing-test duration
+in all recorded loaded runs (a CPU-pinned diagnostic run, `App.safety.test.tsx`).
+
+| Limit | Location | Old | New | Margin vs 11,786 ms |
+|---|---|---|---|---|
+| `asyncUtilTimeout` | `web/scanner/src/test-setup.ts` | 1,000 ms | 5,000 ms | 0.4x. Below 3x on purpose: one wait checks one DOM step and must fail with its DOM dump well before `testTimeout` and `hookTimeout`. Per-wait margin is not measured; the runs measured whole tests. |
+| `BOUND_MS` | `web/scanner/src/test/page-fixture.ts` | 2,000 ms | 10,000 ms | 0.8x. Below 3x on purpose: one call covers one wait and must reject with its wait label before `hookTimeout` and `testTimeout`. |
+| `hookTimeout` | `web/scanner/vite.config.ts` | 10,000 ms | 45,000 ms | 3.8x. Meets the 3x rule. The 10,000 ms default is equal to the new `BOUND_MS`, so a stalled `beforeEach` `page.ready()` would stop as a hook timeout without its wait label. |
+| `testTimeout` | `web/scanner/vite.config.ts` | 5,000 ms | 45,000 ms | 3.8x. Meets the 3x rule. The plan started at 30,000 ms; a loaded passing test at 10,647 ms took that below 3x, so both outer limits were raised together. |
+
+`web/scanner/src/test-timeouts.test.ts` pins the three live values: `asyncUtilTimeout` through
+`@testing-library/react`, `testTimeout` through the Vitest `task.timeout`, and `BOUND_MS`.
+`web/scanner/test/test-timeouts-config.test.ts` pins `hookTimeout` with a static config check,
+because Vitest 5.1.2 has no live, typed public seam for the resolved `hookTimeout`. Ten per-test
+`15_000` ms timeouts in `web/scanner/src/App.sync.test.tsx` were removed. They were a lower,
+unmeasured limit, and sequential `BOUND_MS` waits in those tests can take more than 15 s. Those
+tests now use the 45,000 ms default.
+
+Real-time limits outside the four shared budgets (not changed):
+
+- **IndexedDB hold watchdog (excluded):** `hold()` in `web/scanner/src/test/idb-instrument.ts`
+  aborts a held transaction and records `'hold-watchdog'` after 3,000 ms by default, or after
+  5,000 ms where `App.sync.test.tsx` passes that value. While a transaction is held, this limit is
+  below `BOUND_MS` and below or equal to `asyncUtilTimeout`. If a held transaction aborts with
+  `'hold-watchdog'` or an unexpected `'abort'`, diagnose and escalate. Do not raise a shared
+  budget for it.
+- **Explicit waits:** the `App.sync.test.tsx` T5 wait
+  `findByText(waitingNote, {}, { timeout: 3_000 })` runs inside a 5,000 ms hold, so the hold
+  watchdog bounds it. In
+  `web/scanner/src/occurrence-recovery.test.ts`, `vi.waitFor(..., { timeout: 2_000 })` does not
+  read `asyncUtilTimeout`. Neither failed in the measured runs.
+- **Production deadlines (ADR-085, out of scope):** in `web/scanner/src/entry-scan.ts`, for Entry
+  and Exit scans, the local deadline (3,000 ms, on the real `productionScanClock`) and the send and
+  response deadline (30,000 ms); and App `reconcileTimeoutMs` (15,000 ms), which runs on real
+  timers except in the fake-timer tests of `App.sync.test.tsx`. The default wait (5,000 ms) and `BOUND_MS` (10,000 ms) are now above the
+  3,000 ms scan deadline. A failure DOM that shows "Scan stopped", "took too long", or a sync note
+  from an aborted reconcile is a production deadline, not a test budget.
+
+Measured runs on a 16-core host. Each line gives the passing-test maximum, and the passing-test
+p99 where the line names it. Per-run data is in [the TKT-606 evidence](sprints/S-9/evidence/TKT-606/summary.md).
+
+- Shaping, Vitest 5.1.1, 16 `yes` CPU hogs while a Docker container restart loop also loaded the
+  host: unfixed `c1..c3` failed 14, 4 and 10 tests (p99 1,777–2,197 ms, max 4,287–4,832 ms);
+  `testTimeout=15,000` alone (`t15_1`) left 6 Testing Library wait misses (p99 2,088 ms, max
+  8,057 ms); the `15,000 / 5,000 / 10,000` set (`h_1..h_3`) passed 3 of 3 (max 3,771 ms).
+- 16, 32 and 64 CPU hogs without the restart loop (Vitest 5.1.2, unfixed): 0 failures (max
+  1,401–2,902 ms). CPU load from inside the distribution alone no longer reproduces the failure.
+- CPU-pinned harness (8 hogs and the suite with `--maxWorkers=15`, all on CPU 0), unfixed
+  (COS-1, `red-pin-1`): 6 failures, all budget classes (p99 1,784 ms, max 5,156 ms).
+- CPU-pinned harness, first fixed set (`30,000 / 30,000 / 5,000 / 10,000`): 8 of 8 passed (max
+  6,880 ms), but a diagnostic run after them passed one test at 10,647 ms. That took 30,000 ms
+  below 3x, so `testTimeout` and `hookTimeout` became 45,000 ms and COS-4 restarted.
+- CPU-pinned harness, final set (`45,000 / 45,000 / 5,000 / 10,000`, COS-4): 0 failures in 8 of 8
+  consecutive runs (p99 1,793–2,220 ms, max 5,325–6,303 ms). Three diagnostic runs after them
+  passed with max 5,252–11,786 ms and no hold-watchdog abort.
+
+Rejected options:
+
+- **Bare `testTimeout` increase:** leaves the 1,000 ms Testing Library default, the 2,000 ms
+  `BOUND_MS`, and the 10,000 ms `hookTimeout` to fail first (`t15_1`).
+- **Worker cap in `web/scanner/vite.config.ts`:** `--maxWorkers=8` passed 2 of 2 loaded runs,
+  `--maxWorkers=4` failed 2 of 2, and `pnpm -r test --maxWorkers=5` passed 1 of 3. Fewer workers
+  get a smaller CPU share against external host load, and 4-vCPU CI runners were not measured.
+- **Serial `test-ts` in the `Makefile`:** `--workspace-concurrency=1` does not defend against
+  external host load, raised loaded wall time to 121–220 s, and edits the `Makefile` gate recipe,
+  which this ticket excludes.
+- **Fake-timer rewrite:** the failing tests wait on `fake-indexeddb` and DOM updates, not on
+  `setTimeout`. Timer-sensitive tests in `App.sync.test.tsx` already use fake timers.
+- **Storefront and back-office SSR timeouts:** the same starvation class in other apps, tracked
+  separately in TKT-637.
+
 ## Smoke build paths (TKT-42)
 
 Per-PR/local smoke packages **host-built artifacts** into the images: static Go binaries

@@ -11,7 +11,26 @@ import { captured } from './scans'
 
 export { captured }
 
-export const BOUND_MS = 2_000
+// TKT-606: 81 waits pass { timeout: BOUND_MS }, bounded() and eventually()
+// use BOUND_MS as their default, and App.sync.test.tsx boundedReal() uses it.
+// Under CPU starvation, 2,000 ms failed App.exit-reconcile.test.tsx "transport" even with
+// asyncUtilTimeout=5,000. 10,000 ms is 0.8x the 11,786 ms largest passing-test
+// duration in all recorded loaded runs (CPU-pinned). This limit stays
+// below 3x on purpose: each call covers one wait and must reject with its wait
+// label before hookTimeout (45,000 ms) and testTimeout (45,000 ms).
+// Real-time limits outside this budget (not changed by TKT-606):
+// - App.sync.test.tsx T5 findByText(waitingNote, {}, { timeout: 3_000 }), bounded
+//   by its 5,000 ms instrument.hold() watchdog.
+// - occurrence-recovery.test.ts vi.waitFor(..., { timeout: 2_000 }).
+// - The IDB hold watchdog (test/idb-instrument.ts hold(), 3,000 ms default,
+//   5,000 ms in App.sync.test.tsx) is now below BOUND_MS while a transaction
+//   is held.
+// - Production deadlines in entry-scan.ts, for Entry and Exit scans: the
+//   local deadline (3,000 ms, real productionScanClock) and the send and
+//   response deadline (30,000 ms). App reconcileTimeoutMs (15,000 ms) runs on
+//   real timers except in the fake-timer tests of App.sync.test.tsx.
+//   BOUND_MS is now above the 3,000 ms scan deadline.
+export const BOUND_MS = 10_000
 
 export async function bounded<T>(promise: Promise<T>, label: string, ms = BOUND_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
