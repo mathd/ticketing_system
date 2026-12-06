@@ -135,9 +135,15 @@ func TestCreateSeatHoldDeterministicRejectReleasesAndBlocksReplay(t *testing.T) 
 		t.Fatalf("status = %d body=%s want 409", res.Code, res.Body.String())
 	}
 	// The hold was released. A same-key + same-request retry finds a TERMINAL claim and is
-	// rejected (409), never re-pinning a released hold as a false success.
-	if res2 := postSeatHoldTT(t, srv, org, slot, tt, []string{"A/1/1"}, "k1"); res2.Code != http.StatusConflict {
+	// rejected (409), never re-pinning a released hold as a false success. The key is
+	// spent, and the refusal says so with exactly `hold_spent` (TKT-654). The router
+	// validates responses, so a code missing from the Error.code enum is a 500 here.
+	res2 := postSeatHoldTT(t, srv, org, slot, tt, []string{"A/1/1"}, "k1")
+	if res2.Code != http.StatusConflict {
 		t.Fatalf("terminal replay = %d body=%s want 409", res2.Code, res2.Body.String())
+	}
+	if got, want := strings.TrimSpace(res2.Body.String()), `{"code":"hold_spent","error":"conflicting terminal state: seat claim is spent"}`; got != want {
+		t.Fatalf("terminal replay body = %s want %s", got, want)
 	}
 	// And the seat is genuinely free: a fresh key holds it (pinner now ok).
 	pin.pinErr = nil
@@ -155,6 +161,13 @@ func TestCreateSeatHoldTransientFailKeepsHoldForRetry(t *testing.T) {
 	res := postSeatHoldTT(t, srv, org, slot, tt, []string{"A/1/1"}, "k1")
 	if res.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d body=%s want 503", res.Code, res.Body.String())
+	}
+	// A transient pin failure keeps the hold live, so it must never read as spent (TKT-654).
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &refusal); err != nil || refusal.Code != "pin_unavailable" {
+		t.Fatalf("transient pin failure body = %s (err %v), want code pin_unavailable", res.Body.String(), err)
 	}
 	// The hold is NOT released on a transient failure: a same-key retry re-pins it (the
 	// replay-re-pin invariant) and returns 200, rather than freeing seats a concurrent

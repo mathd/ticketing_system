@@ -1467,7 +1467,6 @@ describe('expired first reservation response', () => {
   // followed by a transient pin failure. Inventory keeps the hold live on that failure
   // and a same-key retry re-pins it (services/inventory/internal/api/server.go,
   // pin_unavailable branch). ADR-031's "releases the hold" wording is stale (TKT-652).
-  // TKT-654 owns the Commerce machine code.
   function seatedResidualFetch(handlers: {
     onFirstKey: (attempt: number) => Promise<Response> | Response;
     onFreshKey: () => Response;
@@ -1684,6 +1683,248 @@ describe('expired first reservation response', () => {
       sentKeys[0],
     ]);
     expect(keysFor(stub, '/checkout').length, 'checkout POST count').toBe(0);
+  });
+
+  // TKT-654 (D4, D5). Commerce answers a seated replay of a spent claim (elapsed,
+  // released or already expired) with 409 {error, code: "hold_spent"}. The island
+  // retires the reserve key on that exact code only, and only when no checkout request
+  // was sent for the reservation. It sends no request on its own: the next Reserve
+  // press mints a fresh key. Every other refusal keeps the key.
+  const HOLD_SPENT = { error: 'the hold for this reservation has ended', code: 'hold_spent' };
+  const holdSpentResponse = (status = 409) => new Response(JSON.stringify(HOLD_SPENT), { status });
+  const lostFirstResponses = [
+    ['a thrown first POST', 'Service unavailable', (): Response => { throw new TypeError('network'); }],
+    ['a 502 first POST', 'Quantity unavailable', (): Response => new Response(
+      JSON.stringify({ error: 'bad gateway' }),
+      { status: 502 },
+    )],
+  ] as const;
+
+  it.each(lostFirstResponses)(
+    'retires the seated reserve key on hold_spent after %s',
+    async (_name, firstStatus, lostFirst) => {
+      const liveExpiry = new Date(Date.parse(SERVER_TIME) + 10 * 60_000).toISOString();
+      const stub = seatedResidualFetch({
+        onFirstKey: (attempt) => {
+          if (attempt === 1) return lostFirst();
+          if (attempt === 2) return holdSpentResponse();
+          // Reached only when the island keeps the spent key: a code-less refusal, so
+          // the test fails on the missing Pay button and on the repeated key.
+          return new Response(JSON.stringify({ error: 'inventory unavailable' }), { status: 409 });
+        },
+        onFreshKey: () => reservationCreated(liveExpiry, {
+          reservation_id: RESERVATION_2,
+          hold_id: HOLD_2,
+          seats: [SEAT_IDENTITY],
+        }),
+      });
+
+      await selectAndReserve(stub);
+      await waitFor(() => {
+        expect(liveText()).toBe(firstStatus);
+        expect(reserveSeats().disabled).toBe(false);
+      });
+      expect(checkoutForms(), 'checkout forms after the lost first response').toBe(0);
+
+      fireEvent.click(reserveSeats());
+      await waitFor(() => {
+        expect(keysFor(stub, '/reservations').length).toBe(2);
+        expect(liveText()).toBe('Hold expired');
+        expect(reserveSeats().disabled).toBe(false);
+      });
+      expect(checkoutForms(), 'checkout forms after hold_spent').toBe(0);
+      expect(screen.queryByRole('button', { name: /^Pay / }), 'Pay absent after hold_spent').toBeNull();
+      const keysAfterSpent = keysFor(stub, '/reservations');
+      expect(keysAfterSpent[1], 'the hold_spent replay used the first key').toBe(keysAfterSpent[0]);
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      expect(keysFor(stub, '/reservations').length, 'no automatic reservation POST after hold_spent').toBe(2);
+
+      fireEvent.click(reserveSeats());
+      await waitFor(() => expect(checkoutForms()).toBe(1));
+      expect(liveText(), 'status of the fresh-key hold').toMatch(/^Held for \d+s$/);
+      expect(screen.queryByRole('button', { name: /^Pay / }), 'Pay visible after the fresh-key hold').not.toBeNull();
+      expectSeatedReservationPosts(stub);
+      const sentKeys = keysFor(stub, '/reservations');
+      expect(sentKeys[0], 'first reserve key is nonempty').not.toBe('');
+      expect(sentKeys[2], 'fresh reserve key is nonempty').not.toBe('');
+      expect(sentKeys[2], 'fresh key differs from the first key').not.toBe(sentKeys[0]);
+      expect(sentKeys[2], 'fresh key differs from the second key').not.toBe(sentKeys[1]);
+      expect(keysFor(stub, '/checkout').length, 'checkout POST count').toBe(0);
+    },
+  );
+
+  it('keeps the seated reserve key on hold_spent after an undecided checkout', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    const setIntervalSpy = vi.spyOn(window, 'setInterval');
+    try {
+      const baseTime = Date.parse(SERVER_TIME);
+      const originalExpiry = new Date(baseTime + HOLD_MS).toISOString();
+      const freshServerTime = new Date(baseTime + 1_250).toISOString();
+      const freshExpiry = new Date(baseTime + 11_250).toISOString();
+
+      const stub = seatedResidualFetch({
+        onFirstKey: (attempt) => (
+          attempt === 1
+            ? reservationCreated(originalExpiry, { seats: [SEAT_IDENTITY] })
+            : holdSpentResponse()
+        ),
+        // Reached only when the island retires the key after a sent checkout: a live
+        // hold, so the test fails on the rotated key and on the Pay form.
+        onFreshKey: () => reservationCreated(freshExpiry, {
+          server_time: freshServerTime,
+          reservation_id: RESERVATION_2,
+          hold_id: HOLD_2,
+          seats: [SEAT_IDENTITY],
+        }),
+        onCheckout: () => new Response(
+          JSON.stringify({ error: 'the payment outcome is unknown; it is being checked' }),
+          { status: 503, headers: { 'content-type': 'application/json' } },
+        ),
+      });
+
+      mountSeated(stub);
+      await until(
+        () => screen.queryByRole('button', { name: /Stalls, row A, seat 1, Available/ }) !== null,
+        'available seat 1 button',
+      );
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /Stalls, row A, seat 1, Available/ }));
+      });
+      await until(() => !reserveSeats().disabled, 'Reserve seats enabled');
+
+      await act(async () => { fireEvent.click(reserveSeats()); });
+      await until(() => screen.queryByRole('button', { name: /^Pay / }) !== null, 'first live Pay button');
+
+      const payButton = () => screen.getByRole('button', { name: /^Pay / }) as HTMLButtonElement;
+      await act(async () => { fireEvent.click(payButton()); });
+      await until(
+        () => keysFor(stub, '/checkout').length === 1 && !payButton().disabled,
+        'the undecided checkout response',
+      );
+      expect(
+        (JSON.parse(bodiesFor(stub, '/checkout')[0]) as { reservation_id: string }).reservation_id,
+        'checkout targets original reservation',
+      ).toBe(RESERVATION);
+
+      await advance(HOLD_MS + 250);
+      expect(liveText(), 'status after countdown expiry').toBe('Hold expired');
+      expect(reserveSeats().disabled, 'Reserve seats enabled after countdown expiry').toBe(false);
+
+      await act(async () => { fireEvent.click(reserveSeats()); });
+      await until(
+        () => keysFor(stub, '/reservations').length === 2 && !reserveSeats().disabled,
+        'the hold_spent refusal to settle',
+      );
+      expect(liveText(), 'hold_spent after a sent checkout keeps the neutral refusal').toBe('Quantity unavailable');
+      expect(checkoutForms(), 'checkout forms after hold_spent').toBe(0);
+      expect(reserveSeats().disabled, 'Reserve seats enabled after hold_spent').toBe(false);
+
+      await act(async () => { fireEvent.click(reserveSeats()); });
+      await until(() => keysFor(stub, '/reservations').length === 3, 'third seated reservation POST');
+      await until(() => !reserveSeats().disabled, 'the second hold_spent refusal to settle');
+      const sentKeys = keysFor(stub, '/reservations');
+      expect(sentKeys[0], 'first reserve key is nonempty').not.toBe('');
+      expect(sentKeys, 'the key stays after a sent checkout (TKT-505)').toEqual([
+        sentKeys[0],
+        sentKeys[0],
+        sentKeys[0],
+      ]);
+      expectSeatedReservationPosts(stub);
+      expect(liveText(), 'status after the second hold_spent').toBe('Quantity unavailable');
+      expect(checkoutForms(), 'checkout forms after the second hold_spent').toBe(0);
+      expect(keysFor(stub, '/checkout').length, 'checkout POST count total').toBe(1);
+    } finally {
+      setIntervalSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ['a code-less 409', JSON.stringify({ error: 'inventory unavailable' }), 409],
+    ['the code in another case', JSON.stringify({ ...HOLD_SPENT, code: 'HOLD_SPENT' }), 409],
+    ['the code with padding', JSON.stringify({ ...HOLD_SPENT, code: 'hold_spent ' }), 409],
+    ['the code without an error string', JSON.stringify({ code: 'hold_spent' }), 409],
+    ['an error of another type', JSON.stringify({ error: 7, code: 'hold_spent' }), 409],
+    ['a body that is not JSON', 'hold_spent', 409],
+    ['the code on another status', JSON.stringify(HOLD_SPENT), 400],
+  ])('keeps the seated reserve key for %s after a lost first response', async (_name, body, status) => {
+    const liveExpiry = new Date(Date.parse(SERVER_TIME) + 10 * 60_000).toISOString();
+    const stub = seatedResidualFetch({
+      onFirstKey: (attempt) => {
+        if (attempt === 1) throw new TypeError('network');
+        return new Response(body, { status });
+      },
+      // Reached only when the island retires the key: a live hold, so the test fails on
+      // the rotated key and on the Pay form.
+      onFreshKey: () => reservationCreated(liveExpiry, {
+        reservation_id: RESERVATION_2,
+        hold_id: HOLD_2,
+        seats: [SEAT_IDENTITY],
+      }),
+    });
+
+    await selectAndReserve(stub);
+    await waitFor(() => {
+      expect(liveText()).toBe('Service unavailable');
+      expect(reserveSeats().disabled).toBe(false);
+    });
+
+    fireEvent.click(reserveSeats());
+    await waitFor(() => {
+      expect(keysFor(stub, '/reservations').length).toBe(2);
+      expect(reserveSeats().disabled).toBe(false);
+    });
+    expect(liveText(), 'a refusal that is not an exact hold_spent keeps the neutral status').toBe('Quantity unavailable');
+
+    fireEvent.click(reserveSeats());
+    await waitFor(() => {
+      expect(keysFor(stub, '/reservations').length).toBe(3);
+      expect(reserveSeats().disabled).toBe(false);
+    });
+    expect(liveText(), 'status after the third POST').toBe('Quantity unavailable');
+    expect(checkoutForms(), 'checkout forms after the third POST').toBe(0);
+    expectSeatedReservationPosts(stub);
+    const sentKeys = keysFor(stub, '/reservations');
+    expect(sentKeys[0], 'first reserve key is nonempty').not.toBe('');
+    expect(sentKeys, 'the key stays on a refusal that is not an exact hold_spent').toEqual([
+      sentKeys[0],
+      sentKeys[0],
+      sentKeys[0],
+    ]);
+  });
+
+  it('keeps the GA reserve key and the neutral refusal on a GA 409 hold_spent', async () => {
+    let attempt = 0;
+    const stub = vi.fn(async (input: RequestInfo | URL) => {
+      if (!String(input).includes('/reservations')) throw new Error(`unexpected fetch ${String(input)}`);
+      attempt += 1;
+      if (attempt === 1) throw new TypeError('network');
+      if (attempt === 2) return holdSpentResponse();
+      return new Response(JSON.stringify({ error: 'inventory unavailable' }), { status: 409 });
+    });
+    mountGA(stub);
+
+    fireEvent.click(reserveButton());
+    await waitFor(() => {
+      expect(liveText()).toBe('Service unavailable');
+      expect(reserveButton().disabled).toBe(false);
+    });
+
+    fireEvent.click(reserveButton());
+    await waitFor(() => {
+      expect(keysFor(stub, '/reservations').length).toBe(2);
+      expect(reserveButton().disabled).toBe(false);
+    });
+    expect(liveText(), 'a GA hold_spent keeps the neutral refusal').toBe('Quantity unavailable');
+    expect(checkoutForms(), 'checkout forms after a GA hold_spent').toBe(0);
+
+    fireEvent.click(reserveButton());
+    await waitFor(() => {
+      expect(keysFor(stub, '/reservations').length).toBe(3);
+      expect(reserveButton().disabled).toBe(false);
+    });
+    const sentKeys = keysFor(stub, '/reservations');
+    expect(sentKeys[0], 'first GA reserve key is nonempty').not.toBe('');
+    expect(sentKeys, 'the GA key stays on hold_spent').toEqual([sentKeys[0], sentKeys[0], sentKeys[0]]);
   });
 
   // TKT-646 (adapted for TKT-643 D6). Shared request exclusivity stops two Reserve clicks

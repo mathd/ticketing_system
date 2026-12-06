@@ -89,6 +89,7 @@ func (e CancellationRefundRunStatus) Valid() bool {
 
 // Defines values for ErrorCode.
 const (
+	HoldSpent                    ErrorCode = "hold_spent"
 	OrphanedSeats                ErrorCode = "orphaned_seats"
 	RefundAbandoned              ErrorCode = "refund_abandoned"
 	SeatTaken                    ErrorCode = "seat_taken"
@@ -100,6 +101,8 @@ const (
 // Valid indicates whether the value is a known member of the ErrorCode enum.
 func (e ErrorCode) Valid() bool {
 	switch e {
+	case HoldSpent:
+		return true
 	case OrphanedSeats:
 		return true
 	case RefundAbandoned:
@@ -452,7 +455,7 @@ type DeliveryEmail struct {
 
 // Error defines model for Error.
 type Error struct {
-	// Code Machine-readable refusal reason. `seat_taken`: a seated reservation lost seats to a competing claimant (TKT-173). `orphaned_seats`: the selection would strand free seats with no free neighbour (ADR-041, TKT-182). `seated_pool_unsupported`: a quantity claim was made against a SEATED pool, which sells seat by seat and can never satisfy it (TKT-240). `source_tickets_already_admitted`: an exchange source ticket has a recorded admission (TKT-169). `sold_out` (TKT-341, ADR-082): a public GA reservation found zero public headroom at inventory's locked decision. It is point-in-time and retryable, not permanent: holds expire and channel reservations release. Only `POST /reservations` sends it, for a GA request. Partner routes never send it, and an exchange target refusal does not carry it. `refund_abandoned` (TKT-525, ADR-087): a staff refund replay whose refund an operator recorded as abandoned. Only `POST /internal/orders/{id}/refunds` sends it, with 409. Nothing was sent to payments; a new refund needs a new key. Every other 409 of that route has no code.
+	// Code Machine-readable refusal reason. `seat_taken`: a seated reservation lost seats to a competing claimant (TKT-173). `orphaned_seats`: the selection would strand free seats with no free neighbour (ADR-041, TKT-182). `seated_pool_unsupported`: a quantity claim was made against a SEATED pool, which sells seat by seat and can never satisfy it (TKT-240). `source_tickets_already_admitted`: an exchange source ticket has a recorded admission (TKT-169). `sold_out` (TKT-341, ADR-082): a public GA reservation found zero public headroom at inventory's locked decision. It is point-in-time and retryable, not permanent: holds expire and channel reservations release. Only `POST /reservations` sends it, for a GA request. Partner routes never send it, and an exchange target refusal does not carry it. `refund_abandoned` (TKT-525, ADR-087): a staff refund replay whose refund an operator recorded as abandoned. Only `POST /internal/orders/{id}/refunds` sends it, with 409. Nothing was sent to payments; a new refund needs a new key. Every other 409 of that route has no code. `hold_spent` (TKT-654): a seated reservation replay whose hold has ended (elapsed, released or already expired). Only `POST /reservations` sends it, with 409, for a seated request. Partner routes and exchange targets never send it. The key can never succeed again, so a new reservation needs a new key. A transient seat-pin failure, capacity refusals and transport failures stay code-less.
 	Code  *ErrorCode `json:"code,omitempty"`
 	Error string     `json:"error"`
 
@@ -460,7 +463,7 @@ type Error struct {
 	SeatIdentities *[]string `json:"seat_identities,omitempty"`
 }
 
-// ErrorCode Machine-readable refusal reason. `seat_taken`: a seated reservation lost seats to a competing claimant (TKT-173). `orphaned_seats`: the selection would strand free seats with no free neighbour (ADR-041, TKT-182). `seated_pool_unsupported`: a quantity claim was made against a SEATED pool, which sells seat by seat and can never satisfy it (TKT-240). `source_tickets_already_admitted`: an exchange source ticket has a recorded admission (TKT-169). `sold_out` (TKT-341, ADR-082): a public GA reservation found zero public headroom at inventory's locked decision. It is point-in-time and retryable, not permanent: holds expire and channel reservations release. Only `POST /reservations` sends it, for a GA request. Partner routes never send it, and an exchange target refusal does not carry it. `refund_abandoned` (TKT-525, ADR-087): a staff refund replay whose refund an operator recorded as abandoned. Only `POST /internal/orders/{id}/refunds` sends it, with 409. Nothing was sent to payments; a new refund needs a new key. Every other 409 of that route has no code.
+// ErrorCode Machine-readable refusal reason. `seat_taken`: a seated reservation lost seats to a competing claimant (TKT-173). `orphaned_seats`: the selection would strand free seats with no free neighbour (ADR-041, TKT-182). `seated_pool_unsupported`: a quantity claim was made against a SEATED pool, which sells seat by seat and can never satisfy it (TKT-240). `source_tickets_already_admitted`: an exchange source ticket has a recorded admission (TKT-169). `sold_out` (TKT-341, ADR-082): a public GA reservation found zero public headroom at inventory's locked decision. It is point-in-time and retryable, not permanent: holds expire and channel reservations release. Only `POST /reservations` sends it, for a GA request. Partner routes never send it, and an exchange target refusal does not carry it. `refund_abandoned` (TKT-525, ADR-087): a staff refund replay whose refund an operator recorded as abandoned. Only `POST /internal/orders/{id}/refunds` sends it, with 409. Nothing was sent to payments; a new refund needs a new key. Every other 409 of that route has no code. `hold_spent` (TKT-654): a seated reservation replay whose hold has ended (elapsed, released or already expired). Only `POST /reservations` sends it, with 409, for a seated request. Partner routes and exchange targets never send it. The key can never succeed again, so a new reservation needs a new key. A transient seat-pin failure, capacity refusals and transport failures stay code-less.
 type ErrorCode string
 
 // Exchange defines model for Exchange.

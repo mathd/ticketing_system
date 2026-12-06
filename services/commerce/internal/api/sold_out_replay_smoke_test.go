@@ -27,6 +27,8 @@ func TestAPersistedReplayForwardsAPublicGASellout(t *testing.T) {
 		"sellout":            {inventorySoldOut, commerceSoldOut},
 		"code-less refusal":  {`{"error":"conflicting terminal state"}`, commerceCodeless},
 		"another coded body": {`{"error":"slot closed","code":"slot_closed"}`, commerceCodeless},
+		// TKT-654: the GA persisted replay never forwards the seated `hold_spent` code.
+		"hold spent": {inventoryHoldSpent, commerceCodeless},
 	} {
 		t.Run(name, func(t *testing.T) {
 			org, ticketType := uuid.New(), uuid.New()

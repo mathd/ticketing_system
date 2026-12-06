@@ -150,6 +150,13 @@ function isSoldOutRefusal(value: unknown): boolean {
   return isObject(value) && typeof value.error === 'string' && value.code === 'sold_out';
 }
 
+// isHoldSpentRefusal reads commerce's spent seated reserve refusal (TKT-654): a 409 body
+// with a string `error` and EXACTLY `code: "hold_spent"`. Anything else, including a body
+// that does not parse, keeps the reserve key and the neutral refusal.
+function isHoldSpentRefusal(value: unknown): boolean {
+  return isObject(value) && typeof value.error === 'string' && value.code === 'hold_spent';
+}
+
 function decodeOrderResult(value: unknown): OrderResult {
   const body = objectBody(value, 'order result');
   if (body.status !== 'completed') throw new TypeError('order result status must be completed');
@@ -236,8 +243,9 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
   //
   // So the key is bound to the TERMS, not to the click: the same request replays under
   // the same key subject to the retirement rules (an expired first usable response, an
-  // ordinary countdown expiry with no checkout sent for that reservation, or a 402 /
-  // qualifying released 408 checkout), and changing the selection mints a new one
+  // ordinary countdown expiry with no checkout sent for that reservation, a seated 409
+  // `hold_spent` with no checkout sent for that reservation, or a 402 / qualifying
+  // released 408 checkout), and changing the selection mints a new one
   // (reusing it there is what commerce answers with "idempotency key reused with
   // different terms").
   const reserveKey = useRef<{
@@ -338,6 +346,18 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
             setStatus(plural(locale, t.seatsWouldStrand, refusal.seat_identities.length, {
               seats: refusal.seat_identities.join(', '),
             }));
+            return;
+          }
+          // TKT-654: the claim under this key is spent (elapsed, released or already
+          // expired), so a replay of the key can never succeed. Retire the key only when
+          // no checkout request was sent for this reservation. After an undecided
+          // checkout, an order with captured money can still exist (ADR-016), so the key
+          // stays (TKT-505). The island sends no request on its own: the next Reserve
+          // press mints a fresh key. After a lost first response, reservationId is ''
+          // and checkoutKeys holds only reservation ids, so the key is retired.
+          if (isHoldSpentRefusal(refusalBody) && !checkoutKeys.current.has(entry.reservationId)) {
+            reserveKey.current = null;
+            setStatus(t.holdExpired);
             return;
           }
         }

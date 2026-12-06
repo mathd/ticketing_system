@@ -318,6 +318,11 @@ func TestOfferingStateProblemsAreDistinguishable(t *testing.T) {
 		{fmt.Errorf("hold: %w", store.ErrSoldOut), 409, `{"code":"sold_out","error":"hold: insufficient capacity: sold out"}`},
 		{store.ErrUnavailable, 409, `{"error":"insufficient capacity"}`},
 		{store.ErrIdempotency, 409, `{"error":"idempotency key reused with different request"}`},
+		// TKT-654. problem() answers a bare conflict and a spent seat claim with the same
+		// code-less 409. Only finishSeatHold (the seated hold handler) adds `hold_spent`,
+		// so GA and transition routes never send it.
+		{store.ErrConflict, 409, `{"error":"conflicting terminal state"}`},
+		{store.ErrSeatClaimSpent, 409, `{"error":"conflicting terminal state: seat claim is spent"}`},
 		{store.ErrNotFound, 404, `{"error":"not found"}`},
 	} {
 		res := httptest.NewRecorder()

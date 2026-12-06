@@ -234,7 +234,7 @@ We adopt allocation rows with derived usage. Specifics:
       no longer counts the claim, and the stock is resellable to someone else; `sweepExpired` and
       every capacity read are unchanged by this rule. The admitted hold is therefore still a
       success response over inventory that has already been released.
-      **Storefront mitigation and its limits (TKT-289, TKT-643, TKT-644).** When a decoded
+      **Storefront mitigation and its limits (TKT-289, TKT-643, TKT-644, TKT-654).** When a decoded
       zero-duration 201 is the first usable response for the mounted island's current reserve-key
       entry, `HoldPicker` shows `Hold expired` and clears the entry without installing a hold or
       registering a countdown interval. When a live hold counts down to expiry and the island has
@@ -249,14 +249,37 @@ We adopt allocation rows with derived usage. Specifics:
       path. Confirmation disables Reserve for the rest of the mount. TKT-505 owns recovery of
       undecided checkout outcomes. A same-selection seated Reserve cannot replay the old key after
       countdown expiry with no checkout sent, after a 402, or after a qualifying released 408.
-      Inventory refuses a seated replay of an expired or released claim, and Commerce returns that
-      refusal as a code-less 409, so it never reaches the decoded-success branch. A temporary pin
-      failure while the hold stays live produces the same 409, so the island cannot treat it as
-      proof that the hold is gone. If the first Reserve response was lost, or a sent checkout
-      remains undecided, a subsequent code-less seated 409 keeps the key and shows
-      `Quantity unavailable`. If the hold has expired or been released, the buyer can remain stuck
-      on the same seat selection. TKT-654 owns the Commerce refusal code to distinguish a spent key
-      from a temporary refusal.
+      Since TKT-654, Inventory refuses a seated replay of an elapsed, released or already-expired
+      claim with `409 code: "hold_spent"` (`POST /holds/seats` and its best-available route), and
+      Commerce answers `POST /reservations` for a seated request with a static
+      `409 {"error":"the hold for this reservation has ended","code":"hold_spent"}`. Partner
+      routes, exchange targets and GA reserves never send that code. `HoldPicker` retires the
+      reserve key and shows `Hold expired` on a seated 409 with a string `error` and exactly
+      `code: "hold_spent"`, but only when the island sent no checkout request for that
+      reservation. It sends no request on its own: the next Reserve press mints a fresh key. This
+      closes the lost-first-response case: a buyer whose first response was lost and whose claim
+      then expired or was released is no longer stuck on the same seat selection.
+      The residual that remains:
+        - **Undecided checkout.** If the island sent a checkout request and the outcome is
+          undecided, a later `hold_spent` keeps the key and shows `Quantity unavailable`, because
+          an order with captured money can still exist (ADR-016). TKT-505 owns that recovery.
+        - **Refusals that stay code-less**, where the island keeps the key and shows
+          `Quantity unavailable`: a transient pin failure (Inventory `503 pin_unavailable`; the hold
+          stays live and a same-key retry re-pins it), capacity and pool-kind refusals, an
+          idempotency mismatch (including a fresh-path `ErrIdempotency` after a price change with
+          no Commerce reservation row), transport failures, a partial-liveness conflict on a
+          confirmed best-available claim, and the GA replay of an expired claim (the GA island
+          retires its key on countdown expiry before it sends, TKT-643).
+        - **Deterministic pin reject.** Inventory `409 seat_unavailable` releases the claim and
+          stays code-less at Commerce. The next same-key press then gets `hold_spent`, so the
+          island shows `Hold expired` for a seat that never had a live hold. That costs one extra
+          round trip and a less accurate message, but no new contract.
+        - **Stale seat pin.** On the replay-expiry branch, Inventory returns before it unpins the
+          expired claim's seats, so the old `hold:<id>` pin can stay while the fresh-key hold pins
+          the same seat under a new owner. A leaked pin fails safe: it blocks a map edit, not a
+          sale (ADR-031). A page reload reaches the same state with a new key, so TKT-654 adds no
+          new state class. This was read in code and not executed. TKT-627 owns seated expiry
+          reconciliation, including these pins.
       This remains the weakest part of the replay-admission rule and is recorded as such, not
       blessed.
       **Pinned by test, in the manner of ADR-021's rollback-gap test — but unevenly, and the gap

@@ -507,6 +507,16 @@ func (s *Server) finishSeatHold(w http.ResponseWriter, r *http.Request, org uuid
 			write(w, 409, map[string]string{"error": err.Error(), "code": "best_available_unavailable"})
 			return
 		}
+		// A seated replay of an elapsed, released, or already-expired claim (TKT-654).
+		// The key can never succeed again, so the caller can retire it. The code is
+		// added here and not in problem(): it means "this seated hold key is spent",
+		// and problem() also answers GA and transition routes, which keep the
+		// code-less 409. A transient pin failure is not spent: it stays 503
+		// pin_unavailable below, and the hold stays live for a same-key retry.
+		if errors.Is(err, store.ErrSeatClaimSpent) {
+			write(w, 409, map[string]string{"error": err.Error(), "code": "hold_spent"})
+			return
+		}
 		problem(w, err)
 		return
 	}
