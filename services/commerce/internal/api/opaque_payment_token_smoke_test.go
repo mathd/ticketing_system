@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
+
+	commercestore "ticketing/services/commerce/internal/store"
 )
 
 // TKT-301: the payment token is OPAQUE to commerce.
@@ -259,7 +262,7 @@ func TestAnExchangeUpgradeChargesTheSuppliedInstrument(t *testing.T) {
 }
 
 // When payments refuses the token, the caller learns THAT — not that something unknown
-// happened (TKT-301).
+// happened (TKT-301) — and only after the hold is gone (TKT-651).
 //
 // This is the other half of moving the judge. Commerce used to answer its own 400 before
 // payments was asked; now payments answers, and its provider-neutral 400 has to survive the
@@ -269,14 +272,202 @@ func TestAnExchangeUpgradeChargesTheSuppliedInstrument(t *testing.T) {
 // time. A caller error dressed as an operational one, filling a recovery queue with work
 // that can never succeed.
 //
-// The reservation stays usable on purpose. A refused token is not a decline: nothing was
-// submitted to a provider, so there is nothing to compensate, and the caller can retry with
-// a token that works — which is exactly what the gateway smoke suite has always asserted.
+// TKT-651 adds the code and the order: Commerce releases the hold first and sends
+// `code: invalid_payment_token` only after the release answered 200. The storefront retires
+// its reserve key on that code, so the code must prove that no claim is left behind.
+//
+// Routed through Router(nil, true) on purpose: ADR-028's response validator rewrites a body
+// whose `code` the contract does not declare to a 500, and a bare chi router would hide that.
+//
+// The partner route reaches the same executeCheckout (partner.go), so it gets the same
+// answer (D8, R1-5). Its row authenticates with a real enrolled credential.
 func TestAPaymentsTokenRefusalIsAnswered400NotParkedForRecovery(t *testing.T) {
-	db, ctx := exchangeAPIDB(t)
-	_, reservation := seedCheckoutable(t, db, ctx)
+	for _, route := range tokenRefusalRoutes() {
+		t.Run(route.name, func(t *testing.T) {
+			db, ctx := exchangeAPIDB(t)
+			payments, inventory := tokenRefusalStubs(t, nil)
+			srv := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok")
+			handler := srv.Router(nil, true)
+			call := route.prepare(t, db, ctx)
 
-	payments := newCountingStub(t, func(c *countingStub, w http.ResponseWriter, r *http.Request) {
+			key := "bad-" + uuid.NewString()
+			rec := call.post(handler, key)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: payments refused the token and the release answered "+
+					"200, which is a permanent caller error — 202 payment_unknown would queue a "+
+					"recovery retry that can never succeed. body=%s", rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				Error string `json:"error"`
+				Code  string `json:"code"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode 400 body %s: %v", rec.Body.String(), err)
+			}
+			if resp.Error != "invalid payment token" || resp.Code != "invalid_payment_token" {
+				t.Fatalf("400 body = %s, want error=%q code=%q: the storefront retires its reserve "+
+					"key on this exact code (TKT-651)", rec.Body.String(), "invalid payment token",
+					"invalid_payment_token")
+			}
+			// And payments really was the one that decided, which is the whole point of TKT-301.
+			if got := payments.count("charges"); got != 1 {
+				t.Fatalf("payments received %d charge requests, want 1", got)
+			}
+			// The capacity comes back, and BEFORE the answer: the code promises the release.
+			if got := inventory.count("release"); got != 1 {
+				t.Fatalf("inventory releases = %d, want 1: a refused token must return the capacity", got)
+			}
+			// NOT "declined", and not any other terminal outcome. Every value the column admits
+			// would be a lie here: `declined`/`timeout` are provider answers and no provider saw
+			// this token; `not_attempted` means payments bound no charge, and payments binds
+			// before it validates. The row stays `created` (residual: TKT-661).
+			orderStatus, resStatus := tokenRefusalState(t, db, ctx, call.reservation)
+			if orderStatus != "created" {
+				t.Fatalf("order status = %q, want %q: a token the provider never saw must not be "+
+					"recorded as a provider decision, and must not park the order as payment_unknown",
+					orderStatus, "created")
+			}
+			if resStatus != "finalizing" {
+				t.Fatalf("reservation status = %q, want %q", resStatus, "finalizing")
+			}
+
+			// THE SAME-KEY REPLAY IS REFUSED BY INVENTORY. The hold was released, and the real
+			// Inventory refuses to finalize a released claim, so the stub answers the replay's
+			// finalize with 409 (D12). Commerce must then answer 409 "hold expired" — not a
+			// completed order behind the old key, and not a terminal status written now.
+			rec2 := call.post(handler, key)
+			var replay struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(rec2.Body.Bytes(), &replay); err != nil {
+				t.Fatalf("decode replay body %s: %v", rec2.Body.String(), err)
+			}
+			if rec2.Code != http.StatusConflict || replay.Error != "hold expired" {
+				t.Fatalf("replay = %d %s, want 409 {\"error\":\"hold expired\"}: the released claim "+
+					"cannot be finalized again", rec2.Code, rec2.Body.String())
+			}
+			if got := payments.count("charges"); got != 1 {
+				t.Fatalf("payments received %d charge requests after the replay, want 1", got)
+			}
+			if got := inventory.count("release"); got != 1 {
+				t.Fatalf("inventory releases = %d after the replay, want 1", got)
+			}
+			if got, _ := tokenRefusalState(t, db, ctx, call.reservation); got != "created" {
+				t.Fatalf("order status after the replay = %q, want %q", got, "created")
+			}
+		})
+	}
+}
+
+// A token refusal whose release FAILS is not answered 400 (TKT-651, COS-1).
+//
+// The coded 400 tells the storefront that no claim is left, and the storefront then retires
+// its reserve key. If the release did not answer 200, a live claim can still exist, so
+// Commerce answers 202 `release_pending` with the order id and no code, exactly like the
+// 402/408 arm.
+//
+// One row per predicate of `releaseErr != nil || releaseCode != 200`:
+//   - "transport error" closes the connection before any header: call() returns (0, err).
+//     It cannot isolate releaseErr, because 0 != 200 also takes the branch.
+//   - "truncated 200 body" sends a 200 header and then closes inside the body: call() returns
+//     (200, err). This row is the one that isolates `releaseErr != nil` (D9).
+//   - "release 409" and "release 500" return a clean body with a non-200 status: they isolate
+//     `releaseCode != 200`.
+//
+// The partner row proves that POST /partners/orders shares the arm (R1-5).
+func TestATokenRefusalWhoseReleaseFailsIsNotAnswered400(t *testing.T) {
+	public, partner := tokenRefusalRoutes()[0], tokenRefusalRoutes()[1]
+	for _, tc := range []struct {
+		name    string
+		route   tokenRefusalRoute
+		release func(t *testing.T, w http.ResponseWriter)
+	}{
+		{name: "transport error", route: public, release: func(t *testing.T, w http.ResponseWriter) {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+				return
+			}
+			_ = conn.Close()
+		}},
+		{name: "truncated 200 body", route: public, release: func(t *testing.T, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":`))
+			w.(http.Flusher).Flush()
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+				return
+			}
+			_ = conn.Close()
+		}},
+		{name: "release 409", route: public, release: func(_ *testing.T, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"conflict"}`))
+		}},
+		{name: "release 500", route: public, release: func(_ *testing.T, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"internal"}`))
+		}},
+		{name: "partner release 500", route: partner, release: func(_ *testing.T, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"internal"}`))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, ctx := exchangeAPIDB(t)
+			payments, inventory := tokenRefusalStubs(t, func(w http.ResponseWriter) { tc.release(t, w) })
+			srv := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok")
+			handler := srv.Router(nil, true)
+			call := tc.route.prepare(t, db, ctx)
+
+			rec := call.post(handler, "release-fails-"+uuid.NewString())
+			if rec.Code != http.StatusAccepted {
+				t.Fatalf("status = %d, want 202 release_pending: the release did not answer 200, so "+
+					"a live claim can still exist and the coded 400 would retire the reserve key "+
+					"too early. body=%s", rec.Code, rec.Body.String())
+			}
+			var body map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode 202 body %s: %v", rec.Body.String(), err)
+			}
+			var orderID string
+			if err := db.QueryRowContext(ctx, `SELECT id::text FROM orders WHERE reservation_id=$1`, call.reservation).Scan(&orderID); err != nil {
+				t.Fatal(err)
+			}
+			if body["status"] != "release_pending" || body["order_id"] != orderID {
+				t.Fatalf("202 body = %s, want status=release_pending and order_id=%s", rec.Body.String(), orderID)
+			}
+			if _, hasCode := body["code"]; hasCode {
+				t.Fatalf("202 body = %s carries a code: only a 200 release may send invalid_payment_token",
+					rec.Body.String())
+			}
+			if got := payments.count("charges"); got != 1 {
+				t.Fatalf("payments received %d charge requests, want 1", got)
+			}
+			if got := inventory.count("release"); got != 1 {
+				t.Fatalf("inventory releases = %d, want 1", got)
+			}
+			orderStatus, resStatus := tokenRefusalState(t, db, ctx, call.reservation)
+			if orderStatus != "created" || resStatus != "finalizing" {
+				t.Fatalf("order/reservation status = %q/%q, want created/finalizing", orderStatus, resStatus)
+			}
+		})
+	}
+}
+
+// tokenRefusalStubs builds the payments stub that refuses every token and the inventory stub
+// that honours a release. After a 200 release, a finalize answers 409 "hold expired", as the
+// real Inventory refuses a released claim (D12). release, when not nil, answers the release
+// instead, and that answer does not count as a release that happened.
+func tokenRefusalStubs(t *testing.T, release func(http.ResponseWriter)) (payments, inventory *countingStub) {
+	t.Helper()
+	payments = newCountingStub(t, func(c *countingStub, w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(r.URL.Path, "/internal/charges") {
 			c.hit("charges")
@@ -287,77 +478,91 @@ func TestAPaymentsTokenRefusalIsAnswered400NotParkedForRecovery(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{}`))
 	})
-	inventory := newCountingStub(t, func(c *countingStub, w http.ResponseWriter, r *http.Request) {
+	inventory = newCountingStub(t, func(c *countingStub, w http.ResponseWriter, r *http.Request) {
 		c.hit("inventory")
-		if strings.Contains(r.URL.Path, "/release") {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/release"):
 			c.hit("release")
+			if release != nil {
+				release(w)
+				return
+			}
+			c.hit("released")
+		case strings.HasSuffix(r.URL.Path, "/finalize") && c.count("released") > 0:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"hold expired"}`))
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{}`))
 	})
+	return payments, inventory
+}
 
-	srv := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok")
-	r := chi.NewRouter()
-	r.Post("/reservations/{id}/checkout", srv.checkout)
-	body := fmt.Sprintf(`{"reservation_id":%q,"name":"Bad Token","email":"bad@example.test","payment_token":"pm_not_a_real_one"}`,
-		reservation)
-	req := httptest.NewRequest(http.MethodPost, "/reservations/"+reservation.String()+"/checkout",
-		strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Idempotency-Key", "bad-"+uuid.NewString())
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400: payments refused the token, which is a permanent caller "+
-			"error — 202 payment_unknown would queue a recovery retry that can never succeed. body=%s",
-			rec.Code, rec.Body.String())
-	}
-	// And payments really was the one that decided, which is the whole point of the ticket.
-	if got := payments.count("charges"); got != 1 {
-		t.Fatalf("payments received %d charge requests, want 1", got)
-	}
-	// The capacity comes back. A refusal that failed the order without releasing the hold
-	// would strand the seats until the hold expired on its own.
-	if got := inventory.count("release"); got != 1 {
-		t.Fatalf("inventory releases = %d, want 1: a refused token must return the capacity", got)
-	}
-	// TERMINAL, like a decline. By this point the order is claimed under a fingerprint that
-	// INCLUDES the token, the hold is finalized and order.created is journalled — so a
-	// retry with a corrected token is a different fingerprint and is refused as a conflict.
-	// Leaving the row live would strand a reservation nobody can complete, so the refusal
-	// fails it and releases the capacity.
-	var status string
-	if err := db.QueryRowContext(ctx, `SELECT status FROM orders WHERE reservation_id=$1`, reservation).Scan(&status); err != nil {
+// tokenRefusalState reads the order and reservation status of one checkout.
+func tokenRefusalState(t *testing.T, db *sql.DB, ctx context.Context, reservation uuid.UUID) (order, res string) {
+	t.Helper()
+	if err := db.QueryRowContext(ctx, `SELECT status FROM orders WHERE reservation_id=$1`, reservation).Scan(&order); err != nil {
 		t.Fatal(err)
 	}
-	// NOT "declined", and not any other terminal outcome. Every value the column admits
-	// would be a lie here: `declined`/`timeout` are provider answers and no provider saw
-	// this token; `not_attempted` means payments bound no charge, and payments binds before
-	// it validates. Recording a decline would also make the idempotent REPLAY answer 402 to
-	// a request that first answered 400.
-	if status == "declined" || status == "timeout" {
-		t.Fatalf("order status = %q: a token the provider never saw must not be recorded as a "+
-			"provider decision — the replay would then answer 402 to a request that answered 400",
-			status)
+	if err := db.QueryRowContext(ctx, `SELECT status FROM reservations WHERE id=$1`, reservation).Scan(&res); err != nil {
+		t.Fatal(err)
 	}
-	if status == "payment_unknown" {
-		t.Fatalf("order status = %q: a refused token must not park the order for recovery to "+
-			"retry something permanently invalid", status)
-	}
+	return order, res
+}
 
-	// AND THE REPLAY AGREES. One idempotent request must not answer 400 once and something
-	// else the next time — recording a decline would have made the second answer 402, for a
-	// provider decision that never happened.
-	rec2 := httptest.NewRecorder()
-	req2 := httptest.NewRequest(http.MethodPost, "/reservations/"+reservation.String()+"/checkout",
-		strings.NewReader(body))
-	req2.Header.Set("Content-Type", "application/json")
-	req2.Header.Set("Idempotency-Key", req.Header.Get("Idempotency-Key"))
-	r.ServeHTTP(rec2, req2)
-	if rec2.Code != http.StatusBadRequest {
-		t.Fatalf("replay status = %d, want 400 — the same request must get the same "+
-			"classification. body=%s", rec2.Code, rec2.Body.String())
+// tokenRefusalRoute is one route that reaches executeCheckout: the public POST /orders and
+// the partner POST /partners/orders.
+type tokenRefusalRoute struct {
+	name    string
+	prepare func(t *testing.T, db *sql.DB, ctx context.Context) tokenRefusalCall
+}
+
+// tokenRefusalCall is one seeded reservation and the request that checks it out.
+type tokenRefusalCall struct {
+	reservation uuid.UUID
+	post        func(h http.Handler, key string) *httptest.ResponseRecorder
+}
+
+func tokenRefusalRoutes() []tokenRefusalRoute {
+	send := func(h http.Handler, path, body, key string, header map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+		for k, v := range header {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	return []tokenRefusalRoute{
+		{name: "POST /orders", prepare: func(t *testing.T, db *sql.DB, ctx context.Context) tokenRefusalCall {
+			_, reservation := seedCheckoutable(t, db, ctx)
+			body := fmt.Sprintf(`{"reservation_id":%q,"name":"Bad Token","email":"bad@example.test","payment_token":"pm_not_a_real_one"}`,
+				reservation)
+			return tokenRefusalCall{reservation: reservation, post: func(h http.Handler, key string) *httptest.ResponseRecorder {
+				return send(h, "/orders", body, key, nil)
+			}}
+		}},
+		{name: "POST /partners/orders", prepare: func(t *testing.T, db *sql.DB, ctx context.Context) tokenRefusalCall {
+			t.Helper()
+			orgID, resellerID := uuid.New(), uuid.New()
+			channel := "reseller-token-refusal"
+			snapshot := sampleCommissionSnapshot(channel, resellerID, 10000, "reseller:"+resellerID.String())
+			reservation := seedPartnerReservationFixture(t, db, ctx, orgID, resellerID, &channel, nil, snapshot)
+			cred, token, err := commercestore.EnrolResellerCredential(ctx, db, orgID, resellerID, channel, "token refusal")
+			if err != nil {
+				t.Fatalf("enrol reseller credential: %v", err)
+			}
+			t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM reseller_credentials WHERE id=$1`, cred.ID) })
+			body := fmt.Sprintf(`{"reservation_id":%q,"name":"Bad Token","email":"bad@example.test","payment_token":"pm_not_a_real_one"}`,
+				reservation)
+			return tokenRefusalCall{reservation: reservation, post: func(h http.Handler, key string) *httptest.ResponseRecorder {
+				return send(h, "/partners/orders", body, key, map[string]string{partnerCredentialHeader: token})
+			}}
+		}},
 	}
 }
 
