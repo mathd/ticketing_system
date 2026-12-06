@@ -478,8 +478,8 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
   const holding = remaining !== null && remaining > 0;
   return <div className="hold-picker">
     {seated
-      ? <SeatMapPicker ref={map} organizerId={organizerId} slotId={slotId!} seatMapId={seatMapId!} locale={locale} onSelectionChange={onSelectionChange} />
-      : <label>{t.quantity} <input aria-label={t.quantity} type="number" min="1" max="50" value={quantity} onChange={(e) => setQuantity(Math.max(1, Math.min(50, Number(e.target.value))))} /></label>}
+      ? <SeatMapPicker ref={map} organizerId={organizerId} slotId={slotId!} seatMapId={seatMapId!} locale={locale} onSelectionChange={onSelectionChange} disabled={busy} />
+      : <label>{t.quantity} <input aria-label={t.quantity} type="number" min="1" max="50" value={quantity} disabled={busy} onChange={(e) => setQuantity(Math.max(1, Math.min(50, Number(e.target.value))))} /></label>}
     <button type="button" disabled={busy || holding || ticketLink !== null || (seated && !selection.claimable)} onClick={reserve}>{seated ? t.reserveSeats : t.reserve}</button>
     <span aria-live="polite">{status}{remaining !== null && remaining > 0 ? ` ${fill(t.holdCountdown, { n: seconds })}` : ''}</span>
     {ticketLink && <a href={ticketLink}>{t.viewMyTickets}</a>}
