@@ -114,7 +114,7 @@ Failure classes in `red-pin-1` (all are budget classes):
 | `App.guards.test.tsx` "checks replay=true against actual own ACT" | 3,993 ms | `TestingLibraryElementError: Unable to find role="heading" and name "Already processed"` | `findByRole` with the default timeout | `asyncUtilTimeout` |
 | `App.safety.test.tsx` "protects denial 409 Future_Reason ..." | 5,541 ms | `TestTimeoutError: Test timed out in 5000ms.` | none | `testTimeout` |
 | `App.safety.test.tsx` "protects denial 409 already_redeemed ..." | 1,579 ms | `AssertionError: expected 0 to be greater than 0`, with a DOM dump | `waitFor(() => expect(failures).toBeGreaterThan(0))` with the default timeout | `asyncUtilTimeout` (R4-1) |
-| `App.sync.test.tsx` "counts every result across real batches ...: false" | 4,066 ms | `TestingLibraryElementError: Unable to find role="button" and name "Sync queued scans"` | `findByRole` with the default timeout (`startMixedSync`) | `asyncUtilTimeout` |
+| `App.sync.test.tsx` "counts every result across real batches ...: false" | 4,066 ms | `TestingLibraryElementError: Unable to find role="button" and name "Sync queued scans"` | `findByRole(..., { timeout: BOUND_MS })` at 2,000 ms (`startMixedSync`) | `BOUND_MS` wait expiry |
 | `App.test.tsx` "renders the scanner and accepts a pasted credential" | 3,694 ms | `TestingLibraryElementError: Unable to find role="heading" and name "Accepted"` | `findByRole` with the default timeout | `asyncUtilTimeout` |
 
 ## Tests first and COS-3

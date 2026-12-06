@@ -36,7 +36,7 @@ Markdown checks confirm file targets, not heading fragments or external URLs.
 
 `make check` runs its stages in order, so Go tests finish before TS tests start. The contention
 is inside `test-ts`: `pnpm -r test` starts `web/backoffice`, `web/scanner`, and `web/storefront`
-together. In `vitest run`, each suite starts `cores - 1` workers (15 per suite, about 45 jsdom
+together. In `vitest run`, each suite starts `cores - 1` workers (15 per suite, about 45 Vitest
 workers on a 16-core host). Other host load adds to that pressure. Under CPU starvation, the
 scanner tests failed in different places on each run, and each failure was a fixed real-time
 limit that expired.
@@ -75,15 +75,15 @@ Real-time limits outside the four shared budgets (not changed):
   watchdog bounds it. In
   `web/scanner/src/occurrence-recovery.test.ts`, `vi.waitFor(..., { timeout: 2_000 })` does not
   read `asyncUtilTimeout`. Neither failed in the measured runs.
-- **Production deadlines (ADR-085, out of scope):** the Entry-scan local deadline (3,000 ms in
-  `web/scanner/src/entry-scan.ts`, on the real `productionScanClock`), the Entry-scan send and
-  response deadline (30,000 ms), and App `reconcileTimeoutMs` (15,000 ms, on real timers outside
-  `App.sync.test.tsx`). The default wait (5,000 ms) and `BOUND_MS` (10,000 ms) are now above the
+- **Production deadlines (ADR-085, out of scope):** in `web/scanner/src/entry-scan.ts`, for Entry
+  and Exit scans, the local deadline (3,000 ms, on the real `productionScanClock`) and the send and
+  response deadline (30,000 ms); and App `reconcileTimeoutMs` (15,000 ms), which runs on real
+  timers except in the fake-timer tests of `App.sync.test.tsx`. The default wait (5,000 ms) and `BOUND_MS` (10,000 ms) are now above the
   3,000 ms scan deadline. A failure DOM that shows "Scan stopped", "took too long", or a sync note
   from an aborted reconcile is a production deadline, not a test budget.
 
-Measured runs on a 16-core host. Each line gives the passing-test p99 and the passing-test
-maximum. Per-run data is in [the TKT-606 evidence](sprints/S-9/evidence/TKT-606/summary.md).
+Measured runs on a 16-core host. Each line gives the passing-test maximum, and the passing-test
+p99 where the line names it. Per-run data is in [the TKT-606 evidence](sprints/S-9/evidence/TKT-606/summary.md).
 
 - Shaping, Vitest 5.1.1, 16 `yes` CPU hogs while a Docker container restart loop also loaded the
   host: unfixed `c1..c3` failed 14, 4 and 10 tests (p99 1,777–2,197 ms, max 4,287–4,832 ms);
@@ -108,8 +108,8 @@ Rejected options:
   `--maxWorkers=4` failed 2 of 2, and `pnpm -r test --maxWorkers=5` passed 1 of 3. Fewer workers
   get a smaller CPU share against external host load, and 4-vCPU CI runners were not measured.
 - **Serial `test-ts` in the `Makefile`:** `--workspace-concurrency=1` does not defend against
-  external host load, raised loaded wall time to 121–220 s, and changes the CI gate wiring
-  ([ADR-086](adr/ADR-086-parallel-ci-gate-parts.md)).
+  external host load, raised loaded wall time to 121–220 s, and edits the `Makefile` gate recipe,
+  which this ticket excludes.
 - **Fake-timer rewrite:** the failing tests wait on `fake-indexeddb` and DOM updates, not on
   `setTimeout`. Timer-sensitive tests in `App.sync.test.tsx` already use fake timers.
 - **Storefront and back-office SSR timeouts:** the same starvation class in other apps, tracked
