@@ -93,10 +93,11 @@ the durable inventory consumer records event IDs and never reads the catalog dat
 The Decision section said that a replay after release or expiry "returns that terminal claim".
 The shipped code does that only for a GA claim already persisted as `released` or `expired`. It
 refuses a seated replay of a spent claim with `ErrSeatClaimSpent`, refuses a best-available
-replay with seat rows that are not all live with a bare `ErrConflict`, and expires and refuses
-a GA replay of an elapsed `held` claim with `ErrConflict`. The ADR text was wrong and the code
-is right: returning a spent seated claim would re-pin seats that are free again and report a
-false success. TKT-652 replaced the sentence in place with these three buyer-hold cases and
-names the test that pins each case; the GA persisted-terminal case has no pinning test. The
-amended text also says that staff-scope holds replay from the idempotency registry. The cited
-lines are at `cd9610b8`. TKT-652 changes no code, test or contract behavior.
+replay whose seat rows are not all live, or whose live count differs from its quantity, with a
+bare `ErrConflict`, and expires and refuses a GA replay of an elapsed `held` claim with
+`ErrConflict`. The ADR text was wrong and the code is right: returning a spent seated claim
+would re-pin seats that are free again and report a false success. TKT-652 replaced the sentence
+in place with these three buyer-hold cases and names the test that pins each case; the GA
+persisted-terminal case has no pinning test. The amended text also says that staff-scope holds
+replay from the idempotency registry. The cited lines are at `cd9610b8`. TKT-652 changes no
+code, test or contract behavior.
