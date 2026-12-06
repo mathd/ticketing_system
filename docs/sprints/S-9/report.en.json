@@ -1,0 +1,1933 @@
+{
+ "schemaVersion": 1,
+ "report": {
+  "id": "S-9-release",
+  "version": 1,
+  "language": "en",
+  "generatedAt": "2026-12-06T20:56:57Z",
+  "preparedBy": "claude-opus-5-5",
+  "packetDigest": "a6e28fdd0ab8c2fbb0bb97f0a426b23f96433a3940416093ff9a3345632ca06f",
+  "fictional": false
+ },
+ "project": {
+  "key": "TKT",
+  "name": "Ticketing System"
+ },
+ "sprint": {
+  "vault": "sdlc",
+  "key": "S-9",
+  "name": "Sprint 9: the storefront hold matches the server hold",
+  "goal": "After a seated replay finds its claim spent, or a checkout answers 400 invalid payment token after the release, Reserve for the same selection asks for a new hold; a quantity edit during a pending Reserve can no longer show a hold for other terms; the S-8 retention test gaps and the ADR-010/ADR-031 replay text are closed, and the scanner jsdom gate flake is fixed (TKT-654, TKT-651, TKT-653, TKT-655, TKT-652, TKT-606).",
+  "state": "active",
+  "startDate": "2026-12-07T09:00:00-05:00",
+  "endDate": "2026-12-21T17:00:00-05:00",
+  "scopeDigest": "e9f20627901919ea4c79a2745ff814cb31469ef707b8185c42dc036be073507f",
+  "closureTask": "TKT-659"
+ },
+ "release": {
+  "repository": "https://github.com/mathd/ticketing_system",
+  "base": {
+   "ref": null,
+   "sha": "5ecfccc91493580767879d16e19fbac5ad65b659"
+  },
+  "candidate": {
+   "sha": "8c24c17e7e9c1954bb0ea514a6bd899858cd4bc4",
+   "url": "https://github.com/mathd/ticketing_system/commit/8c24c17e7e9c1954bb0ea514a6bd899858cd4bc4"
+  },
+  "publishTag": false,
+  "tag": null
+ },
+ "outcome": {
+  "readiness": "ready",
+  "headline": "Sprint 9 makes Reserve for the same selection ask for a new hold after a spent seated replay (409 hold_spent) and after a 400 invalid payment token that released the hold, and locks the Reserve inputs while a Reserve request is pending. The main reservations: the seated pending lock and the seated 400 retry have component proof only (owner-reversible reading, OD8), and TKT-651 changed the partner checkout answers (OD2).",
+  "summary": "Eight delivered members are in the candidate 8c24c17e: TKT-657 (Goose 3.30.2 and six patch updates), TKT-606 (scanner test budgets under CPU starvation), TKT-655 (HoldPicker retention tests), TKT-654 (Commerce forwards hold_spent for a spent seated key, and the storefront retires the key), TKT-652 (ADR-010 and ADR-031 replay text), TKT-651 (the 400 is answered only after the release, and the key is retired), TKT-653 (the Reserve inputs are locked while a Reserve request is pending) and the simplification TKT-658. The closure task TKT-659 publishes this report. Nothing was added or removed after the start.\n\nOn the candidate, the full gate, the hermetic smoke, all 20 host Chrome specs (723 PASS lines, 0 FAIL), the named service tests, the HoldPicker and SeatMapPicker suites and eight loaded scanner runs passed, each at attempt 1. Host Chrome proves the seated spent-key retry, the GA 400 retry and the GA pending lock. The component tier alone proves the seated 400 retry, the seated pending lock, the transient pin failure that keeps the key, and the undecided checkout that keeps the key. A new mutation and 8 repeats close the fixture gap that the review found in TKT-658 Cut 7 (VER1, C8).\n\nThe owner decides these items at close. Each is an open or deferred non-blocking risk (OD1 to OD10): TKT-651 D6 (retire the key although a created order stays), TKT-651 D8 (partner checkout contract), TKT-653 D7 (pending-only lock, TKT-660), TKT-606 D18 (CPU-pinned harness) and D19 (45 s test timeouts), TKT-655 D9 (narrowed mutation claim), TKT-651 D13 (fresh-stack repeats), TKT-659 D8 (the COS-1 reading behind the two seated component-only flows), the model routing of the brief, and the plan-amendment waiver that has no board record. The TKT-651 400 comes only from the fake provider; with Stripe the same token problem answers 202 payment_unknown (R1, TKT-661). One closure incident is disclosed: VER1 attempt 1 changed the reviewed worktree for about 20 s while two audits ran (R5).\n\nThe sprint review found no Critical or High finding. All four areas returned HUMAN_REVIEW in round 1, with gemini-4-neon independent of the author claude-opus-5-5. Nine Low or Nit findings are deferred to TKT-666 and TKT-667; the other 15 are resolved in this report or by new evidence. One bounded gemini-4-neon check of the final report bytes runs before the merge; its result is in the separate S-9 report-check record."
+ },
+ "scope": {
+  "summary": "Eight delivered work items and the closure task TKT-659, all planned in the approved brief. No amendment: nothing was added or removed after the start. Outside S-9 (brief exclusions): a second hold while the first checkout's outcome is unknown (TKT-505), Inventory seated expiry reconciliation (TKT-627), oxlint 1.95.0 (#565), PostgreSQL 19 (#562, TKT-597) and new buyer copy. Follow-ups filed during the sprint: TKT-660 to TKT-667.",
+  "items": [
+   {
+    "key": "TKT-657",
+    "title": "Update Goose to 3.30.2 in all five services and take the six green Dependabot patch updates (S-9 maintenance)",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Goose v3.30.2 in five service modules, six patch updates, eleven superseded Dependabot PRs closed. PR #592."
+   },
+   {
+    "key": "TKT-606",
+    "title": "web/scanner App jsdom tests time out or miss text under make check load (different tests per run)",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Measured limits with pin tests and a CPU-pinned load harness (D18, D19). PR #593."
+   },
+   {
+    "key": "TKT-655",
+    "title": "HoldPicker retention tests: 202 payment_unknown row, POST method checks and final Reserve state (S-8 review VER-1, VER-2, VER-A1)",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Three test rows, each with a distinguishing mutation. PR #594."
+   },
+   {
+    "key": "TKT-654",
+    "title": "Commerce machine code for a spent seated reserve key, so the storefront can retire it (TKT-644 option b)",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "409 hold_spent from Inventory through Commerce; HoldPicker retires the key on the code only. PR #595."
+   },
+   {
+    "key": "TKT-652",
+    "title": "ADR-010 says a seated replay returns the terminal claim, but the seated code refuses it",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "ADR-010 and ADR-031 amended to the code at the merge head. PR #596."
+   },
+   {
+    "key": "TKT-651",
+    "title": "A 400 invalid payment token releases the hold but the storefront keeps the hold and its reserve key",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Commerce answers the coded 400 only after a clean release (202 release_pending otherwise); the key is retired. Partner checkouts too (OD2). PR #597."
+   },
+   {
+    "key": "TKT-653",
+    "title": "A quantity edit during a pending Reserve shows a hold for the old quantity while the input shows the new one",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Quantity and seat inputs disabled while a Reserve request is pending (owner-approved UX). The hold-active case is TKT-660. PR #598."
+   },
+   {
+    "key": "TKT-658",
+    "title": "Simplify the S-9 sprint diff",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Net −185 lines (test −180, source −5); 5 files, +56/−241. PR #599."
+   }
+  ]
+ },
+ "areas": {
+  "implementation": {
+   "status": "passed",
+   "decision": "HUMAN_REVIEW",
+   "round": 1,
+   "reviewers": [
+    "gemini-4-neon"
+   ],
+   "findings": {
+    "raised": 5,
+    "resolved": 0,
+    "deferred": 5
+   },
+   "summary": "The reviewers traced the S-9 diff from base 5ecfccc9 to candidate 8c24c17e through Inventory, Commerce, the storefront islands, the gateway smoke and the host Chrome specs. They found no product defect and no security defect. The seated hold_spent code goes from the Inventory store (ErrSeatClaimSpent) through finishSeatHold (409 hold_spent before PinSeats; a transient pin failure stays 503 pin_unavailable) and Commerce seatedInventoryRefusal to HoldPicker, which retires the reserve key only when no checkout key exists for the reservation. The TKT-651 release-before-400 path uses the server-derived hold and organizer and answers 202 release_pending when the release fails. Organizer scope holds on every changed path. All 35 code citations in ADR-010 and ADR-031 are exact at the candidate.\n\nFive findings, all Low or Nit and all deferred: two helpers that the simplification did not take (IMPL1 browser retry scenarios, IMPL2 the Commerce 409 coded-refusal decoder; TKT-667), and three ADR text lags (IMPL3 the ADR-024 retirement summary, IMPL-A1 the ADR-024 claim that TKT-627 owns the replay-expiry pins, IMPL-A2 the ADR register rows; TKT-666).",
+   "evidence": [
+    {
+     "label": "S-9 review packet, round 1 (S-9 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6e28fdd0ab8c2fbb0bb97f0a426b23f96433a3940416093ff9a3345632ca06f"
+     }
+    },
+    {
+     "label": "Initial lens result, implementation",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "6eb23c22386e50d9921e3a5f4f3e84b8506b090a8537fa04db02945c637a256d"
+     }
+    },
+    {
+     "label": "Round 1 implementation record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "f64534afe6609419e17cf3762cdef9d20c2c56d587ab52f9143580077a37177e"
+     }
+    }
+   ]
+  },
+  "verification": {
+   "status": "passed",
+   "decision": "HUMAN_REVIEW",
+   "round": 1,
+   "reviewers": [
+    "gemini-4-neon"
+   ],
+   "findings": {
+    "raised": 4,
+    "resolved": 4,
+    "deferred": 0
+   },
+   "summary": "The reviewers checked every receipt digest and candidate head in runs.json against the files, mapped the five TKT-659 COS-1 clauses and the eight release criteria of the brief to their tests, and read the raw scanner JSON reports. The runtime proof on the candidate is green. Four findings, all resolved. VER1 (Medium): after TKT-658 Cut 7 rewrote smoke/seated_hold_spent_test.go, no distinguishing mutation and no repeats were recorded. New evidence on the candidate closes it (check C8). VER2 (Low): the packet defined \"supported\" in COS-1 as \"a maintained spec already exercises the flow\". This report separates flows that the fixtures cannot inject from seated flows that the harnesses could express but member plans kept at component tier. VER3 (Low): the browser log has 723 PASS lines, not 640. VER-A1 (Medium, decision audit): the cutoff scan skipped TKT-659, so its own owner-reversible COS-1 reading (D8) was not in the owner-choices list. This report lists D8 as risk OD8 with both seated gaps, and the close question asks the owner to ratify or reverse it.",
+   "evidence": [
+    {
+     "label": "S-9 review packet, round 1 (S-9 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6e28fdd0ab8c2fbb0bb97f0a426b23f96433a3940416093ff9a3345632ca06f"
+     }
+    },
+    {
+     "label": "Initial lens result, verification",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "af75a4b7aa4d31e4b88d907c5adc8db0da744c3d1ab8219ff32a8f529ac47725"
+     }
+    },
+    {
+     "label": "Decision audit result, verification",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "aab790494515bd4788131322a29446b4149119119456a79f664951d57b9a5357"
+     }
+    },
+    {
+     "label": "Round 1 verification record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6a4888f180a10bda4033d0489c79cfc00bf47ef21abb02645fc78c495d1fedb"
+     }
+    }
+   ]
+  },
+  "documentation": {
+   "status": "passed",
+   "decision": "HUMAN_REVIEW",
+   "round": 1,
+   "reviewers": [
+    "gemini-4-neon"
+   ],
+   "findings": {
+    "raised": 8,
+    "resolved": 4,
+    "deferred": 4
+   },
+   "summary": "The reviewers checked the changed documents (ADR-010, ADR-024, ADR-031, ADR-069, the ADR register, docs/testing.md, docs/docker.md and the TKT-606 evidence) against the code at 8c24c17e, and the report draft against the packet, the receipts and the other three area records. All 30 Inventory citations, 26 cited test names, the markdown links, the TKT-606 numbers and the image pins match. In the draft, all 88 board references resolve, all 21 receipt digests match, the HTML re-renders byte for byte, and the page has no script and no external asset. Eight Low findings. Deferred to TKT-666 (docs only): DOC1 the ADR register rows, DOC2 the ADR-024 retirement summary, DOC3 a stale ADR-024 line citation (pre-existing), DOC-A4 the ADR-024 TKT-627 pin-ownership claim. Resolved in this version: DOC4 the two packet counts, DOC-A1 draft contradictions while the round was open, DOC-A2 the board-verbatim goal, DOC-A3 long measurement values. The reviewers could not run a browser; the primary agent's page check covers themes, widths and print.",
+   "evidence": [
+    {
+     "label": "S-9 review packet, round 1 (S-9 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6e28fdd0ab8c2fbb0bb97f0a426b23f96433a3940416093ff9a3345632ca06f"
+     }
+    },
+    {
+     "label": "Initial lens result, documentation",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "bd46eb4b0c7186db582e7e884a450bba71c6bebacc05159090c6216e1986ef41"
+     }
+    },
+    {
+     "label": "Decision audit result, documentation",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a129d373cae0b6708adb3f41fed0b3c73e2964b50830dc3870802205c73ad7e7"
+     }
+    },
+    {
+     "label": "Round 1 documentation record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "f69f948e3025e33832272e78831912534d420f93d8ed968028d536a8a6952470"
+     }
+    }
+   ]
+  },
+  "retrospective": {
+   "status": "passed",
+   "decision": "HUMAN_REVIEW",
+   "round": 1,
+   "reviewers": [
+    "gemini-4-neon"
+   ],
+   "findings": {
+    "raised": 7,
+    "resolved": 7,
+    "deferred": 0
+   },
+   "summary": "The reviewers read the eight member closeouts, the 20 member review records, the board metrics, the operations ledger, the owner-choices capture and the follow-ups. They found no product, security or release-acceptance defect. Seven Low record-fidelity findings, all resolved in this report: RETRO-1 (use board durations; the ledger timestamps are defective), RETRO-2 (closeouts omit defect classes and the below-threshold fixes that had no re-review; the plan-amendment waiver has no board record), RETRO-A1 (seven of eight members have no ai-review summary; the real audit streak is 3, not 8), RETRO-A2 (26 planning decisions were not posted as decisions), RETRO-A3 (TKT-606 plan-review round 4 used gpt-6.2-sol), RETRO-A4 (TKT-658 Cuts 2, 6, 7 and 8 had no second plan review) and RETRO-A5 (plain-language owner-reversible decisions). The measurements and the retrospective section carry each correction.",
+   "evidence": [
+    {
+     "label": "S-9 review packet, round 1 (S-9 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6e28fdd0ab8c2fbb0bb97f0a426b23f96433a3940416093ff9a3345632ca06f"
+     }
+    },
+    {
+     "label": "Initial lens result, retrospective",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "e348b009bb7e086a9b63ae5c09292741453e1a9fb4ea9da6287dda6e3ae34348"
+     }
+    },
+    {
+     "label": "Round 1 retrospective record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "0443fbfedeed9c9462990a97a88b57c404497e6fe0831e5836278525d34e0948"
+     }
+    }
+   ]
+  }
+ },
+ "checks": [
+  {
+   "id": "C1",
+   "name": "Full gate on the candidate (make check)",
+   "kind": "gate",
+   "required": true,
+   "status": "passed",
+   "command": "make check",
+   "detail": "Standalone run on the TKT-659 worktree at 8c24c17e, attempt 1, 19:34:29Z to 19:53:41Z (2026-12-06). Verdict: PASS exit=0 head=8c24c17e, gate digest cd78260b. The smoke parts services-inventory, services-rest, e2e and e2e-slow ran on smoke slot 7. The log ends with an inventory reconcile-pins line (1 pin names a claim this database does not have, left in place); the S-8 candidate gate log has the same line, so it is not from an S-9 change.",
+   "evidence": [
+    {
+     "label": "S-9 review packet, round 1 (S-9 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6e28fdd0ab8c2fbb0bb97f0a426b23f96433a3940416093ff9a3345632ca06f"
+     }
+    },
+    {
+     "label": "Receipt in evidence/gate/gate.log.gz, uncompressed sha256 89584cf2ebb1a6e08d3c73fd0f6884f1a4194c6cdc54d694b0479fcd16668660",
+     "url": null
+    },
+    {
+     "label": "Receipt in evidence/gate/gate.verdict.gz, uncompressed sha256 860714a62511596a55615554a50183f2f7c271e2839b6f45fc28ae819c60677e",
+     "url": null
+    },
+    {
+     "label": "Receipt in evidence/runs.json.gz, uncompressed sha256 d65deaea564855bc97b08387a7e90017d9e186c40477a2c2a118ba3562ffb324",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C2",
+   "name": "Hermetic smoke with Docker-built images (TKT-657 Goose 3.30.2 and pins)",
+   "kind": "integration",
+   "required": true,
+   "status": "passed",
+   "command": "make smoke-hermetic",
+   "detail": "20:01:11Z to 20:10:05Z, slot 7: ok ticketing/smoke 427.445s. All five migrate jobs downloaded Goose v3.30.2 and exited before the services started. TestMigrationsAppliedOutOfBand, TestMigrationsRanBeforeServicesStarted and TestServerModeDoesNotMigrate pass. The scanner image used nginx:1.31.10-alpine3.24 by digest, and grafana/otel-lgtm:0.41.2 became healthy. Named PASS lines for the TKT-654 and TKT-651 smoke tests.",
+   "evidence": [
+    {
+     "label": "S-9 review packet, round 1 (S-9 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6e28fdd0ab8c2fbb0bb97f0a426b23f96433a3940416093ff9a3345632ca06f"
+     }
+    },
+    {
+     "label": "Receipt in evidence/hermetic.log.gz, uncompressed sha256 8246e465d580c1ef949a096b603e96f5f1124380af49de324bb11ca8e4ff9b0f",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C3",
+   "name": "Host Chrome specs with real form submissions (make browser)",
+   "kind": "e2e",
+   "required": true,
+   "status": "passed",
+   "command": "make browser",
+   "detail": "20:10:05Z to 20:15:13Z, slot 16, real host Chrome 158. All 20 test/browser specs ran. browser.log has 723 PASS lines (640 with two spaces after PASS and 83 scanner lines with one space) and 0 FAIL lines (VER3 and DOC4: the packet said 640). Host Chrome proves: the seated spent-key retry (seated-spent-reserve.mjs: 409 hold_spent, Hold expired, then a fresh key and 201 on the same seat); the GA 400 invalid_payment_token retry (checkout.mjs: fresh nonempty key, 201, Pay, held 1); and the GA pending-Reserve lock (reserve-request-ownership.mjs: Quantity and Reserve disabled while the POST is held, fill fails, Pay shows the held amount). No-regression specs pass: expired-first-reserve.mjs, countdown-expired-reserve.mjs and the 402 and 408 scenarios in checkout.mjs and checkout-fr.mjs. Chrome sees /checkout only; the SSR bridge's upstream call is proved server-side (C4).",
+   "evidence": [
+    {
+     "label": "S-9 review packet, round 1 (S-9 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6e28fdd0ab8c2fbb0bb97f0a426b23f96433a3940416093ff9a3345632ca06f"
+     }
+    },
+    {
+     "label": "Receipt in evidence/browser.log.gz, uncompressed sha256 2cf6b04503e372ea7f9857e344a9acef03c0c2440edf7220a56c1b14d5c44479",
+     "url": null
+    },
+    {
+     "label": "Receipt in evidence/specs.observed.gz, uncompressed sha256 d92543feb546c74f0fc6ec97a1a5b3f0da7dfec882e6f3fb9d52ac1ea4d90e17",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C4",
+   "name": "Named Inventory and Commerce service tests on the smoke stack",
+   "kind": "integration",
+   "required": true,
+   "status": "passed",
+   "command": "GOFLAGS=-v SMOKE_PARTS=\"services-inventory services-rest\" ./scripts/smoke.sh",
+   "detail": "19:53:58Z to 20:01:11Z, slot 7: 5,446 PASS lines and 0 FAIL, with --- PASS for all 16 named S-9 tests (names in the packet, section 6): the seated hold_spent forwarding and replay tests, the code-less refusal class, and the token refusal tests on the public and partner routes, including the release-failure case. This run repeats two parts of C1 on the same tree to get named PASS lines. It is not independent coverage.",
+   "evidence": [
+    {
+     "label": "S-9 review packet, round 1 (S-9 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6e28fdd0ab8c2fbb0bb97f0a426b23f96433a3940416093ff9a3345632ca06f"
+     }
+    },
+    {
+     "label": "Receipt in evidence/services.log.gz, uncompressed sha256 ddb67bc7d7b397e860eb74b5231b7e53b0fadec75e765dae042dc7bed8790a0c",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C5",
+   "name": "HoldPicker and SeatMapPicker component suites, storefront build and typecheck",
+   "kind": "unit",
+   "required": true,
+   "status": "passed",
+   "command": "pnpm --filter storefront exec vitest run test/HoldPicker.test.tsx test/SeatMapPicker.test.tsx --reporter=verbose; pnpm --filter storefront build; tsc --noEmit",
+   "detail": "HoldPicker 108 of 108, SeatMapPicker 49 of 49; build and typecheck clean. The component tier owns these claims: the seated 400 retry and the retention of the key after any other 400; the transient seated pin failure (code-less 409) keeps the key; an undecided checkout keeps the key (503, 409, 401, 202 payment_unknown and six TKT-651 keep-key rows; seated code-less 409 and hold_spent); the seated pending-Reserve lock (non-taken seat buttons disabled while a seated Reserve is pending; SeatMapPicker ignores clicks when disabled).",
+   "evidence": [
+    {
+     "label": "S-9 review packet, round 1 (S-9 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6e28fdd0ab8c2fbb0bb97f0a426b23f96433a3940416093ff9a3345632ca06f"
+     }
+    },
+    {
+     "label": "Receipt in evidence/hold-picker.log.gz, uncompressed sha256 8cd5357beaf9d03002b7f4f0400e9b8768d34711c270b3b5ebc8c86a086a733b",
+     "url": null
+    },
+    {
+     "label": "Receipt in evidence/seat-map-picker.log.gz, uncompressed sha256 bc5229145598432cbf63a4719e92c4c495622c7f1c43a1d8f53c23da61b2de2f",
+     "url": null
+    },
+    {
+     "label": "Receipt in evidence/storefront-build.log.gz, uncompressed sha256 abc0c68cb910aa55db525ba37ebf7c8b0e45c28ed3b8877dc0a77767b76caeac",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C6",
+   "name": "Scanner suite under CPU starvation, eight loaded runs (TKT-606)",
+   "kind": "unit",
+   "required": true,
+   "status": "passed",
+   "command": "8 runs: taskset -c 0 (8 yes hogs + vitest run --maxWorkers=15 --reporter=default --reporter=json) in web/scanner",
+   "detail": "19:06:32Z to 19:34:00Z. 8 of 8 runs: exit 0, 2,136 tests, 0 failed suites, 0 failed tests, all 4 timeout pin tests pass, no yes process left. Largest passing test 7,296 ms (run 7); p99 2,003 to 2,813 ms; no run above the 15,000 ms measurement line. The limits are testTimeout and hookTimeout 45,000 ms (TKT-606 D19), asyncUtilTimeout 5,000 ms and BOUND_MS 10,000 ms. The harness is the CPU-pinned one of TKT-606 D18, not the 16-hog harness of the approved COS (risk OD4).",
+   "evidence": [
+    {
+     "label": "S-9 review packet, round 1 (S-9 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6e28fdd0ab8c2fbb0bb97f0a426b23f96433a3940416093ff9a3345632ca06f"
+     }
+    },
+    {
+     "label": "Receipt in evidence/scanner-repeat-summary.json.gz, uncompressed sha256 388c92999b1b64c9d9bce9b03d28138082b24f60a0151b3feaaf04b0765b79aa",
+     "url": null
+    },
+    {
+     "label": "TKT-606 closeout",
+     "url": null,
+     "ref": {
+      "key": "TKT-606",
+      "digest": "cbdcb46b9904609bb2f6c4dded552ca91eb67b51fc26c773d2e24c57bd0f795a"
+     }
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C7",
+   "name": "Member mutation and repeat evidence (historical)",
+   "kind": "other",
+   "required": true,
+   "status": "passed",
+   "command": null,
+   "detail": "From the member closeouts; not run again on the candidate. TKT-655: 7 mutations, 8 unmutated runs. TKT-654: 25 distinguishing mutations, 8-run repeats for each tier. TKT-651: Tier-1 to Tier-4 mutation tables, the release-skipped mutant red on a fresh stack, 7 fresh-stack smoke runs (D13, risk OD7), 6 browser spec runs. TKT-653: M1 to M3 twice and M1 in the browser; 8 storefront and 6 spec repeats. TKT-658: M-a, M-b and M-c on the merged tables, 8 unmutated runs. TKT-606: 8 of 8 loaded runs twice and 6 diagnostic runs. TKT-652: 48 citation proofs and 13 test-name proofs. TKT-658 Cut 7 had no mutation; C8 adds it.",
+   "evidence": [
+    {
+     "label": "S-9 review packet, round 1 (S-9 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6e28fdd0ab8c2fbb0bb97f0a426b23f96433a3940416093ff9a3345632ca06f"
+     }
+    },
+    {
+     "label": "TKT-655 closeout",
+     "url": null,
+     "ref": {
+      "key": "TKT-655",
+      "digest": "d4f85920340850d6f6769123891d41c6dc1088a69cb69831398899a5f32fa721"
+     }
+    },
+    {
+     "label": "TKT-654 closeout",
+     "url": null,
+     "ref": {
+      "key": "TKT-654",
+      "digest": "e3a93dd8ea5f7b0e292fc3bc43e7961915816ecdd9dfa0a9eeee5e6a82a1aa70"
+     }
+    },
+    {
+     "label": "TKT-651 closeout",
+     "url": null,
+     "ref": {
+      "key": "TKT-651",
+      "digest": "16696cdadb8c116716b927267878a60d7f5d25c0f12078a0d6b96b2e58c6a9dc"
+     }
+    },
+    {
+     "label": "TKT-653 closeout",
+     "url": null,
+     "ref": {
+      "key": "TKT-653",
+      "digest": "3b00b6f99d95accf933dd497377d3df191e5adf09423bd15b6e71f6fb13ccbbb"
+     }
+    },
+    {
+     "label": "TKT-658 closeout",
+     "url": null,
+     "ref": {
+      "key": "TKT-658",
+      "digest": "f587981571099db071ad60e72f539939012db5ba436cbee7f72933b3623c592a"
+     }
+    },
+    {
+     "label": "TKT-606 closeout",
+     "url": null,
+     "ref": {
+      "key": "TKT-606",
+      "digest": "cbdcb46b9904609bb2f6c4dded552ca91eb67b51fc26c773d2e24c57bd0f795a"
+     }
+    },
+    {
+     "label": "TKT-652 closeout",
+     "url": null,
+     "ref": {
+      "key": "TKT-652",
+      "digest": "e6f43251ea59ef2006566d2fa3bfb1da3f3771526daabc73970a85f77f366bb5"
+     }
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C8",
+   "name": "Mutation and repeats for the rewritten seated smoke fixture (VER1, TKT-658 Cut 7)",
+   "kind": "integration",
+   "required": true,
+   "status": "passed",
+   "command": "ver1/run.sh (private copy of 8c24c17e, own Compose project, make build-gate-linux after the mutation and after the restore)",
+   "detail": "20:32:13Z to 20:34:33Z. Mutation: Commerce server.go line 1321, the seatedHoldSpent forwarding, disabled with if false &&. Commerce binary sha256 299984ee… (mutated) and 929668cd… (restored). Mutated: exit 1; both subtests of the seated spent-hold smoke test fail, and the replay body is the generic inventory unavailable error. Restored: 8 of 8 runs pass. Two earlier attempts are not evidence: attempt 1 changed the reviewed worktree for about 20 s while two audits ran, with no test run (risk R5); attempt 2 was blind because the smoke images copy the host-built binary.",
+   "evidence": [
+    {
+     "label": "TKT-659 D12: VER1 evidence and the attempt-1 incident",
+     "url": null,
+     "ref": {
+      "key": "TKT-659",
+      "digest": "4b3995b86620f67d5be2d7e23062b6804d8be614548b158108ee16a1c7f17fdc"
+     }
+    },
+    {
+     "label": "Receipt in evidence/ver1/ver1-summary.json.gz, uncompressed sha256 6ad8a030e0d42699043e47f411cbc07a6caa571b7104a3c4c1377a43019797ee",
+     "url": null
+    },
+    {
+     "label": "Receipt in evidence/ver1/mutated.log.gz, uncompressed sha256 518db6b78730909d2406c9767dce0c49e89cc2ac3261e883c335d1ea286ad9c3",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C9",
+   "name": "Protected S-2 evidence file kept intact",
+   "kind": "other",
+   "required": true,
+   "status": "passed",
+   "command": "sha256sum docs/sprints/S-2/evidence/TKT-559-strict-commits.json",
+   "detail": "sha256 677c6e65… (full digest in the receipts) before the browser run. The run rewrote the file; the pre-run bytes were restored, the hash after is the same and git status is clean.",
+   "evidence": [
+    {
+     "label": "S-9 review packet, round 1 (S-9 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6e28fdd0ab8c2fbb0bb97f0a426b23f96433a3940416093ff9a3345632ca06f"
+     }
+    },
+    {
+     "label": "Receipt in evidence/s2-before.sha256.gz, uncompressed sha256 a0dc71db1230ab0dd9a9a81d93bec4c9c508a4ac1429453fb7a24c207886c5d6",
+     "url": null
+    },
+    {
+     "label": "Receipt in evidence/s2-after.sha256.gz, uncompressed sha256 a0dc71db1230ab0dd9a9a81d93bec4c9c508a4ac1429453fb7a24c207886c5d6",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C10",
+   "name": "Four-area sprint review, round 1",
+   "kind": "manual",
+   "required": true,
+   "status": "passed",
+   "command": null,
+   "detail": "Round 1. Four areas, each with a blind initial lens and a decision audit by gemini-4-neon (antigravity, T3, thought_level high), independent of the code and report author claude-opus-5-5. Eight calls, the budget of the brief. All four areas: HUMAN_REVIEW from review_round.py, and HUMAN_REVIEW from sprint-round over the four records. No Critical or High finding. A ninth gemini-4-neon call checks the final report bytes before the merge (report-check, outside the round).",
+   "evidence": [
+    {
+     "label": "S-9 review packet, round 1 (S-9 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6e28fdd0ab8c2fbb0bb97f0a426b23f96433a3940416093ff9a3345632ca06f"
+     }
+    },
+    {
+     "label": "Round 1 implementation record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "f64534afe6609419e17cf3762cdef9d20c2c56d587ab52f9143580077a37177e"
+     }
+    },
+    {
+     "label": "Round 1 verification record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6a4888f180a10bda4033d0489c79cfc00bf47ef21abb02645fc78c495d1fedb"
+     }
+    },
+    {
+     "label": "Round 1 documentation record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "f69f948e3025e33832272e78831912534d420f93d8ed968028d536a8a6952470"
+     }
+    },
+    {
+     "label": "Round 1 retrospective record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "0443fbfedeed9c9462990a97a88b57c404497e6fe0831e5836278525d34e0948"
+     }
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C11",
+   "name": "Seated host Chrome specs for the pending-Reserve lock and the 400 retry",
+   "kind": "e2e",
+   "required": false,
+   "status": "not_run",
+   "command": null,
+   "detail": "No spec exists. The member plans (TKT-653 COS-7, TKT-651 COS-6) kept these seated flows at component tier (C5). The maintained harnesses could express them: seated-spent-reserve.mjs intercepts the Commerce route and renders Pay, and checkout.mjs rewrites the checkout payment_token. Under TKT-659 D8 the closure counts \"supported\" as an existing spec, so it adds no new test. The owner can reverse that reading at close (risk OD8). By contrast, no maintained fixture can inject a Catalog pin_unavailable failure or a real 202 payment_unknown in host Chrome.",
+   "evidence": [],
+   "cost": null
+  },
+  {
+   "id": "C12",
+   "name": "LLM product evaluation",
+   "kind": "llm_eval",
+   "required": false,
+   "status": "not_applicable",
+   "command": null,
+   "detail": "No LLM product behavior is in the sprint scope. Zero paid calls.",
+   "evidence": [],
+   "cost": null
+  }
+ ],
+ "measurements": [
+  {
+   "metric": "Sprint diff size",
+   "scope": "5ecfccc9..candidate, one path rule (TKT-658 measurement)",
+   "baseline": "+2937/−310",
+   "candidate": "+2774/−332",
+   "tool": "git diff --shortstat and --numstat with the TKT-658 path classes",
+   "observation": "Baseline: before the simplification (7b493574); candidate: 8c24c17e; 58 files in both. Net −185 lines: test +1864/−103 to +1706/−125 (−180), source +174/−48 to +169/−48 (−5); docs +332/−35, generated and lock +316/−124 and evidence +251/−0 did not change. TKT-658's own PR: 5 files, +56/−241. About 170 of the 185 removed lines came from cuts that the plan-review lenses found, not the drafter (RETRO-A4: those cuts had no second plan review)."
+  },
+  {
+   "metric": "Plan-review convergence",
+   "scope": "the eight delivered members",
+   "baseline": null,
+   "candidate": "12 rounds, 58 findings",
+   "tool": "kind=review records on each ticket",
+   "observation": "Rounds: TKT-657 2, TKT-606 4 (cap reached; round 4 after the D18 re-plan), the other six 1 each. Findings per member: TKT-657 5, TKT-606 24, TKT-655 2, TKT-654 8, TKT-652 6, TKT-651 5, TKT-653 4, TKT-658 4. 0 Critical, 0 High, 19 Medium, 39 Low. Dispositions: 53 fixed (91%), 5 noted, 0 rejected, 0 deferred. No priorFinding links, so each finding counts once. 34 of 39 Low findings were fixed, and no fixed disposition records the two-fact cost test (RETRO-2)."
+  },
+  {
+   "metric": "AI-review convergence",
+   "scope": "the eight delivered members",
+   "baseline": null,
+   "candidate": "8 rounds, 8 findings",
+   "tool": "kind=review records on each ticket",
+   "observation": "Findings: TKT-606 2, TKT-655 1, TKT-654 1, TKT-652 4; 0 on TKT-657, TKT-651, TKT-653 and TKT-658. 1 Medium (TKT-652 D1, from an unlogged post-build edit), 7 Low; all 8 fixed. The decision-audit lens found 4 of them (TKT-655 D1, TKT-654 D1, TKT-652 D1 and D2). The audit streak at the end of S-9 is 3 (reset to 0 at TKT-652), not the 8 that the TKT-658 closeout states (RETRO-A1)."
+  },
+  {
+   "metric": "Sprint review convergence",
+   "scope": "round 1, four areas",
+   "baseline": null,
+   "candidate": "1 round, 8 calls",
+   "tool": "review_round.py review and sprint-round",
+   "observation": "Eight lens calls (an initial lens and a decision audit for each area), all gemini-4-neon, then review_round.py review for each area and sprint-round over the four records: HUMAN_REVIEW. Findings: implementation 5 (all deferred), verification 4 (all resolved; 2 Medium), retrospective 7 (all resolved), documentation 8 (4 resolved, 4 deferred). 24 findings, 0 Critical, 0 High. A ninth gemini-4-neon call, the bounded report check of the final bytes, is outside the round and the budget of the brief (TKT-659 plan R1-10)."
+  },
+  {
+   "metric": "Board time per member at the data cutoff",
+   "scope": "S-9 membership to 2026-12-06T20:15:37Z",
+   "baseline": null,
+   "candidate": "5h25m09s / 11h42m51s",
+   "tool": "GET /metrics?sprint=S-9 (metrics-at-cutoff.json)",
+   "observation": "Planning / Building, eight members in total, then per member: TKT-657 39m52s / 2h42m40s (32m44s owner decision). TKT-606 2h40m50s / 2h45m52s. TKT-655 13m10s / 28m26s. TKT-654 30m28s / 1h48m53s. TKT-652 15m06s / 1h05m13s. TKT-651 22m05s / 1h06m45s. TKT-653 19m48s / 48m16s. TKT-658 23m50s / 56m46s. TKT-659 to the cutoff: 34m04s / 1h09m47s. Sprint wall time to the cutoff 19h08m06s. These are board status times. The packet's TKT-606 Building value (2h45m27s, from the closeout) is 25 s short; the board value is used (RETRO-1). Sub-stage times are n/a: the operations ledger has inverted and blank start times."
+  },
+  {
+   "metric": "Scanner suite duration under load",
+   "scope": "web/scanner, TKT-606 D18 harness, 8 runs on the candidate",
+   "baseline": "no red run",
+   "candidate": "max 7,296 ms",
+   "tool": "vitest JSON reports (scanner-repeat-summary.json)",
+   "observation": "Baseline: the approved 16-hog harness gave no red run on the unfixed tree (TKT-606 D18). Candidate, 8 runs: p99 2,003–2,813 ms, largest passing test 6,028–7,296 ms, wall 188–255 s. The largest passing test (7,296 ms) is 6.2 times below the 45,000 ms testTimeout. The values are evidence for TKT-606, not a target."
+  },
+  {
+   "metric": "Instrumented coverage and complexity",
+   "scope": "storefront, Inventory and Commerce changes",
+   "baseline": null,
+   "candidate": null,
+   "tool": null,
+   "observation": "Not measured. No coverage or complexity tool ran in S-9."
+  }
+ ],
+ "risks": [
+  {
+   "id": "R1",
+   "severity": "Low",
+   "area": "implementation",
+   "title": "An invalid payment token leaves a created order that recovery parks for an operator; only the fake provider produces this 400",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Pre-existing and named by TKT-651. Inventory refuses to finalize the released claim, so the order cannot complete or charge. With Stripe, the same token problem answers 202 payment_unknown and the key stays; the coded 400 comes only from the fake provider.",
+   "followup": "TKT-661",
+   "evidence": [
+    {
+     "label": "S-9 review packet, round 1 (S-9 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6e28fdd0ab8c2fbb0bb97f0a426b23f96433a3940416093ff9a3345632ca06f"
+     }
+    },
+    {
+     "label": "TKT-651 closeout",
+     "url": null,
+     "ref": {
+      "key": "TKT-651",
+      "digest": "16696cdadb8c116716b927267878a60d7f5d25c0f12078a0d6b96b2e58c6a9dc"
+     }
+    }
+   ]
+  },
+  {
+   "id": "R2",
+   "severity": "Medium",
+   "area": "implementation",
+   "title": "A named-seat replay of a fully refunded seated claim may answer success and re-pin seats that another buyer now holds",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Found by a static read during TKT-654 shaping, at the base. Not executed: a reproduction is the first step of TKT-662. The S-9 changes do not touch the refund return path.",
+   "followup": "TKT-662",
+   "evidence": [
+    {
+     "label": "S-9 review packet, round 1 (S-9 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6e28fdd0ab8c2fbb0bb97f0a426b23f96433a3940416093ff9a3345632ca06f"
+     }
+    },
+    {
+     "label": "TKT-654 closeout",
+     "url": null,
+     "ref": {
+      "key": "TKT-654",
+      "digest": "e3a93dd8ea5f7b0e292fc3bc43e7961915816ecdd9dfa0a9eeee5e6a82a1aa70"
+     }
+    }
+   ]
+  },
+  {
+   "id": "R3",
+   "severity": "Medium",
+   "area": "implementation",
+   "title": "A buyer can take a second hold while the first checkout's outcome is unknown",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Excluded by the brief. An undecided checkout keeps the key (C5); recovery stays with TKT-505.",
+   "followup": "TKT-505",
+   "evidence": [
+    {
+     "label": "S-9 review packet, round 1 (S-9 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6e28fdd0ab8c2fbb0bb97f0a426b23f96433a3940416093ff9a3345632ca06f"
+     }
+    },
+    {
+     "label": "Approved S-9 brief (sprint-brief)",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "197dbc3d8c18212ec6be5e44f54637c90b95520ddba8f30e2080626c249a13e6"
+     }
+    }
+   ]
+  },
+  {
+   "id": "R5",
+   "severity": "Low",
+   "area": "verification",
+   "title": "VER1 attempt 1 changed the reviewed candidate worktree for about 20 s while two decision audits ran",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "20:28:31Z to 20:28:50Z: the driver mutated server.go:1321 in the reviewed worktree while the implementation and retrospective audits ran. The driver was stopped, the file was restored by bytes (sha256 checked) and git status was clean. No test ran. Both audits had started before the change, and neither result cites server.go:1321. The evidence run (C8) used a private copy.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "TKT-659 D12: VER1 evidence and the attempt-1 incident",
+     "url": null,
+     "ref": {
+      "key": "TKT-659",
+      "digest": "4b3995b86620f67d5be2d7e23062b6804d8be614548b158108ee16a1c7f17fdc"
+     }
+    },
+    {
+     "label": "Receipt in evidence/ver1/ver1-summary.json.gz, uncompressed sha256 6ad8a030e0d42699043e47f411cbc07a6caa571b7104a3c4c1377a43019797ee",
+     "url": null
+    }
+   ]
+  },
+  {
+   "id": "OD1",
+   "severity": "Low",
+   "area": "implementation",
+   "title": "Owner-reversible: TKT-651 D6 retires the reserve key on the coded 400 although a created order row stays",
+   "status": "open",
+   "blocking": false,
+   "resolution": "The prepared brief's literal branch was \"if an order can exist, keep the key\". The orchestrator settled shaping question Q1 by the ADR-024 reading that the owner accepted for 402: Inventory refuses to finalize a released claim, so no order can complete or charge behind the old key. Trade-off: the buyer can retry at once; the created order stays for recovery (R1). A reversal is a product correction and needs a new member ticket.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "TKT-651 D6 (backlog decision)",
+     "url": null,
+     "ref": {
+      "key": "TKT-651",
+      "digest": "6f51fa24b50b7ee42b9f1173415a34e9801395f28480e7162fb9f556852a3ac4"
+     }
+    }
+   ]
+  },
+  {
+   "id": "OD2",
+   "severity": "Medium",
+   "area": "implementation",
+   "title": "Owner-reversible: TKT-651 D8 extends invalid_payment_token and 202 release_pending to partner checkouts",
+   "status": "open",
+   "blocking": false,
+   "resolution": "POST /partners/orders shares executeCheckout, so partners now get code invalid_payment_token after a released token refusal and 202 release_pending when the release fails. This changes an external partner contract beyond COS-2. Routed partner tests and ADR-069 pin it. A reversal (code-less partner answers) needs a new member ticket.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "TKT-651 plan (D8)",
+     "url": null,
+     "ref": {
+      "key": "TKT-651",
+      "digest": "4373448a704b0bafa1d2ed6f06fac9a82e1a994755ef2c832b6ee031c4053be5"
+     }
+    },
+    {
+     "label": "ADR-069 amendment (TKT-651)",
+     "url": "https://github.com/mathd/ticketing_system/blob/8c24c17e7e9c1954bb0ea514a6bd899858cd4bc4/docs/adr/ADR-069-opaque-payment-tokens-and-exchange-upgrade-instruments.md#L9"
+    }
+   ]
+  },
+  {
+   "id": "OD3",
+   "severity": "Low",
+   "area": "implementation",
+   "title": "Owner-reversible: TKT-653 D7 locks the inputs only while a Reserve request is pending",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "The approved brief asked for the pending lock. After a hold installs, Quantity and the seat buttons are editable again, so the input can show other terms than the held Pay amount; the amount and reservation stay correct. TKT-660 holds the options.",
+   "followup": "TKT-660",
+   "evidence": [
+    {
+     "label": "TKT-653 readiness (D7)",
+     "url": null,
+     "ref": {
+      "key": "TKT-653",
+      "digest": "34738ad8a59b8cce16890e65618b372131afab6146e12803bac71d871aa0137b"
+     }
+    }
+   ]
+  },
+  {
+   "id": "OD4",
+   "severity": "Low",
+   "area": "verification",
+   "title": "Owner-reversible: TKT-606 D18 replaced the approved 16-hog load harness with a CPU-pinned harness",
+   "status": "open",
+   "blocking": false,
+   "resolution": "The approved harness gave no red run on the unfixed tree in 3 runs, and stronger CPU-only load also passed. The orchestrator returned the ticket to Planning with a harness pinned to one core (8 hogs, --maxWorkers=15), which reproduced the failure. Plan-review round 4 reviewed it (see RETRO-A3).",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "TKT-606 D18",
+     "url": null,
+     "ref": {
+      "key": "TKT-606",
+      "digest": "716c8b7fe63d95da06e3dbeee94a593e5bb685945addabbdc765edff4032a553"
+     }
+    }
+   ]
+  },
+  {
+   "id": "OD5",
+   "severity": "Low",
+   "area": "verification",
+   "title": "Owner-reversible: TKT-606 D19 set testTimeout and hookTimeout to 45,000 ms",
+   "status": "open",
+   "blocking": false,
+   "resolution": "The plan's high-duration fallback fired: a diagnostic run passed one test at 10,647 ms, above the 10,000 ms trigger for 30,000 ms. 45,000 ms keeps the 3x margin rule; the largest passing test on the candidate is 7,296 ms (C6). Trade-off: a hung test takes up to 45 s to fail.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "TKT-606 D19",
+     "url": null,
+     "ref": {
+      "key": "TKT-606",
+      "digest": "c30d1422d31981dc65ec68323b7c63be992028e6f39d1ed666c5b12706cb8ad3"
+     }
+    }
+   ]
+  },
+  {
+   "id": "OD6",
+   "severity": "Low",
+   "area": "verification",
+   "title": "Owner-reversible: TKT-655 D9 narrows the reservation-method mutation claim to the GA replay path",
+   "status": "open",
+   "blocking": false,
+   "resolution": "An executed run showed that the existing seated TKT-644 case also catches the mutation, so the new assertions are the only detector on the GA path, not on the whole file. D9 corrects the D8 claim; no test changed.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "TKT-655 D9",
+     "url": null,
+     "ref": {
+      "key": "TKT-655",
+      "digest": "bd7d230fbe0e8debfbf99901e9f4bacfbe5a946f78e21d84148e17fc8262b5d6"
+     }
+    }
+   ]
+  },
+  {
+   "id": "OD7",
+   "severity": "Low",
+   "area": "verification",
+   "title": "Owner-reversible: TKT-651 D13 accepts seven fresh-stack smoke runs as the repeat evidence",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "The smoke checkout test uses literal idempotency keys, so a second run on one stack fails for a fixture reason. A fresh stack per run gives stronger isolation. Per-run keys are TKT-665.",
+   "followup": "TKT-665",
+   "evidence": [
+    {
+     "label": "TKT-651 D13",
+     "url": null,
+     "ref": {
+      "key": "TKT-651",
+      "digest": "b023ebf05b3ac83149435919cd4b4e8f8534d8f18df28f7453fef8c0ad04a0c2"
+     }
+    }
+   ]
+  },
+  {
+   "id": "OD8",
+   "severity": "Medium",
+   "area": "verification",
+   "title": "Owner-reversible: TKT-659 D8 reads COS-1 \"supported\" as \"a maintained spec exists\", so two seated flows have component proof only",
+   "status": "open",
+   "blocking": false,
+   "resolution": "The seated pending-Reserve lock (TKT-653) and the seated 400 retry (TKT-651) have no host Chrome spec (C11). The maintained harnesses could express both, but the member plans kept them at component tier and the closure adds no test (D8). Flows that no fixture can inject (Catalog pin_unavailable, real 202 payment_unknown) are a different case. The owner can ratify the reading, or reverse it; a reversal files a ticket for both seated specs and the close waits on that choice (VER2, VER-A1).",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "TKT-659 plan-final, D8 (COS-1 reading) and D9",
+     "url": null,
+     "ref": {
+      "key": "TKT-659",
+      "digest": "ae566c4d3c22dd50806dbdbea478853fa942d71d46a98a47673f78ccb15cd570"
+     }
+    },
+    {
+     "label": "Decision audit result, verification",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "aab790494515bd4788131322a29446b4149119119456a79f664951d57b9a5357"
+     }
+    }
+   ]
+  },
+  {
+   "id": "OD9",
+   "severity": "Low",
+   "area": "retrospective",
+   "title": "Owner-reversible: the brief's model routing follows the owner's uncommitted config",
+   "status": "open",
+   "blocking": false,
+   "resolution": "Plan gemini-4-neon, planReview and implement claude-opus-5-5, aiReview gemini-4-neon; all four sprint review areas use gemini-4-neon. The committed config at the candidate names other models (plan gpt-6.1-sol, implement sonnet-5.5, aiReview gpt-6.1-sol). The approved brief says that the owner can reverse this resolution.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Approved S-9 brief (sprint-brief)",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "197dbc3d8c18212ec6be5e44f54637c90b95520ddba8f30e2080626c249a13e6"
+     }
+    }
+   ]
+  },
+  {
+   "id": "OD10",
+   "severity": "Low",
+   "area": "retrospective",
+   "title": "The orchestrator plan-amendment waiver that seven members cite has no board record",
+   "status": "open",
+   "blocking": false,
+   "resolution": "Seven member plan-review dispositions cite an owner waiver that lets the orchestrator apply accepted plan-review findings itself. The waiver exists only in the agent's memory, with no board digest. The owner can confirm or revoke it.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Initial lens result, retrospective",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "e348b009bb7e086a9b63ae5c09292741453e1a9fb4ea9da6287dda6e3ae34348"
+     }
+    }
+   ]
+  },
+  {
+   "id": "IMPL1",
+   "severity": "Low",
+   "area": "implementation",
+   "title": "Missed simplification cut: the 402 and 400 retry scenarios in checkout.mjs repeat about 70 lines",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Test-helper refactor with no behavior change; TKT-658 kept it out on purpose to avoid browser-hook churn.",
+   "followup": "TKT-667",
+   "evidence": [
+    {
+     "label": "Initial lens result, implementation",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "6eb23c22386e50d9921e3a5f4f3e84b8506b090a8537fa04db02945c637a256d"
+     }
+    },
+    {
+     "label": "Round 1 implementation record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "f64534afe6609419e17cf3762cdef9d20c2c56d587ab52f9143580077a37177e"
+     }
+    }
+   ]
+  },
+  {
+   "id": "IMPL2",
+   "severity": "Nit",
+   "area": "implementation",
+   "title": "Missed simplification cut: publicGASoldOut and seatedHoldSpent repeat the same Inventory 409 decoder",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Source refactor with no behavior change.",
+   "followup": "TKT-667",
+   "evidence": [
+    {
+     "label": "Initial lens result, implementation",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "6eb23c22386e50d9921e3a5f4f3e84b8506b090a8537fa04db02945c637a256d"
+     }
+    },
+    {
+     "label": "Round 1 implementation record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "f64534afe6609419e17cf3762cdef9d20c2c56d587ab52f9143580077a37177e"
+     }
+    }
+   ]
+  },
+  {
+   "id": "IMPL3",
+   "severity": "Nit",
+   "area": "implementation",
+   "title": "ADR-024 summary of retirement triggers omits the coded 400 (same defect as DOC2)",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Docs only; the closure changes no file outside docs/sprints/S-9/.",
+   "followup": "TKT-666",
+   "evidence": [
+    {
+     "label": "Initial lens result, implementation",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "6eb23c22386e50d9921e3a5f4f3e84b8506b090a8537fa04db02945c637a256d"
+     }
+    },
+    {
+     "label": "Round 1 implementation record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "f64534afe6609419e17cf3762cdef9d20c2c56d587ab52f9143580077a37177e"
+     }
+    }
+   ]
+  },
+  {
+   "id": "IMPL-A1",
+   "severity": "Low",
+   "area": "implementation",
+   "title": "ADR-024:281-282 says TKT-627 owns the replay-expiry pins; TKT-652 showed that it does not",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Docs only. TKT-652 left the matching note on TKT-627.",
+   "followup": "TKT-666",
+   "evidence": [
+    {
+     "label": "Round 1 implementation record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "f64534afe6609419e17cf3762cdef9d20c2c56d587ab52f9143580077a37177e"
+     }
+    }
+   ]
+  },
+  {
+   "id": "IMPL-A2",
+   "severity": "Nit",
+   "area": "implementation",
+   "title": "The ADR register lists ADR-024 and ADR-069 as plain Accepted after S-9 amendments (same defect as DOC1)",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Retrieval index only.",
+   "followup": "TKT-666",
+   "evidence": [
+    {
+     "label": "Round 1 implementation record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "f64534afe6609419e17cf3762cdef9d20c2c56d587ab52f9143580077a37177e"
+     }
+    }
+   ]
+  },
+  {
+   "id": "DOC1",
+   "severity": "Low",
+   "area": "documentation",
+   "title": "ADR register row for ADR-069 (and ADR-024) does not show the amendments",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Docs only; deferred with IMPL-A2.",
+   "followup": "TKT-666",
+   "evidence": [
+    {
+     "label": "Initial lens result, documentation",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "bd46eb4b0c7186db582e7e884a450bba71c6bebacc05159090c6216e1986ef41"
+     }
+    },
+    {
+     "label": "Round 1 documentation record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "f69f948e3025e33832272e78831912534d420f93d8ed968028d536a8a6952470"
+     }
+    }
+   ]
+  },
+  {
+   "id": "DOC2",
+   "severity": "Low",
+   "area": "documentation",
+   "title": "ADR-024:248-251 lists only 402 and the qualifying 408 as retirement triggers",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Docs only; deferred with IMPL3.",
+   "followup": "TKT-666",
+   "evidence": [
+    {
+     "label": "Initial lens result, documentation",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "bd46eb4b0c7186db582e7e884a450bba71c6bebacc05159090c6216e1986ef41"
+     }
+    },
+    {
+     "label": "Round 1 documentation record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "f69f948e3025e33832272e78831912534d420f93d8ed968028d536a8a6952470"
+     }
+    }
+   ]
+  },
+  {
+   "id": "DOC3",
+   "severity": "Low",
+   "area": "documentation",
+   "title": "ADR-024:217 cites store.go:167-176 for Claim.expired(); the function is at store.go:256-265 (pre-existing citation)",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Pre-existing since TKT-273, in a file that S-9 amended. Docs only.",
+   "followup": "TKT-666",
+   "evidence": [
+    {
+     "label": "Initial lens result, documentation",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "bd46eb4b0c7186db582e7e884a450bba71c6bebacc05159090c6216e1986ef41"
+     }
+    },
+    {
+     "label": "Round 1 documentation record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "f69f948e3025e33832272e78831912534d420f93d8ed968028d536a8a6952470"
+     }
+    }
+   ]
+  },
+  {
+   "id": "DOC4",
+   "severity": "Low",
+   "area": "documentation",
+   "title": "The packet gives 640 PASS lines and 57 input files; the receipts have 723 and 54",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "This report uses the receipt counts: 723 PASS lines and 0 FAIL in browser.log (C3), and 54 files in inputs.sha256. The frozen packet is not changed.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Initial lens result, documentation",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "bd46eb4b0c7186db582e7e884a450bba71c6bebacc05159090c6216e1986ef41"
+     }
+    },
+    {
+     "label": "Round 1 documentation record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "f69f948e3025e33832272e78831912534d420f93d8ed968028d536a8a6952470"
+     }
+    },
+    {
+     "label": "Receipt in evidence/browser.log.gz, uncompressed sha256 2cf6b04503e372ea7f9857e344a9acef03c0c2440edf7220a56c1b14d5c44479",
+     "url": null
+    },
+    {
+     "label": "Receipt in evidence/inputs.sha256.gz, uncompressed sha256 65537f2630775547d43b9a6c856b6b3f2929ce5e2e9e338dfb70c03bf691a128",
+     "url": null
+    }
+   ]
+  },
+  {
+   "id": "DOC-A1",
+   "severity": "Low",
+   "area": "documentation",
+   "title": "The audit draft had internal contradictions while the round was incomplete",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "In this version C10 is passed with the four area records, the documentation area counts match the DOC risks, and the review convergence measurement counts the completed calls and names the ninth report-check call.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Decision audit result, documentation",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a129d373cae0b6708adb3f41fed0b3c73e2964b50830dc3870802205c73ad7e7"
+     }
+    },
+    {
+     "label": "Round 1 documentation record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "f69f948e3025e33832272e78831912534d420f93d8ed968028d536a8a6952470"
+     }
+    }
+   ]
+  },
+  {
+   "id": "DOC-A2",
+   "severity": "Low",
+   "area": "documentation",
+   "title": "The draft's sprint goal was the brief text, not the goal that the board returns",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "sprint.goal is now the exact board string.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Decision audit result, documentation",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a129d373cae0b6708adb3f41fed0b3c73e2964b50830dc3870802205c73ad7e7"
+     }
+    },
+    {
+     "label": "Round 1 documentation record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "f69f948e3025e33832272e78831912534d420f93d8ed968028d536a8a6952470"
+     }
+    }
+   ]
+  },
+  {
+   "id": "DOC-A3",
+   "severity": "Low",
+   "area": "documentation",
+   "title": "Long measurement values in no-wrap cells made the tables overflow",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "Baseline and candidate values are now short figures; the detail is in the observation. The page check found no horizontal overflow at narrow and desktop widths.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Decision audit result, documentation",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a129d373cae0b6708adb3f41fed0b3c73e2964b50830dc3870802205c73ad7e7"
+     }
+    },
+    {
+     "label": "Round 1 documentation record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "f69f948e3025e33832272e78831912534d420f93d8ed968028d536a8a6952470"
+     }
+    }
+   ]
+  },
+  {
+   "id": "DOC-A4",
+   "severity": "Low",
+   "area": "documentation",
+   "title": "ADR-024:281-282 keeps the TKT-627 pin-ownership claim that TKT-652 invalidated (same defect as IMPL-A1)",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Docs only.",
+   "followup": "TKT-666",
+   "evidence": [
+    {
+     "label": "Decision audit result, documentation",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a129d373cae0b6708adb3f41fed0b3c73e2964b50830dc3870802205c73ad7e7"
+     }
+    },
+    {
+     "label": "Round 1 documentation record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "f69f948e3025e33832272e78831912534d420f93d8ed968028d536a8a6952470"
+     }
+    }
+   ]
+  },
+  {
+   "id": "VER1",
+   "severity": "Medium",
+   "area": "verification",
+   "title": "The rewritten seated smoke fixture (TKT-658 Cut 7) had no mutation and no repeats",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "New evidence on the candidate in a private copy: the mutated build fails both subtests, and 8 of 8 restored runs pass (C8).",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Initial lens result, verification",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "af75a4b7aa4d31e4b88d907c5adc8db0da744c3d1ab8219ff32a8f529ac47725"
+     }
+    },
+    {
+     "label": "TKT-659 D12: VER1 evidence and the attempt-1 incident",
+     "url": null,
+     "ref": {
+      "key": "TKT-659",
+      "digest": "4b3995b86620f67d5be2d7e23062b6804d8be614548b158108ee16a1c7f17fdc"
+     }
+    },
+    {
+     "label": "Receipt in evidence/ver1/ver1-summary.json.gz, uncompressed sha256 6ad8a030e0d42699043e47f411cbc07a6caa571b7104a3c4c1377a43019797ee",
+     "url": null
+    },
+    {
+     "label": "Round 1 verification record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6a4888f180a10bda4033d0489c79cfc00bf47ef21abb02645fc78c495d1fedb"
+     }
+    }
+   ]
+  },
+  {
+   "id": "VER2",
+   "severity": "Low",
+   "area": "verification",
+   "title": "The packet's reading of COS-1 \"supported\" hid which seated flows the harnesses could express",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "C3, C5 and C11 separate the flows that no fixture can inject (pin_unavailable, real 202 payment_unknown) from the seated flows that member plans kept at component tier (TKT-651 seated 400, TKT-653 seated pending lock). OD8 takes the reading to the owner.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Initial lens result, verification",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "af75a4b7aa4d31e4b88d907c5adc8db0da744c3d1ab8219ff32a8f529ac47725"
+     }
+    },
+    {
+     "label": "Round 1 verification record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6a4888f180a10bda4033d0489c79cfc00bf47ef21abb02645fc78c495d1fedb"
+     }
+    }
+   ]
+  },
+  {
+   "id": "VER3",
+   "severity": "Low",
+   "area": "verification",
+   "title": "browser.log has 723 PASS lines, not 640",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "C3 uses the whitespace-tolerant count: 723 PASS (640 + 83) and 0 FAIL.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Initial lens result, verification",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "af75a4b7aa4d31e4b88d907c5adc8db0da744c3d1ab8219ff32a8f529ac47725"
+     }
+    },
+    {
+     "label": "Receipt in evidence/browser.log.gz, uncompressed sha256 2cf6b04503e372ea7f9857e344a9acef03c0c2440edf7220a56c1b14d5c44479",
+     "url": null
+    },
+    {
+     "label": "Round 1 verification record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6a4888f180a10bda4033d0489c79cfc00bf47ef21abb02645fc78c495d1fedb"
+     }
+    }
+   ]
+  },
+  {
+   "id": "VER-A1",
+   "severity": "Medium",
+   "area": "verification",
+   "title": "TKT-659 D8 was missing from the owner-reversible decision list",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "The cutoff scan covered only the eight Done members. This report lists D8 as OD8 with both seated gaps and the feasibility evidence, and the close question names it for the owner to ratify or reverse.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Decision audit result, verification",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "aab790494515bd4788131322a29446b4149119119456a79f664951d57b9a5357"
+     }
+    },
+    {
+     "label": "TKT-659 plan-final, D8 (COS-1 reading) and D9",
+     "url": null,
+     "ref": {
+      "key": "TKT-659",
+      "digest": "ae566c4d3c22dd50806dbdbea478853fa942d71d46a98a47673f78ccb15cd570"
+     }
+    },
+    {
+     "label": "Round 1 verification record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "a6a4888f180a10bda4033d0489c79cfc00bf47ef21abb02645fc78c495d1fedb"
+     }
+    }
+   ]
+  },
+  {
+   "id": "RETRO-1",
+   "severity": "Low",
+   "area": "retrospective",
+   "title": "Closeout and packet durations differ from the board, and the operations ledger has defective timestamps",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "All Planning and Building totals in this report come from metrics-at-cutoff.json; sub-stage times are n/a.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Initial lens result, retrospective",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "e348b009bb7e086a9b63ae5c09292741453e1a9fb4ea9da6287dda6e3ae34348"
+     }
+    },
+    {
+     "label": "Round 1 retrospective record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "0443fbfedeed9c9462990a97a88b57c404497e6fe0831e5836278525d34e0948"
+     }
+    },
+    {
+     "label": "Receipt in evidence/metrics-at-cutoff.json.gz, uncompressed sha256 792ea8bf89cfb63abb2c387da0d766824b575ca52b8f411a545053f913138154",
+     "url": null
+    }
+   ]
+  },
+  {
+   "id": "RETRO-2",
+   "severity": "Low",
+   "area": "retrospective",
+   "title": "Closeouts omit defect classes and the below-threshold fixes without re-review; the waiver has no board record",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "The retrospective summary gives the reconstructed defect classes and the fixes without re-review; OD10 takes the waiver to the owner.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Initial lens result, retrospective",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "e348b009bb7e086a9b63ae5c09292741453e1a9fb4ea9da6287dda6e3ae34348"
+     }
+    },
+    {
+     "label": "Round 1 retrospective record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "0443fbfedeed9c9462990a97a88b57c404497e6fe0831e5836278525d34e0948"
+     }
+    }
+   ]
+  },
+  {
+   "id": "RETRO-A1",
+   "severity": "Low",
+   "area": "retrospective",
+   "title": "Seven of eight members have no ai-review summary, and the stated audit streak of 8 is wrong",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "The AI-review measurement gives the reconstructed decision-audit yield (4 findings in 3 stories) and the real streak, 3.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Round 1 retrospective record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "0443fbfedeed9c9462990a97a88b57c404497e6fe0831e5836278525d34e0948"
+     }
+    }
+   ]
+  },
+  {
+   "id": "RETRO-A2",
+   "severity": "Low",
+   "area": "retrospective",
+   "title": "26 planning and plan-review decisions in six members were not posted as kind=decision",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "Disclosed in the retrospective summary; candidate P4 proposes a check.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Round 1 retrospective record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "0443fbfedeed9c9462990a97a88b57c404497e6fe0831e5836278525d34e0948"
+     }
+    }
+   ]
+  },
+  {
+   "id": "RETRO-A3",
+   "severity": "Low",
+   "area": "retrospective",
+   "title": "TKT-606 plan-review round 4 used gpt-6.2-sol in place of the brief's planReview model",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "Disclosed: the orchestrator (claude-opus-5-5, the planReview model) wrote plan v4 itself, so the review went to a third model. Independence was kept, but the owner did not approve the change before it happened.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Round 1 retrospective record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "0443fbfedeed9c9462990a97a88b57c404497e6fe0831e5836278525d34e0948"
+     }
+    }
+   ]
+  },
+  {
+   "id": "RETRO-A4",
+   "severity": "Low",
+   "area": "retrospective",
+   "title": "TKT-658 plan-final added Cuts 2, 6, 7 and 8 under materialChange false, with no second plan review",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "Disclosed in the Sprint diff size measurement. gemini-4-neon reviewed the implemented diff at ai-review with 0 findings, and C8 adds the missing Cut 7 mutation.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Round 1 retrospective record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "0443fbfedeed9c9462990a97a88b57c404497e6fe0831e5836278525d34e0948"
+     }
+    }
+   ]
+  },
+  {
+   "id": "RETRO-A5",
+   "severity": "Low",
+   "area": "retrospective",
+   "title": "Owner-reversible decisions were listed without plain-language explanations",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "OD1 to OD10 state each choice and its trade-off. Also: TKT-657 D7 ran a third gate attempt on host-load timeouts (the brief allows one rerun only for the listed flakes) before the dev-stack restart loop was found and the owner was asked.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Round 1 retrospective record",
+     "url": null,
+     "ref": {
+      "key": "S-9",
+      "digest": "0443fbfedeed9c9462990a97a88b57c404497e6fe0831e5836278525d34e0948"
+     }
+    }
+   ]
+  }
+ ],
+ "followups": [
+  {
+   "key": "TKT-660",
+   "title": "The quantity input and seat map stay editable while a hold is active, so the input can show other terms than the held Pay amount",
+   "reason": "OD3 (TKT-653 D7)."
+  },
+  {
+   "key": "TKT-661",
+   "title": "An invalid payment token leaves a created order and an unresolved payments operation that recovery parks for an operator; Stripe never maps to this refusal",
+   "reason": "R1 (TKT-651 shaping)."
+  },
+  {
+   "key": "TKT-662",
+   "title": "A named-seat replay of a fully refunded seated claim may answer success and re-pin seats that now belong to another buyer (not executed)",
+   "reason": "R2 (TKT-654 shaping)."
+  },
+  {
+   "key": "TKT-663",
+   "title": "Decide Dependabot batching for shared Go dependencies (ADR-035 trigger met: five Goose PRs failed check-dep-drift)",
+   "reason": "Scope item TKT-657 (plan review)."
+  },
+  {
+   "key": "TKT-664",
+   "title": "gateway/go.mod: mark otel sdk and trace as direct so `go work sync` leaves the tree clean",
+   "reason": "Scope item TKT-657 (D6)."
+  },
+  {
+   "key": "TKT-665",
+   "title": "Test hygiene from S-9: per-run smoke checkout keys, an unused HoldPicker test default, an unread Commerce stub counter",
+   "reason": "OD7 (TKT-651 D13) and the TKT-659 pre-cutoff review."
+  },
+  {
+   "key": "TKT-666",
+   "title": "ADR-024 and the ADR register lag the S-9 amendments (stale citation, incomplete retirement list, TKT-627 pin ownership, register rows)",
+   "reason": "DOC1, DOC2, DOC3, DOC-A4, IMPL3, IMPL-A1, IMPL-A2. Filed from this review."
+  },
+  {
+   "key": "TKT-667",
+   "title": "Two helpers missed by the S-9 simplification: checkout.mjs retry scenarios and the Commerce 409 coded-refusal decoder",
+   "reason": "IMPL1, IMPL2. Filed from this review."
+  },
+  {
+   "key": "TKT-505",
+   "title": "A buyer can take a second hold while their first checkout's outcome is still unknown (TKT-289 incidental)",
+   "reason": "R3 (excluded by the brief)."
+  }
+ ],
+ "retrospective": {
+  "summary": "All eight delivered members passed AI review in one round; plan review took 1 to 4 rounds. No Critical or High finding in any member round or in this review. Two outliers took 51.5% of the eight members' active time: TKT-657 and TKT-606. One environmental cause drove both: two of the owner's dev containers restarted about 7,340 times and used about 5 of 16 cores. That caused three failed TKT-657 gates and the 32m44s owner wait, and it spoiled the TKT-606 shaping baseline (the D18 re-plan and the round-4 cap). The repeated defect classes, from the review records (closeouts omit them, RETRO-2): fixture or command assumptions not checked at plan time (6 stories), overstated ADR claims about test pins (4), copied tests (3), invalidated decisions not superseded (3; the decision-audit lens caught all three), and below-threshold fixes without the cost test (8).\n\nRecord gaps (RETRO-1, RETRO-2, RETRO-A1 to RETRO-A4). Use board durations: the operations ledger has inverted and blank start times. No closeout has a defect-classes line, and \"overrides: none\" hides the below-threshold fixes that had no re-review: 53 of 58 plan-review findings and 8 of 8 AI-review findings were fixed, and two extra gate runs and one browser run were spent on Low findings of approved PRs (TKT-606, TKT-654). Seven of eight members have no ai-review summary; the decision-audit lens found 4 findings in 3 stories, and the audit streak at the end of S-9 is 3, not 8, so S-10 must not apply the streak-10 removal rule. 26 planning and plan-review decisions in six members are only in plan prose, not kind=decision comments. TKT-606 round 4 used gpt-6.2-sol because the orchestrator wrote plan v4. TKT-658 plan-final added about 170 of its 185 removed lines under materialChange false. The closure added its own incident: VER1 attempt 1 changed the reviewed worktree for about 20 s while two audits ran (R5).\n\nData cutoff 2026-12-06T20:15:37Z. Board status time, not active work: Planning 5h25m09s and Building 11h42m51s over the eight members, PO Review 4m14s, sprint wall time 19h08m06s. Implementation, review and CI-wait sub-totals: n/a, the ledger cannot separate them. Verification on the candidate: preflight 18:44:09Z, then serial runs 19:06:03Z to 20:15:13Z (about 69 minutes), plus the VER1 run 20:32:13Z to 20:34:33Z. Zero paid calls. TKT-659 work after the cutoff is excluded.\n\nEvery candidate below is a proposal. The owner has not selected any (humanChoice pending).",
+  "candidates": [
+   {
+    "id": "P1",
+    "type": "process",
+    "observation": "TKT-657 lost three gates and a 32m44s owner wait, and TKT-606 lost its shaping baseline, to two dev containers that restarted about 7,340 times (about 5 of 16 cores). The WSL distro looked idle.",
+    "proposal": "Before a gate rerun or a load-shaping run, check container restart counts and Docker VM load (about 2 s). Fix or stop a looping dev stack first. Destination: docs/development.md and the sdlc-ticket shaping guidance.",
+    "recommendation": "adopt",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Initial lens result, retrospective",
+      "url": null,
+      "ref": {
+       "key": "S-9",
+       "digest": "e348b009bb7e086a9b63ae5c09292741453e1a9fb4ea9da6287dda6e3ae34348"
+      }
+     },
+     {
+      "label": "TKT-657 closeout",
+      "url": null,
+      "ref": {
+       "key": "TKT-657",
+       "digest": "f24112de4b917de90d3b3e8b506cfffc3adeb0cf1b8f38779a6627a202d8edbb"
+      }
+     },
+     {
+      "label": "TKT-606 closeout",
+      "url": null,
+      "ref": {
+       "key": "TKT-606",
+       "digest": "cbdcb46b9904609bb2f6c4dded552ca91eb67b51fc26c773d2e24c57bd0f795a"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P2",
+    "type": "skill",
+    "observation": "53 of 58 plan-review findings (34 of 39 Low) and 8 of 8 AI-review findings were fixed, with no cost-test line. Low fixes on approved PRs cost two extra gate runs and one browser run (TKT-606, TKT-654). This repeats S-8 P7.",
+    "proposal": "Enforce the two-fact cost test on each below-threshold disposition, and default Low findings on an APPROVE/APPROVE AI review to noted unless a COS fails without the fix. Destination: sdlc-ticket references/reviews.md and review_round.py.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Initial lens result, retrospective",
+      "url": null,
+      "ref": {
+       "key": "S-9",
+       "digest": "e348b009bb7e086a9b63ae5c09292741453e1a9fb4ea9da6287dda6e3ae34348"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P3",
+    "type": "skill",
+    "observation": "TKT-654 and TKT-651 copied pre-sprint tests for one new input class (96, 28, 56 and 113 lines). The TKT-658 drafter proposed −14 lines; the plan-review lenses found about 170 of the final −185 by diffing new tests against their pre-sprint siblings.",
+    "proposal": "In simplification.md, diff each new sprint test against the nearest pre-sprint test; a one-input variant becomes a table row. Add the table-extension preference to docs/testing.md.",
+    "recommendation": "adopt",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Initial lens result, retrospective",
+      "url": null,
+      "ref": {
+       "key": "S-9",
+       "digest": "e348b009bb7e086a9b63ae5c09292741453e1a9fb4ea9da6287dda6e3ae34348"
+      }
+     },
+     {
+      "label": "TKT-658 closeout",
+      "url": null,
+      "ref": {
+       "key": "TKT-658",
+       "digest": "f587981571099db071ad60e72f539939012db5ba436cbee7f72933b3623c592a"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P4",
+    "type": "skill",
+    "observation": "Record drift across members: no defect-classes line in 8 of 8 closeouts, no ai-review summary in 7 of 8, 26 decisions not posted as kind=decision, a waiver with no board record, a runtime model substitution (TKT-606 round 4), and an unlogged post-build edit that caused the only AI-review Medium (TKT-652 D1).",
+    "proposal": "Add a deterministic closeout check (review_round.py or a closeout checker) for kind=decision records and Decision log lines, the ai-review summary with the yield and streak reset, defect-classes and overrides lines, board digests for waivers, and routing of a material re-plan to the plan model. Measure in S-10: 100% presence and zero unapproved model changes.",
+    "recommendation": "adopt",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Initial lens result, retrospective",
+      "url": null,
+      "ref": {
+       "key": "S-9",
+       "digest": "e348b009bb7e086a9b63ae5c09292741453e1a9fb4ea9da6287dda6e3ae34348"
+      }
+     },
+     {
+      "label": "Round 1 retrospective record",
+      "url": null,
+      "ref": {
+       "key": "S-9",
+       "digest": "0443fbfedeed9c9462990a97a88b57c404497e6fe0831e5836278525d34e0948"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P5",
+    "type": "process",
+    "observation": "TKT-659 VER1 attempt 1 mutated the reviewed worktree while lenses ran; attempt 2 was a blind mutation because the smoke images copy the host-built bin/gate binary.",
+    "proposal": "Run sprint-review mutations only in a private copy of the candidate, and run make build-gate-linux after the mutation and after the restore; record both binary hashes. Destination: sdlc-sprint-review verification guidance and docs/testing.md.",
+    "recommendation": "adopt",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "TKT-659 D12: VER1 evidence and the attempt-1 incident",
+      "url": null,
+      "ref": {
+       "key": "TKT-659",
+       "digest": "4b3995b86620f67d5be2d7e23062b6804d8be614548b158108ee16a1c7f17fdc"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P6",
+    "type": "skill",
+    "observation": "The cutoff owner-choices scan listed only the eight Done members, so the closure ticket's own owner-reversible decision (TKT-659 D8) was missing from the packet (VER-A1).",
+    "proposal": "The cutoff scan reads every sprint member, the closure task included.",
+    "recommendation": "adopt",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Decision audit result, verification",
+      "url": null,
+      "ref": {
+       "key": "S-9",
+       "digest": "aab790494515bd4788131322a29446b4149119119456a79f664951d57b9a5357"
+      }
+     },
+     {
+      "label": "TKT-659 plan-final, D8 (COS-1 reading) and D9",
+      "url": null,
+      "ref": {
+       "key": "TKT-659",
+       "digest": "ae566c4d3c22dd50806dbdbea478853fa942d71d46a98a47673f78ccb15cd570"
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "decision": {
+  "approval": {
+   "status": "pending",
+   "approver": null,
+   "decidedAt": null,
+   "ref": null,
+   "sprint": null,
+   "scopeDigest": null,
+   "candidate": null,
+   "reportDigest": null,
+   "reportUrl": null,
+   "tag": null,
+   "note": "The owner approves the exact sprint (S-9), scope digest, candidate and report HTML digest after publication, and ratifies or reverses each of OD1 to OD10. No tag is planned. A bounded gemini-4-neon report check runs on the final bytes before the merge; its result is in the S-9 report-check record."
+  },
+  "tagPublication": {
+   "status": "not_required",
+   "tag": null,
+   "candidate": null,
+   "object": null,
+   "verifiedAt": null,
+   "evidence": []
+  }
+ }
+}
