@@ -33,7 +33,9 @@ const READY_MS = 30_000;
 // ceiling and not a seat count (ADR-031).
 const GA_CAPACITY = 50;
 const SEAT = 'Stalls/A/1';
-const SEAT_BUTTON = /^Stalls, row A, seat 1, (Available|Selected)$/;
+// Unavailable is included so that, if the occupancy poll marks the seat taken, the
+// check below reads its label at once instead of waiting for the locator timeout.
+const SEAT_BUTTON = /^Stalls, row A, seat 1, (Available|Selected|Unavailable)$/;
 const stamp = Date.now();
 const identifier = `seated-spent-${stamp}@example.test`;
 const password = 'correct horse battery staple';
@@ -213,7 +215,7 @@ try {
   check('first Reserve: the lost response shows Quantity unavailable', (await statusText()) === 'Quantity unavailable');
   check('first Reserve: no checkout form', (await page.locator('.checkout-form').count()) === 0);
 
-  // R1-9: the seat must still be selected and Reserve enabled, so a poll race reports itself.
+  // The seat must still be selected and Reserve enabled, so a poll race reports itself.
   check(
     'before the same-key press: the seat is still selected',
     (await seat.getAttribute('aria-pressed')) === 'true',

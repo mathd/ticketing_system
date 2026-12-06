@@ -857,8 +857,8 @@ func (p *Postgres) CreateSeatHold(ctx context.Context, org, slot, ticketType uui
 //
 // It moves the claim to 'expired', appends one expiry history row, and releases the
 // claim's live seat rows, in that order. It does not commit. The caller commits through
-// commitAvailability and then returns ErrConflict, so the three writes commit together
-// and invalidation follows the commit (ADR-044).
+// commitAvailability and then returns ErrSeatClaimSpent (it wraps ErrConflict), so the
+// three writes commit together and invalidation follows the commit (ADR-044).
 //
 // It does not reconcile a pending capacity target, and it does not check that the claim
 // UPDATE changed a row. Both match the behaviour before this function existed. TKT-627
