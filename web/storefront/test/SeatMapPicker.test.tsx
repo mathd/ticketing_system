@@ -243,6 +243,43 @@ describe('SeatMapPicker', () => {
     expect((screen.getByRole('button', { name: /Balcony, row B, seat 1/ }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  // TKT-653. HoldPicker passes its in-flight lock here. The prop is optional, so every
+  // other test in this file mounts with no prop and proves the default stays false.
+  it('disables free seat buttons and ignores clicks when disabled is true', async () => {
+    const onChange = vi.fn();
+    vi.stubGlobal('fetch', stubFetch(geometry(), occupancy(['Balcony/B/1'])));
+    render(
+      <SeatMapPicker
+        ref={handle}
+        organizerId={ORG}
+        slotId={SLOT}
+        seatMapId={MAP}
+        locale="en"
+        onSelectionChange={onChange}
+        disabled
+      />,
+    );
+
+    const freeA1 = await screen.findByRole('button', { name: /Stalls, row A1, seat 1, Available/ }) as HTMLButtonElement;
+    const freeA2 = screen.getByRole('button', { name: /Stalls, row A2, seat 1, Available/ }) as HTMLButtonElement;
+    const freeB2 = screen.getByRole('button', { name: /Balcony, row B, seat 2, Available/ }) as HTMLButtonElement;
+    const takenB1 = screen.getByRole('button', { name: /Balcony, row B, seat 1, Unavailable/ }) as HTMLButtonElement;
+
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith({ seats: [], claimable: false }));
+    onChange.mockClear();
+
+    for (const button of [freeA1, freeA2, freeB2]) {
+      expect(button.disabled).toBe(true);
+      expect(button.getAttribute('aria-pressed')).toBe('false');
+    }
+    expect(takenB1.disabled).toBe(true);
+    expect(takenB1.hasAttribute('aria-pressed')).toBe(false);
+
+    fireEvent.click(freeA1);
+    expect(freeA1.getAttribute('aria-pressed')).toBe('false');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   // TKT-172 predicted this window: catalog can advertise a seated slot before
   // inventory has provisioned its pool, so occupancy 404s for a moment.
   it('fails closed when a read fails — and never offers a quantity fallback', async () => {

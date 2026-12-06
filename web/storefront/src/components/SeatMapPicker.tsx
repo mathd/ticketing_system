@@ -172,6 +172,8 @@ interface Props {
   locale: Locale;
   onSelectionChange: (selection: SeatSelection) => void;
   ref?: Ref<SeatMapHandle>;
+  /** Locks every seat button while the parent has a request in flight (TKT-653). */
+  disabled?: boolean;
 }
 
 /** The 1..50 band the claim path enforces (store.MaxSeatsPerHold). */
@@ -334,7 +336,7 @@ async function boundedJSON<T>(
   }
 }
 
-export default function SeatMapPicker({ organizerId, slotId, seatMapId, locale, onSelectionChange, ref }: Props) {
+export default function SeatMapPicker({ organizerId, slotId, seatMapId, locale, onSelectionChange, ref, disabled = false }: Props) {
   const t = UI_STRINGS[locale];
   const [sections, setSections] = useState<Section[] | null>(null);
   const [occupancy, setOccupancy] = useState<Occupancy | null>(null);
@@ -565,7 +567,7 @@ export default function SeatMapPicker({ organizerId, slotId, seatMapId, locale, 
                     key={seat.id}
                     type="button"
                     className={`seat ${isTaken ? 'taken' : isSelected ? 'selected' : 'free'}`}
-                    disabled={isTaken || !open}
+                    disabled={isTaken || !open || disabled}
                     // A taken seat is disabled, NOT "pressed": they are different
                     // states and conflating them is invisible without a screen reader.
                     aria-pressed={isTaken ? undefined : isSelected}

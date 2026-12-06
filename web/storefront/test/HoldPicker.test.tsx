@@ -222,7 +222,11 @@ describe('reserve idempotency', () => {
     mountGA(stub);
 
     fireEvent.click(screen.getByRole('button', { name: 'Reserve' }));
-    await waitFor(() => expect(keysFor(stub, '/reservations').length).toBe(1));
+    await screen.findByText('Service unavailable');
+    await waitFor(() => {
+      expect(keysFor(stub, '/reservations').length).toBe(1);
+      expect((screen.getByLabelText('Quantity') as HTMLInputElement).disabled).toBe(false);
+    });
 
     fireEvent.change(screen.getByLabelText('Quantity'), { target: { value: '3' } });
     fireEvent.click(screen.getByRole('button', { name: 'Reserve' }));
@@ -254,6 +258,72 @@ describe('reserve idempotency', () => {
     });
     await screen.findByText('Service unavailable');
     await waitFor(() => expect(reserve.disabled).toBe(false));
+  });
+
+  // TKT-653. The inputs that set the Reserve terms lock while the request is pending, so
+  // the reply cannot install a hold for terms the buyer no longer sees. jsdom still
+  // delivers a change event to a disabled input (D12), so these tests assert the disabled
+  // property; reserve-request-ownership.mjs proves the refusal in real Chrome.
+  it('disables Quantity while a GA Reserve is pending and installs the submitted hold', async () => {
+    let resolveReserve: (response: Response) => void = () => {};
+    const pending = new Promise<Response>((resolve) => { resolveReserve = resolve; });
+    const stub = vi.fn(() => pending);
+    mountGA(stub);
+
+    const quantity = screen.getByLabelText('Quantity') as HTMLInputElement;
+    const reserve = screen.getByRole('button', { name: 'Reserve' }) as HTMLButtonElement;
+    expect(quantity.disabled).toBe(false);
+    expect(quantity.value).toBe('1');
+
+    await act(async () => {
+      fireEvent.click(reserve);
+    });
+
+    expect(keysFor(stub, '/reservations').length).toBe(1);
+    expect(quantity.disabled).toBe(true);
+
+    // A live 201 leaves the hold active: the lock follows the request, not the hold (D7).
+    await act(async () => {
+      resolveReserve(new Response(JSON.stringify(heldReservation()), { status: 201 }));
+    });
+    await screen.findByRole('button', { name: 'Pay €25.00' });
+    expect(quantity.disabled).toBe(false);
+    expect(quantity.value).toBe('1');
+  });
+
+  it('disables non-taken seat buttons while a seated Reserve is pending and re-enables them after settlement', async () => {
+    let resolveReserve: (response: Response) => void = () => {};
+    const pending = new Promise<Response>((resolve) => { resolveReserve = resolve; });
+    // seatedFetch answers the seat-map reads; this test holds only the reservation reply.
+    const baseFetch = seatedFetch(heldReservation({ seats: [SEAT_IDENTITY] }), 201) as unknown as typeof fetch;
+    const stub = vi.fn((input: RequestInfo | URL) => {
+      if (String(input).includes('/reservations')) return pending;
+      return baseFetch(input);
+    });
+    mountSeated(stub);
+
+    const seat1 = await screen.findByRole('button', { name: /Stalls, row A, seat 1, Available/ }) as HTMLButtonElement;
+    const seat2 = screen.getByRole('button', { name: /Stalls, row A, seat 2, Available/ }) as HTMLButtonElement;
+    fireEvent.click(seat1);
+    await waitFor(() => expect(reserveSeats().disabled).toBe(false));
+
+    await act(async () => {
+      fireEvent.click(reserveSeats());
+    });
+
+    expect(keysFor(stub, '/reservations').length).toBe(1);
+    expect(seat1.disabled).toBe(true);
+    expect(seat1.getAttribute('aria-pressed')).toBe('true');
+    expect(seat2.disabled).toBe(true);
+    expect(seat2.getAttribute('aria-pressed')).toBe('false');
+
+    await act(async () => {
+      resolveReserve(new Response(JSON.stringify(heldReservation({ seats: [SEAT_IDENTITY] })), { status: 201 }));
+    });
+    await screen.findByRole('button', { name: 'Pay €25.00' });
+    expect(seat1.disabled).toBe(false);
+    expect(seat1.getAttribute('aria-pressed')).toBe('true');
+    expect(seat2.disabled).toBe(false);
   });
 });
 
@@ -2109,12 +2179,10 @@ describe('expired first reservation response', () => {
     const countAfterDoubleClick = keysFor(stub, '/reservations').length;
     expect.soft(countAfterDoubleClick, 'total POSTs after double-clicking Reserve to replay A').toBe(2);
 
-    // Change quantity to 2 while the first replay is pending: Reserve stays disabled and count stays fixed.
-    await act(async () => {
-      fireEvent.change(screen.getByLabelText('Quantity'), { target: { value: '2' } });
-    });
+    // While the first replay is pending, Quantity and Reserve stay disabled (TKT-653).
+    const quantity = screen.getByLabelText('Quantity') as HTMLInputElement;
+    expect(quantity.disabled, 'Quantity stays disabled while replay is pending').toBe(true);
     expect(reserveButton().disabled, 'Reserve stays disabled while replay is pending').toBe(true);
-    expect(keysFor(stub, '/reservations').length, 'changing quantity sends no reserve POST').toBe(countAfterDoubleClick);
 
     // Settle the first replay with A's original IDs and expiry and a later server_time.
     await act(async () => {
@@ -2124,6 +2192,13 @@ describe('expired first reservation response', () => {
       for (let turn = 0; turn < 3; turn += 1) await realTurn();
     });
     await until(() => !reserveButton().disabled, 'Reserve re-enabled after replay 1 settles');
+    expect(quantity.disabled, 'Quantity re-enabled after replay 1 settles').toBe(false);
+
+    // Change quantity to 2 after replay 1 settles: changing quantity sends no reserve POST.
+    await act(async () => {
+      fireEvent.change(quantity, { target: { value: '2' } });
+    });
+    expect(keysFor(stub, '/reservations').length, 'changing quantity sends no reserve POST').toBe(countAfterDoubleClick);
 
     // Submit quantity 2 after settlement; wait for hold B through the DOM rather than POST count.
     await act(async () => { fireEvent.click(reserveButton()); });

@@ -1,6 +1,8 @@
 // TKT-646: two synchronous Reserve clicks in the same task on a hydrated HoldPicker
 // must produce exactly one POST to /api/commerce/reservations, render Pay from the
 // real 201, and complete checkout through /checkout to Order confirmed.
+// TKT-653: while that POST is pending, Quantity is disabled and real Chrome refuses an
+// edit; after the 201 the input unlocks and Pay matches the submitted quantity.
 
 import { chromium } from 'playwright-core';
 import { provisionAdmin, resultRecorder } from './lib/support.mjs';
@@ -137,6 +139,37 @@ try {
     JSON.stringify({ ...observed(), keys: recorded.map((entry) => entry.key) }),
   );
 
+  // firstGate still holds the first POST here. Each pending-phase check also asserts that
+  // no reservation response has arrived, so a broken gate cannot pass after settlement.
+  const quantity = page.getByLabel('Quantity');
+  const quantityDisabledWhilePending = await quantity.isDisabled();
+  const reserveDisabledWhilePending = await reserve.isDisabled();
+  check(
+    'Quantity input is disabled while Reserve is pending',
+    reservationResponses.length === 0 && quantityDisabledWhilePending,
+    JSON.stringify({ quantityDisabledWhilePending, responseCount: reservationResponses.length }),
+  );
+  check(
+    'Reserve button is disabled while Reserve is pending',
+    reservationResponses.length === 0 && reserveDisabledWhilePending,
+    JSON.stringify({ reserveDisabledWhilePending, responseCount: reservationResponses.length }),
+  );
+  // Playwright fill waits for an enabled control, so a disabled input makes it time out.
+  let fillRefused = false;
+  let fillError = '';
+  try {
+    await quantity.fill('2', { timeout: 500 });
+  } catch (err) {
+    fillRefused = true;
+    fillError = err instanceof Error ? err.message : String(err);
+  }
+  const quantityWhilePending = await quantity.inputValue();
+  check(
+    'host Chrome refuses editing Quantity while Reserve is pending',
+    reservationResponses.length === 0 && fillRefused && quantityWhilePending === '1',
+    JSON.stringify({ fillRefused, quantityWhilePending, responseCount: reservationResponses.length, fillError }),
+  );
+
   // If a base or mutant run issued extra POSTs, let them settle before releasing the
   // first request so Commerce answers every replay cleanly.
   await waitForCount(reservationResponses, inPage.fetchCount - 1, 15_000, 'unblocked reservation responses');
@@ -150,6 +183,19 @@ try {
   await page.locator('.checkout-form').waitFor();
   const pay = page.getByRole('button', { name: /^Pay / });
   check('Reserve renders a visible Pay control', await pay.isVisible());
+  const quantityAfter201 = await quantity.inputValue();
+  const quantityDisabledAfter201 = await quantity.isDisabled();
+  const payName = (await pay.innerText()).trim();
+  check(
+    'Quantity stays 1 and unlocks after the 201 settles',
+    quantityAfter201 === '1' && !quantityDisabledAfter201,
+    JSON.stringify({ quantityAfter201, quantityDisabledAfter201 }),
+  );
+  check(
+    'Pay button matches submitted quantity 1 (€12.50)',
+    payName === 'Pay €12.50',
+    JSON.stringify({ payName }),
+  );
 
   const checkoutResponsePromise = page.waitForResponse((response) =>
     response.request().method() === 'POST' &&
