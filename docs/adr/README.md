@@ -36,7 +36,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-007 | [PostgreSQL per service, NATS JetStream as the event bus](ADR-007-postgres-nats.md) | Accepted |
 | ADR-008 | [Embedded goose migrations, applied at service startup](ADR-008-embedded-migrations.md) | Accepted; placement superseded by ADR-022 |
 | ADR-009 | [Contract-first service APIs (OpenAPI + oapi-codegen) and the domain-event envelope](ADR-009-contract-first-apis.md) | Accepted |
-| ADR-010 | [PostgreSQL claim transaction and hold lifecycle](ADR-010-postgres-claim-transaction.md) | Accepted |
+| ADR-010 | [PostgreSQL claim transaction and hold lifecycle](ADR-010-postgres-claim-transaction.md) | Accepted; amended by TKT-652 |
 | ADR-011 | [Checkout finalization and canonical money journal](ADR-011-checkout-journal-protocol.md) | Accepted |
 | ADR-012 | [Ticket issuance, lifecycle and QR credential boundary](ADR-012-ticket-issuance-and-qr-credentials.md) | Accepted; amended by TKT-527, TKT-526 |
 | ADR-013 | [Concurrent-occupancy capping is out of the reservation claim core](ADR-013-occupancy-capping-scoped-exception.md) | Accepted scoped exception to ADR-005 |
@@ -57,7 +57,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-028 | [Response-schema drift fails closed with 500](ADR-028-response-drift-fail-closed.md) | Accepted |
 | ADR-029 | [Seat-identity pinning contract for safe published-seat-map edits](ADR-029-seat-identity-pinning-contract.md) | Accepted; amended by TKT-318 |
 | ADR-030 | [Catalog stays out of the smoke happy-path coverage gate](ADR-030-catalog-coverage-gate-scope.md) | Accepted |
-| ADR-031 | [Seat-claim ↔ catalog pin coordination (hold-then-pin)](ADR-031-seat-claim-pin-coordination.md) | Accepted |
+| ADR-031 | [Seat-claim ↔ catalog pin coordination (hold-then-pin)](ADR-031-seat-claim-pin-coordination.md) | Accepted; amended by TKT-112, TKT-143, TKT-652 |
 | ADR-032 | [Stripe behind a provider-agnostic PSP port](ADR-032-stripe-behind-the-psp-port.md) | Accepted; post-purchase operator route amended by ADR-087 |
 | ADR-033 | [One domain-event envelope in the shared kernel](ADR-033-shared-domain-event-envelope.md) | Accepted |
 | ADR-034 | [A shared durable-consumer lifecycle primitive — and where it stops](ADR-034-shared-durable-consumer-lifecycle.md) | Accepted |
