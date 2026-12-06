@@ -718,13 +718,14 @@ func (p *Postgres) CreateSeatHold(ctx context.Context, org, slot, ticketType uui
 			if err = p.commitAvailability(tx, slot); err != nil {
 				return SeatHold{}, err
 			}
-			return SeatHold{}, ErrConflict
+			return SeatHold{}, ErrSeatClaimSpent
 		}
 		// A terminal claim (released, or already-swept expired) cannot be revived by a
 		// replay: returning it as a live hold would re-pin seats that are free again and
-		// report a false success. The key is spent — the caller must hold anew (ErrConflict).
+		// report a false success. The key is spent — the caller must hold anew
+		// (ErrSeatClaimSpent, which wraps ErrConflict; TKT-654).
 		if existing.Status == "released" || existing.Status == "expired" {
-			return SeatHold{}, ErrConflict
+			return SeatHold{}, ErrSeatClaimSpent
 		}
 		existing.Kind = "buyer"
 		return SeatHold{Claim: existing, SeatMapID: seatMapID.UUID, Seats: canon, PinnedBy: pinnedBy(existing.ID), Replay: true}, p.commitAvailability(tx, slot)
@@ -1630,10 +1631,10 @@ func (p *Postgres) CreateBestAvailableSeatHold(ctx context.Context, org, slot, t
 			if err = p.commitAvailability(tx, slot); err != nil {
 				return SeatHold{}, err
 			}
-			return SeatHold{}, ErrConflict
+			return SeatHold{}, ErrSeatClaimSpent
 		}
 		if existing.Status == "released" || existing.Status == "expired" {
-			return SeatHold{}, ErrConflict
+			return SeatHold{}, ErrSeatClaimSpent
 		}
 		// The seats come from the ROW, never from a second selection. This is the
 		// difference that makes a best-available retry safe: the request carries a party

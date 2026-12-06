@@ -682,7 +682,9 @@ type expiryObservation struct {
 // A retry under the key of a hold whose TTL has elapsed but that no sweep has yet
 // touched must commit three writes together and only then invalidate: the claim becomes
 // 'expired', one expiry history row is appended, and the claim's live seat rows are
-// released. The caller then gets ErrConflict, because the key is spent.
+// released. The caller then gets ErrSeatClaimSpent, which wraps ErrConflict, because the
+// key is spent (TKT-654). A replay of a released claim gets the same sentinel; that subtest
+// uses its own store and slot, so the probe of the elapsed case does not run against it.
 //
 // The callback reads the committed rows through a separate connection, so it observes
 // what is COMMITTED when invalidation fires, not what the writer's transaction can see.
@@ -753,8 +755,8 @@ func TestSeatedExpiredReplay(t *testing.T) {
 			})
 
 			_, err = mode.hold(ctx, st, org, slot, tt, 2, key)
-			if !errors.Is(err, ErrConflict) {
-				t.Fatalf("replay of an elapsed hold: err = %v, want ErrConflict", err)
+			if !errors.Is(err, ErrSeatClaimSpent) || !errors.Is(err, ErrConflict) {
+				t.Fatalf("replay of an elapsed hold: err = %v, want ErrSeatClaimSpent wrapping ErrConflict", err)
 			}
 			if obs.err != nil {
 				t.Fatalf("callback probe: %v", obs.err)
@@ -788,9 +790,10 @@ func TestSeatedExpiredReplay(t *testing.T) {
 				t.Fatalf("another live claim in the pool became %q with %d live seats, want held with 2", obs.otherStatus, obs.otherLive)
 			}
 
-			// The key is spent: a second retry is refused, writes nothing, and invalidates nothing.
-			if _, err = mode.hold(ctx, st, org, slot, tt, 2, key); !errors.Is(err, ErrConflict) {
-				t.Fatalf("second retry: err = %v, want ErrConflict", err)
+			// The key is spent: a second retry, now on an already-expired claim, is refused,
+			// writes nothing, and invalidates nothing.
+			if _, err = mode.hold(ctx, st, org, slot, tt, 2, key); !errors.Is(err, ErrSeatClaimSpent) || !errors.Is(err, ErrConflict) {
+				t.Fatalf("second retry: err = %v, want ErrSeatClaimSpent wrapping ErrConflict", err)
 			}
 			if obs.calls != 1 {
 				t.Fatalf("second retry invalidated: calls = %d, want 1", obs.calls)
@@ -803,6 +806,62 @@ func TestSeatedExpiredReplay(t *testing.T) {
 				t.Fatalf("expiry history after the second retry = %d rows, want 1", expireRows)
 			}
 		})
+		// A released claim is spent too (TKT-654). Own store and slot, and no probe.
+		t.Run(mode.name+"/released", func(t *testing.T) {
+			ctx, st, _ := storeForTest(t, 10*time.Minute)
+			org, slot := ruleOffRowPool(t, ctx, st, 100, 10)
+			tt, key := uuid.New(), uuid.NewString()
+			first, err := mode.hold(ctx, st, org, slot, tt, 2, key)
+			if err != nil {
+				t.Fatalf("grant: %v", err)
+			}
+			if _, err = st.Transition(ctx, org, first.Claim.ID, "released"); err != nil {
+				t.Fatalf("release: %v", err)
+			}
+			if _, err = mode.hold(ctx, st, org, slot, tt, 2, key); !errors.Is(err, ErrSeatClaimSpent) || !errors.Is(err, ErrConflict) {
+				t.Fatalf("replay of a released hold: err = %v, want ErrSeatClaimSpent wrapping ErrConflict", err)
+			}
+		})
+	}
+}
+
+// TestBestAvailableFullyReturnedConfirmedClaimStaysBareConflict: a best-available replay of
+// a confirmed claim whose seats were all returned by a refund is refused (partial liveness,
+// TestBestAvailableReplayRefusesAFullyReturnedClaim), but the claim is not spent in the
+// TKT-654 sense. It stays a bare ErrConflict, so inventory sends no `hold_spent` and the
+// storefront keeps the key. The state comes from the real refund write
+// (ReturnRefundedCapacity), which leaves the claim confirmed with every seat row released.
+func TestBestAvailableFullyReturnedConfirmedClaimStaysBareConflict(t *testing.T) {
+	ctx, st, db := storeForTest(t, 10*time.Minute)
+	org, slot := ruleOffRowPool(t, ctx, st, 100, 10)
+	tt, key := uuid.New(), uuid.NewString()
+	first, err := st.CreateBestAvailableSeatHold(ctx, org, slot, tt, 2, 0, "EUR", key)
+	if err != nil {
+		t.Fatalf("grant: %v", err)
+	}
+	for _, target := range []string{"finalizing", "confirmed"} {
+		if _, err = st.Transition(ctx, org, first.Claim.ID, target); err != nil {
+			t.Fatalf("transition to %s: %v", target, err)
+		}
+	}
+	if _, err = st.ReturnRefundedCapacity(ctx, org, first.Claim.ID, uuid.New(), 2); err != nil {
+		t.Fatalf("full refund return: %v", err)
+	}
+	var status string
+	var live int
+	if err = db.QueryRowContext(ctx, `SELECT c.status, (SELECT count(*) FROM claim_seats s WHERE s.claim_id=c.id AND s.released_at IS NULL)
+		FROM claims c WHERE c.id=$1`, first.Claim.ID).Scan(&status, &live); err != nil {
+		t.Fatal(err)
+	}
+	if status != "confirmed" || live != 0 {
+		t.Fatalf("fixture: claim is %q with %d live seats, want confirmed with 0", status, live)
+	}
+	_, err = st.CreateBestAvailableSeatHold(ctx, org, slot, tt, 2, 0, "EUR", key)
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("replay of a fully returned confirmed claim: err = %v, want ErrConflict", err)
+	}
+	if errors.Is(err, ErrSeatClaimSpent) {
+		t.Fatalf("replay of a fully returned confirmed claim: err = %v, want a bare ErrConflict, not ErrSeatClaimSpent", err)
 	}
 }
 

@@ -688,6 +688,46 @@ func writeSoldOut(w http.ResponseWriter) {
 	write(w, http.StatusConflict, map[string]string{"error": "sold out", "code": "sold_out"})
 }
 
+// seatedHoldSpent reports whether inventory refused a SEATED hold because the claim
+// under this key is spent: elapsed, released or already expired (TKT-654). Every
+// predicate must hold:
+//
+//   - err == nil: a defence. call() returns a nil body with any error
+//     (httpx.ReadResponseBody) and status 0 on a transport error, so the two
+//     predicates below already refuse every errored call. Only the direct helper
+//     subtest proves this predicate. Passing err at the two call sites is wiring that
+//     no HTTP-tier test can tell apart today, for the reason publicGASoldOut gives.
+//   - status 409: the code counts only on inventory's conflict refusal. A 503
+//     pin_unavailable keeps the hold live and is not spent.
+//   - the whole body decodes, `error` is a string and `code` is a string.
+//     A malformed body, or a body of another shape, is not evidence of a spent key.
+//     The Code nil check is nil safety for the comparison below.
+//   - the code is exactly "hold_spent": no case folding and no trimming.
+//
+// Only seatedInventoryRefusal calls it. The GA and partner paths never forward the code.
+func seatedHoldSpent(err error, status int, body []byte) bool {
+	if err != nil || status != http.StatusConflict {
+		return false
+	}
+	var refusal struct {
+		Error *string `json:"error"`
+		Code  *string `json:"code"`
+	}
+	if json.Unmarshal(body, &refusal) != nil || refusal.Error == nil || refusal.Code == nil {
+		return false
+	}
+	return *refusal.Code == "hold_spent"
+}
+
+// writeHoldSpent answers a spent seated hold. The body is static: inventory's message
+// and any extra field never reach a public caller (TKT-654).
+func writeHoldSpent(w http.ResponseWriter) {
+	write(w, http.StatusConflict, map[string]string{
+		"error": "the hold for this reservation has ended",
+		"code":  "hold_spent",
+	})
+}
+
 // reservationID derives the reservation a given idempotency key names.
 //
 // organizer + key for a public sale, and organizer + RESELLER + key for a partner one
@@ -874,7 +914,7 @@ func (s *Server) reserveWithScope(w http.ResponseWriter, r *http.Request, scope 
 			code, body, err := s.call(r.Context(), http.MethodPost, replayURL, key, replayBody, replayInternal)
 			if err != nil || (code != 200 && code != 201) {
 				if len(pinnedSeats) > 0 {
-					seatedInventoryRefusal(w, code, body, pinnedSeats)
+					seatedInventoryRefusal(w, err, code, body, pinnedSeats)
 					return
 				}
 				// Inventory replays an existing claim before any capacity arithmetic
@@ -997,7 +1037,7 @@ func (s *Server) reserveWithScope(w http.ResponseWriter, r *http.Request, scope 
 	code, body, err := s.call(r.Context(), http.MethodPost, holdURL, key, holdBody, holdInternal)
 	if err != nil || (code != 200 && code != 201) {
 		if in.seated() {
-			seatedInventoryRefusal(w, code, body, in.canonicalSeatSet())
+			seatedInventoryRefusal(w, err, code, body, in.canonicalSeatSet())
 			return
 		}
 		// A public GA sellout keeps its code (TKT-341, ADR-082). Everything else
@@ -1239,7 +1279,7 @@ func writeStoredReservation(w http.ResponseWriter, reply storedReservationReply)
 // It never SYNTHESISES identities. Echoing the request would name seats that were
 // never contended — plausible-looking and false, and precisely the lie AC4 exists to
 // prevent. An inventory `seat_taken` with no usable list is a broken upstream: 502.
-func seatedInventoryRefusal(w http.ResponseWriter, code int, body []byte, requested []string) {
+func seatedInventoryRefusal(w http.ResponseWriter, err error, code int, body []byte, requested []string) {
 	var refusal struct {
 		Error string   `json:"error"`
 		Code  string   `json:"code"`
@@ -1283,8 +1323,16 @@ func seatedInventoryRefusal(w http.ResponseWriter, code int, body []byte, reques
 		})
 		return
 	}
-	// Everything else keeps the GA path's existing collapsed shape. Widening that is
-	// a public error-contract change with its own consumers and is not this ticket's.
+	// A spent seated key (TKT-654): the claim elapsed, was released or was already
+	// expired, so a replay of this key can never succeed. The storefront retires the
+	// key on this code only. Every predicate is in seatedHoldSpent.
+	if seatedHoldSpent(err, code, body) {
+		writeHoldSpent(w)
+		return
+	}
+	// Everything else keeps the GA path's existing collapsed shape: capacity refusals,
+	// idempotency and pool-kind mismatches, transport failures, a deterministic
+	// seat_unavailable and a transient pin_unavailable (the hold stays live, ADR-031).
 	write(w, 409, map[string]string{"error": "inventory unavailable"})
 }
 

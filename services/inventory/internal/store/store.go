@@ -98,6 +98,15 @@ var (
 	// inventory's database, or who holds the shared internal token, can present or set
 	// any revision at all.
 	ErrAllocationRevisionMismatch = fmt.Errorf("%w: allocation set revision mismatch", ErrConflict)
+	// ErrSeatClaimSpent: a seated replay found a claim whose key can never succeed again,
+	// because the hold elapsed, was released, or was already swept expired (TKT-654).
+	//
+	// WRAPS ErrConflict for the same additive reason as ErrAllocationRevisionMismatch:
+	// every existing errors.Is(err, ErrConflict) caller keeps its behavior. Only the
+	// seated hold handler (finishSeatHold) adds the `hold_spent` wire code; problem()
+	// keeps the code-less 409. A partial-liveness refusal of a confirmed best-available
+	// claim is not spent in this sense and stays a bare ErrConflict.
+	ErrSeatClaimSpent = fmt.Errorf("%w: seat claim is spent", ErrConflict)
 	// ErrAllocationWindowReversed: a submitted allocation's sales window closes at or
 	// before it opens (TKT-307). Migration 0013's channel_allocations_window_order CHECK
 	// makes that unrepresentable; this is the Go guard in front of it, so the API answers
