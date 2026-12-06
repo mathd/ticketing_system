@@ -2012,8 +2012,9 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 	// provider-neutral 400 "invalid payment token", and a Stripe adapter maps its own "no
 	// such payment method" onto the same status.
 	//
-	// The hold is RELEASED, so the capacity comes back, but the order is deliberately NOT
-	// marked with a terminal outcome. Every value `terminal_outcome` admits would be a lie:
+	// Commerce releases the hold first. After a 200 release the capacity comes back, but
+	// the order is deliberately NOT marked with a terminal outcome. Every value
+	// `terminal_outcome` admits would be a lie:
 	// `declined` and `timeout` are provider answers and no provider ever saw this token,
 	// and `not_attempted` means payments bound no charge — payments binds the operation
 	// BEFORE it validates. Recording a decline would also make the idempotent replay answer
@@ -2026,15 +2027,28 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 	// the confirm call, and answered 202 `payment_unknown` — an order parked for a recovery
 	// runner to retry a token that will be just as invalid every time.
 	//
-	// The body carries no order_id: the checkout Error schema is `additionalProperties:
+	// Commerce writes the coded 400 only after the Inventory release answered 200 with no
+	// error (TKT-651). Inventory then refuses to finalize the released claim, so no order
+	// can complete behind the reserve key, and the storefront retires that key on the
+	// code. Any release failure (a transport error, a truncated body, or a status other
+	// than 200) answers 202 `release_pending`, like the 402/408 arm below, so the
+	// storefront never retires a key while a live claim can still exist. After a failed
+	// release, a same-key replay inside the Payments operation lease (30 s) answers 409
+	// payment_in_progress and does not release; after the lease lapses, the replay reaches
+	// this arm again and re-drives the release. After a 200 release, the replay stops at
+	// finalize with 409 "hold expired".
+	//
+	// The 400 body carries no order_id: the checkout Error schema is `additionalProperties:
 	// false`, so an extra field is rewritten to a 500 by ADR-028's response validator.
 	if code == http.StatusBadRequest {
 		releaseCode, _, releaseErr := s.call(r.Context(), http.MethodPost, fmt.Sprintf("%s/internal/holds/%s/release?organizer_id=%s", s.inventoryURL, x.HoldID, x.OrganizerID), "", nil, true)
 		if releaseErr != nil || releaseCode != 200 {
 			slog.Default().WarnContext(r.Context(), "release after invalid payment token",
 				"order_id", order, "status", releaseCode, "err", releaseErr)
+			write(w, 202, map[string]any{"order_id": order, "status": "release_pending"})
+			return
 		}
-		write(w, http.StatusBadRequest, map[string]string{"error": "invalid payment token"})
+		write(w, http.StatusBadRequest, map[string]string{"error": "invalid payment token", "code": "invalid_payment_token"})
 		return
 	}
 	if code == 402 || code == 408 {

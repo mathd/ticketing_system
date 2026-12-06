@@ -411,6 +411,180 @@ try {
   } finally {
     await retryContext.close();
   }
+
+  // TKT-651. Same-quantity Reserve after an invalid payment token. The storefront offers
+  // no invalid-token choice, so a route scoped to the exact same-origin POST /checkout
+  // changes only `payment_token`. The real bridge, gateway, Commerce, Inventory and fake
+  // PSP then produce the real coded 400, which Commerce sends only after a 200 release.
+  const invalidTokenContext = await browser.newContext({ baseURL: BASE });
+  try {
+    const invalidTokenPage = await invalidTokenContext.newPage();
+    const invalidTokenOffer = await publishOffer(invalidTokenPage, check, {
+      identifier,
+      password,
+      capacity: 1,
+      nameEn: `Browser invalid token ${stamp}`,
+      nameFr: `Jeton invalide ${stamp}`,
+      startsAt,
+      timezone: 'UTC',
+    });
+    await waitForOffer(invalidTokenPage, {
+      eventId: invalidTokenOffer.eventId,
+      performanceId: invalidTokenOffer.performanceId,
+      capacity: 1,
+      locale: 'en',
+      reserveLabel: 'Reserve',
+    });
+
+    const baseOrigin = new URL(BASE).origin;
+    let rewroteCheckout = 0;
+    let originalCheckout = {};
+    let rewrittenCheckout = {};
+    await invalidTokenPage.route(
+      (url) => url.origin === baseOrigin && url.pathname === '/checkout',
+      async (route) => {
+        const request = route.request();
+        if (request.method() !== 'POST') {
+          await route.continue();
+          return;
+        }
+        originalCheckout = JSON.parse(request.postData() ?? '{}');
+        rewrittenCheckout = { ...originalCheckout, payment_token: 'not-a-token' };
+        rewroteCheckout += 1;
+        await route.continue({ postData: JSON.stringify(rewrittenCheckout) });
+      },
+    );
+
+    const firstReserve = await reserve(invalidTokenPage, 'same-quantity Reserve after an invalid token (initial)');
+    check(
+      'same-quantity Reserve after an invalid token: initial Reserve answers 201',
+      firstReserve.status() === 201,
+      `${firstReserve.status()}`,
+    );
+    check(
+      'same-quantity Reserve after an invalid token: initial Reserve renders Pay',
+      await invalidTokenPage.getByRole('button', { name: /^Pay / }).isVisible(),
+    );
+    await waitForAvailability(invalidTokenPage, invalidTokenOffer.performanceId, {
+      capacity: 1,
+      held: 1,
+      confirmed: 0,
+      available: 0,
+      offering_status: 'open',
+    });
+
+    // Fake payment stays at its default approve token; the route replaces it.
+    const invalidCheckoutPromise = invalidTokenPage.waitForResponse((response) =>
+      response.request().method() === 'POST' && new URL(response.url()).pathname === '/checkout');
+    await invalidTokenPage.getByRole('button', { name: /^Pay / }).click();
+    const invalidCheckout = await invalidCheckoutPromise;
+    const invalidText = await invalidCheckout.text();
+    let invalidBody = null;
+    try {
+      invalidBody = JSON.parse(invalidText);
+    } catch {
+      // Not JSON: the check below reports it.
+    }
+    const { payment_token: originalToken, ...originalRest } = originalCheckout;
+    const { payment_token: rewrittenToken, ...rewrittenRest } = rewrittenCheckout;
+    check(
+      'same-quantity Reserve after an invalid token: the route changes only payment_token',
+      rewroteCheckout === 1 && originalToken === 'fake-ok' && rewrittenToken === 'not-a-token' &&
+        JSON.stringify(rewrittenRest) === JSON.stringify(originalRest),
+      JSON.stringify({ rewroteCheckout, originalCheckout, rewrittenCheckout }),
+    );
+    check(
+      'same-quantity Reserve after an invalid token: Pay answers 400 invalid_payment_token',
+      invalidCheckout.status() === 400 && invalidBody?.error === 'invalid payment token' &&
+        invalidBody?.code === 'invalid_payment_token',
+      `${invalidCheckout.status()} ${invalidText}`,
+    );
+    const notCompleted = 'Your order was not completed. Please select your tickets again.';
+    const notCompletedMessage = invalidTokenPage.getByText(notCompleted, { exact: true });
+    await notCompletedMessage.waitFor();
+    check('same-quantity Reserve after an invalid token: shows the exact message', await notCompletedMessage.isVisible());
+    const liveStatus = (await invalidTokenPage.locator('span[aria-live="polite"]').innerText()).trim();
+    check(
+      'same-quantity Reserve after an invalid token: the live status has no countdown',
+      liveStatus === notCompleted,
+      liveStatus,
+    );
+    check(
+      'same-quantity Reserve after an invalid token: closes the checkout form',
+      (await invalidTokenPage.locator('.checkout-form').count()) === 0,
+    );
+    check(
+      'same-quantity Reserve after an invalid token: enables Reserve',
+      await invalidTokenPage.getByRole('button', { name: 'Reserve', exact: true }).isEnabled(),
+    );
+    try {
+      const releasedAvailability = await waitForAvailability(invalidTokenPage, invalidTokenOffer.performanceId, {
+        capacity: 1,
+        held: 0,
+        confirmed: 0,
+        available: 1,
+        offering_status: 'open',
+      });
+      check(
+        'same-quantity Reserve after an invalid token: inventory released the hold',
+        true,
+        JSON.stringify(releasedAvailability),
+      );
+    } catch (error) {
+      check(
+        'same-quantity Reserve after an invalid token: inventory released the hold',
+        false,
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+
+    const secondReserve = await reserve(invalidTokenPage, 'same-quantity Reserve after an invalid token');
+    check(
+      'same-quantity Reserve after an invalid token: retry Reserve answers 201',
+      secondReserve.status() === 201,
+      `${secondReserve.status()}`,
+    );
+    check(
+      'same-quantity Reserve after an invalid token: retry Reserve renders Pay',
+      await invalidTokenPage.getByRole('button', { name: /^Pay / }).isVisible(),
+    );
+    const firstBody = firstReserve.request().postData() ?? '';
+    const secondBody = secondReserve.request().postData() ?? '';
+    const firstKey = firstReserve.request().headers()['idempotency-key'] ?? '';
+    const secondKey = secondReserve.request().headers()['idempotency-key'] ?? '';
+    check(
+      'same-quantity Reserve after an invalid token: sends identical reservation terms',
+      firstBody !== '' && secondBody === firstBody,
+      JSON.stringify({ firstBody, secondBody }),
+    );
+    check(
+      'same-quantity Reserve after an invalid token: sends a fresh nonempty Idempotency-Key',
+      firstKey !== '' && secondKey !== '' && secondKey !== firstKey,
+      JSON.stringify({ firstKey, secondKey }),
+    );
+    try {
+      const heldAvailability = await waitForAvailability(invalidTokenPage, invalidTokenOffer.performanceId, {
+        capacity: 1,
+        held: 1,
+        confirmed: 0,
+        available: 0,
+        offering_status: 'open',
+      });
+      check(
+        'same-quantity Reserve after an invalid token: takes a new hold in inventory',
+        true,
+        JSON.stringify(heldAvailability),
+      );
+    } catch (error) {
+      check(
+        'same-quantity Reserve after an invalid token: takes a new hold in inventory',
+        false,
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  } finally {
+    await invalidTokenContext.close();
+  }
 } finally {
   await browser.close();
   if (!recorder.finish()) process.exitCode = 1;

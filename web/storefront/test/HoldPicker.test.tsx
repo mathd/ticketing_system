@@ -814,6 +814,7 @@ describe('a released checkout says the order was not completed', () => {
   function retryAfter402Fetch(
     seated: boolean,
     checkoutBody: Record<string, unknown>,
+    checkoutStatus = 402,
   ): ReturnType<typeof vi.fn> {
     const seatFields = seated ? { seats: [SEAT_IDENTITY] } : {};
     const created = (extra: Record<string, unknown> = {}) => new Response(
@@ -844,7 +845,7 @@ describe('a released checkout says the order was not completed', () => {
         return created({ server_time: '2026-08-03T12:00:05.000Z' });
       }
       if (url.includes('/checkout')) {
-        return new Response(JSON.stringify(checkoutBody), { status: 402 });
+        return new Response(JSON.stringify(checkoutBody), { status: checkoutStatus });
       }
       throw new Error(`unexpected fetch ${url}`);
     });
@@ -904,6 +905,67 @@ describe('a released checkout says the order was not completed', () => {
     expect(first).not.toBe('');
     expect(second).not.toBe('');
     expect(second, 'a replayed reserve key after 402 is refused by seated inventory').not.toBe(first);
+    expect(await screen.findByRole('button', { name: /^Pay / }), 'the fresh hold renders Pay').toBeTruthy();
+    expect(methodsFor(stub, '/reservations'), 'reservation methods after the fresh hold settles').toEqual(['POST', 'POST']);
+    expect(keysFor(stub, '/reservations'), 'reservation keys after the fresh hold settles').toEqual([first, second]);
+  });
+
+  // TKT-651: commerce sends the coded 400 only after the Inventory release answered 200,
+  // so the island retires the reserve key exactly as it does after a 402.
+  const INVALID_TOKEN = { error: 'invalid payment token', code: 'invalid_payment_token' };
+
+  it('uses a fresh reserve key after 400 invalid_payment_token for the same GA quantity', async () => {
+    const stub = retryAfter402Fetch(false, INVALID_TOKEN, 400);
+    mountGA(stub);
+    fireEvent.click(reserveButton());
+    fireEvent.click(await screen.findByRole('button', { name: /^Pay / }));
+    await waitFor(() => {
+      expect(liveText()).toBe(NOT_COMPLETED);
+      expect(keysFor(stub, '/checkout').length).toBe(1);
+      expect(checkoutForms()).toBe(0);
+      expect(reserveButton().disabled).toBe(false);
+    });
+
+    fireEvent.click(reserveButton());
+    await waitFor(() => expect(keysFor(stub, '/reservations').length).toBe(2));
+
+    expect(methodsFor(stub, '/checkout')).toEqual(['POST']);
+    expect(methodsFor(stub, '/reservations')).toEqual(['POST', 'POST']);
+    const bodies = bodiesFor(stub, '/reservations');
+    expect(bodies.length).toBe(2);
+    expect(bodies[1]).toBe(bodies[0]);
+    expect((JSON.parse(bodies[0]) as { quantity: number }).quantity).toBe(1);
+    const [first, second] = keysFor(stub, '/reservations');
+    expect(first).not.toBe('');
+    expect(second).not.toBe('');
+    expect(second, 'a replayed reserve key after the coded 400 replays the released claim').not.toBe(first);
+    expect(await screen.findByRole('button', { name: /^Pay / }), 'the fresh hold renders Pay').toBeTruthy();
+  });
+
+  it('uses a fresh reserve key after 400 invalid_payment_token for the same seated selection', async () => {
+    const stub = retryAfter402Fetch(true, INVALID_TOKEN, 400);
+    await selectAndReserve(stub);
+    fireEvent.click(await screen.findByRole('button', { name: /^Pay / }));
+    await waitFor(() => {
+      expect(liveText()).toBe(NOT_COMPLETED);
+      expect(keysFor(stub, '/checkout').length).toBe(1);
+      expect(checkoutForms()).toBe(0);
+      expect(reserveSeats().disabled).toBe(false);
+    });
+
+    fireEvent.click(reserveSeats());
+    await waitFor(() => expect(keysFor(stub, '/reservations').length).toBe(2));
+
+    expect(methodsFor(stub, '/checkout')).toEqual(['POST']);
+    expect(methodsFor(stub, '/reservations')).toEqual(['POST', 'POST']);
+    const bodies = bodiesFor(stub, '/reservations');
+    expect(bodies.length).toBe(2);
+    expect(bodies[1]).toBe(bodies[0]);
+    expect((JSON.parse(bodies[0]) as { seat_identities: string[] }).seat_identities).toEqual([SEAT_IDENTITY]);
+    const [first, second] = keysFor(stub, '/reservations');
+    expect(first).not.toBe('');
+    expect(second).not.toBe('');
+    expect(second, 'a replayed reserve key after the coded 400 is refused by seated inventory').not.toBe(first);
     expect(await screen.findByRole('button', { name: /^Pay / }), 'the fresh hold renders Pay').toBeTruthy();
     expect(methodsFor(stub, '/reservations'), 'reservation methods after the fresh hold settles').toEqual(['POST', 'POST']);
     expect(keysFor(stub, '/reservations'), 'reservation keys after the fresh hold settles').toEqual([first, second]);
@@ -1330,6 +1392,51 @@ describe('expired first reservation response', () => {
       /^Payment status is being checked \d+s$/,
       false,
     ],
+    // TKT-651 (COS-5): only HTTP 400 with an object body and the exact code
+    // `invalid_payment_token` retires the key. Every other 400, and the code on another
+    // status, keeps the hold and the reserve key.
+    [
+      '400 invalid checkout without code',
+      400,
+      { error: 'invalid checkout' },
+      /^Payment status is being checked \d+s$/,
+      false,
+    ],
+    [
+      '400 invalid payment token without code',
+      400,
+      { error: 'invalid payment token' },
+      /^Payment status is being checked \d+s$/,
+      false,
+    ],
+    [
+      'invalid_payment_token on 503',
+      503,
+      { error: 'invalid payment token', code: 'invalid_payment_token' },
+      /^Payment status is being checked \d+s$/,
+      false,
+    ],
+    [
+      'invalid_payment_token on 409',
+      409,
+      { error: 'invalid payment token', code: 'invalid_payment_token' },
+      /^This order is being finalised — try again in a moment\. \d+s$/,
+      false,
+    ],
+    [
+      'invalid_payment_token in uppercase',
+      400,
+      { error: 'invalid payment token', code: 'INVALID_PAYMENT_TOKEN' },
+      /^Payment status is being checked \d+s$/,
+      false,
+    ],
+    [
+      '400 body that is not JSON',
+      400,
+      'invalid_payment_token',
+      /^Payment status is being checked \d+s$/,
+      false,
+    ],
   ] as const)(
     'keeps the reserve key after a sent checkout across later zero-duration replays (%s)',
     async (_label, checkoutStatus, checkoutBody, expectedStatusPattern, refuseFirstReplay) => {
@@ -1370,7 +1477,8 @@ describe('expired first reservation response', () => {
             });
           }
           if (url.includes('/checkout')) {
-            return new Response(JSON.stringify(checkoutBody), {
+            const raw = typeof checkoutBody === 'string' ? checkoutBody : JSON.stringify(checkoutBody);
+            return new Response(raw, {
               status: checkoutStatus,
               headers: { 'content-type': 'application/json' },
             });

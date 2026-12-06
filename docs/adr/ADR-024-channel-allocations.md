@@ -304,17 +304,28 @@ We adopt allocation rows with derived usage. Specifics:
       A ticket that changes this rule updates them consciously and amends this bullet; it never
       deletes them to make a change pass.
 
-      **Checkout-driven key retirement (TKT-503, TKT-645).** Separately from the reserve-response
-      rule above, `HoldPicker` clears its reserve-key entry when `/checkout` ends the hold with
-      HTTP 402 or a released HTTP 408 carrying `status: "timeout"` and a string `order_id`. Commerce
-      sends these terminal answers only after the inventory release obligation is satisfied (the
-      claim was released, or was already expired or missing; see
-      [ADR-016](./ADR-016-checkout-recovery-state-machine.md), TKT-145 amendment), so no order can
-      complete behind the old key. The next Reserve therefore mints a fresh key for the same GA
-      quantity or seat selection. Pinned by the `HoldPicker.test.tsx` rows "uses a fresh reserve
-      key after 402 for the same GA quantity" and "… for the same seated selection", and by the
-      `test/browser/checkout.mjs` scenario "same-quantity Reserve after a decline", which checks a
-      fresh key and `held: 1` in Inventory.
+      **Checkout-driven key retirement (TKT-503, TKT-645, TKT-651).** Separately from the
+      reserve-response rule above, `HoldPicker` clears its reserve-key entry when `/checkout` ends
+      the hold with HTTP 402, a released HTTP 408 carrying `status: "timeout"` and a string
+      `order_id`, or a coded HTTP 400 carrying an object body with exact
+      `code: "invalid_payment_token"`. Commerce sends these answers only after the inventory
+      release obligation is satisfied. For 402/408, the claim was released, or was already expired
+      or missing (see [ADR-016](./ADR-016-checkout-recovery-state-machine.md), TKT-145 amendment).
+      For the coded 400, the Inventory release answered 200 with no error, and any release failure
+      answers `202 release_pending` instead (see
+      [ADR-069](./ADR-069-opaque-payment-tokens-and-exchange-upgrade-instruments.md)). Inventory
+      refuses to finalize a released claim ([ADR-010](./ADR-010-postgres-claim-transaction.md)), so
+      no order can complete behind the old key. (That no charge follows is an inference: Commerce
+      calls Payments only after a successful finalize.) After the coded 400 the order row stays
+      `created` (follow-up TKT-661). Every other 400 (code-less, another case, a body that is not
+      JSON) and `invalid_payment_token` on any other status keep the hold and the reserve key. The
+      next Reserve after retirement mints a fresh key for the same GA quantity or seat selection.
+      Pinned by `HoldPicker.test.tsx` (the 402 and 400 `invalid_payment_token` GA and seated rows,
+      and the negative rows of the TKT-643 key-retention table), by `smoke/checkout_test.go` (a
+      same-key, same-body replay after the coded 400 answers 409 `"hold expired"`), and by the
+      `test/browser/checkout.mjs` scenarios "same-quantity Reserve after a decline" and
+      "same-quantity Reserve after an invalid token", each of which checks a fresh key and
+      `held: 1` in Inventory.
     - **Boundaries — `clock_timestamp()`.** The allocation release predicate and the sales
       windows (ADR-054), unchanged and for the reason given above.
     - **Not a grant:** group-reservation *placement* stores a staff-supplied **absolute**

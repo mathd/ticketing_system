@@ -182,6 +182,17 @@ function isReleasedCheckout(
   return typeof value.order_id === 'string';
 }
 
+// isInvalidPaymentTokenRefusal reads commerce's proven token refusal (TKT-651,
+// ADR-069): HTTP 400, an object body, and exact `code: "invalid_payment_token"`.
+// Commerce sends this code only after the Inventory release answered 200, so no
+// order can complete behind the reserve key. Any other 400, or the same code on
+// another status, keeps the hold and the reserve key.
+function isInvalidPaymentTokenRefusal(httpStatus: number, value: unknown): boolean {
+  if (httpStatus !== 400) return false;
+  if (!isObject(value)) return false;
+  return value.code === 'invalid_payment_token';
+}
+
 export function remainingMilliseconds(hold: Pick<Hold, 'expires_at' | 'server_time'>): number {
   return Math.max(0, Date.parse(hold.expires_at) - Date.parse(hold.server_time));
 }
@@ -245,7 +256,8 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
   // the same key subject to the retirement rules (an expired first usable response, an
   // ordinary countdown expiry with no checkout sent for that reservation, a seated 409
   // `hold_spent` with no checkout sent for that reservation, or a 402 / qualifying
-  // released 408 checkout), and changing the selection mints a new one
+  // released 408 / coded 400 `invalid_payment_token` checkout), and changing the
+  // selection mints a new one
   // (reusing it there is what commerce answers with "idempotency key reused with
   // different terms").
   const reserveKey = useRef<{
@@ -417,7 +429,9 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
         holdEnded.current = true;
         setRemaining(0); setHoldId(null); setTicketLink(`/${locale}/tickets/${result.guest_order_ref}`); setStatus(t.orderConfirmed); return;
       }
-      const released = isReleasedCheckout(response.status, body);
+      const released =
+        isReleasedCheckout(response.status, body) ||
+        isInvalidPaymentTokenRefusal(response.status, body);
       if (response.status === 402 || released) {
         // Before any setter: a countdown tick that runs before React commits this
         // branch must not restore the countdown or replace the message at the deadline.

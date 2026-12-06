@@ -6,6 +6,10 @@ Date: 2026-08-30
 
 Accepted (TKT-301; decided under the autonomous gates of that run, recorded on the ticket).
 
+Amended by **TKT-651** (2026-12-06, §Consequences) — the token refusal carries
+`code: "invalid_payment_token"` and is sent only after a 200 Inventory release; a failed release
+answers `202 release_pending`.
+
 Enforces [ADR-032](./ADR-032-stripe-behind-the-psp-port.md) rather than amending it: ADR-032 already
 put provider semantics behind payments' port, and this records that a *different service* had
 foreclosed it. Touches the exchange lifecycle governed by
@@ -115,8 +119,7 @@ its idempotency key and needs no new instrument, and an equal exchange moves no 
     - **An invalid token spends the reservation.** It fails later — in payments, after commerce has
       claimed the order and finalized the hold — and by then the order's request fingerprint includes
       the token, so a retry carrying a corrected one is a different fingerprint and is refused as a
-      conflict. The refusal releases the hold, so the capacity returns, and the buyer starts a clean
-      checkout. Before this ticket a caller could retry the same reservation with a different token
+      conflict. After a 200 release, the capacity returns, and the buyer starts a clean checkout. Before this ticket a caller could retry the same reservation with a different token
       and succeed; that was only possible because commerce refused the token itself before claiming
       anything, and against a real provider it could never have held. The gateway smoke suite
       asserted the old behaviour and now asserts the new one.
@@ -125,10 +128,31 @@ its idempotency key and needs no new instrument, and an equal exchange moves no 
       provider saw the token, while `not_attempted` means payments bound no charge — payments binds
       the operation *before* it validates. Recording `declined` would also make the idempotent replay
       answer 402 to a request that first answered 400, and would tell every consumer of that status
-      that a payment was refused by a provider that never received one. The replay therefore answers
-      400 again, consistently. **This is a gap, not a resolution:** an invalid instrument has no
+      that a payment was refused by a provider that never received one. On a real stack, after the
+      release answered 200, a same-key replay fails the Inventory `finalize` and answers
+      `409 "hold expired"` (TKT-651). **This is a gap, not a resolution:** an invalid instrument has no
       status of its own, so an operator reading the order sees `created` with a released hold. Giving
       it one is a migration plus a contract change and belongs to its own ticket.
+    - **The coded 400 is gated on a 200 Inventory release (TKT-651).** `POST /orders` and
+      `POST /partners/orders` share this arm. Commerce writes
+      `400 {"error":"invalid payment token","code":"invalid_payment_token"}` only after the
+      Inventory release returns HTTP 200 with no error. If the release fails with a transport error,
+      a truncated body, or any status other than 200, Commerce answers
+      `202 {"order_id":..., "status":"release_pending"}`, like the 402/408 arm. The storefront can
+      therefore retire its reserve key on the coded 400 (ADR-024) with no risk that a live claim
+      remains. A same-key replay inside the Payments operation lease (30 s) answers
+      `409 payment_in_progress` and does not release. After the lease lapses, a replay reaches
+      Payments again, gets the token refusal, and Commerce re-drives the release. Without a replay,
+      the `finalizing` claim stays until recovery parks the order and an operator acts (TKT-661).
+    - **Pre-existing residuals tracked in TKT-661 (not closed by TKT-651).**
+      - *Unresolved payments operation and recovery parking:* Payments binds an operation before
+        it validates the token and leaves it unresolved on `ErrInvalidToken`
+        (`services/payments/internal/api/server.go`), and the fake PSP answers `Unknown` on
+        `Status`. Because Commerce leaves the order row `created`, the recovery runner claims every
+        post-400 order, retries `Unknown` until it exhausts its attempt budget, and parks the row.
+      - *Stripe adapter mapping gap:* `services/payments/internal/psp/stripe.go` maps
+        `invalid_request` to `Unknown` rather than `ErrInvalidToken`, so Payments answers 500 and
+        Commerce answers `202 payment_unknown` instead of the coded 400.
 
 ## What this does NOT decide
 
