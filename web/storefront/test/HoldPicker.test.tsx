@@ -1298,14 +1298,14 @@ describe('expired first reservation response', () => {
     [
       '503 being checked',
       503,
-      'the payment outcome is unknown; it is being checked',
+      { error: 'the payment outcome is unknown; it is being checked' },
       /^Payment status is being checked \d+s$/,
       false,
     ],
     [
       '409 checkoutRetryShortly',
       409,
-      'this order is being recovered; retry shortly',
+      { error: 'this order is being recovered; retry shortly' },
       /^This order is being finalised — try again in a moment\. \d+s$/,
       false,
     ],
@@ -1315,13 +1315,24 @@ describe('expired first reservation response', () => {
       // code-less 409; only later replays are zero-duration 201s (ai-review R1).
       '401 signInAgain',
       401,
-      'invalid customer assertion',
+      { error: 'invalid customer assertion' },
       /^Your sign-in has expired\. Sign in again, then try once more — and check your tickets first in case this purchase already went through\. \d+s$/,
       true,
     ],
+    [
+      // Commerce answers 202 payment_unknown when the charge outcome is undecided
+      // (services/commerce/internal/api/server.go:1955, :2019). The bridge forwards it
+      // verbatim; HoldPicker takes the response.ok branch, fails decodeOrderResult, and
+      // lands in catch with paymentChecking while Inventory keeps the claim finalizing.
+      '202 payment_unknown',
+      202,
+      { order_id: ORDER, status: 'payment_unknown' },
+      /^Payment status is being checked \d+s$/,
+      false,
+    ],
   ] as const)(
     'keeps the reserve key after a sent checkout across later zero-duration replays (%s)',
-    async (_label, checkoutStatus, checkoutError, expectedStatusPattern, refuseFirstReplay) => {
+    async (_label, checkoutStatus, checkoutBody, expectedStatusPattern, refuseFirstReplay) => {
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
       const setIntervalSpy = vi.spyOn(window, 'setInterval');
       try {
@@ -1359,7 +1370,7 @@ describe('expired first reservation response', () => {
             });
           }
           if (url.includes('/checkout')) {
-            return new Response(JSON.stringify({ error: checkoutError }), {
+            return new Response(JSON.stringify(checkoutBody), {
               status: checkoutStatus,
               headers: { 'content-type': 'application/json' },
             });
@@ -1380,6 +1391,7 @@ describe('expired first reservation response', () => {
         );
         const sentCheckoutKeys = keysFor(stub, '/checkout');
         expect(sentCheckoutKeys.length, 'checkout POST count').toBe(1);
+        expect.soft(methodsFor(stub, '/checkout'), 'checkout HTTP methods').toEqual(['POST']);
         expect(sentCheckoutKeys[0], 'checkout Idempotency-Key is nonempty').not.toBe('');
         expect(
           (JSON.parse(bodiesFor(stub, '/checkout')[0]) as { reservation_id: string }).reservation_id,
@@ -1436,6 +1448,14 @@ describe('expired first reservation response', () => {
         expect(screen.queryByRole('button', { name: /^Pay / }), 'Pay absent after the second replay').toBeNull();
         expect(countdownRegistrations(setIntervalSpy), 'no new countdown registration after second replay').toBe(1);
         expect(keysFor(stub, '/checkout').length, 'still one checkout POST after second replay').toBe(1);
+        const totalReservationPosts = 3 + refusals;
+        expect(methodsFor(stub, '/reservations'), 'reservation HTTP methods after the last replay settles').toEqual(
+          Array.from({ length: totalReservationPosts }, () => 'POST'),
+        );
+        expect(keysFor(stub, '/reservations'), 'reservation keys after the last replay settles').toEqual(
+          Array.from({ length: totalReservationPosts }, () => sentFirstKey),
+        );
+        expect(methodsFor(stub, '/checkout'), 'checkout HTTP methods after the last replay settles').toEqual(['POST']);
       } finally {
         setIntervalSpy.mockRestore();
       }
@@ -1784,6 +1804,7 @@ describe('expired first reservation response', () => {
 
     expect.soft(liveText(), 'hold B countdown status after late duplicate replay').toBe('Held for 10s');
     expect.soft(checkoutForms(), 'hold B checkout form count after late duplicate replay').toBe(1);
-    expect(screen.queryByRole('button', { name: 'Pay €50.00' }), 'hold B Pay button after late duplicate replay').not.toBeNull();
+    expect.soft(screen.queryByRole('button', { name: 'Pay €50.00' }), 'hold B Pay button after late duplicate replay').not.toBeNull();
+    expect(reserveButton().disabled, 'Reserve stays disabled for hold B after late duplicate replay').toBe(true);
   });
 });
