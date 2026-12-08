@@ -11,7 +11,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@astrojs/node": "^11.1.14",
+    "@astrojs/node": "^11.1.15",
     "@astrojs/react": "^7.1.9",
     "astro": "^7.4.13",
     "react": "^19.3.1",
