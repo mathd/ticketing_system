@@ -12,6 +12,10 @@ updates:
       - /smoke
     schedule:
       interval: weekly
+    groups:
+      go-shared:
+        group-by: dependency-name
+        patterns: ["*"]
 
   - package-ecosystem: npm
     directory: /

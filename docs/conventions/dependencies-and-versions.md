@@ -59,7 +59,9 @@ an action also declare their exact version. This makes a reviewed commit reprodu
 upstream tag moves.
 
 Dependabot checks all eight Go modules, the root pnpm workspace, GitHub Actions, Compose, and every
-Dockerfile directory weekly. An update PR must preserve both the human-readable version and its
+Dockerfile directory weekly. The Go modules have a `go-shared` cross-directory group by dependency
+name for direct declarations; hosted proof is pending (see
+[ADR-035](../adr/ADR-035-go-module-dependency-declarations.md), amendment TKT-663). An update PR must preserve both the human-readable version and its
 matching immutable digest or SHA. Verify the pair against the upstream project's official registry
 or release before merging; do not copy a digest between architecture-specific and multi-platform
 manifests.
@@ -81,9 +83,20 @@ resolves the module graph, so it **needs the module cache or the network** and f
 than reporting "no lag" when it cannot. An *absent* declaration is not lag — a module that does not
 import a dependency should not pin it.
 
-Dependabot opens one PR per module directory, so a bump to a shared dependency lands in one module
-at a time and **will fail the gate** until the siblings are raised. That is the check working: add
-a `go work sync` commit to the PR.
+Dependabot `gomod` has one group, `go-shared`, with `group-by: dependency-name` (TKT-663, ADR-035
+§Amendment). The configured intent is one PR for each dependency, across the directories that
+declare that dependency directly. Grouping decided, hosted proof pending: no hosted Dependabot run
+has shown this yet. The sampled Dependabot `gomod` PR titles did not target a directory where the
+dependency is only `// indirect`. But a PR can also change `// indirect` rows in the module that
+it targets: #608 raised an `// indirect` `otel` row in access (ADR-035 records the evidence).
+Thus a PR for a mixed dependency (direct in some modules, `// indirect` in others, for example
+`otel`) can leave the `// indirect` declarations in the other directories at the old version.
+That is a prediction, not a proven result. Without the group, Dependabot opened one PR for each
+dependency in each directory. A PR that leaves a shared declaration at two versions **will fail
+the gate** at `check-dep-drift` until the siblings are raised. This can occur for a mixed
+dependency, and for an ungrouped PR that bumps a dependency that two or more modules declare. A
+dependency that only one module declares cannot fail that check. That is the check working: add a
+`go work sync` commit to the PR.
 
 ## Go HTTP conventions (TKT-25 plan gate, 2026-07-12)
 
