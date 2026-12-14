@@ -146,12 +146,27 @@ TKT-627 sets these rules:
 
 - **The replay expiry settles a pending target in its own transaction.**
   [ADR-026](ADR-026-inventory-capacity-adjustment-clamp.md) requires a reconcile in every
-  release and expiry transaction. The helper does four writes in this order, under the pool
-  lock that the caller took: the claim UPDATE from `held` to `expired`, one `expire` history
-  row, the release of the claim's live seat rows, and `reconcileCapacity`. This is the order of
-  the expiry branch of `Transition`. The caller commits the four writes together through
+  release and expiry transaction. The helper does up to four writes in this order, under the
+  pool lock that the caller took: the claim UPDATE from `held` to `expired`, one `expire`
+  history row, the release of the claim's live seat rows, and `reconcileCapacity`. This is the
+  order of the expiry branch of `Transition`. The caller commits the writes together through
   `commitAvailability`, and invalidation follows the commit
   ([ADR-044](ADR-044-inventory-availability-cache.md)).
+- **The replay keeps the cut while another elapsed hold of the pool is not swept.** Before
+  the reconcile, the helper looks for another claim of the same pool that is `held` with an
+  elapsed `expires_at` (`status='held' AND expires_at IS NOT NULL AND expires_at <= now()`).
+  If one exists, the helper does not reconcile, and the pending cut stays stored. The reason:
+  `reconcileCapacity` counts only live claims, so it does not count that claim as demand. But
+  a `Transition` that finalizes that claim can have started before the TTL elapsed and wait
+  for the pool lock. It decides expiry on its transaction-start time
+  ([ADR-024](ADR-024-channel-allocations.md), on purpose), so it can still finalize and then
+  confirm the claim. A reconcile before it could set the stored capacity below the confirmed
+  demand, which the ADR-026 clamp forbids. The helper cannot know whether such a `Transition`
+  waits, so it keeps the cut. The next `sweepExpired` on the pool, which marks that claim
+  `expired` first, or the next release or expiry reconcile settles the cut. Until then only
+  the stored `capacity` and `target_capacity` stay behind: admission and reads derive from
+  `liveClaims`. The query does not exclude the replayed claim by id, because the first write
+  already moved that claim to `expired` in the same transaction (TKT-627 decision 20).
 - **The helper writes only when its claim UPDATE changed exactly one row.** If the count is
   not 1, the helper returns an error that wraps `ErrConflict` and does not wrap
   `ErrSeatClaimSpent`. It returns before the history row, the seat release and the reconcile.
@@ -174,35 +189,45 @@ writer can rewrite, delete or roll back history rows, and nothing detects it
 ([ADR-021](ADR-021-ticket-lifecycle-trail-integrity.md)). The ADR-021 rollback limit does not
 change.
 
-**Limit: a reconcile beside a lagging `Transition`.** This schedule comes from the code and
-no test executes it. Take a pending target of 1 and two elapsed two-seat holds, A and B. A
-`Transition` that finalizes B starts before B lapses, then waits for the pool lock. The replay
-of A gets the pool lock first. Its `liveClaims` uses the replay's `now()`, so it counts neither
-A nor B: it stores capacity 1 and clears the target. Then the `Transition` gets the lock and
-admits B on its transaction-start time (ADR-024, on purpose), so demand becomes 2 against a
-stored capacity of 1. This class existed before TKT-627. The expiry branch
-(`services/inventory/internal/store/store.go:921`) and the release branch (`store.go:973`) of
-`Transition`, and the reservation expiry (`services/inventory/internal/store/reservations.go:300`),
-reconcile under the same rule with no sweep. The replay adds one more site, not a new kind of
-exposure.
+**Limit: a reconcile beside a lagging `Transition`, in other sites.** This schedule comes from
+the code and no test executes it. Take a pending target of 1 and two two-seat holds, A and B. A
+`Transition` that finalizes B starts before B lapses, then waits for the pool lock. After B
+lapses, a transaction that expires A (A has lapsed too) or releases A gets the pool lock first
+and reconciles with no sweep. Its `liveClaims` uses its own `now()`, so it counts neither A nor
+B: it stores capacity 1 and clears the target. Then the `Transition` gets the lock and admits B
+on its transaction-start time (ADR-024, on purpose), so demand becomes 2 against a stored
+capacity of 1. The seated replay expiry no longer has this schedule, because it keeps the cut
+while B is `held` and elapsed (the rule above). Three sites still have it. They are the expiry
+branch (`services/inventory/internal/store/store.go:921`) and the release branch
+(`store.go:973`) of `Transition`, and the reservation expiry
+(`services/inventory/internal/store/reservations.go:300`). This class existed before TKT-627. A
+follow-up ticket owns these three sites.
 
-What the schedule changes, and what it does not:
+What the schedule changes in those sites:
 
-- **No oversell.** Seated admission (`checkSeatedHoldCapacity`,
-  `services/inventory/internal/store/seat_claims.go:926-938`) compares demand plus the request
-  with the target, or with the stored capacity when there is no target. With capacity 1 and
-  demand 2, it refuses every new hold. No CHECK ties `confirmed_quantity` to `capacity`, so B
-  can still confirm.
+- **The stored invariant breaks.** The committed state can have confirmed demand above the
+  stored capacity. With B confirmed, `confirmed_quantity` is 2 and `capacity` is 1. This
+  breaks the stored invariant of this ADR and of ADR-026 (`reconcileCapacity` never sets
+  capacity below demand). It also matches the oversell predicate of the load test
+  (`smoke/internal/loadtest/loadtest.go:231-235`: confirmed plus live held above capacity). No
+  CHECK ties `confirmed_quantity` to `capacity`, so B can still confirm. Fresh seated
+  admission still refuses new holds: `checkSeatedHoldCapacity`
+  (`services/inventory/internal/store/seat_claims.go:910-922`) compares demand plus the
+  request with the target, or with the stored capacity when there is no target, and refuses
+  every new hold at capacity 1 and demand 2. That limits the damage, but it does not restore
+  the stored invariant.
 - **Staff see a different number.** The staff availability read
   (`services/inventory/internal/store/operational.go:452-458`) shows `effectiveCapacity`, the
   larger of the target (or capacity) and demand. It shows capacity 2 and no target, while the
   stored capacity is 1. The draining cut is no longer visible as a target.
 - **The next adjustment records the stored value.** A later `AdjustCapacity` reads the stored
-  capacity after its sweep (`services/inventory/internal/store/capacity.go:60-66`), so its
-  `claim_history` row records `capacity_before` 1, not the 2 that staff saw.
+  capacity after its sweep (`services/inventory/internal/store/capacity.go:60-66`). It returns
+  `capacity_before` 1, not the 2 that staff saw, and records 1 in `claim_history.quantity`
+  (`services/inventory/internal/store/capacity.go:76-85`).
 
 TKT-627 adds no sweep to the replay, because a sweep would refuse the in-flight finalize that
-ADR-024 protects. A follow-up ticket owns the whole class.
+ADR-024 protects. The lines in this paragraph and the list are at `5ce06308`. They are the
+same at `cc9bdb65`, because no file they cite changed between the two revisions.
 
 **Exclusion.** The GA replay expiry in `CreateHold`
 (`services/inventory/internal/store/store.go:639-650`) keeps both gaps: it does not reconcile,
@@ -220,8 +245,17 @@ file.
 - `TestExpireSeatedReplayLeavesANonHeldClaimAlone`: a direct call with no pool lock on a
   `finalizing`, a `confirmed` and an `expired` claim. Each call gets a bare `ErrConflict`, and
   the status, the `expire` history rows, the pool's live seat set, the capacity and the target
-  do not change in the transaction. Each pool has a pending cut and a lapsed hold, so a
-  reconcile before the guard changes the capacity.
+  do not change in the transaction. Each pool has a pending cut and a hold that the fixture
+  moves to `expired` after the cut with no reconcile, so a reconcile before the guard changes
+  the capacity. That hold is not a lapsed `held` claim, because a lapsed `held` claim would
+  stop the reconcile.
+- `TestSeatedExpiredReplayKeepsCutBesideALapsedHold`, in both seated modes: another claim of
+  the pool is `held`, elapsed and not swept. The replay expires its own claim and keeps
+  capacity 4 and target 1. The other claim stays `held` with its live seats. Then
+  `ReconcileSeatClaimStates` sweeps the pool, and the cut settles at capacity 1 with no target.
+- `TestSeatedExpiredReplayIgnoresALapsedHoldInAnotherPool`, in both seated modes: a lapsed,
+  unswept `held` claim in another pool of the same organizer does not stop the reconcile. The
+  replayed pool settles at capacity 2 and target 1.
 - `TestSeatedExpiredReplay`: the replay of an elapsed hold returns `ErrSeatClaimSpent` with a
   zero `SeatHold`.
 - `TestOfferingStateProblemsAreDistinguishable`

@@ -962,6 +962,189 @@ func TestSeatedExpiredReplaySettlesPendingCut(t *testing.T) {
 	}
 }
 
+// TestSeatedExpiredReplayKeepsCutBesideALapsedHold is the skip of the reconcile in the
+// expiry branch of a seated replay (ADR-010 TKT-627 amendment, TKT-627 decision 20), in
+// both writers.
+//
+// Another claim of the pool (B) is still 'held' with an elapsed expires_at, and no sweep
+// has marked it 'expired'. reconcileCapacity does not count B as demand, but a finalize
+// that started before B's TTL elapsed can still confirm B (Transition decides expiry on
+// transaction-start time, ADR-024). So the replay must keep the pending cut: capacity 4
+// and target 1 stay. The other three writes of the expiry still commit. The exact
+// interleaving with a lagging finalize needs a production hook to execute; this test pins
+// the state that the replay sees when it holds the pool lock.
+//
+// Then a call that sweeps the pool removes the ambiguity and settles the cut.
+// ReconcileSeatClaimStates is the smallest store call that does this: it takes the pool
+// lock, runs sweepExpired (B becomes 'expired', its seats are released, and the cut is
+// reconciled) and writes nothing else. After it, demand is 0, so capacity lands on the
+// target (GREATEST(1, 0) = 1) and the target clears.
+func TestSeatedExpiredReplayKeepsCutBesideALapsedHold(t *testing.T) {
+	for _, mode := range seatedHoldModes {
+		t.Run(mode.name, func(t *testing.T) {
+			ctx, st, db := storeForTest(t, 10*time.Minute)
+			org, slot := ruleOffRowPool(t, ctx, st, 100, 10)
+			tt, key := uuid.New(), uuid.NewString()
+
+			first, err := mode.hold(ctx, st, org, slot, tt, 2, key)
+			if err != nil {
+				t.Fatalf("grant: %v", err)
+			}
+			if strings.Join(first.Seats, ",") != "A/1/1,A/1/2" {
+				t.Fatalf("fixture: granted %v, want A/1/1,A/1/2", first.Seats)
+			}
+			lapsed := heldSeats(t, ctx, st, org, slot, "A/1/9", "A/1/10")
+			requirePendingCut(t, ctx, st, db, org, slot, 1, 4)
+			// Both are backdated after the cut, because AdjustCapacity sweeps first.
+			if _, err = db.ExecContext(ctx, `UPDATE claims SET expires_at=now()-interval '1 minute' WHERE id IN ($1,$2)`, first.Claim.ID, lapsed.Claim.ID); err != nil {
+				t.Fatalf("fixture: backdate expiry: %v", err)
+			}
+
+			type claimState struct {
+				status     string
+				expireRows int
+				liveSeats  int
+			}
+			readClaim := func(id uuid.UUID) (claimState, error) {
+				var c claimState
+				err := db.QueryRowContext(ctx, `SELECT c.status,
+						(SELECT count(*) FROM claim_history h WHERE h.claim_id=c.id AND h.action='expire'),
+						(SELECT count(*) FROM claim_seats s WHERE s.claim_id=c.id AND s.released_at IS NULL)
+					FROM claims c WHERE c.id=$1`, id).Scan(&c.status, &c.expireRows, &c.liveSeats)
+				return c, err
+			}
+			readPool := func() (int32, sql.NullInt32, error) {
+				var capacity int32
+				var target sql.NullInt32
+				err := db.QueryRowContext(ctx, `SELECT capacity, target_capacity FROM inventory_pools WHERE slot_id=$1`, slot).Scan(&capacity, &target)
+				return capacity, target, err
+			}
+
+			var obs struct {
+				calls         int
+				capacity      int32
+				target        sql.NullInt32
+				keyed, lapsed claimState
+				err           error
+			}
+			st.RegisterAvailabilityInvalidator(func(s uuid.UUID) {
+				obs.calls++
+				var poolErr, keyedErr, lapsedErr error
+				obs.capacity, obs.target, poolErr = readPool()
+				obs.keyed, keyedErr = readClaim(first.Claim.ID)
+				obs.lapsed, lapsedErr = readClaim(lapsed.Claim.ID)
+				obs.err = errors.Join(poolErr, keyedErr, lapsedErr)
+			})
+
+			if _, err = mode.hold(ctx, st, org, slot, tt, 2, key); !errors.Is(err, ErrSeatClaimSpent) {
+				t.Errorf("replay of an elapsed hold: err = %v, want ErrSeatClaimSpent", err)
+			}
+			if obs.err != nil {
+				t.Fatalf("callback probe: %v", obs.err)
+			}
+			if obs.calls != 1 {
+				t.Errorf("invalidation calls = %d, want exactly 1", obs.calls)
+			}
+			if obs.capacity != 4 || !obs.target.Valid || obs.target.Int32 != 1 {
+				t.Errorf("committed pool at invalidation = capacity %d, target %v; want capacity 4, target 1 (the cut is kept while a lapsed held claim exists)",
+					obs.capacity, obs.target)
+			}
+			if obs.keyed != (claimState{status: "expired", expireRows: 1, liveSeats: 0}) {
+				t.Errorf("committed keyed claim at invalidation = %+v, want expired with 1 expire row and 0 live seats", obs.keyed)
+			}
+			if obs.lapsed != (claimState{status: "held", expireRows: 0, liveSeats: 2}) {
+				t.Errorf("committed lapsed claim at invalidation = %+v, want held with 0 expire rows and 2 live seats (no sweep)", obs.lapsed)
+			}
+
+			verdicts, err := st.ReconcileSeatClaimStates(ctx, []uuid.UUID{lapsed.Claim.ID})
+			if err != nil {
+				t.Fatalf("sweep through ReconcileSeatClaimStates: %v", err)
+			}
+			if verdicts[lapsed.Claim.ID] != SeatClaimDead {
+				t.Errorf("verdict of the lapsed claim = %q, want %q", verdicts[lapsed.Claim.ID], SeatClaimDead)
+			}
+			lapsedAfter, err := readClaim(lapsed.Claim.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if lapsedAfter != (claimState{status: "expired", expireRows: 1, liveSeats: 0}) {
+				t.Errorf("lapsed claim after the sweep = %+v, want expired with 1 expire row and 0 live seats", lapsedAfter)
+			}
+			capacity, target, err := readPool()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if capacity != 1 || target.Valid {
+				t.Errorf("pool after the sweep = capacity %d, target %v; want capacity 1, target NULL (demand 0 reached the target)", capacity, target)
+			}
+		})
+	}
+}
+
+// TestSeatedExpiredReplayIgnoresALapsedHoldInAnotherPool pins the pool_id predicate of the
+// reconcile skip in the expiry branch of a seated replay (TKT-627 decision 20). A lapsed,
+// unswept 'held' claim in another pool of the same organizer cannot finalize against this
+// pool, so it must not stop the reconcile here. The replayed pool settles as in
+// TestSeatedExpiredReplaySettlesPendingCut, case "above": capacity 2, target 1. Both
+// writers call the same helper with the same claim.PoolID, so the predicate does not
+// depend on the mode; the test runs both modes because they are cheap.
+func TestSeatedExpiredReplayIgnoresALapsedHoldInAnotherPool(t *testing.T) {
+	for _, mode := range seatedHoldModes {
+		t.Run(mode.name, func(t *testing.T) {
+			ctx, st, db := storeForTest(t, 10*time.Minute)
+			org, slot := ruleOffRowPool(t, ctx, st, 100, 10)
+			otherSlot := ruleOffRowPoolFor(t, ctx, st, org, 100, 10)
+			tt, key := uuid.New(), uuid.NewString()
+
+			first, err := mode.hold(ctx, st, org, slot, tt, 2, key)
+			if err != nil {
+				t.Fatalf("grant: %v", err)
+			}
+			if strings.Join(first.Seats, ",") != "A/1/1,A/1/2" {
+				t.Fatalf("fixture: granted %v, want A/1/1,A/1/2", first.Seats)
+			}
+			heldSeats(t, ctx, st, org, slot, "A/1/9", "A/1/10")
+			elsewhere := heldSeats(t, ctx, st, org, otherSlot, "A/1/1")
+			requirePendingCut(t, ctx, st, db, org, slot, 1, 4)
+			if _, err = db.ExecContext(ctx, `UPDATE claims SET expires_at=now()-interval '1 minute' WHERE id IN ($1,$2)`, first.Claim.ID, elsewhere.Claim.ID); err != nil {
+				t.Fatalf("fixture: backdate expiry: %v", err)
+			}
+
+			var obs struct {
+				calls           int
+				capacity        int32
+				target          sql.NullInt32
+				elsewhereStatus string
+				err             error
+			}
+			st.RegisterAvailabilityInvalidator(func(uuid.UUID) {
+				obs.calls++
+				obs.err = errors.Join(
+					db.QueryRowContext(ctx, `SELECT capacity, target_capacity FROM inventory_pools WHERE slot_id=$1`, slot).Scan(&obs.capacity, &obs.target),
+					db.QueryRowContext(ctx, `SELECT status FROM claims WHERE id=$1 AND expires_at <= now()`, elsewhere.Claim.ID).Scan(&obs.elsewhereStatus),
+				)
+			})
+
+			if _, err = mode.hold(ctx, st, org, slot, tt, 2, key); !errors.Is(err, ErrSeatClaimSpent) {
+				t.Errorf("replay of an elapsed hold: err = %v, want ErrSeatClaimSpent", err)
+			}
+			if obs.err != nil {
+				t.Fatalf("callback probe: %v", obs.err)
+			}
+			if obs.calls != 1 {
+				t.Errorf("invalidation calls = %d, want exactly 1", obs.calls)
+			}
+			if obs.elsewhereStatus != "held" {
+				t.Errorf("fixture: the lapsed claim in the other pool is %q at invalidation, want held (unswept)", obs.elsewhereStatus)
+			}
+			if obs.capacity != 2 || !obs.target.Valid || obs.target.Int32 != 1 {
+				t.Errorf("committed pool at invalidation = capacity %d, target %v; want capacity 2, target 1 (a lapsed hold in another pool must not keep the cut)",
+					obs.capacity, obs.target)
+			}
+		})
+	}
+}
+
 // TestBestAvailableFullyReturnedConfirmedClaimStaysBareConflict: a best-available replay of
 // a confirmed claim whose seats were all returned by a refund is refused (partial liveness,
 // TestBestAvailableReplayRefusesAFullyReturnedClaim), but the claim is not spent in the
@@ -1269,8 +1452,13 @@ func readExpiryGateState(ctx context.Context, q interface {
 // other write: no false 'expire' history row, no seat release, and no reconcile.
 //
 // The reconcile must run only after the gate. To make a reconcile visible, each pool has a
-// pending cut and a lapsed hold (L) that no sweep has touched. L is backdated after the
-// cut, because AdjustCapacity sweeps first. A reconcile in the transaction would then
+// pending cut and a hold (L) that stops being demand after the cut, with no reconcile. The
+// fixture sets L's status to 'expired' with direct SQL after the cut, because
+// AdjustCapacity sweeps and reconciles first. This models "demand fell, and no reconcile
+// ran yet". L must not be a lapsed 'held' claim: expireSeatedReplay skips the reconcile
+// while the pool has one (TKT-627 decision 20), so a lapsed L would hide a reconcile that
+// runs before the gate. L's seat rows stay live, so the live seat set keeps its values;
+// reconcileCapacity counts claims, not seat rows. A reconcile in the transaction would then
 // drop the stored capacity and clear the target. Each class checks the status, the
 // 'expire' rows, the pool live seat set, the capacity and the target inside the
 // transaction, and the count of the organizer's history rows.
@@ -1279,8 +1467,8 @@ func TestExpireSeatedReplayLeavesANonHeldClaimAlone(t *testing.T) {
 	cases := []struct {
 		name string
 		// setup moves the subject claim X to its class and applies the cut to 1, with the
-		// clamp that the class expects. It fails the test itself. L is backdated after it
-		// returns.
+		// clamp that the class expects. It fails the test itself. L is set to 'expired'
+		// after it returns.
 		setup func(t *testing.T, ctx context.Context, st *Postgres, db *sql.DB, org, slot uuid.UUID, x SeatHold)
 		want  expiryGateState
 	}{
@@ -1326,8 +1514,12 @@ func TestExpireSeatedReplayLeavesANonHeldClaimAlone(t *testing.T) {
 			x := heldSeats(t, ctx, st, org, slot, "A/1/1")
 			l := heldSeats(t, ctx, st, org, slot, "A/1/5", "A/1/6")
 			tc.setup(t, ctx, st, db, org, slot, x)
-			if _, err := db.ExecContext(ctx, `UPDATE claims SET expires_at=now()-interval '1 minute' WHERE id=$1`, l.Claim.ID); err != nil {
-				t.Fatalf("fixture: backdate L: %v", err)
+			res, err := db.ExecContext(ctx, `UPDATE claims SET status='expired',updated_at=now() WHERE id=$1 AND status='held'`, l.Claim.ID)
+			if err != nil {
+				t.Fatalf("fixture: expire L: %v", err)
+			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				t.Fatalf("fixture: expire L changed %d rows (%v), want 1", n, err)
 			}
 			before, err := readExpiryGateState(ctx, db, x.Claim.ID, slot)
 			if err != nil {

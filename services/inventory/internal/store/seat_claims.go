@@ -875,12 +875,24 @@ func (p *Postgres) CreateSeatHold(ctx context.Context, org, slot, ticketType uui
 // (ADR-010, ADR-031). Both seated writers call it in their own transaction, which holds
 // the pool lock, after they match the fingerprint and Claim.expired reports true.
 //
-// It does four writes, in this order: it moves the claim from 'held' to 'expired',
+// It does up to four writes, in this order: it moves the claim from 'held' to 'expired',
 // appends one expiry history row, releases the claim's live seat rows, and settles a
 // pending capacity target (reconcileCapacity, ADR-026). It does not commit. The caller
 // commits through commitAvailability and then returns ErrSeatClaimSpent (it wraps
-// ErrConflict), so the four writes commit together and invalidation follows the commit
+// ErrConflict), so the writes commit together and invalidation follows the commit
 // (ADR-044).
+//
+// It skips the fourth write when another claim of the pool is still 'held' with an
+// elapsed expires_at, which no sweep has marked 'expired' yet. reconcileCapacity counts
+// only live claims, so it does not count that claim as demand. But a finalize that
+// started before the TTL elapsed can still be in the pool lock queue: Transition decides
+// expiry on transaction-start time (Claim.expired, ADR-024), so that finalize can still
+// move the claim to 'finalizing' and then confirm it. If the reconcile lowered capacity
+// or cleared the target first, the confirmed demand could go above the stored capacity
+// (the ADR-026 clamp). So the replay keeps the pending cut. The next sweepExpired on the
+// pool (it marks that claim 'expired' first) or the next release or expiry reconcile
+// settles it (ADR-010 TKT-627 amendment). The claim of this replay does not match the
+// query, because the first write already moved it to 'expired' in this transaction.
 //
 // The claim UPDATE must change exactly one row. If it does not, the claim is no longer
 // held, and the function returns an error that wraps ErrConflict, but not
@@ -908,6 +920,13 @@ func expireSeatedReplay(ctx context.Context, tx *sql.Tx, org uuid.UUID, claim Cl
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE claim_seats SET released_at=now() WHERE claim_id=$1 AND released_at IS NULL`, claim.ID); err != nil {
 		return err
+	}
+	var lapsedHeld bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM claims WHERE pool_id=$1 AND status='held' AND expires_at IS NOT NULL AND expires_at <= now())`, claim.PoolID).Scan(&lapsedHeld); err != nil {
+		return err
+	}
+	if lapsedHeld {
+		return nil
 	}
 	return reconcileCapacity(ctx, tx, claim.PoolID)
 }
