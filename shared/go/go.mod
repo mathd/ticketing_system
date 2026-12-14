@@ -1,6 +1,6 @@
 module ticketing/shared
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/getkin/kin-openapi v0.153.0
@@ -16,7 +16,7 @@ require (
 	go.opentelemetry.io/otel/sdk/log v1.47.0
 	go.opentelemetry.io/otel/sdk/metric v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 )
 
 require (
