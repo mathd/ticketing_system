@@ -938,7 +938,7 @@ func assertNamedSeatReplayRefused(t *testing.T, ctx context.Context, st *Postgre
 	if errors.Is(err, ErrSeatClaimSpent) {
 		t.Fatalf("replay: err = %v, want a bare ErrConflict, not ErrSeatClaimSpent", err)
 	}
-	if got.Replay || got.Claim.ID != uuid.Nil || got.Seats != nil || got.PinnedBy != "" || got.SeatMapID != uuid.Nil || got.ExpiredPins != nil {
+	if got.Replay || got.Claim != (Claim{}) || got.Seats != nil || got.PinnedBy != "" || got.SeatMapID != uuid.Nil || got.ExpiredPins != nil {
 		t.Fatalf("replay: refused with a non-zero SeatHold %+v", got)
 	}
 	if calls != 0 {

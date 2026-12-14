@@ -321,9 +321,10 @@ replay that passes the guard can therefore pin after a full refund return that c
 unpins in that window. Then a `hold:<claim>` pin row stays for a claim whose seats are released.
 It fails safe: a pin blocks a seat-map edit, not a sale, because the Inventory unique index
 decides which claim holds a seat. The operator `inventory reconcile-pins` command reclaims it
-(TKT-112 amendment). To close the window, Inventory would have to hold the pool lock across the
-Catalog call, which [ADR-010](ADR-010-postgres-claim-transaction.md) rules out. Automatic pin
-cleanup stays out of scope (decision 4). No test covers this window.
+(TKT-112 amendment). The window is a property of the hold-then-pin protocol that this ADR
+chose (Option 1): Inventory commits before it calls Catalog. This amendment accepts the window
+and does not change that protocol. Automatic pin cleanup stays out of scope (decision 4). No test
+covers this window.
 
 The TKT-652 amendment above records the gap as shipped and says that TKT-662 owns it. This
 amendment supersedes that sentence; the TKT-652 text stays as history. The Inventory store lines

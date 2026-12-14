@@ -275,6 +275,9 @@ func TestSeatedRefundedKeyReplayCannotTakeAnotherBuyersSeat(t *testing.T) {
 	beforeClaims := readPoolClaims(t, conn, slotID)
 	beforeLive := readLivePoolSeats(t, conn, slotID)
 	beforePins := readExactSeatMapPins(t, seatMapID)
+	if !slices.Contains(beforePins, seatMapPinRow{SeatIdentity: seat, PinnedBy: "hold:" + claimB}) {
+		t.Fatalf("fixture: Catalog has no (%s, hold:%s) pin for buyer B before the replay: %+v", seat, claimB, beforePins)
+	}
 
 	// Buyer A retries the original reserve request with the original key.
 	replayCode, replayBody := postWithKey(t, reservations, keyA, reserveBody(seat))
@@ -292,11 +295,8 @@ func TestSeatedRefundedKeyReplayCannotTakeAnotherBuyersSeat(t *testing.T) {
 	t.Logf("pins BEFORE %+v", beforePins)
 	t.Logf("pins AFTER  %+v", afterPins)
 
-	if replayCode >= 200 && replayCode < 300 {
-		t.Errorf("replay of the refunded key = %d %s, want a refusal", replayCode, replayBody)
-	}
 	if replayCode != http.StatusConflict {
-		t.Errorf("replay status = %d, want 409", replayCode)
+		t.Errorf("replay of the refunded key = %d %s, want 409", replayCode, replayBody)
 	}
 	var refusal map[string]any
 	if err := json.Unmarshal(replayBody, &refusal); err != nil {
