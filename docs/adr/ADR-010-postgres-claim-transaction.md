@@ -175,20 +175,34 @@ writer can rewrite, delete or roll back history rows, and nothing detects it
 change.
 
 **Limit: a reconcile beside a lagging `Transition`.** This schedule comes from the code and
-no test executes it. A `Transition` that started before a hold lapsed, and waits for the pool
-lock, admits that hold on its transaction-start time (ADR-024, on purpose). If the replay
-reconciles while that `Transition` waits, `liveClaims` uses the replay's `now()` and does not
-count the hold. The stored capacity can then settle below the demand that the `Transition`
-commits after it. This class existed before TKT-627. The expiry branch
+no test executes it. Take a pending target of 1 and two elapsed two-seat holds, A and B. A
+`Transition` that finalizes B starts before B lapses, then waits for the pool lock. The replay
+of A gets the pool lock first. Its `liveClaims` uses the replay's `now()`, so it counts neither
+A nor B: it stores capacity 1 and clears the target. Then the `Transition` gets the lock and
+admits B on its transaction-start time (ADR-024, on purpose), so demand becomes 2 against a
+stored capacity of 1. This class existed before TKT-627. The expiry branch
 (`services/inventory/internal/store/store.go:921`) and the release branch (`store.go:973`) of
 `Transition`, and the reservation expiry (`services/inventory/internal/store/reservations.go:300`),
 reconcile under the same rule with no sweep. The replay adds one more site, not a new kind of
-exposure. The effect stays in bookkeeping. `reconcileCapacity` is bookkeeping only
-(`services/inventory/internal/store/capacity.go:105-108`). Reads and admission recompute the
-ceiling through `effectiveCapacity`, the larger of the target (or capacity) and demand. No
-CHECK ties `confirmed_quantity` to `capacity`. So no oversell follows. TKT-627 adds no sweep to
-the replay, because a sweep would refuse the in-flight finalize that ADR-024 protects. A
-follow-up ticket owns the whole class.
+exposure.
+
+What the schedule changes, and what it does not:
+
+- **No oversell.** Seated admission (`checkSeatedHoldCapacity`,
+  `services/inventory/internal/store/seat_claims.go:926-938`) compares demand plus the request
+  with the target, or with the stored capacity when there is no target. With capacity 1 and
+  demand 2, it refuses every new hold. No CHECK ties `confirmed_quantity` to `capacity`, so B
+  can still confirm.
+- **Staff see a different number.** The staff availability read
+  (`services/inventory/internal/store/operational.go:452-458`) shows `effectiveCapacity`, the
+  larger of the target (or capacity) and demand. It shows capacity 2 and no target, while the
+  stored capacity is 1. The draining cut is no longer visible as a target.
+- **The next adjustment records the stored value.** A later `AdjustCapacity` reads the stored
+  capacity after its sweep (`services/inventory/internal/store/capacity.go:60-66`), so its
+  `claim_history` row records `capacity_before` 1, not the 2 that staff saw.
+
+TKT-627 adds no sweep to the replay, because a sweep would refuse the in-flight finalize that
+ADR-024 protects. A follow-up ticket owns the whole class.
 
 **Exclusion.** The GA replay expiry in `CreateHold`
 (`services/inventory/internal/store/store.go:639-650`) keeps both gaps: it does not reconcile,
@@ -198,8 +212,8 @@ and it does not check its row count. TKT-627 does not change GA replay.
 `services/inventory/internal/store/seat_claims_smoke_test.go`, unless the text names another
 file.
 
-- `TestSeatedExpiredReplaySettlesPendingCut`, in both seated modes, with the target above and
-  equal to the demand after the expiry: the committed capacity and target at invalidation,
+- `TestSeatedExpiredReplaySettlesPendingCut`, in both seated modes, with the remaining demand
+  above and equal to the target after the expiry: the committed capacity and target at invalidation,
   and the xmin of the pool row equal to the xmin of the expired claim row (one transaction).
 - `TestSeatedExpiredReplayRollsBackOnCommitFailure`: with a pending cut, a failed commit keeps
   capacity 4 and target 1, the claim `held`, its seats live, and no invalidation.
