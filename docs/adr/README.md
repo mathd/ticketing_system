@@ -36,7 +36,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-007 | [PostgreSQL per service, NATS JetStream as the event bus](ADR-007-postgres-nats.md) | Accepted |
 | ADR-008 | [Embedded goose migrations, applied at service startup](ADR-008-embedded-migrations.md) | Accepted; placement superseded by ADR-022 |
 | ADR-009 | [Contract-first service APIs (OpenAPI + oapi-codegen) and the domain-event envelope](ADR-009-contract-first-apis.md) | Accepted |
-| ADR-010 | [PostgreSQL claim transaction and hold lifecycle](ADR-010-postgres-claim-transaction.md) | Accepted; amended by TKT-652, TKT-662 |
+| ADR-010 | [PostgreSQL claim transaction and hold lifecycle](ADR-010-postgres-claim-transaction.md) | Accepted; amended by TKT-652, TKT-662, TKT-627 |
 | ADR-011 | [Checkout finalization and canonical money journal](ADR-011-checkout-journal-protocol.md) | Accepted |
 | ADR-012 | [Ticket issuance, lifecycle and QR credential boundary](ADR-012-ticket-issuance-and-qr-credentials.md) | Accepted; amended by TKT-527, TKT-526 |
 | ADR-013 | [Concurrent-occupancy capping is out of the reservation claim core](ADR-013-occupancy-capping-scoped-exception.md) | Accepted scoped exception to ADR-005 |
