@@ -268,7 +268,9 @@ We adopt allocation rows with derived usage. Specifics:
           stays live and a same-key retry re-pins it), capacity and pool-kind refusals, an
           idempotency mismatch (including a fresh-path `ErrIdempotency` after a price change with
           no Commerce reservation row), transport failures, a partial-liveness conflict on a
-          confirmed best-available claim, and the GA replay of an expired claim (the GA island
+          confirmed best-available claim, a seat-row conflict on a confirmed named-seat claim
+          (TKT-662, for example a same-key replay after a full refund; ADR-031 decision 3), and
+          the GA replay of an expired claim (the GA island
           retires its key on countdown expiry before it sends, TKT-643).
         - **Deterministic pin reject.** Inventory `409 seat_unavailable` releases the claim and
           stays code-less at Commerce. The next same-key press then gets `hold_spent`, so the
