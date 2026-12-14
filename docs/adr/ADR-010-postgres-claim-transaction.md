@@ -132,3 +132,84 @@ before `commitAvailability`, as the seated bullet now states. It refuses with a 
 the same state. The claim status on refund does not change (ADR-038), and the best-available
 guard does not change. [ADR-031](ADR-031-seat-claim-pin-coordination.md) records the HTTP
 mapping, the tests at each tier, and the residual pin race that the guard does not close.
+
+## Amendment — seated replay expiry settles the cut and checks its claim row (TKT-627, 2026-12-14)
+
+Both seated writers expire an elapsed replayed `held` claim through one helper,
+`expireSeatedReplay` (`services/inventory/internal/store/seat_claims.go`). Before TKT-627 the
+helper had two gaps. It did not call `reconcileCapacity`, so a pending capacity target stayed
+stored after the replay lowered demand. It also did not check the row count of its claim
+UPDATE, so it appended an `expire` history row and released the claim's live seat rows also
+when the claim was not `held`. All lines in this amendment are at `5ce06308`.
+
+TKT-627 sets these rules:
+
+- **The replay expiry settles a pending target in its own transaction.**
+  [ADR-026](ADR-026-inventory-capacity-adjustment-clamp.md) requires a reconcile in every
+  release and expiry transaction. The helper does four writes in this order, under the pool
+  lock that the caller took: the claim UPDATE from `held` to `expired`, one `expire` history
+  row, the release of the claim's live seat rows, and `reconcileCapacity`. This is the order of
+  the expiry branch of `Transition`. The caller commits the four writes together through
+  `commitAvailability`, and invalidation follows the commit
+  ([ADR-044](ADR-044-inventory-availability-cache.md)).
+- **The helper writes only when its claim UPDATE changed exactly one row.** If the count is
+  not 1, the helper returns an error that wraps `ErrConflict` and does not wrap
+  `ErrSeatClaimSpent`. It returns before the history row, the seat release and the reconcile.
+  The caller returns the error, the transaction rolls back, and nothing is invalidated. The
+  HTTP answer is a 409 with no `hold_spent` code, so the storefront keeps its key
+  ([ADR-024](ADR-024-channel-allocations.md)).
+- **The answer of a successful replay expiry does not change.** It is `ErrSeatClaimSpent`, a
+  zero `SeatHold`, no pins, and no Catalog call.
+- **The replay expiry does not unpin.** [ADR-031](ADR-031-seat-claim-pin-coordination.md)
+  decision 4 stands: the operator `reconcile-pins` command reclaims the pin of a claim that a
+  replay expired. Immediate unpinning needs a separate decision.
+
+**Limit of the row-count guard.** Today the guard cannot fire from either writer. The pool
+lock and `Claim.expired` make sure that the claim is `held` when the helper runs. That comes
+from policy, not from structure: every in-repo claim status writer locks the pool row first,
+and the replay lookup does not lock the claim row. So the guard protects only against an
+honest in-repo writer that skips the pool lock. It does not protect against a writer with
+database access, which can bypass the guard. `claim_history` has no hash chain, so such a
+writer can rewrite, delete or roll back history rows, and nothing detects it
+([ADR-021](ADR-021-ticket-lifecycle-trail-integrity.md)). The ADR-021 rollback limit does not
+change.
+
+**Limit: a reconcile beside a lagging `Transition`.** This schedule comes from the code and
+no test executes it. A `Transition` that started before a hold lapsed, and waits for the pool
+lock, admits that hold on its transaction-start time (ADR-024, on purpose). If the replay
+reconciles while that `Transition` waits, `liveClaims` uses the replay's `now()` and does not
+count the hold. The stored capacity can then settle below the demand that the `Transition`
+commits after it. This class existed before TKT-627. The expiry branch
+(`services/inventory/internal/store/store.go:921`) and the release branch (`store.go:973`) of
+`Transition`, and the reservation expiry (`services/inventory/internal/store/reservations.go:300`),
+reconcile under the same rule with no sweep. The replay adds one more site, not a new kind of
+exposure. The effect stays in bookkeeping. `reconcileCapacity` is bookkeeping only
+(`services/inventory/internal/store/capacity.go:105-108`). Reads and admission recompute the
+ceiling through `effectiveCapacity`, the larger of the target (or capacity) and demand. No
+CHECK ties `confirmed_quantity` to `capacity`. So no oversell follows. TKT-627 adds no sweep to
+the replay, because a sweep would refuse the in-flight finalize that ADR-024 protects. A
+follow-up ticket owns the whole class.
+
+**Exclusion.** The GA replay expiry in `CreateHold`
+(`services/inventory/internal/store/store.go:639-650`) keeps both gaps: it does not reconcile,
+and it does not check its row count. TKT-627 does not change GA replay.
+
+**Tests.** All are smoke tests on real PostgreSQL in
+`services/inventory/internal/store/seat_claims_smoke_test.go`, unless the text names another
+file.
+
+- `TestSeatedExpiredReplaySettlesPendingCut`, in both seated modes, with the target above and
+  equal to the demand after the expiry: the committed capacity and target at invalidation,
+  and the xmin of the pool row equal to the xmin of the expired claim row (one transaction).
+- `TestSeatedExpiredReplayRollsBackOnCommitFailure`: with a pending cut, a failed commit keeps
+  capacity 4 and target 1, the claim `held`, its seats live, and no invalidation.
+- `TestExpireSeatedReplayLeavesANonHeldClaimAlone`: a direct call with no pool lock on a
+  `finalizing`, a `confirmed` and an `expired` claim. Each call gets a bare `ErrConflict`, and
+  the status, the `expire` history rows, the pool's live seat set, the capacity and the target
+  do not change in the transaction. Each pool has a pending cut and a lapsed hold, so a
+  reconcile before the guard changes the capacity.
+- `TestSeatedExpiredReplay`: the replay of an elapsed hold returns `ErrSeatClaimSpent` with a
+  zero `SeatHold`.
+- `TestOfferingStateProblemsAreDistinguishable`
+  (`services/inventory/internal/api/server_test.go`, a unit test): a wrapped `ErrConflict`
+  maps to a 409 with no code.

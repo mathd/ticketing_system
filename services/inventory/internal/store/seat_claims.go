@@ -875,17 +875,33 @@ func (p *Postgres) CreateSeatHold(ctx context.Context, org, slot, ticketType uui
 // (ADR-010, ADR-031). Both seated writers call it in their own transaction, which holds
 // the pool lock, after they match the fingerprint and Claim.expired reports true.
 //
-// It moves the claim to 'expired', appends one expiry history row, and releases the
-// claim's live seat rows, in that order. It does not commit. The caller commits through
-// commitAvailability and then returns ErrSeatClaimSpent (it wraps ErrConflict), so the
-// three writes commit together and invalidation follows the commit (ADR-044).
+// It does four writes, in this order: it moves the claim from 'held' to 'expired',
+// appends one expiry history row, releases the claim's live seat rows, and settles a
+// pending capacity target (reconcileCapacity, ADR-026). It does not commit. The caller
+// commits through commitAvailability and then returns ErrSeatClaimSpent (it wraps
+// ErrConflict), so the four writes commit together and invalidation follows the commit
+// (ADR-044).
 //
-// It does not reconcile a pending capacity target, and it does not check that the claim
-// UPDATE changed a row. Both match the behaviour before this function existed. TKT-627
-// owns them.
+// The claim UPDATE must change exactly one row. If it does not, the claim is no longer
+// held, and the function returns an error that wraps ErrConflict, but not
+// ErrSeatClaimSpent, before the other three writes. The caller returns that error, so the
+// transaction rolls back and nothing is invalidated. The pool lock and Claim.expired make
+// this path unreachable from both writers today, but only because every in-repo claim
+// writer takes the pool lock first (ADR-010 TKT-627 amendment).
+//
+// It does not unpin the claim's seats. A replay that expires its own claim leaves the
+// pin to reconcile-pins (ADR-031 decision 4).
 func expireSeatedReplay(ctx context.Context, tx *sql.Tx, org uuid.UUID, claim Claim) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE claims SET status='expired',updated_at=now() WHERE id=$1 AND status='held'`, claim.ID); err != nil {
+	res, err := tx.ExecContext(ctx, `UPDATE claims SET status='expired',updated_at=now() WHERE id=$1 AND status='held'`, claim.ID)
+	if err != nil {
 		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("%w: seat claim is no longer held", ErrConflict)
 	}
 	if err := appendHistory(ctx, tx, org, claim.ID, nil, "expire", "system", "ttl_elapsed", claim.Quantity, 0, "expired", nil, nil); err != nil {
 		return err
@@ -893,7 +909,7 @@ func expireSeatedReplay(ctx context.Context, tx *sql.Tx, org uuid.UUID, claim Cl
 	if _, err := tx.ExecContext(ctx, `UPDATE claim_seats SET released_at=now() WHERE claim_id=$1 AND released_at IS NULL`, claim.ID); err != nil {
 		return err
 	}
-	return nil
+	return reconcileCapacity(ctx, tx, claim.PoolID)
 }
 
 // checkSeatedHoldCapacity is the aggregate ceiling of a fresh seated hold (ADR-010,
