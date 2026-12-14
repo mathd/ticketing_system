@@ -405,30 +405,35 @@ fail.
    from a version-update entry, or the PR body or labels identify it as a version update. If the
    job type is not known, COS 6 stays open for this PR (no accept, no revert).
 2. **Created after the configuration merge.** `gh pr view <N> --json createdAt,author,commits,files`
-   shows `createdAt` later than the merge time of the TKT-663 PR, author `app/dependabot`, and no
-   commit by a different author. A PR created before that merge did not run under this
-   configuration. COS 6 stays open for it (no accept, no revert), also when it shows a drift
-   failure. Example: #629, whose drift is recorded under Evidence above.
+   shows `createdAt` later than the merge time of the TKT-663 PR and author `app/dependabot`. A
+   PR created before that merge did not run under this configuration. COS 6 stays open for it
+   (no accept, no revert), also when it shows a drift failure. Example: #629, whose drift is
+   recorded under Evidence above.
 3. **Same dependency in two or more manifests.** `gh pr diff <N>` shows the same all-direct
    dependency (kin-openapi, chi/v5, pgx/v5, nats.go, oapi-codegen/runtime or goose/v3) bumped to
    the same version in the `go.mod` of two or more module directories.
 4. **The drift line is in the gate log of this PR, and `gate-static` passed.** From
    `gh pr checks <N>`, take the `gate-static` link. Then `gh run view --job <job-id> --log` shows
-   `go dependency drift: none across 8 module(s)` for the PR head SHA. Also, the `gate-static`
-   job for that same head SHA has the conclusion `success`. The drift line alone is not
-   sufficient: `check-ci-static` runs `check-all` (`Makefile:33` and `Makefile:40-41`), and
-   `check-all` runs more stages after `check-dep-drift`.
+   `go dependency drift: none across 8 module(s)` for the PR head SHA (the run's `headSha`
+   equals the PR's `headRefOid`; the job checks out a merge commit). Also, the `gate-static` job
+   for that same head SHA has the conclusion `success`. The drift line alone is not sufficient:
+   `check-ci-static` runs `check-all` (`Makefile:33` and `Makefile:40-41`), and `check-all` runs
+   more stages after `check-dep-drift`.
 
 There are three outcomes:
 
-- **(a) Met.** All four checks pass. Then update the status line of this amendment.
+- **(a) Met.** All four checks pass, and every commit of the PR is by Dependabot. Then update
+  the status line of this amendment.
 - **(b) Decision fails.** An eligible PR (checks 1 and 2 pass) for an all-direct dependency
-  needed a `go work sync` commit: a pushed sync commit, or a `check-dep-drift` failure on the PR
-  head that names that dependency. Then revert the `groups` key and amend this ADR.
+  needed a `go work sync` commit. The evidence is one of these: a `check-dep-drift` failure that
+  names that dependency on the original Dependabot head SHA, or a later commit by another author
+  whose diff only aligns that dependency's declarations and `go.sum` lines across the modules.
+  Then revert the `groups` key and amend this ADR.
 - **(c) Inconclusive; COS 6 stays open.** All other cases: a PR created before the configuration
-  merge, a missing or unreadable log, a setup failure or a cancellation before `check-dep-drift`,
-  a `gate-static` failure in a later, unrelated stage after a clean drift line, an unknown job
-  type, a security update, or a mixed-dependency PR (for example `otel`). A mixed-dependency PR
+  merge, a later commit by another author that is not such a sync repair, a missing or
+  unreadable log, a setup failure or a cancellation before `check-dep-drift`, a `gate-static`
+  failure in a later, unrelated stage after a clean drift line, an unknown job type, a security
+  update, or a mixed-dependency PR (for example `otel`). A mixed-dependency PR
   that needs a sync commit is the residual stated above. It triggers the follow-up options, not
   a revert.
 
