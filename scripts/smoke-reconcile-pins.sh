@@ -61,16 +61,20 @@ psql_catalog "INSERT INTO seat_map_pins(organizer_id,map_family_id,seat_identity
   ('$recon_org','$recon_family','$recon_seat','sale:00000000-0000-0000-0000-0000000000ff'),
   ('$recon_org','$recon_family','$recon_seat','$recon_orphan_ref')" >/dev/null
 
-compose exec -T inventory /app reconcile-pins
-
 expect_pin() {
-  local pinned_by="$1" want="$2" got
+  local pinned_by="$1" want="$2" phase="${3:-post-run}" got
   got=$(psql_catalog "SELECT count(*) FROM seat_map_pins WHERE map_family_id='$recon_family' AND pinned_by='$pinned_by'" | tr -d '[:space:]')
   if [ "$got" != "$want" ]; then
-    echo "smoke: reconcile-pins left $got pin(s) for $pinned_by, want $want" >&2
+    echo "smoke: reconcile-pins ($phase): found $got pin(s) for $pinned_by, want $want" >&2
     exit 1
   fi
 }
+# The expired-claim pin must exist before the first run, or the want-0 check after it passes
+# without proving that the command reclaimed anything (TKT-630).
+expect_pin "hold:$recon_dead_claim" 1 "pre-run"
+
+compose exec -T inventory /app reconcile-pins
+
 assert_recon_survivors() {
   expect_pin "hold:$recon_dead_claim" 0 # the leak this ticket exists to reclaim
   expect_pin "hold:$recon_live_claim" 1 # CONFIRMED means sold: removing this pin would let an
