@@ -434,6 +434,101 @@ that overreaches:
   rejected, and an absent declaration stays valid. Nor that the gate is offline — the vertical
   check needs the module cache or the network.
 
+### Amendment (TKT-664, 2026-12-14): non-mutating go work sync idempotency check (not yet implemented)
+
+**Status: this check is not yet implemented.** This amendment records a decision only. No gate
+stage, Make target, script or self-test case for it exists. Until the check lands, no gate
+enforces that `go work sync` leaves a clean tree unchanged. The only check is manual: run
+`go work sync` in a throwaway copy of the committed tree and make sure that
+`git status --porcelain` prints nothing. A Backlog follow-up ticket tracks the implementation. Its
+title is 'Implement the non-mutating go work sync gate check (TKT-664 decision 1)'. The orchestrator files
+it when TKT-664 merges.
+
+**Why.** This ADR names `go work sync` as the repair operation and says that it is idempotent
+against a clean tree. TKT-664 found a tree where that was false and no gate check saw it.
+`gateway/cmd/gateway/main_test.go` imports packages from `go.opentelemetry.io/otel/sdk` and
+`go.opentelemetry.io/otel/trace`, but `gateway/go.mod` marked both modules `// indirect`. At
+`b889a629` (Go 1.27.4), `go work sync` on a clean copy of the tree moved the two modules into the
+first `require` block and changed no version and no other file. `check-dep-drift`,
+`check-build-list-lag` and `check-go-standalone` passed before and after that change, because
+none of them reads `// indirect` markers. TKT-664 applied the `go work sync` output to
+`gateway/go.mod`.
+
+**(a) Adopted design.** A future check copies the workspace module directories (the eight
+`GO_MODULES`), `go.work` and `go.work.sum` to a temporary directory. It runs `go work sync` in
+that copy. Then it compares each `go.mod`, each `go.sum`, `go.work` and `go.work.sum` in the copy
+with the same file in the workspace. It does not write to the workspace.
+
+- Exit `1`: one or more of these files is different.
+- Exit `2` (refuse a verdict): the copy fails, the module-set validation fails, or `go work sync`
+  fails. The check must call `scripts/check-go-workspace-module-set.py` with its own checker name
+  before it reports a verdict, as the two existing module checks do.
+
+The follow-up ticket must also keep the literal stage list of `check-all:`
+([ADR-086](ADR-086-parallel-ci-gate-parts.md)). It must add a positive control, seeded failures
+with exact exit statuses, and a non-mutation case to `scripts/gate-selftest.sh`.
+
+**(b) Cost and dependencies.** Source: the TKT-664 shaping run at `b889a629`, Go 1.27.4,
+2026-12-14.
+
+- The copy of the module directories with `go.work` and `go.work.sum` took 0.05 s for 13 MB.
+- `go work sync` in that copy took 0.8 s on a warm module cache.
+- `go work sync` took 10.3 s with an empty `GOMODCACHE` and the network on. The module cache holds
+  632 MB afterwards. No measurement of network bytes exists.
+- The `go work sync` output was the same for `linux/amd64`, `darwin/arm64` and `windows/amd64`.
+
+The check needs a warm module cache or network access to `GOPROXY`. This is the same class of
+need as `check-build-list-lag`, and the gate already needs the network on a cold machine (see the
+TKT-265 amendment above). Offline on a cold cache, `go work sync` cannot resolve the module graph,
+so the check must refuse a verdict (exit `2`). It must not report "no difference".
+
+**(c) Blind spot.** `go work sync` does not remove every extra `go.sum` line, so the check cannot
+find every extra entry. Source: throwaway copies of `c9f91182` (Go 1.27.4), run during the
+TKT-664 code review. A duplicate of an existing line (`shared/go/go.sum` line 91, added a second
+time) stayed after `go work sync`, so the check does not see it. An entry for an unknown module
+(`z.example/test v1.0.0`) and a line copied from `services/catalog/go.sum` into
+`shared/go/go.sum` were removed, so the check sees them as a difference. Do not assume either
+result for other kinds of extra entry until a test shows it. The TKT-664 shaping run at
+`b889a629` also recorded that `go work sync` repaired three other seeds: an
+`// indirect` marker added to a direct requirement in `services/access/go.mod`, one line removed
+from a `go.sum`, and one line removed from `go.work.sum`. A seed that `go work sync` repairs is a
+difference that the check sees.
+
+**(d) Grounds of the old rejection.** The Decision section above rejected
+`go work sync && git diff --exit-code` on three grounds. Two of them do not apply now:
+
+- *Cold-cache cost.* The old figure was about 5 minutes (2026-07). The TKT-664 shaping run
+  measured 10.3 s with an empty `GOMODCACHE` and the network on (`b889a629`, Go 1.27.4). The need
+  for the network stays, and (b) above accepts it.
+- *Untracked `gateway/go.sum`.* That file is tracked. It entered Git empty in July 2026
+  (`b7131764`) and has 75 lines at `b889a629`. The 'created (empty)' text in Consequences below is
+  historical; a note there says so.
+
+The third ground, a change to the working tree during the gate, does not apply to the adopted
+design, because the check runs `go work sync` in a temporary copy only.
+
+**(e) Rejected alternatives.**
+
+- *In-place `go work sync && git diff --exit-code`, with a check for new untracked files* (TKT-664
+  decision 2). It is two or three lines and also takes about 0.8 s warm. `check-generate` already writes
+  generated files in place, so the mutation objection is weaker than in 2026-07. It is still
+  worse than the copy: a failed run leaves rewritten manifests in the working tree, the tree then
+  differs from the tree digest that `scripts/gate.sh` recorded at the start, and `git diff` cannot
+  see a new file without more handling. The follow-up ticket can change to this form at low cost
+  if the owner prefers it.
+- *Per-module `GOWORK=off GOPROXY=off go mod tidy -diff`* (TKT-664 decision 3). It finds the TKT-664
+  defect and does not change the tree. But it cannot run offline on a cache that only
+  `go list -deps -test -tags smoke ./...` filled: at `b889a629` (Go 1.27.4) it failed with
+  `github.com/go-logr/logr@v1.2.2: module lookup disabled by GOPROXY=off` (exit 1). So it has no
+  offline benefit over the adopted design. It also checks a per-module tidy result, not the
+  workspace `go work sync` operation that this ADR names as the repair, and it does not replace
+  the lag check.
+
+**(f) Implementation status.** The check is not yet implemented. The idempotency of `go work sync`
+stays unenforced by any gate until the follow-up ticket 'Implement the non-mutating go work sync
+gate check (TKT-664 decision 1)' lands. The guarantees in "What this guarantees — and against whom" above
+do not change with this amendment.
+
 ## Consequences
 
 - `make check` gains a `check-dep-drift` stage before `lint`. CI is unchanged: it runs `make check`
@@ -459,3 +554,6 @@ that overreaches:
   moved. All eight raises were to versions the workspace was *already* selecting.
 - `gateway/go.sum` is created (empty — the gateway has no dependencies) and committed, so that
   `go work sync` is idempotent against a clean tree.
+  *Historical note (TKT-664, 2026-12-14): this item describes the July 2026 change. The empty file
+  entered Git in `b7131764`. At `b889a629` it is tracked and has 75 lines. No gate enforces the
+  idempotency of `go work sync` yet; see the TKT-664 amendment above.*
