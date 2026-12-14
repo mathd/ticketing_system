@@ -257,10 +257,14 @@ need as `check-build-list-lag`, and the gate already needs the network on a cold
 TKT-265 amendment above). Offline on a cold cache, `go work sync` cannot resolve the module graph,
 so the check must refuse a verdict (exit `2`). It must not report "no difference".
 
-**(c) Blind spot.** `go work sync` does not remove extra `go.sum` lines. The check therefore
-cannot find a bogus or old `go.sum` entry. Source: the TKT-664 shaping run at `b889a629` (Go
-1.27.4). After one bogus line was added to `shared/go/go.sum` in a throwaway copy, `go work sync`
-made no change. The same run recorded that `go work sync` repaired three other seeds: an
+**(c) Blind spot.** `go work sync` does not remove every extra `go.sum` line, so the check cannot
+find every extra entry. Source: throwaway copies of `c9f91182` (Go 1.27.4), run during the
+TKT-664 code review. A duplicate of an existing line (`shared/go/go.sum` line 91, added a second
+time) stayed after `go work sync`, so the check does not see it. An entry for an unknown module
+(`z.example/test v1.0.0`) and a line copied from `services/catalog/go.sum` into
+`shared/go/go.sum` were removed, so the check sees them as a difference. Do not assume either
+result for other kinds of extra entry until a test shows it. The TKT-664 shaping run at
+`b889a629` also recorded that `go work sync` repaired three other seeds: an
 `// indirect` marker added to a direct requirement in `services/access/go.mod`, one line removed
 from a `go.sum`, and one line removed from `go.work.sum`. A seed that `go work sync` repairs is a
 difference that the check sees.
