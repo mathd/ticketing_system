@@ -211,3 +211,60 @@ func TestCreateSeatHoldReplayRepins(t *testing.T) {
 		t.Fatalf("pin calls = %d want 2 (replay must re-pin)", pin.pins)
 	}
 }
+
+// TestCreateSeatHoldFullyReturnedConfirmedReplayReturnsCodeless409WithoutPinning (TKT-662):
+// a full refund return leaves a named-seat claim confirmed with every seat row released
+// (ADR-038). A same-key replay of that claim must not answer it as a live hold, because the
+// handler pins a replay's seats (replay-re-pin, ADR-031) and Catalog does not arbitrate
+// holders: the seat may belong to another buyer by now. The refusal is the code-less 409
+// that problem() gives a bare ErrConflict, not hold_spent (ADR-024), and it makes no pin call.
+func TestCreateSeatHoldFullyReturnedConfirmedReplayReturnsCodeless409WithoutPinning(t *testing.T) {
+	st, org, slot := seatAPIStore(t)
+	pin := &recordingPinner{}
+	srv := New(st, "", pin).Router(nil, true)
+	ctx := context.Background()
+	tt := uuid.New()
+
+	res := postSeatHoldTT(t, srv, org, slot, tt, []string{"A/1/1"}, "k-refunded")
+	if res.Code != http.StatusCreated {
+		t.Fatalf("first = %d body=%s want 201", res.Code, res.Body.String())
+	}
+	var out struct {
+		HoldID string `json:"hold_id"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if pin.pins != 1 || pin.lastPinnedBy != "hold:"+out.HoldID {
+		t.Fatalf("fixture: pin calls = %d, pinned_by = %q, want 1 pin as hold:%s", pin.pins, pin.lastPinnedBy, out.HoldID)
+	}
+	holdID, err := uuid.Parse(out.HoldID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"finalizing", "confirmed"} {
+		if _, err = st.Transition(ctx, org, holdID, target); err != nil {
+			t.Fatalf("fixture: transition to %s: %v", target, err)
+		}
+	}
+	if _, err = st.ReturnRefundedCapacity(ctx, org, holdID, uuid.New(), 1); err != nil {
+		t.Fatalf("fixture: full refund return: %v", err)
+	}
+
+	pinsBefore := pin.pins
+	pin.lastPinnedBy = ""
+	res2 := postSeatHoldTT(t, srv, org, slot, tt, []string{"A/1/1"}, "k-refunded")
+	if res2.Code != http.StatusConflict {
+		t.Fatalf("replay of a fully returned claim = %d body=%s want 409", res2.Code, res2.Body.String())
+	}
+	var refusal map[string]any
+	if err = json.Unmarshal(res2.Body.Bytes(), &refusal); err != nil {
+		t.Fatalf("decode refusal: %v (%s)", err, res2.Body.String())
+	}
+	if _, hasCode := refusal["code"]; hasCode || len(refusal) != 1 || refusal["error"] != "conflicting terminal state" {
+		t.Fatalf("replay body = %s want exactly {\"error\":\"conflicting terminal state\"} with no code", res2.Body.String())
+	}
+	if pin.pins != pinsBefore || pin.lastPinnedBy != "" {
+		t.Fatalf("a refused replay pinned: pin calls %d -> %d, last pinned_by %q", pinsBefore, pin.pins, pin.lastPinnedBy)
+	}
+}
