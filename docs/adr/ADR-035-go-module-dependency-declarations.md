@@ -216,7 +216,7 @@ stage, Make target, script or self-test case for it exists. Until the check land
 enforces that `go work sync` leaves a clean tree unchanged. The only check is manual: run
 `go work sync` in a throwaway copy of the committed tree and make sure that
 `git status --porcelain` prints nothing. A Backlog follow-up ticket tracks the implementation. Its
-title is 'Implement the non-mutating go work sync gate check (TKT-664 D1)'. The orchestrator files
+title is 'Implement the non-mutating go work sync gate check (TKT-664 decision 1)'. The orchestrator files
 it when TKT-664 merges.
 
 **Why.** This ADR names `go work sync` as the repair operation and says that it is idempotent
@@ -281,13 +281,13 @@ design, because the check runs `go work sync` in a temporary copy only.
 **(e) Rejected alternatives.**
 
 - *In-place `go work sync && git diff --exit-code`, with a check for new untracked files* (TKT-664
-  D2). It is two or three lines and also takes about 0.8 s warm. `check-generate` already writes
+  decision 2). It is two or three lines and also takes about 0.8 s warm. `check-generate` already writes
   generated files in place, so the mutation objection is weaker than in 2026-07. It is still
   worse than the copy: a failed run leaves rewritten manifests in the working tree, the tree then
   differs from the tree digest that `scripts/gate.sh` recorded at the start, and `git diff` cannot
   see a new file without more handling. The follow-up ticket can change to this form at low cost
   if the owner prefers it.
-- *Per-module `GOWORK=off GOPROXY=off go mod tidy -diff`* (TKT-664 D3). It finds the TKT-664
+- *Per-module `GOWORK=off GOPROXY=off go mod tidy -diff`* (TKT-664 decision 3). It finds the TKT-664
   defect and does not change the tree. But it cannot run offline on a cache that only
   `go list -deps -test -tags smoke ./...` filled: at `b889a629` (Go 1.27.4) it failed with
   `github.com/go-logr/logr@v1.2.2: module lookup disabled by GOPROXY=off` (exit 1). So it has no
@@ -297,7 +297,7 @@ design, because the check runs `go work sync` in a temporary copy only.
 
 **(f) Implementation status.** The check is not yet implemented. The idempotency of `go work sync`
 stays unenforced by any gate until the follow-up ticket 'Implement the non-mutating go work sync
-gate check (TKT-664 D1)' lands. The guarantees in "What this guarantees — and against whom" above
+gate check (TKT-664 decision 1)' lands. The guarantees in "What this guarantees — and against whom" above
 do not change with this amendment.
 
 ## Consequences
