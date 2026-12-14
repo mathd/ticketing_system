@@ -184,6 +184,231 @@ happening. The indirect-requirement churn it also produced (`services/access` ga
 requirements, `services/commerce` gaining `gorilla/mux` and dropping `kr/pretty`) was committed
 rather than left, so that a future `go work sync` does not regenerate an unexplained diff.
 
+### Amendment (TKT-663, 2026-12-14): cross-directory Go dependency grouping
+
+**Status: grouping decided, hosted proof pending (COS 6 open).**
+
+The Dependabot bullet in Consequences below deferred grouping until "real friction". That
+friction occurred two times. This amendment records the grouping decision. The ADR status above
+does not change.
+
+#### Evidence
+
+- **Goose wave, 2026-12-01.** Dependabot opened five PRs that bump `github.com/pressly/goose/v3`
+  from 3.30.1 to 3.30.2, one for each service: #564 access, #566 catalog, #568 commerce,
+  #569 inventory and #570 payments. Each PR changed only the `go.mod` and `go.sum` of its
+  service. Each PR failed `gate-static` at `check-dep-drift` (run 46748825606: access at v3.30.2,
+  the four other services at v3.30.1). All five PRs were closed at 2026-12-06T04:34Z. TKT-657
+  (`d29b6bf1`, #592) applied the update by hand.
+- **Current wave, 2026-12-14.** 33 Dependabot PRs are open. 22 of them are Go PRs: #608, #610,
+  #611, #613, #614 and #616 to #632. Dependabot opened one PR for each dependency in each
+  directory: access 5, catalog 5, commerce 4, inventory 4, payments 1, `shared/go` 3, gateway 0.
+  All 22 PRs fail checks. `check-dep-drift` fails on #629 (`oapi-codegen/runtime`: payments at
+  v1.10.0, four services at v1.9.1; run 48161370460) and on #608 (`otel` family: access at
+  v1.48.0, the other modules at v1.47.0; run 48161074475). TKT-668 applies these updates by hand.
+- **Manifest classification at `b889a629`.** Run from the repository root:
+
+  ```bash
+  python3 - <<'EOF'
+  import json, subprocess, collections
+  mods = "shared/go gateway services/access services/catalog services/commerce services/inventory services/payments smoke".split()
+  decl = collections.defaultdict(dict)
+  for m in mods:
+      d = json.loads(subprocess.check_output(["go", "mod", "edit", "-json", m + "/go.mod"]))
+      for r in d.get("Require") or []:
+          decl[r["Path"]][m] = "I" if r.get("Indirect") else "D"
+  shared = {p: v for p, v in decl.items() if len(v) >= 2}
+  print("shared", len(shared))
+  for kind, pred in (("all-direct", lambda t: t == {"D"}), ("mixed", lambda t: len(t) > 1), ("all-indirect", lambda t: t == {"I"})):
+      sel = {p: v for p, v in sorted(shared.items()) if pred(set(v.values()))}
+      print(kind, len(sel))
+  EOF
+  ```
+
+  Output:
+
+  ```text
+  shared 54
+  all-direct 7
+  mixed 16
+  all-indirect 31
+  ```
+
+  - **54** dependencies are declared in two or more modules. The count includes direct and
+    `// indirect` `Require` rows, because `check-dep-drift` compares both.
+  - **7** are direct in each module that declares them: `github.com/getkin/kin-openapi`
+    (7 modules), `github.com/go-chi/chi/v5` (5), `github.com/jackc/pgx/v5` (6),
+    `github.com/nats-io/nats.go` (5), `github.com/oapi-codegen/runtime` (5),
+    `github.com/pressly/goose/v3` (5), and the internal `ticketing/shared` (6). Dependabot does not
+    update `ticketing/shared`, so **6** of the 7 are external.
+  - **16** are direct in some modules and `// indirect` in others: 11 OpenTelemetry modules,
+    `github.com/felixge/httpsnoop`, `github.com/google/uuid`,
+    `github.com/oapi-codegen/nethttp-middleware`, `golang.org/x/crypto` and `golang.org/x/net`.
+    Example: `go.opentelemetry.io/otel` is direct in `shared/go`, access, catalog, commerce and
+    inventory, and `// indirect` in gateway and payments.
+  - **31** are `// indirect` in each module that declares them.
+
+#### Options
+
+- **Option G (chosen): one `go-shared` group in the `gomod` block**, with
+  `group-by: dependency-name` and `patterns: ["*"]`.
+    - Pros:
+        - One PR for each dependency, across the directories. It is not one PR for all
+          dependencies, so a failed update stays isolated and is easy to revert.
+        - For the 6 external all-direct dependencies, the prediction is one PR that changes each
+          declaring module and passes `check-dep-drift`. This prediction is not proven.
+        - Four added lines in one configuration file. No code change and no gate change.
+    - Cons:
+        - For the 16 mixed dependencies, the prediction is that the PR still needs a
+          `go work sync` commit.
+- **Option G plus `allow: [{dependency-type: all}]` (rejected for now).**
+    - Pros: for `gomod`, the documented `all` value also includes the dependencies of direct
+      dependencies. It can possibly update the `// indirect` rows that keep the mixed
+      dependencies apart.
+    - Cons: it also opens update PRs for the 31 all-indirect dependencies. Its interaction with
+      `group-by: dependency-name` and `patterns` on hosted runs is unverified.
+- **A CI bot that pushes `go work sync` commits to Dependabot PRs (rejected for now).**
+    - Pros: it can align the mixed dependencies without a person.
+    - Cons: it adds a new CI surface that can write to PR branches. That is outside the scope of
+      this change.
+- **Status quo (rejected).** Dependabot continues to open one PR for each dependency in each
+  directory. Each update of a shared dependency then fails the gate. The Goose wave is the
+  observed example: five failed PRs for one release.
+
+The follow-up trigger for the two "rejected for now" options is: **the first hosted grouped PR
+for a mixed dependency (for example `otel`) still needs a fix-up commit.**
+
+#### Decision
+
+**Option G.** `.github/dependabot.yml` adds this key to the `gomod` block only:
+
+```yaml
+    groups:
+      go-shared:
+        group-by: dependency-name
+        patterns: ["*"]
+```
+
+The `npm`, `github-actions`, `docker` and `docker-compose` blocks do not change. There is no
+`multi-ecosystem-groups` key. This change adds no gate script and no Make target.
+`scripts/check-go-dependency-drift.sh` does not change: it continues to compare all `Require`
+rows, direct and `// indirect`.
+
+#### What this claims — and against whom
+
+Stated in ADR-021's register:
+
+- **Closed (predicted, not proven until COS 6):** an update of an all-direct shared external
+  dependency arrives as one cross-directory PR that changes each module that declares it.
+- **Adversary:** none. The claim applies to honest Dependabot runs only. It is not a security
+  boundary and not an integrity boundary.
+- **Not closed:** the 16 mixed dependencies, which include the `otel` family. A PR is predicted to
+  change only the directories that declare the dependency directly (see the observed behaviour
+  below). Thus it is predicted to fail `check-dep-drift` until a `go work sync` commit aligns the
+  `// indirect` rows. Security updates are also outside `group-by: dependency-name`, which applies
+  to version updates only.
+- **Unproven:** hosted grouping is **UNPROVEN**. No hosted Dependabot run has used this
+  configuration. No document in this repository may say that grouping works before COS 6 is met.
+
+#### Dependabot behaviour: documented, observed, unverified
+
+Sources, read as raw Markdown on 2026-12-14:
+[Dependabot options reference](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference)
+and
+[Optimizing the creation of pull requests for Dependabot version updates](https://docs.github.com/en/code-security/tutorials/secure-your-dependencies/optimizing-pr-creation-version-updates).
+
+**Documented:**
+
+- `directories` lists the manifest directories, relative to the repository root.
+- A `groups` identifier must start and end with a letter. It can contain letters, pipes,
+  underscores and hyphens. `go-shared` is valid.
+- Without `groups`, Dependabot opens one PR for each dependency that needs an update. A dependency
+  that matches no group rule gets its own PR.
+- `group-by: dependency-name` creates "a single pull request for each dependency update across
+  all specified directories, rather than separate pull requests per directory". Its limits: all
+  directories use the same package ecosystem; it applies to version updates only; "If
+  directories have incompatible version constraints for a dependency, Dependabot will create
+  separate pull requests".
+- `patterns` and `exclude-patterns` accept `*` as a wildcard. A group without `update-types`
+  includes all SemVer levels.
+- Without `allow`, "All dependencies explicitly defined in a manifest are kept up to date by
+  version updates". In `allow`, `dependency-type` accepts `direct` ("All explicitly defined
+  dependencies"), `indirect` (supported for `gomod`) and `all` (for `gomod`, also the
+  dependencies of direct dependencies). `production` and `development` are not supported for
+  `gomod`.
+- In `groups`, `dependency-type` accepts only `development` or `production`, and `gomod` is not
+  in its list of supported package managers.
+- `open-pull-requests-limit` defaults to 5 open version-update PRs. Security-update PRs have a
+  separate, fixed limit of 10.
+
+**Observed, not documented:**
+
+- Dependabot `gomod` did not update `// indirect` rows. Gateway declares no external dependency
+  directly, and no Dependabot PR title (182 PRs on 2026-12-14) names `/gateway`. No `otel` PR
+  names `/services/payments`, where `otel` is `// indirect`.
+- On ungrouped PRs, `open-pull-requests-limit` acted per directory: 22 `gomod` PRs are open with
+  the default limit of 5, and access and catalog have exactly 5 each.
+
+**Unverified:**
+
+- Whether Dependabot `gomod` reads or ignores `go.work`.
+- Whether the merge of this configuration change starts a Dependabot run immediately.
+- Whether Dependabot closes the older ungrouped PRs when the group appears.
+- Whether one cross-directory grouped PR counts once against `open-pull-requests-limit`.
+- Whether `allow` with `dependency-type: all` and name patterns updates `// indirect`-only
+  declarations correctly.
+- Whether a hosted grouped PR for an all-direct dependency passes `check-dep-drift`.
+
+#### Local evidence limit
+
+`make check` does not read `.github/dependabot.yml`, and no script in this repository reads it.
+`scripts/check-go-dependency-drift.sh` reads only the `go.mod` `Require` rows. Thus the TKT-663
+COS 3 check is the only local evidence for the configuration file:
+
+- PyYAML loads the file, and `jsonschema` validates it (Draft 7) against the SchemaStore schema
+  `https://www.schemastore.org/dependabot-2.0.json` (52,583 bytes, SHA-256
+  `891027089ecaeaf235ba78fa6ec255542a49465e6cb71ffb92606a2d9edbc1ea` on 2026-12-14): 0 errors.
+- A negative control (`group-by: bogus` in a scratch copy) fails with
+  `'dependency-name' was expected`.
+- The `gomod` `directories` set is equal to `GO_MODULES` in the `Makefile`, with a leading `/`
+  (8 entries, no duplicates).
+- The file bytes are equal to the base bytes plus the four lines above. The other four ecosystem
+  blocks are byte-identical.
+
+SchemaStore is a community schema. It is not the validator that GitHub runs. A valid result does
+not prove hosted behaviour.
+
+#### Open condition: hosted proof (COS 6)
+
+A candidate PR meets COS 6 only when all of these read-only checks pass, in this order:
+
+1. **Origin is a version update.** A Dependabot version-update job opened the PR, not a
+   security-update job. The repository's Dependabot "Recent update jobs" for `gomod` link the PR
+   from a version-update entry, or the PR body or labels identify it as a version update. If the
+   job type is not known, COS 6 stays open for this PR (no accept, no revert).
+2. **Created after the configuration merge.** `gh pr view <N> --json createdAt,author,commits,files`
+   shows `createdAt` later than the merge time of the TKT-663 PR, author `app/dependabot`, and no
+   commit by a different author.
+3. **Same dependency in two or more manifests.** `gh pr diff <N>` shows the same all-direct
+   dependency (kin-openapi, chi/v5, pgx/v5, nats.go, oapi-codegen/runtime or goose/v3) bumped to
+   the same version in the `go.mod` of two or more module directories.
+4. **The drift line is in the gate log of this PR.** From `gh pr checks <N>`, take the
+   `gate-static` link. Then `gh run view --job <job-id> --log` shows
+   `go dependency drift: none across 8 module(s)` for the PR head SHA.
+
+There are three outcomes:
+
+- **(a) Met.** All four checks pass. Then update the status line of this amendment.
+- **(b) Decision fails.** A version-update PR for an eligible all-direct dependency needed a
+  `go work sync` commit: a pushed sync commit, or a `check-dep-drift` failure on the PR head that
+  names that dependency. Then revert the `groups` key and amend this ADR.
+- **(c) Inconclusive; COS 6 stays open.** All other cases: a missing or unreadable log, a setup
+  failure or a cancellation before `check-dep-drift`, an unknown job type, a security update, or
+  a mixed-dependency PR (for example `otel`). A mixed-dependency PR that needs a sync commit is
+  the residual stated above. It triggers the follow-up options, not a revert.
+
+A hand-made update (TKT-668 or another) and a PR with a pushed fix-up commit never meet COS 6.
+
 ### What this guarantees — and against whom
 
 Stated in ADR-021's register, because "the gate enforces one version" is exactly the kind of claim
@@ -217,13 +442,16 @@ that overreaches:
   assert the target fails — preceded by a **positive control** asserting the clean baseline passes.
   Without that control an always-failing checker would satisfy its own negative test. This is the
   first seed that mutates an existing file rather than adding one, which is why the control is new.
-- **Dependabot now generates gate failures, by design.** `.github/dependabot.yml` runs `gomod`
-  weekly over all eight module directories with no `groups:` key, so it opens one PR per module. A
-  bump to a dependency a sibling also declares will fail `check-dep-drift` until the sibling is
-  raised too. The fix on such a PR is a follow-up `go work sync` commit, and the checker's failure
-  message says so. Dependabot grouping was deliberately **not** added in the same change: it is a
-  separate judgement about update batching, and it should be made against real friction rather than
-  a prediction of it.
+- **Dependabot now generates gate failures, by design.** `.github/dependabot.yml` first ran
+  `gomod` weekly over all eight module directories without a `groups:` key. Dependabot then opened
+  one PR for each dependency in each directory. A bump to a dependency that a sibling also
+  declares fails `check-dep-drift` until the sibling is raised too. The fix on such a PR is a
+  follow-up `go work sync` commit, and the checker's failure message says so. Grouping was left
+  out of the original change, to be decided against real friction. That friction occurred, and
+  the "Amendment (TKT-663, 2026-12-14)" section above adds the `go-shared` cross-directory
+  group. Mixed dependencies (direct in some modules, `// indirect` in others) still need the
+  `go work sync` commit. Grouping decided, hosted proof pending: hosted grouping is not proven
+  until COS 6 of that amendment is met.
 - Realignment raised eight declarations (`gorilla/mux`, `x/crypto`, `x/mod`, `x/net`, `x/sync`,
   `x/sys`, `x/text`, `x/tools`) and added five test-only indirect requirements that `go work sync`
   pulls from the workspace build list (`go-spew`, `go-difflib`, `go-cmp`, `kr/pretty`,
