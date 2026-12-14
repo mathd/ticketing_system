@@ -76,12 +76,18 @@ distributed transaction.
      or an already-expired claim with `ErrSeatClaimSpent`, which wraps `ErrConflict`
      (`services/inventory/internal/store/seat_claims.go:714`, `:721`, `:727`, `:728`).
      Returning such a claim would re-pin seats that are free again and report a false
-     success. It replays every other claim, unexpired `held`, `finalizing` or `confirmed`
-     (`:731`), and `finishSeatHold` re-pins the requested seats. This includes a confirmed
-     claim whose seat rows a full refund return released
-     (`services/inventory/internal/store/refund_returns.go:134`): that replay answers success
-     and re-pins seats that are free again. TKT-662 owns this known gap. This decision records
-     it as shipped.
+     success. Since TKT-662, it replays an unexpired `held`, a `finalizing` or a `confirmed`
+     claim only when the claim's seat rows are exactly live: every row is live, the live count
+     equals the quantity, and the sorted row identities equal the request's canonical seat set.
+     Otherwise it refuses with a bare `ErrConflict`
+     (`services/inventory/internal/store/seat_claims.go:742`, `:747`; these lines are at the
+     TKT-662 commit). The main case is a confirmed claim whose seat rows a full refund return
+     released (`services/inventory/internal/store/refund_returns.go:134`). The third check is
+     named-seat only: this replay answers with the request's seats, not with the rows. Catalog
+     does not arbitrate holders, so this guard is the only check that keeps a replay from
+     pinning a seat that another buyer holds. A replay that passes the guard answers with the
+     request's seats, and `finishSeatHold` re-pins them. The guarantee holds at the locked
+     check; the TKT-662 amendment below records the race that remains after it.
    - Best-available `CreateBestAvailableSeatHold` refuses the same three cases with
      `ErrSeatClaimSpent` (`services/inventory/internal/store/seat_claims.go:1627`, `:1634`,
      `:1636`, `:1637`), for the same reason. It also refuses a replay whose claim's seat rows
@@ -115,8 +121,25 @@ distributed transaction.
    `TestBestAvailableReplayRefusesAMissingRow` (same file), and
    `TestBestAvailableFullyReturnedConfirmedClaimStaysBareConflict` (same file as
    `TestSeatedExpiredReplay`) pins that a fully returned best-available claim stays a bare
-   `ErrConflict`, not `ErrSeatClaimSpent`. No test pins the named-seat replay that TKT-662
-   owns.
+   `ErrConflict`, not `ErrSeatClaimSpent`. Since TKT-662, the named-seat seat-row guard is
+   pinned as a bare `ErrConflict` by seven store tests in the same file as
+   `TestSeatedExpiredReplay`: one test for each check
+   (`TestNamedSeatReplayRefusesPartiallyReleasedRowWithMatchingQuantity`,
+   `TestNamedSeatReplayRefusesQuantitySkewWithAllRowsLive`,
+   `TestNamedSeatReplayRefusesSubstitutedSeatIdentity`), the surplus-row and missing-row input
+   classes (`TestNamedSeatReplayRefusesASurplusReleasedRow`,
+   `TestNamedSeatReplayRefusesAMissingRow`), the full return through the real refund write
+   (`TestNamedSeatFullyReturnedConfirmedClaimStaysBareConflict`), and a live control whose
+   projected row order differs from the canonical order
+   (`TestNamedSeatReplayAllowsConfirmedClaimWithAllRowsLive`).
+   `TestCreateSeatHoldFullyReturnedConfirmedReplayReturnsCodeless409WithoutPinning`
+   (`services/inventory/internal/api/seat_handler_smoke_test.go`) pins the code-less `409` and
+   zero `PinSeats` calls at the handler. `TestSeatedRefundedKeyReplayCannotTakeAnotherBuyersSeat`
+   (`smoke/seated_refund_replay_test.go`) pins the public `409 {"error":"inventory unavailable"}`
+   through the gateway, and that the claims, the live seat rows and the Catalog pin rows do not
+   change. `TestPinSeatsAllowsMultipleHoldersOnOneSeat`
+   (`services/catalog/internal/store/seat_batch_pin_smoke_test.go`) pins that Catalog accepts a
+   second holder on one seat.
 
    **Pin failure.** A *deterministic* pin rejection (`consumer.ErrSeatPinRejected`: a seat
    absent from the current published map) releases the hold and answers `409` with
@@ -262,10 +285,49 @@ has seat rows that are not all live or a live count that differs from its quanti
 replays it accepts and re-pins, and which test pins each case. This includes the named-seat
 replay of a fully returned confirmed claim, which answers success and re-pins seats that are
 free again; TKT-662 owns that gap, and this amendment records it as shipped without a judgement.
+(The TKT-662 amendment below supersedes this sentence.)
 Decision 4 got one sentence: a replay that expires its own claim does not unpin, and the
 operator `reconcile-pins` command covers that pin. In each divergence that TKT-652 amends, the
 ADR text was wrong and the code is right. The cited lines are at `cd9610b8`. TKT-652 changes no
 code, test or contract behavior.
+
+## Amendment — named-seat replay guard and residual pin race (TKT-662, 2026-12-14)
+
+Decision 3 recorded a known gap: the named-seat `CreateSeatHold` replayed a confirmed claim
+whose seat rows a full refund return had released, and `finishSeatHold` re-pinned the
+request's seats. Catalog `PinSeats` checks only that each seat exists in the current published
+version, and its insert is idempotent per `(map_family_id, seat_identity, pinned_by)`
+([ADR-029](ADR-029-seat-identity-pinning-contract.md)). So the replay added a second holder row
+beside the pin of the buyer who held the seat now. `TestSeatedRefundedKeyReplayCannotTakeAnotherBuyersSeat`
+executed this on unmodified `b889a629`: the gateway retry answered `201` with the refunded
+claim's `hold_id`, the claims and the live seat rows did not change, and Catalog got the row
+`(Stalls/A/1, hold:<refunded claim>)` beside `(Stalls/A/1, hold:<second buyer's claim>)`.
+
+TKT-662 closes the gap in Inventory only. Under the pool lock, the named-seat replay reads the
+claim's rows with `claimedSeats` and refuses with a bare `ErrConflict` unless every row is live,
+the live count equals the quantity, and the sorted row identities equal the request's canonical
+seats (decision 3). The refusal returns before `commitAvailability`, so the transaction writes
+nothing and invalidates nothing. `finishSeatHold` answers it with the code-less `409` of
+`problem` before `PinSeats`, and Commerce answers `409 {"error":"inventory unavailable"}`, not
+`hold_spent` ([ADR-024](ADR-024-channel-allocations.md)). Commerce and Catalog code do not
+change.
+
+**What the guard guarantees.** The guarantee holds at the locked replay check: a replay that the
+guard refuses makes no pin call. It does not say that a stale pin can never appear.
+
+**Residual race (accepted).** The pool lock ends when `commitAvailability` commits, before
+`finishSeatHold` calls Catalog `PinSeats` (`services/inventory/internal/api/server.go:529`). A
+replay that passes the guard can therefore pin after a full refund return that commits and
+unpins in that window. Then a `hold:<claim>` pin row stays for a claim whose seats are released.
+It fails safe: a pin blocks a seat-map edit, not a sale, because the Inventory unique index
+decides which claim holds a seat. The operator `inventory reconcile-pins` command reclaims it
+(TKT-112 amendment). To close the window, Inventory would have to hold the pool lock across the
+Catalog call, which [ADR-010](ADR-010-postgres-claim-transaction.md) rules out. Automatic pin
+cleanup stays out of scope (decision 4). No test covers this window.
+
+The TKT-652 amendment above records the gap as shipped and says that TKT-662 owns it. This
+amendment supersedes that sentence; the TKT-652 text stays as history. The Inventory store lines
+that decision 3 cites for TKT-662 are at the TKT-662 commit.
 
 ## References
 
