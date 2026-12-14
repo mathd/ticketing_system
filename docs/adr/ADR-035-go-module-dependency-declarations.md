@@ -265,8 +265,11 @@ does not change.
     - Pros: for `gomod`, the documented `all` value also includes the dependencies of direct
       dependencies. It can possibly update the `// indirect` rows that keep the mixed
       dependencies apart.
-    - Cons: it also opens update PRs for the 31 all-indirect dependencies. Its interaction with
-      `group-by: dependency-name` and `patterns` on hosted runs is unverified.
+    - Cons: it can also open update PRs for the 31 all-indirect shared dependencies, and for
+      7 more dependencies that are `// indirect` in only one module (6 in catalog, 1 in smoke, at
+      `b889a629` and at this change). The PR volume is a risk: the classification cannot show how
+      many update PRs GitHub would open. Its interaction with `group-by: dependency-name` and
+      `patterns` on hosted runs is unverified.
 - **A CI bot that pushes `go work sync` commits to Dependabot PRs (rejected for now).**
     - Pros: it can align the mixed dependencies without a person.
     - Cons: it adds a new CI surface that can write to PR branches. That is outside the scope of
@@ -343,11 +346,21 @@ and
 
 **Observed, not documented:**
 
-- Dependabot `gomod` did not update `// indirect` rows. Gateway declares no external dependency
-  directly, and no Dependabot PR title (182 PRs on 2026-12-14) names `/gateway`. No `otel` PR
-  names `/services/payments`, where `otel` is `// indirect`.
-- On ungrouped PRs, `open-pull-requests-limit` acted per directory: 22 `gomod` PRs are open with
-  the default limit of 5, and access and catalog have exactly 5 each.
+- The sampled PR titles did not target the `// indirect`-only declarations. At `b889a629`,
+  gateway declared no external dependency directly, and no Dependabot PR title (182 PRs on
+  2026-12-14) names `/gateway`. No `otel` PR names `/services/payments`, where `otel` is
+  `// indirect`. After `b889a629`, TKT-664 made `go.opentelemetry.io/otel/sdk` and
+  `go.opentelemetry.io/otel/trace` direct in `gateway/go.mod` (see the TKT-664 amendment below).
+  The root `go.opentelemetry.io/otel` stays `// indirect` in gateway.
+- A PR title does not show each row that the PR changes. #608 targets `go.opentelemetry.io/otel`
+  in `/services/access`. It also raised the `// indirect` `go.opentelemetry.io/otel/log` of access
+  (`services/access/go.mod:51` at `b889a629`) to v1.48.0. The `gate-static` log of run
+  49378363264 (head `e181a81c`) shows access at v1.48.0 and the other modules at v1.47.0 for that
+  dependency. Thus Dependabot can change an `// indirect` row in the module that a PR targets.
+- On ungrouped PRs, the queue distribution agrees with an `open-pull-requests-limit` that acts
+  per directory: 22 `gomod` PRs are open with the default limit of 5, and access and catalog
+  have exactly 5 each. This is an inference from the counts. The counts do not show how GitHub
+  counts PRs against the limit.
 
 **Unverified:**
 
@@ -357,6 +370,8 @@ and
 - Whether one cross-directory grouped PR counts once against `open-pull-requests-limit`.
 - Whether `allow` with `dependency-type: all` and name patterns updates `// indirect`-only
   declarations correctly.
+- Whether a grouped PR changes the `// indirect` rows of a directory that does not declare the
+  dependency directly.
 - Whether a hosted grouped PR for an all-direct dependency passes `check-dep-drift`.
 
 #### Local evidence limit
@@ -380,7 +395,10 @@ not prove hosted behaviour.
 
 #### Open condition: hosted proof (COS 6)
 
-A candidate PR meets COS 6 only when all of these read-only checks pass, in this order:
+A candidate PR meets COS 6 only when all of these read-only checks pass, in this order.
+Checks 1 and 2 decide eligibility. Only an eligible PR, which is a confirmed Dependabot
+version-update PR created after the configuration merge, can accept the decision or make it
+fail.
 
 1. **Origin is a version update.** A Dependabot version-update job opened the PR, not a
    security-update job. The repository's Dependabot "Recent update jobs" for `gomod` link the PR
@@ -388,26 +406,35 @@ A candidate PR meets COS 6 only when all of these read-only checks pass, in this
    job type is not known, COS 6 stays open for this PR (no accept, no revert).
 2. **Created after the configuration merge.** `gh pr view <N> --json createdAt,author,commits,files`
    shows `createdAt` later than the merge time of the TKT-663 PR, author `app/dependabot`, and no
-   commit by a different author.
+   commit by a different author. A PR created before that merge did not run under this
+   configuration. COS 6 stays open for it (no accept, no revert), also when it shows a drift
+   failure. Example: #629, whose drift is recorded under Evidence above.
 3. **Same dependency in two or more manifests.** `gh pr diff <N>` shows the same all-direct
    dependency (kin-openapi, chi/v5, pgx/v5, nats.go, oapi-codegen/runtime or goose/v3) bumped to
    the same version in the `go.mod` of two or more module directories.
-4. **The drift line is in the gate log of this PR.** From `gh pr checks <N>`, take the
-   `gate-static` link. Then `gh run view --job <job-id> --log` shows
-   `go dependency drift: none across 8 module(s)` for the PR head SHA.
+4. **The drift line is in the gate log of this PR, and `gate-static` passed.** From
+   `gh pr checks <N>`, take the `gate-static` link. Then `gh run view --job <job-id> --log` shows
+   `go dependency drift: none across 8 module(s)` for the PR head SHA. Also, the `gate-static`
+   job for that same head SHA has the conclusion `success`. The drift line alone is not
+   sufficient: `check-ci-static` runs `check-all` (`Makefile:33` and `Makefile:40-41`), and
+   `check-all` runs more stages after `check-dep-drift`.
 
 There are three outcomes:
 
 - **(a) Met.** All four checks pass. Then update the status line of this amendment.
-- **(b) Decision fails.** A version-update PR for an eligible all-direct dependency needed a
-  `go work sync` commit: a pushed sync commit, or a `check-dep-drift` failure on the PR head that
-  names that dependency. Then revert the `groups` key and amend this ADR.
-- **(c) Inconclusive; COS 6 stays open.** All other cases: a missing or unreadable log, a setup
-  failure or a cancellation before `check-dep-drift`, an unknown job type, a security update, or
-  a mixed-dependency PR (for example `otel`). A mixed-dependency PR that needs a sync commit is
-  the residual stated above. It triggers the follow-up options, not a revert.
+- **(b) Decision fails.** An eligible PR (checks 1 and 2 pass) for an all-direct dependency
+  needed a `go work sync` commit: a pushed sync commit, or a `check-dep-drift` failure on the PR
+  head that names that dependency. Then revert the `groups` key and amend this ADR.
+- **(c) Inconclusive; COS 6 stays open.** All other cases: a PR created before the configuration
+  merge, a missing or unreadable log, a setup failure or a cancellation before `check-dep-drift`,
+  a `gate-static` failure in a later, unrelated stage after a clean drift line, an unknown job
+  type, a security update, or a mixed-dependency PR (for example `otel`). A mixed-dependency PR
+  that needs a sync commit is the residual stated above. It triggers the follow-up options, not
+  a revert.
 
 A hand-made update (TKT-668 or another) and a PR with a pushed fix-up commit never meet COS 6.
+The follow-up ticket for COS 6 uses this procedure, with the same eligibility rule for
+acceptance and for revert.
 
 ### What this guarantees — and against whom
 
@@ -544,9 +571,9 @@ do not change with this amendment.
   follow-up `go work sync` commit, and the checker's failure message says so. Grouping was left
   out of the original change, to be decided against real friction. That friction occurred, and
   the "Amendment (TKT-663, 2026-12-14)" section above adds the `go-shared` cross-directory
-  group. Mixed dependencies (direct in some modules, `// indirect` in others) still need the
-  `go work sync` commit. Grouping decided, hosted proof pending: hosted grouping is not proven
-  until COS 6 of that amendment is met.
+  group. Mixed dependencies (direct in some modules, `// indirect` in others) are predicted to
+  still need the `go work sync` commit. Grouping decided, hosted proof pending: hosted grouping
+  is not proven until COS 6 of that amendment is met.
 - Realignment raised eight declarations (`gorilla/mux`, `x/crypto`, `x/mod`, `x/net`, `x/sync`,
   `x/sys`, `x/text`, `x/tools`) and added five test-only indirect requirements that `go work sync`
   pulls from the workspace build list (`go-spew`, `go-difflib`, `go-cmp`, `kr/pretty`,

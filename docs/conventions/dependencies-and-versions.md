@@ -82,14 +82,17 @@ import a dependency should not pin it.
 Dependabot `gomod` has one group, `go-shared`, with `group-by: dependency-name` (TKT-663, ADR-035
 §Amendment). The configured intent is one PR for each dependency, across the directories that
 declare that dependency directly. Grouping decided, hosted proof pending: no hosted Dependabot run
-has shown this yet. Dependabot `gomod` was observed not to update `// indirect` rows (ADR-035
-records the evidence). Thus a PR for a mixed dependency (direct in some modules, `// indirect` in
-others, for example `otel`) can leave the `// indirect` declarations at the old version. Without
-the group, Dependabot opened one PR for each dependency in each directory. A PR that leaves a
-shared declaration at two versions **will fail the gate** at `check-dep-drift` until the siblings
-are raised. This occurs for a mixed dependency, and for an ungrouped PR that bumps a dependency
-that two or more modules declare. A dependency that only one module declares cannot fail that
-check. That is the check working: add a `go work sync` commit to the PR.
+has shown this yet. The sampled Dependabot `gomod` PR titles did not target a directory where the
+dependency is only `// indirect`. But a PR can also change `// indirect` rows in the module that
+it targets: #608 raised an `// indirect` `otel` row in access (ADR-035 records the evidence).
+Thus a PR for a mixed dependency (direct in some modules, `// indirect` in others, for example
+`otel`) can leave the `// indirect` declarations in the other directories at the old version.
+That is a prediction, not a proven result. Without the group, Dependabot opened one PR for each
+dependency in each directory. A PR that leaves a shared declaration at two versions **will fail
+the gate** at `check-dep-drift` until the siblings are raised. This can occur for a mixed
+dependency, and for an ungrouped PR that bumps a dependency that two or more modules declare. A
+dependency that only one module declares cannot fail that check. That is the check working: add a
+`go work sync` commit to the PR.
 
 ## Go HTTP conventions (TKT-25 plan gate, 2026-07-12)
 
