@@ -177,8 +177,10 @@ TKT-627 sets these rules:
   derive from `liveClaims`. The staff availability read does not hide the kept cut: it returns
   the stored `target_capacity` until the cut settles
   (`services/inventory/internal/store/operational.go:438-458`, served by
-  `services/inventory/internal/api/operational.go:260-265`, both at `cc9bdb65`). So staff see a
-  pending target that a committed reconcile would clear.
+  `services/inventory/internal/api/operational.go:260-265`, both at `cc9bdb65`). A committed
+  reconcile clears that target only when demand is at or below it
+  (`services/inventory/internal/store/capacity.go:110-115` at `cc9bdb65`). Above the target, the
+  reconcile lowers capacity to the demand, and the target stays.
 - **The helper writes only when its claim UPDATE changed exactly one row.** If the count is
   not 1, the helper returns an error that wraps `ErrConflict` and does not wrap
   `ErrSeatClaimSpent`. It returns before the history row, the seat release and the reconcile.
