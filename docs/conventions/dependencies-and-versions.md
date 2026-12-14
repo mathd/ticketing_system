@@ -7,7 +7,7 @@ release**, looked up at implementation time — never assumed from memory. Appli
 TypeScript, Vite, PostgreSQL, Redis, NATS, GitHub Actions, linters, everything. Pinning behind
 latest requires a stated compatibility reason, recorded next to the pin.
 
-Current anchors (update as they move): Go 1.27.4 · Node 26.13.1 · pnpm 12 (pinned via `packageManager`,
+Current anchors (update as they move): Go 1.27.5 · Node 26.13.1 · pnpm 12 (pinned via `packageManager`,
 which also enforces pnpm's supply-chain `minimumReleaseAge` policy) · PostgreSQL 18.7 · Vite 8 ·
 React 19 · TypeScript `~7.0.2`. Read the manifests and lockfile for exact resolutions.
 PostgreSQL 19 waits for TKT-597. The major upgrade needs `pg_upgrade` or a dump and restore of
@@ -29,9 +29,9 @@ existing volumes, an ADR-007 amendment, and a new check of the PostgreSQL ADR cl
 
 ### Go directive and holds (TKT-523)
 
-- **The `go` directive in `go.work` and in every `go.mod` names the patch release, 1.27.4.** With
+- **The `go` directive in `go.work` and in every `go.mod` names the patch release, 1.27.5.** With
   `go 1.27.0`, the local `GOTOOLCHAIN=auto` selection can run 1.27.0, which has the standard-library
-  advisories, while CI runs 1.27.4. The directive is a minimum, not a lock: a newer local Go can
+  advisories, while CI runs 1.27.5. The directive is a minimum, not a lock: a newer local Go can
   still run. `go.work` must be at least every module's directive.
 - **A Go patch release can break the linter.** golangci-lint v2.13.2 cannot read the go1.27.2
   export data. `check-go-toolchain` compares minor versions only, so it stays green for that pair.
@@ -43,6 +43,10 @@ existing volumes, an ADR-007 amendment, and a new check of the PostgreSQL ADR cl
   `dlclark/regexp2` has a v2 path. The OpenTelemetry exporters still import `backoff/v5` and
   `oapi-codegen` still imports `regexp2` v1, so the `// indirect` requirements stay on those paths
   until the upstream modules move.
+- **Hold: `golang.org/x/net` v0.64.0 and `golang.org/x/crypto` v0.60.0 (TKT-671).** These are not
+  the latest releases (v0.65.0 and v0.61.0). The latest releases also raise `golang.org/x/sys` and
+  `golang.org/x/text`, and those changes are outside the TKT-671 boundary. A later dependency
+  update can raise these modules together.
 - **npm comes with the Node image (TKT-596).** The web Dockerfiles install pnpm with the npm bundled
   in `node:26.13.1-alpine3.24` (npm 11.20.0). npm is not pinned on its own: it moves with the Node
   image pin.
