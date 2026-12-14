@@ -388,3 +388,44 @@ func TestBatchPinLengthBoundaries(t *testing.T) {
 		t.Fatal("direct INSERT with 201-character seat_identity succeeded; want CHECK failure")
 	}
 }
+
+// TestPinSeatsAllowsMultipleHoldersOnOneSeat (TKT-662) pins a property that Inventory
+// relies on: Catalog does not arbitrate seat ownership. PinSeats checks only that each seat
+// exists in the current published version, and its insert is idempotent per
+// (map_family_id, seat_identity, pinned_by), so a second holder lands beside the first.
+// The Inventory replay guard is therefore the only thing that stops a refunded claim's
+// replay from pinning a seat that another buyer now holds (ADR-029, ADR-031).
+func TestPinSeatsAllowsMultipleHoldersOnOneSeat(t *testing.T) {
+	ctx, db, st, _ := seatMapSmokeStore(t)
+	v := enrichedTriple(ctx, t, st)
+
+	for _, holder := range []string{"hold:A", "hold:B"} {
+		if err := st.PinSeats(ctx, BatchPinInput{OrganizerID: seatMapOrg, SeatMapID: v.ID,
+			SeatIdentities: []string{"Orchestra/A/1"}, PinnedBy: holder}); err != nil {
+			t.Fatalf("pin Orchestra/A/1 as %s: %v", holder, err)
+		}
+	}
+
+	rows, err := db.QueryContext(ctx, `SELECT p.seat_identity, p.pinned_by
+		FROM seat_map_pins p JOIN seat_maps m ON m.map_family_id = p.map_family_id
+		WHERE m.id = $1 AND p.organizer_id = $2
+		ORDER BY p.seat_identity, p.pinned_by`, v.ID, seatMapOrg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var got []string
+	for rows.Next() {
+		var identity, pinnedBy string
+		if err := rows.Scan(&identity, &pinnedBy); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, identity+" "+pinnedBy)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"Orchestra/A/1 hold:A", "Orchestra/A/1 hold:B"}; strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("pin rows of the family = %q, want exactly %q", got, want)
+	}
+}

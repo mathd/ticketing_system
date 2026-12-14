@@ -55,8 +55,21 @@ replay after release or expiry differs across three shipped cases. All lines in 
   `TestBestAvailableReplayRefusesAMissingRow`
   (`services/inventory/internal/store/best_available_smoke_test.go`), and by
   `TestBestAvailableFullyReturnedConfirmedClaimStaysBareConflict`
-  (`services/inventory/internal/store/seat_claims_smoke_test.go`). The named-seat path has no
-  seat-row check. [ADR-031](ADR-031-seat-claim-pin-coordination.md) decision 3 states which
+  (`services/inventory/internal/store/seat_claims_smoke_test.go`). Since TKT-662, the named-seat
+  path refuses the same states with a bare `ErrConflict`
+  (`services/inventory/internal/store/seat_claims.go:742`, `:747`; these two lines are at the
+  TKT-662 commit). Under the pool lock it reads the claim's rows with `claimedSeats` and
+  refuses unless every row is live, the live count equals the quantity, and the sorted row
+  identities equal the request's canonical seat set. The third check is named-seat only,
+  because that replay answers with the request's seats and not with the rows. The refusal
+  returns before the commit, so the transaction writes nothing. Pinned by
+  `TestNamedSeatFullyReturnedConfirmedClaimStaysBareConflict`, one test for each check
+  (`TestNamedSeatReplayRefusesPartiallyReleasedRowWithMatchingQuantity`,
+  `TestNamedSeatReplayRefusesQuantitySkewWithAllRowsLive`,
+  `TestNamedSeatReplayRefusesSubstitutedSeatIdentity`),
+  `TestNamedSeatReplayRefusesASurplusReleasedRow`, `TestNamedSeatReplayRefusesAMissingRow`, and
+  the live control `TestNamedSeatReplayAllowsConfirmedClaimWithAllRowsLive` (same file).
+  [ADR-031](ADR-031-seat-claim-pin-coordination.md) decision 3 states which
   seated replays reach the pin and how Inventory maps each refusal to HTTP.
   [ADR-024](ADR-024-channel-allocations.md) states the Commerce and storefront `hold_spent`
   contract.
@@ -101,3 +114,21 @@ in place with these three buyer-hold cases and names the test that pins each cas
 persisted-terminal case has no pinning test. The amended text also says that staff-scope holds
 replay from the idempotency registry. The cited lines are at `cd9610b8`. TKT-652 changes no
 code, test or contract behavior.
+
+## Amendment — named-seat replay seat-row guard (TKT-662, 2026-12-14)
+
+The seated bullet in the Decision said that the named-seat path has no seat-row check. A full
+seated refund return leaves the claim `confirmed` and releases every seat row
+([ADR-038](ADR-038-refund-reversal-ticket-voiding.md)), so a same-key replay of the original
+named-seat request answered success, and the caller re-pinned a seat that another buyer could
+hold. `TestSeatedRefundedKeyReplayCannotTakeAnotherBuyersSeat` (`smoke/seated_refund_replay_test.go`)
+reproduced this through the gateway on unmodified `b889a629`: the retry answered `201` with the
+refunded claim's `hold_id`, and Catalog got a second pin row on the seat, for the refunded claim,
+beside the pin of the buyer who held the seat.
+
+TKT-662 adds the seat-row guard to `CreateSeatHold`, inside the pool-locked transaction and
+before `commitAvailability`, as the seated bullet now states. It refuses with a bare
+`ErrConflict`, not `ErrSeatClaimSpent`, which is the answer the best-available path gives for
+the same state. The claim status on refund does not change (ADR-038), and the best-available
+guard does not change. [ADR-031](ADR-031-seat-claim-pin-coordination.md) records the HTTP
+mapping, the tests at each tier, and the residual pin race that the guard does not close.

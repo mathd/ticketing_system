@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -862,6 +863,234 @@ func TestBestAvailableFullyReturnedConfirmedClaimStaysBareConflict(t *testing.T)
 	}
 	if errors.Is(err, ErrSeatClaimSpent) {
 		t.Fatalf("replay of a fully returned confirmed claim: err = %v, want a bare ErrConflict, not ErrSeatClaimSpent", err)
+	}
+}
+
+// The named-seat replay guard (TKT-662). A seated claim's status and its claim_seats rows
+// are not coupled by the schema (ADR-038), so a replay of a confirmed claim must read the
+// rows before it answers the claim as a live hold. The guard refuses with a bare
+// ErrConflict unless all three predicates hold:
+//
+//	P1  every row of the claim is live            live == len(rows)
+//	P2  the live count equals the claim quantity  live == quantity
+//	P3  the row identities equal the request set  sorted rows == canon
+//
+// A full return fails P1 and P2 and passes P3, so it isolates no predicate. Each fixture
+// states which predicates it fails, and the P1, P2 and P3 fixtures fail exactly one. Without
+// the guard a refusal turns into a success, which at the handler tier is an ADDED Catalog
+// pin call, so every case asserts on the error and on the returned SeatHold, never on an
+// absent row.
+
+// confirmedNamedSeatClaim holds `seats` under the given ticket type and key, and moves the
+// claim to confirmed through the real transitions.
+func confirmedNamedSeatClaim(t *testing.T, ctx context.Context, st *Postgres, org, slot, tt uuid.UUID, key string, seats ...string) SeatHold {
+	t.Helper()
+	first, err := st.CreateSeatHold(ctx, org, slot, tt, seats, 0, "EUR", key)
+	if err != nil {
+		t.Fatalf("fixture: hold %v: %v", seats, err)
+	}
+	for _, target := range []string{"finalizing", "confirmed"} {
+		if _, err = st.Transition(ctx, org, first.Claim.ID, target); err != nil {
+			t.Fatalf("fixture: transition to %s: %v", target, err)
+		}
+	}
+	return first
+}
+
+// namedSeatClaimRows is the state the guard reads: the claim's status and quantity, every
+// seat row identity (sorted, comma-joined), and how many of the rows are live.
+type namedSeatClaimRows struct {
+	Status   string
+	Quantity int32
+	Rows     string
+	Live     int
+}
+
+// requireNamedSeatClaimRows checks the fixture premise, so that a refusal is known to come
+// from the predicates the case names and not from an unintended state.
+func requireNamedSeatClaimRows(t *testing.T, ctx context.Context, db *sql.DB, claimID uuid.UUID, want namedSeatClaimRows) {
+	t.Helper()
+	var got namedSeatClaimRows
+	if err := db.QueryRowContext(ctx, `SELECT c.status, c.quantity,
+			COALESCE(string_agg(s.seat_identity, ',' ORDER BY s.seat_identity COLLATE "C"), ''),
+			count(s.seat_identity) FILTER (WHERE s.released_at IS NULL)
+		FROM claims c LEFT JOIN claim_seats s ON s.claim_id = c.id
+		WHERE c.id = $1 GROUP BY c.status, c.quantity`, claimID).
+		Scan(&got.Status, &got.Quantity, &got.Rows, &got.Live); err != nil {
+		t.Fatalf("fixture: read claim rows: %v", err)
+	}
+	if got != want {
+		t.Fatalf("fixture: claim state = %+v, want %+v", got, want)
+	}
+}
+
+// assertNamedSeatReplayRefused replays the original request with the original key and
+// requires a bare ErrConflict, a zero SeatHold, and no availability invalidation (the
+// refusal returns before commitAvailability, so the transaction rolls back).
+func assertNamedSeatReplayRefused(t *testing.T, ctx context.Context, st *Postgres, org, slot, tt uuid.UUID, key string, seats ...string) {
+	t.Helper()
+	calls := 0
+	st.RegisterAvailabilityInvalidator(func(uuid.UUID) { calls++ })
+	got, err := st.CreateSeatHold(ctx, org, slot, tt, seats, 0, "EUR", key)
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("replay: err = %v (replay %v, seats %v), want ErrConflict", err, got.Replay, got.Seats)
+	}
+	if errors.Is(err, ErrSeatClaimSpent) {
+		t.Fatalf("replay: err = %v, want a bare ErrConflict, not ErrSeatClaimSpent", err)
+	}
+	if got.Replay || got.Claim != (Claim{}) || got.Seats != nil || got.PinnedBy != "" || got.SeatMapID != uuid.Nil || got.ExpiredPins != nil {
+		t.Fatalf("replay: refused with a non-zero SeatHold %+v", got)
+	}
+	if calls != 0 {
+		t.Fatalf("replay: a refused replay invalidated availability %d times, want 0", calls)
+	}
+}
+
+// TestNamedSeatFullyReturnedConfirmedClaimStaysBareConflict is the named-seat twin of
+// TestBestAvailableFullyReturnedConfirmedClaimStaysBareConflict. The state comes from the
+// real refund write, which leaves the claim confirmed with every seat row released. It fails
+// P1 (0 of 2 rows live) and P2 (0 live, quantity 2), and passes P3.
+func TestNamedSeatFullyReturnedConfirmedClaimStaysBareConflict(t *testing.T) {
+	ctx, st, db := storeForTest(t, 10*time.Minute)
+	org, slot := ruleOffRowPool(t, ctx, st, 100, 10)
+	tt, key := uuid.New(), uuid.NewString()
+	first := confirmedNamedSeatClaim(t, ctx, st, org, slot, tt, key, "A/1/1", "A/1/2")
+	if _, err := st.ReturnRefundedCapacity(ctx, org, first.Claim.ID, uuid.New(), 2); err != nil {
+		t.Fatalf("fixture: full refund return: %v", err)
+	}
+	requireNamedSeatClaimRows(t, ctx, db, first.Claim.ID, namedSeatClaimRows{Status: "confirmed", Quantity: 2, Rows: "A/1/1,A/1/2", Live: 0})
+	assertNamedSeatReplayRefused(t, ctx, st, org, slot, tt, key, "A/1/1", "A/1/2")
+}
+
+// TestNamedSeatReplayRefusesPartiallyReleasedRowWithMatchingQuantity isolates P1. One of the
+// two rows is released and the quantity is 1, so P2 passes (1 live, quantity 1) and P3
+// passes (the rows are the request's two seats). Only P1 refuses: 1 of 2 rows is live.
+func TestNamedSeatReplayRefusesPartiallyReleasedRowWithMatchingQuantity(t *testing.T) {
+	ctx, st, db := storeForTest(t, 10*time.Minute)
+	org, slot := ruleOffRowPool(t, ctx, st, 100, 10)
+	tt, key := uuid.New(), uuid.NewString()
+	first := confirmedNamedSeatClaim(t, ctx, st, org, slot, tt, key, "A/1/1", "A/1/2")
+	// released_at >= claimed_at, as the schema requires.
+	if _, err := db.ExecContext(ctx, `UPDATE claim_seats SET claimed_at = now() - interval '2 hours', released_at = now() - interval '1 hour'
+		WHERE claim_id = $1 AND seat_identity = 'A/1/2'`, first.Claim.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE claims SET quantity = 1 WHERE id = $1`, first.Claim.ID); err != nil {
+		t.Fatal(err)
+	}
+	requireNamedSeatClaimRows(t, ctx, db, first.Claim.ID, namedSeatClaimRows{Status: "confirmed", Quantity: 1, Rows: "A/1/1,A/1/2", Live: 1})
+	assertNamedSeatReplayRefused(t, ctx, st, org, slot, tt, key, "A/1/1", "A/1/2")
+}
+
+// TestNamedSeatReplayRefusesQuantitySkewWithAllRowsLive isolates P2. Both rows stay live and
+// the quantity is 3, so P1 passes (2 of 2 live) and P3 passes. Only P2 refuses: 2 live
+// seats, quantity 3.
+func TestNamedSeatReplayRefusesQuantitySkewWithAllRowsLive(t *testing.T) {
+	ctx, st, db := storeForTest(t, 10*time.Minute)
+	org, slot := ruleOffRowPool(t, ctx, st, 100, 10)
+	tt, key := uuid.New(), uuid.NewString()
+	first := confirmedNamedSeatClaim(t, ctx, st, org, slot, tt, key, "A/1/1", "A/1/2")
+	if _, err := db.ExecContext(ctx, `UPDATE claims SET quantity = 3 WHERE id = $1`, first.Claim.ID); err != nil {
+		t.Fatal(err)
+	}
+	requireNamedSeatClaimRows(t, ctx, db, first.Claim.ID, namedSeatClaimRows{Status: "confirmed", Quantity: 3, Rows: "A/1/1,A/1/2", Live: 2})
+	assertNamedSeatReplayRefused(t, ctx, st, org, slot, tt, key, "A/1/1", "A/1/2")
+}
+
+// TestNamedSeatReplayRefusesSubstitutedSeatIdentity isolates P3 on an equal-length set. One
+// live row moves to the free seat A/1/3, so P1 passes (2 of 2 live) and P2 passes (2 live,
+// quantity 2). Only P3 refuses: the rows hold A/1/3, the request names A/1/2. The replay
+// answers with the request's seats, not the rows, so without P3 it would pin A/1/2 for a
+// claim that holds A/1/3.
+func TestNamedSeatReplayRefusesSubstitutedSeatIdentity(t *testing.T) {
+	ctx, st, db := storeForTest(t, 10*time.Minute)
+	org, slot := ruleOffRowPool(t, ctx, st, 100, 10)
+	tt, key := uuid.New(), uuid.NewString()
+	first := confirmedNamedSeatClaim(t, ctx, st, org, slot, tt, key, "A/1/1", "A/1/2")
+	if _, err := db.ExecContext(ctx, `UPDATE claim_seats SET seat_identity = 'A/1/3'
+		WHERE claim_id = $1 AND seat_identity = 'A/1/2'`, first.Claim.ID); err != nil {
+		t.Fatal(err)
+	}
+	requireNamedSeatClaimRows(t, ctx, db, first.Claim.ID, namedSeatClaimRows{Status: "confirmed", Quantity: 2, Rows: "A/1/1,A/1/3", Live: 2})
+	assertNamedSeatReplayRefused(t, ctx, st, org, slot, tt, key, "A/1/1", "A/1/2")
+}
+
+// TestNamedSeatReplayRefusesASurplusReleasedRow is the literal surplus-row input class: the
+// claim keeps its two live rows and gains a released row on the free seat A/1/3. It fails P1
+// (2 of 3 rows live) and P3 (three identities), and passes P2. It isolates no single
+// predicate; removing P1 and P3 together turns it red.
+func TestNamedSeatReplayRefusesASurplusReleasedRow(t *testing.T) {
+	ctx, st, db := storeForTest(t, 10*time.Minute)
+	org, slot := ruleOffRowPool(t, ctx, st, 100, 10)
+	tt, key := uuid.New(), uuid.NewString()
+	first := confirmedNamedSeatClaim(t, ctx, st, org, slot, tt, key, "A/1/1", "A/1/2")
+	if _, err := db.ExecContext(ctx, `INSERT INTO claim_seats(claim_id, pool_id, seat_identity, claimed_at, released_at)
+		VALUES ($1, $2, 'A/1/3', now() - interval '2 hours', now() - interval '1 hour')`, first.Claim.ID, slot); err != nil {
+		t.Fatal(err)
+	}
+	requireNamedSeatClaimRows(t, ctx, db, first.Claim.ID, namedSeatClaimRows{Status: "confirmed", Quantity: 2, Rows: "A/1/1,A/1/2,A/1/3", Live: 2})
+	assertNamedSeatReplayRefused(t, ctx, st, org, slot, tt, key, "A/1/1", "A/1/2")
+}
+
+// TestNamedSeatReplayRefusesAMissingRow is the literal missing-row input class with the
+// quantity adjusted: the A/1/2 row is gone and the quantity is 1. P1 passes (1 of 1 live)
+// and P2 passes (1 live, quantity 1). Only the length part of P3 refuses: the rows are
+// [A/1/1], the request is [A/1/1 A/1/2]. A comparison that walks only the rows sees a match.
+func TestNamedSeatReplayRefusesAMissingRow(t *testing.T) {
+	ctx, st, db := storeForTest(t, 10*time.Minute)
+	org, slot := ruleOffRowPool(t, ctx, st, 100, 10)
+	tt, key := uuid.New(), uuid.NewString()
+	first := confirmedNamedSeatClaim(t, ctx, st, org, slot, tt, key, "A/1/1", "A/1/2")
+	if _, err := db.ExecContext(ctx, `DELETE FROM claim_seats WHERE claim_id = $1 AND seat_identity = 'A/1/2'`, first.Claim.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE claims SET quantity = 1 WHERE id = $1`, first.Claim.ID); err != nil {
+		t.Fatal(err)
+	}
+	requireNamedSeatClaimRows(t, ctx, db, first.Claim.ID, namedSeatClaimRows{Status: "confirmed", Quantity: 1, Rows: "A/1/1", Live: 1})
+	assertNamedSeatReplayRefused(t, ctx, st, org, slot, tt, key, "A/1/1", "A/1/2")
+}
+
+// TestNamedSeatReplayAllowsConfirmedClaimWithAllRowsLive is the live control: a confirmed
+// claim whose rows are all live still replays, and answers with the request's canonical
+// seats. The seats A/1/2 and A/1/10 come back from claimedSeats in projected order
+// [A/1/2 A/1/10], while the canonical request set is lexical [A/1/10 A/1/2], so a P3 that
+// compares the rows without sorting them refuses this valid replay.
+func TestNamedSeatReplayAllowsConfirmedClaimWithAllRowsLive(t *testing.T) {
+	ctx, st, db := storeForTest(t, 10*time.Minute)
+	org, slot := ruleOffRowPool(t, ctx, st, 100, 10)
+	tt, key := uuid.New(), uuid.NewString()
+	first := confirmedNamedSeatClaim(t, ctx, st, org, slot, tt, key, "A/1/2", "A/1/10")
+	requireNamedSeatClaimRows(t, ctx, db, first.Claim.ID, namedSeatClaimRows{Status: "confirmed", Quantity: 2, Rows: "A/1/10,A/1/2", Live: 2})
+
+	// Fixture premise: the projected order differs from the canonical order.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projected, _, err := claimedSeats(ctx, tx, slot, first.Claim.ID)
+	_ = tx.Rollback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(projected, []string{"A/1/2", "A/1/10"}) {
+		t.Fatalf("fixture: projected order = %v, want [A/1/2 A/1/10] so that it differs from the canonical order", projected)
+	}
+
+	calls := 0
+	st.RegisterAvailabilityInvalidator(func(uuid.UUID) { calls++ })
+	got, err := st.CreateSeatHold(ctx, org, slot, tt, []string{"A/1/2", "A/1/10"}, 0, "EUR", key)
+	if err != nil {
+		t.Fatalf("replay of a confirmed claim with every row live: %v, want success", err)
+	}
+	if !got.Replay || got.Claim.ID != first.Claim.ID || got.Claim.Status != "confirmed" || got.PinnedBy != "hold:"+first.Claim.ID.String() {
+		t.Fatalf("replay = %+v, want a replay of claim %s, confirmed, pinned by hold:%s", got, first.Claim.ID, first.Claim.ID)
+	}
+	if !slices.Equal(got.Seats, []string{"A/1/10", "A/1/2"}) {
+		t.Fatalf("replay seats = %v, want the canonical request set [A/1/10 A/1/2]", got.Seats)
+	}
+	if calls != 1 {
+		t.Fatalf("a successful replay invalidated availability %d times, want 1 (it commits)", calls)
 	}
 }
 

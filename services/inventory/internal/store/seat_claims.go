@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -726,6 +727,25 @@ func (p *Postgres) CreateSeatHold(ctx context.Context, org, slot, ticketType uui
 		// (ErrSeatClaimSpent, which wraps ErrConflict; TKT-654).
 		if existing.Status == "released" || existing.Status == "expired" {
 			return SeatHold{}, ErrSeatClaimSpent
+		}
+		// The claim's status does not prove that it still holds its seats (TKT-662). A full
+		// refund return leaves the claim confirmed and releases every seat row (ADR-038),
+		// and the schema permits other skews. The replay answers with the REQUEST's seats
+		// and the caller pins them, and Catalog does not arbitrate holders, so a replay of
+		// such a claim would pin a seat that another buyer may hold now. Answer the
+		// original allocation or nothing: refuse unless every row is live (P1), the live
+		// count equals the quantity (P2), and the rows are exactly the request's seats
+		// (P3). claimedSeats returns rows in projected order and canon is sorted, so sort
+		// the rows (this slice is not used after the check). The refusal is a bare
+		// ErrConflict, as on the best-available path, and it returns before
+		// commitAvailability, so the transaction rolls back and nothing is pinned.
+		rows, live, serr := claimedSeats(ctx, tx, slot, existing.ID)
+		if serr != nil {
+			return SeatHold{}, serr
+		}
+		sort.Strings(rows)
+		if live != len(rows) || int32(live) != existing.Quantity || !slices.Equal(rows, canon) {
+			return SeatHold{}, ErrConflict
 		}
 		existing.Kind = "buyer"
 		return SeatHold{Claim: existing, SeatMapID: seatMapID.UUID, Seats: canon, PinnedBy: pinnedBy(existing.ID), Replay: true}, p.commitAvailability(tx, slot)
