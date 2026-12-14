@@ -889,10 +889,18 @@ func (p *Postgres) CreateSeatHold(ctx context.Context, org, slot, ticketType uui
 // expiry on transaction-start time (Claim.expired, ADR-024), so that finalize can still
 // move the claim to 'finalizing' and then confirm it. If the reconcile lowered capacity
 // or cleared the target first, the confirmed demand could go above the stored capacity
-// (the ADR-026 clamp). So the replay keeps the pending cut. The next sweepExpired on the
-// pool (it marks that claim 'expired' first) or the next release or expiry reconcile
-// settles it (ADR-010 TKT-627 amendment). The claim of this replay does not match the
-// query, because the first write already moved it to 'expired' in this transaction.
+// (the ADR-026 clamp). So the replay keeps the pending cut. The claim of this replay
+// does not match the query, because the first write already moved it to 'expired' in
+// this transaction.
+//
+// A kept cut settles only when a later transaction runs reconcileCapacity (directly, or
+// through sweepExpired, which decides expiry on that transaction's start time) and
+// commits. A rollback leaves the cut stored. For example, a later seated replay that
+// expires the last elapsed 'held' claim of the pool reconciles, commits, and then
+// returns ErrSeatClaimSpent: the caller gets a refusal, but the cut settles. A fresh hold
+// that sweeps and then returns ErrUnavailable rolls back and settles nothing. While the
+// cut is kept, admission and effective capacity stay correct, but the staff availability
+// read still reports the stored target_capacity (ADR-010 TKT-627 amendment).
 //
 // The claim UPDATE must change exactly one row. If it does not, the claim is no longer
 // held, and the function returns an error that wraps ErrConflict, but not

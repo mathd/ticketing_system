@@ -152,21 +152,33 @@ TKT-627 sets these rules:
   order of the expiry branch of `Transition`. The caller commits the writes together through
   `commitAvailability`, and invalidation follows the commit
   ([ADR-044](ADR-044-inventory-availability-cache.md)).
-- **The replay keeps the cut while another elapsed hold of the pool is not swept.** Before
-  the reconcile, the helper looks for another claim of the same pool that is `held` with an
-  elapsed `expires_at` (`status='held' AND expires_at IS NOT NULL AND expires_at <= now()`).
-  If one exists, the helper does not reconcile, and the pending cut stays stored. The reason:
-  `reconcileCapacity` counts only live claims, so it does not count that claim as demand. But
-  a `Transition` that finalizes that claim can have started before the TTL elapsed and wait
-  for the pool lock. It decides expiry on its transaction-start time
+- **The replay keeps the cut while another elapsed hold of the pool is not swept.** Before the
+  reconcile, the helper looks for another claim of the same pool that is `held` with an elapsed
+  `expires_at` (`status='held' AND expires_at IS NOT NULL AND expires_at <= now()`). If one
+  exists, the helper does not reconcile, and the pending cut stays stored. The reason:
+  `reconcileCapacity` counts only live claims, so it does not count that claim as demand. But a
+  `Transition` that finalizes that claim can have started before the TTL elapsed and wait for
+  the pool lock. It decides expiry on its transaction-start time
   ([ADR-024](ADR-024-channel-allocations.md), on purpose), so it can still finalize and then
   confirm the claim. A reconcile before it could set the stored capacity below the confirmed
   demand, which the ADR-026 clamp forbids. The helper cannot know whether such a `Transition`
-  waits, so it keeps the cut. The next `sweepExpired` on the pool, which marks that claim
-  `expired` first, or the next release or expiry reconcile settles the cut. Until then only
-  the stored `capacity` and `target_capacity` stay behind: admission and reads derive from
-  `liveClaims`. The query does not exclude the replayed claim by id, because the first write
-  already moved that claim to `expired` in the same transaction (TKT-627 decision 20).
+  waits, so it keeps the cut. The query does not exclude the replayed claim by id, because the
+  first write already moved that claim to `expired` in the same transaction
+  (TKT-627 decision 20).
+- **A kept cut settles only in a transaction that reconciles and commits.** The criterion is the
+  outcome of the transaction, not the answer that the caller gets. The cut settles only when a
+  transaction runs `reconcileCapacity`, directly or through `sweepExpired` (which decides expiry
+  on the start time of that transaction), and then commits. A rollback leaves the stored cut
+  unchanged. Two examples. A later seated replay that expires the last elapsed `held` claim of
+  the pool reconciles, commits, and then returns `ErrSeatClaimSpent`: the caller gets a refusal,
+  but the cut settles. A fresh seated hold that sweeps and then returns `ErrUnavailable` rolls
+  back, so it settles nothing. This text replaces the settlement wording of TKT-627 decision 20.
+- **Reads while the cut is kept.** Effective capacity and admission stay correct, because they
+  derive from `liveClaims`. The staff availability read does not hide the kept cut: it returns
+  the stored `target_capacity` until the cut settles
+  (`services/inventory/internal/store/operational.go:438-458`, served by
+  `services/inventory/internal/api/operational.go:260-265`, both at `cc9bdb65`). So staff see a
+  pending target that a committed reconcile would clear.
 - **The helper writes only when its claim UPDATE changed exactly one row.** If the count is
   not 1, the helper returns an error that wraps `ErrConflict` and does not wrap
   `ErrSeatClaimSpent`. It returns before the history row, the seat release and the reconcile.
@@ -190,18 +202,33 @@ writer can rewrite, delete or roll back history rows, and nothing detects it
 change.
 
 **Limit: a reconcile beside a lagging `Transition`, in other sites.** This schedule comes from
-the code and no test executes it. Take a pending target of 1 and two two-seat holds, A and B. A
-`Transition` that finalizes B starts before B lapses, then waits for the pool lock. After B
-lapses, a transaction that expires A (A has lapsed too) or releases A gets the pool lock first
-and reconciles with no sweep. Its `liveClaims` uses its own `now()`, so it counts neither A nor
-B: it stores capacity 1 and clears the target. Then the `Transition` gets the lock and admits B
-on its transaction-start time (ADR-024, on purpose), so demand becomes 2 against a stored
-capacity of 1. The seated replay expiry no longer has this schedule, because it keeps the cut
-while B is `held` and elapsed (the rule above). Three sites still have it. They are the expiry
-branch (`services/inventory/internal/store/store.go:921`) and the release branch
-(`store.go:973`) of `Transition`, and the reservation expiry
-(`services/inventory/internal/store/reservations.go:300`). This class existed before TKT-627. A
-follow-up ticket owns these three sites.
+the code and no test executes it. Take a seated pool with a pending target of 1 and two two-seat
+buyer holds, A and B. A `Transition` that finalizes B starts before B lapses, then waits for the
+pool lock. After B lapses, a `Transition` that expires A (A has lapsed too) or releases A gets
+the pool lock first and reconciles with no sweep. Its `liveClaims` uses its own `now()`, so it
+counts neither A nor B: it stores capacity 1 and clears the target. Then the finalizing
+`Transition` gets the lock and admits B on its transaction-start time (ADR-024, on purpose), so
+demand becomes 2 against a stored capacity of 1. The seated replay expiry no longer has this
+schedule, because it keeps the cut while B is `held` and elapsed (the rule above). This class
+existed before TKT-627.
+
+Five other sites reconcile with no sweep. These lines are at `cc9bdb65`:
+
+- the expiry branch of `Transition` (`services/inventory/internal/store/store.go:921`);
+- the release branch of `Transition` (`store.go:973`);
+- `ReleaseOperational` (`services/inventory/internal/store/operational.go:315`);
+- `ReturnRefundedCapacity` (`services/inventory/internal/store/refund_returns.go:154`);
+- the reservation expiry (`services/inventory/internal/store/reservations.go:300`).
+
+A seated pool can reach three of them: the two `Transition` branches, and
+`ReturnRefundedCapacity` through a full seated return (`refund_returns.go:113-135`). If A is
+two confirmed seats instead of a hold, a full refund of A lowers confirmed demand to 0 and
+stores capacity 1 in the same way. The other two sites are GA-only, because a seated pool
+refuses operational holds (`operational.go:192-198`) and group reservations
+(`reservations.go:59-63`). On a GA pool they have the same schedule: for example, the full
+release of a two-unit operational hold. A follow-up ticket, filed when TKT-627 merges, owns
+these sites. That ticket verifies its own scope; this ADR does not claim that one fix covers all
+five.
 
 What the schedule changes in those sites:
 
@@ -226,8 +253,8 @@ What the schedule changes in those sites:
   (`services/inventory/internal/store/capacity.go:76-85`).
 
 TKT-627 adds no sweep to the replay, because a sweep would refuse the in-flight finalize that
-ADR-024 protects. The lines in this paragraph and the list are at `5ce06308`. They are the
-same at `cc9bdb65`, because no file they cite changed between the two revisions.
+ADR-024 protects. The lines in the list of effects above are at `5ce06308`. They are the same
+at `cc9bdb65`, because no file they cite changed between the two revisions.
 
 **Exclusion.** The GA replay expiry in `CreateHold`
 (`services/inventory/internal/store/store.go:639-650`) keeps both gaps: it does not reconcile,
