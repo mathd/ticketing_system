@@ -252,7 +252,6 @@ func TestCreateSeatHoldFullyReturnedConfirmedReplayReturnsCodeless409WithoutPinn
 	}
 
 	pinsBefore := pin.pins
-	pin.lastPinnedBy = ""
 	res2 := postSeatHoldTT(t, srv, org, slot, tt, []string{"A/1/1"}, "k-refunded")
 	if res2.Code != http.StatusConflict {
 		t.Fatalf("replay of a fully returned claim = %d body=%s want 409", res2.Code, res2.Body.String())
@@ -261,10 +260,10 @@ func TestCreateSeatHoldFullyReturnedConfirmedReplayReturnsCodeless409WithoutPinn
 	if err = json.Unmarshal(res2.Body.Bytes(), &refusal); err != nil {
 		t.Fatalf("decode refusal: %v (%s)", err, res2.Body.String())
 	}
-	if _, hasCode := refusal["code"]; hasCode || len(refusal) != 1 || refusal["error"] != "conflicting terminal state" {
+	if len(refusal) != 1 || refusal["error"] != "conflicting terminal state" {
 		t.Fatalf("replay body = %s want exactly {\"error\":\"conflicting terminal state\"} with no code", res2.Body.String())
 	}
-	if pin.pins != pinsBefore || pin.lastPinnedBy != "" {
+	if pin.pins != pinsBefore {
 		t.Fatalf("a refused replay pinned: pin calls %d -> %d, last pinned_by %q", pinsBefore, pin.pins, pin.lastPinnedBy)
 	}
 }
