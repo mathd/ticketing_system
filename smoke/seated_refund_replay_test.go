@@ -302,7 +302,7 @@ func TestSeatedRefundedKeyReplayCannotTakeAnotherBuyersSeat(t *testing.T) {
 	if err := json.Unmarshal(replayBody, &refusal); err != nil {
 		t.Errorf("decode replay body: %v (%s)", err, replayBody)
 	}
-	if _, hasCode := refusal["code"]; hasCode || len(refusal) != 1 || refusal["error"] != "inventory unavailable" {
+	if len(refusal) != 1 || refusal["error"] != "inventory unavailable" {
 		t.Errorf("replay body = %s, want exactly {\"error\":\"inventory unavailable\"} with no code", replayBody)
 	}
 	if !slices.Equal(afterClaims, beforeClaims) {

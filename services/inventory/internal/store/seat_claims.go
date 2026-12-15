@@ -1581,9 +1581,7 @@ func bestAvailableFingerprint(org, slot, ticketType uuid.UUID, count int32, unit
 }
 
 // claimedSeats reads back the seats a claim holds, in projected order where the projection
-// has one and by identity otherwise, and separately reports how many are still LIVE. It
-// exists for the best-available replay: the request cannot reconstruct the seat set, so the
-// row is the only source of truth for what a retry is a retry OF.
+// has one and by identity otherwise, and separately reports how many are still LIVE.
 //
 // It returns every row, released or not, and lets the caller decide — for the reason the
 // refund path states where it releases them: `claims.status` and `claim_seats.released_at`
