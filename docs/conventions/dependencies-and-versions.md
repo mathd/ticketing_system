@@ -39,10 +39,11 @@ existing volumes, an ADR-007 amendment, and a new check of the PostgreSQL ADR cl
 - **No Go module hold (2026-11-21).** `oapi-codegen` v2.9.0 does not import
   `github.com/dprotaso/go-yit`, `vmware-labs/yaml-jsonpath` or the Speakeasy modules. `go mod tidy`
   removed them from `services/catalog/go.mod`, and the TKT-523 holds on them ended.
-- **Upstream-selected Go module paths (TKT-596).** `cenkalti/backoff` has a v6 path, and
-  `dlclark/regexp2` has a v2 path. The OpenTelemetry exporters still import `backoff/v5` and
-  `oapi-codegen` still imports `regexp2` v1, so the `// indirect` requirements stay on those paths
-  until the upstream modules move.
+- **Upstream-selected Go module paths (TKT-596, TKT-675).** `dlclark/regexp2` has a v2 path.
+  `oapi-codegen` still imports `regexp2` v1, so the `// indirect` requirement stays on v1 until
+  `oapi-codegen` moves. Since TKT-675 the OpenTelemetry OTLP exporters import `cenkalti/backoff/v7`,
+  and the `// indirect` requirement is on `backoff/v7`. `backoff/v5` is not in the build list. v7 is
+  the newest path. A v6 path exists, but no exporter uses it.
 - **Hold: `golang.org/x/net` v0.64.0 and `golang.org/x/crypto` v0.60.0 (TKT-671).** These are not
   the latest releases (v0.65.0 and v0.61.0). The latest releases also raise `golang.org/x/sys` and
   `golang.org/x/text`, and those changes are outside the TKT-671 boundary. A later dependency
