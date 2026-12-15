@@ -50,7 +50,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-021 | [The ticket lifecycle trail is chained per ticket and checkpointed per organizer](ADR-021-ticket-lifecycle-trail-integrity.md) | Accepted; implemented by TKT-67; rollback residual remains |
 | ADR-022 | [Service migrations run out-of-band, as one-shot jobs](ADR-022-out-of-band-service-migrations.md) | Accepted |
 | ADR-023 | [Operational holds are claims; conversion swaps under the pool lock](ADR-023-operational-holds-and-conversion.md) | Accepted |
-| ADR-024 | [Channel Allocations as Derived-Usage Rows Inside the Pool Lock](ADR-024-channel-allocations.md) | Accepted |
+| ADR-024 | [Channel Allocations as Derived-Usage Rows Inside the Pool Lock](ADR-024-channel-allocations.md) | Accepted; amended by TKT-148, TKT-238, TKT-246, TKT-250, TKT-273, TKT-288, TKT-289, TKT-643, TKT-644, TKT-645, TKT-651, TKT-654, TKT-662, TKT-666 |
 | ADR-025 | [Admission lifecycle events and offline reconciliation](ADR-025-admission-events-and-offline-reconciliation.md) | Accepted; amended by ADR-085 |
 | ADR-026 | [Inventory Capacity Adjustment — Derived Clamp with a Pending Target](ADR-026-inventory-capacity-adjustment-clamp.md) | Accepted |
 | ADR-027 | [Group Reservations as Expiring Claims; Draw-Down Reuses the Conversion Carve](ADR-027-group-agency-reservations.md) | Accepted; amended by TKT-636 |
@@ -95,7 +95,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-066 | [Scanners pull a voided-ticket feed, and the staleness ceiling is the scanner's to enforce](ADR-066-scanner-voided-ticket-feed.md) | Accepted; amended by ADR-085 |
 | ADR-067 | [A wedged exchange is unwound by an operator, and the refusal is decided by payments](ADR-067-wedged-exchange-operator-unwind.md) | Accepted; amended by TKT-595, TKT-602 and TKT-607 |
 | ADR-068 | [Staff re-delivery of a completed order's tickets](ADR-068-staff-ticket-redelivery.md) | Accepted; amended by TKT-526 |
-| ADR-069 | [The payment token is opaque to commerce, and an exchange upgrade needs a real one](ADR-069-opaque-payment-tokens-and-exchange-upgrade-instruments.md) | Accepted |
+| ADR-069 | [The payment token is opaque to commerce, and an exchange upgrade needs a real one](ADR-069-opaque-payment-tokens-and-exchange-upgrade-instruments.md) | Accepted; amended by TKT-285, TKT-651 |
 | ADR-070 | [The reversal claims' organizer check is a column comparison, not a correlated subquery](ADR-070-indexable-reversal-claim-scoping.md) | Accepted |
 | ADR-071 | [Cross-service ordering is an honest-caller guarantee, enforced in the caller and declared at the boundary](ADR-071-internal-mutation-ordering-honest-caller.md) | Accepted |
 | ADR-072 | [NATS JetStream publisher access control lists](ADR-072-nats-publisher-acls.md) | Accepted |

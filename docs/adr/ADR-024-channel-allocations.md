@@ -214,10 +214,11 @@ We adopt allocation rows with derived usage. Specifics:
           `Claim.snapshotTime`, and `expired()` compares against that.
         - **`Transition`** (confirm / finalize / release) scans `now()` into `ServerTime` and
           leaves `snapshotTime` **zero**, so `expired()` reaches its zero-value fallback
-          (`store.go:167-176`) and compares against `ServerTime`. Here the buyer-facing reference
-          and the liveness clock are the same value — which is safe only because this path returns
-          transaction-start time rather than `clock_timestamp()`. Giving `Transition` an advancing
-          response clock would silently move its **admission** decision to decision time.
+          (`Claim.expired` in `services/inventory/internal/store/store.go`) and compares against
+          `ServerTime`. Here the buyer-facing reference and the liveness clock are the same value —
+          which is safe only because this path returns transaction-start time rather than
+          `clock_timestamp()`. Giving `Transition` an advancing response clock would silently move
+          its **admission** decision to decision time.
       The conversion replays read the child claim but never judge it, so they are outside this rule.
       **Why transaction-start, deliberately.** The lock wait sits between the transaction's start
       and the decision, so a hold whose TTL lapses *while its caller queues* is still admitted. That
@@ -245,10 +246,14 @@ We adopt allocation rows with derived usage. Specifics:
       [ADR-082](./ADR-082-ga-sellout-refusal-code.md#decision).
       If the island sent a checkout request and the outcome is undecided, subsequent same-selection
       Reserve presses keep the key. Later zero-duration 201 replays of that key use the existing
-      response path. A 402 or qualifying released 408 clears the key through the checkout response
-      path. Confirmation disables Reserve for the rest of the mount. TKT-505 owns recovery of
+      response path. Three checkout answers clear the key through the checkout response path: a
+      402, a qualifying released 408, and a coded HTTP 400 with exact
+      `code: "invalid_payment_token"`, which Commerce sends only after the Inventory release
+      answered 200 (see "Checkout-driven key retirement" below for the exact conditions).
+      Confirmation disables Reserve for the rest of the mount. TKT-505 owns recovery of
       undecided checkout outcomes. A same-selection seated Reserve cannot replay the old key after
-      countdown expiry with no checkout sent, after a 402, or after a qualifying released 408.
+      countdown expiry with no checkout sent, after a 402, after a qualifying released 408, or
+      after that coded 400.
       Since TKT-654, Inventory refuses a seated replay of an elapsed, released or already-expired
       claim with `409 code: "hold_spent"` (`POST /holds/seats` and its best-available route), and
       Commerce answers `POST /reservations` for a seated request with a static
@@ -276,12 +281,27 @@ We adopt allocation rows with derived usage. Specifics:
           stays code-less at Commerce. The next same-key press then gets `hold_spent`, so the
           island shows `Hold expired` for a seat that never had a live hold. That costs one extra
           round trip and a less accurate message, but no new contract.
-        - **Stale seat pin.** On the replay-expiry branch, Inventory returns before it unpins the
-          expired claim's seats, so the old `hold:<id>` pin can stay while the fresh-key hold pins
-          the same seat under a new owner. A leaked pin fails safe: it blocks a map edit, not a
-          sale (ADR-031). A page reload reaches the same state with a new key, so TKT-654 adds no
-          new state class. This was read in code and not executed. TKT-627 owns seated expiry
-          reconciliation, including these pins.
+        - **Stale seat pin (TKT-666).** On the replay-expiry branch, Inventory returns before it
+          unpins the expired claim's seats, so the old `hold:<id>` pin can stay while the fresh-key
+          hold pins the same seat under a new owner. After a successful expiry commit, both seated
+          replay writers return an empty `SeatHold` with `ErrSeatClaimSpent`. `finishSeatHold` maps
+          that error to `409 hold_spent` and returns before its `ExpiredPins` unpin loop. A later
+          fresh hold does not unpin it either, because `seatsAboutToExpire` selects only `held`
+          claims and the replay already set this claim to `expired`. The pin can stay until the
+          operator `inventory reconcile-pins` command reclaims it
+          ([ADR-031](./ADR-031-seat-claim-pin-coordination.md) decision 4). A leaked pin fails safe:
+          it blocks a map edit, not a sale. A page reload reaches the same state with a new key, so
+          TKT-654 adds no new state class. Smoke and browser tests execute the elapsed replay and
+          the fresh hold on the same seat, but none of them checks the old Catalog pin, so the claim
+          that the pin stays is inferred from the code. The smoke suite verifies the reclaim only
+          for a seeded `expired` claim: `scripts/smoke-reconcile-pins.sh` checks that its pin exists
+          before the first run (TKT-630) and is gone after it. TKT-627 made the replay expiry check
+          that its claim UPDATE changed one row, and reconcile a pending capacity target unless
+          another lapsed `held` claim of the pool exists
+          ([ADR-010](./ADR-010-postgres-claim-transaction.md), TKT-627 amendment). It does not
+          unpin. Immediate unpinning on this path has no owner ticket and needs a separate decision.
+          TKT-652 rejected a separate code ticket for it, because the pin fails safe and
+          `reconcile-pins` reclaims it.
       This remains the weakest part of the replay-admission rule and is recorded as such, not
       blessed.
       **Pinned by test, in the manner of ADR-021's rollback-gap test — but unevenly, and the gap
