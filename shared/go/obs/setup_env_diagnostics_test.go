@@ -38,9 +38,16 @@ import (
 //
 // RESIDUAL (stated narrowly on purpose):
 //   - The test covers the four header variables and OTEL_BLRP_MAX_QUEUE_SIZE
-//     only. The endpoint, certificate-path and count-limit values still print
-//     when they are malformed. They are not credentials.
-//   - The deployment values outside this repository are unknown.
+//     only. Other diagnostics were read in the pinned module sources and are
+//     not executed here:
+//       - A malformed endpoint URL or count limit prints only the variable
+//         name, not the value.
+//       - When the trace or metric exporter cannot read a TLS certificate or
+//         key file, it prints the file path.
+//       - A non-retryable export failure prints the request URL (scheme, host
+//         and path) and the collector response body.
+//   - The deployment values outside this repository are unknown. Do not assume
+//     that an endpoint path or a collector response holds no secret.
 //   - Rotation of a credential that an earlier malformed value exposed is an
 //     operator action. This test does not do it.
 //   - govulncheck does not know GHSA-g3pw-h497-xqr9, so a clean scan is not
