@@ -1,0 +1,328 @@
+{
+ "source": "GET /sprint?key=S-10&vault=sdlc",
+ "observedAt": "2026-12-15T19:23:07+00:00",
+ "records": [
+  {
+   "index": 0,
+   "stage": "sprint",
+   "kind": "summary",
+   "sha256": "ea74f7f44641e069ab342183c8f5674cfacf973aabc428156652e45978690fa1",
+   "firstLine": "# Prepared S-10 brief"
+  },
+  {
+   "index": 1,
+   "stage": "sprint",
+   "kind": "sprint-brief",
+   "sha256": "c83a699b0a7aa02d2ac71c104678998f52a0269c5cbf74d4fd5f2b541a57e859",
+   "firstLine": "# Approved S-10 brief"
+  },
+  {
+   "index": 2,
+   "stage": "sprint",
+   "kind": "sprint-priority",
+   "sha256": "fc135da629d4eeaccd838aa303a891af2d89417f5ee372632ef6f9f317425c3f",
+   "firstLine": "Mathieu Dupuis approved the priority of all nine S-10 members with the run request \"run sprint 10 in autonomous mode.\" at 2026-12-14T10:44:58-05:00. The request"
+  },
+  {
+   "index": 3,
+   "stage": "sprint",
+   "kind": "sprint-start",
+   "sha256": "78ed16e64e0ed145da9ed06381dad7f44f19e0be0e70d376aaa1808da4aa3881",
+   "firstLine": "Mathieu Dupuis asked to run S-10 in autonomous mode (\"run sprint 10 in autonomous mode.\", 2026-12-14T10:44:58-05:00). The request starts the planned sprint on t"
+  },
+  {
+   "index": 4,
+   "stage": "sprint",
+   "kind": "decision",
+   "sha256": "3ed5ec1f215dd95075e9236177d3b6dfe357f0c020ab3d0418eea50874333201",
+   "firstLine": "Decision: Owner directive (Mathieu Dupuis, 2026-12-14, in the S-10 session): use a model other than Gemini for a while (Opus 5.5, Fable 5.2 or GPT 6.3 Astra). F"
+  },
+  {
+   "index": 5,
+   "stage": "sprint",
+   "kind": "sprint-brief",
+   "sha256": "61debc1e7add13cc59014f91379dcdfc415cfab5aaef4250bcb942387264707e",
+   "firstLine": "**S-10 brief amendment 1: add TKT-671.** Mathieu Dupuis chose \"Add TKT-671 to S-10 first (Recommended)\" on 2026-12-14 (about 15:20 -05:00), in answer to the esc"
+  },
+  {
+   "index": 6,
+   "stage": "sprint",
+   "kind": "sprint-priority",
+   "sha256": "71010149fe978654caf69a1d88ed39f96bf6b6a04ee6ba54d2ebe1cae6f650e1",
+   "firstLine": "Mathieu Dupuis approved the added member TKT-671 and its priority (before TKT-668) with the answer \"Add TKT-671 to S-10 first (Recommended)\" on 2026-12-14. The "
+  },
+  {
+   "index": 7,
+   "stage": "sprint",
+   "kind": "sprint-brief",
+   "sha256": "a48c88a395abb19f05c7eb21253a4e392a6ffe80529714edd8e4fccad79ad13b",
+   "firstLine": "**S-10 brief amendment 2: add TKT-675.** Mathieu Dupuis chose \"Merge #650, add TKT-675 to S-10 (Recommended)\" on 2026-12-14, in answer to the escalation of TKT-"
+  },
+  {
+   "index": 8,
+   "stage": "sprint",
+   "kind": "sprint-priority",
+   "sha256": "09d9a312d4fb042615126c38561bb975bf1b8036e39066b9708a87b77886ff50",
+   "firstLine": "Mathieu Dupuis approved the added member TKT-675 and its priority (after TKT-668) with the answer \"Merge #650, add TKT-675 to S-10 (Recommended)\" on 2026-12-14."
+  },
+  {
+   "index": 9,
+   "stage": "sprint",
+   "kind": "note",
+   "sha256": "be219d4362b28819d355e9e1d7f745e1ed2845d975a683c0f326062d893e0a51",
+   "firstLine": "**Host reboot during S-10 (2026-12-15, about 00:17 local).** The WSL host restarted while the TKT-669 gate ran on `ce5ef5ee`. Effects and recovery:"
+  },
+  {
+   "index": 10,
+   "stage": "sprint",
+   "kind": "decision",
+   "sha256": "2c6d45d31b3feee80b5efc5040fd6b0b0d93dff93ac2f9489d264a0c3756a14a",
+   "firstLine": "Decision: Owner disposition of the S-10 verification-order deviations (Mathieu Dupuis, 2026-12-15T08:32:30-05:00, in the Claude Code session that runs S-10)."
+  },
+  {
+   "index": 11,
+   "stage": "sprint",
+   "kind": "sprint-brief",
+   "sha256": "7fc40f542485c1bedd6165acef95259cc23e3de1d22c0a269645b8bd4bd4bb40",
+   "firstLine": "# S-10 approved brief, restated with amendments 1 and 2"
+  },
+  {
+   "index": 12,
+   "stage": "sprint-review",
+   "kind": "summary",
+   "sha256": "b59d0966f05bc3b820041479bcac332dcfc0d4f14ee48904907ca1d31298f1a3",
+   "firstLine": "# S-10 review packet, round 1"
+  },
+  {
+   "index": 13,
+   "stage": "sprint-review",
+   "kind": "summary",
+   "sha256": "e422d0ac528649c824fb3d5129dd4b8808f69a06f73127a97d1236cdd9a02dc9",
+   "firstLine": "**Sprint review round 1, area implementation, initial lens (blind), recorded before the audit.** Reviewer `gpt-6.3-astra` (reasoningEffort high, T3 `delegate_ta"
+  },
+  {
+   "index": 14,
+   "stage": "sprint-review",
+   "kind": "summary",
+   "sha256": "af3dd0dbdd5c968dac7510351248d8f61f6fd80639454b031d2846b7ab8f76be",
+   "firstLine": "**Sprint review round 1, area verification, initial lens (blind), recorded before the audit.** Reviewer `gpt-6.3-astra` (reasoningEffort high, T3 `delegate_task"
+  },
+  {
+   "index": 15,
+   "stage": "sprint-review",
+   "kind": "summary",
+   "sha256": "50e49aefd96f433fe42c01ccefdfecb140d9c32d735f303fcb8f36182546bdb8",
+   "firstLine": "**Sprint review round 1, area documentation, initial lens (blind), recorded before the audit.** Reviewer `gpt-6.3-astra` (reasoningEffort high, T3 `delegate_tas"
+  },
+  {
+   "index": 16,
+   "stage": "sprint-review",
+   "kind": "summary",
+   "sha256": "849aa47da18a6a210684304e1eae7291d6f275f0cf6243544d30c1107d9063b4",
+   "firstLine": "**Sprint review round 1, area retrospective, initial lens (blind), recorded before the audit.** Reviewer `gpt-6.3-astra` (reasoningEffort high, T3 `delegate_tas"
+  },
+  {
+   "index": 17,
+   "stage": "sprint-review",
+   "kind": "review",
+   "sha256": "c058dca217a86cda1ba13100d6ee96e7294fc5e584b826c357c48e5f1edf27d6",
+   "firstLine": "```json"
+  },
+  {
+   "index": 18,
+   "stage": "sprint-review",
+   "kind": "review",
+   "sha256": "a8304d7c470027f2b7c251b4feef9dd2b28686b3769a8faa9aa557ddeb2b4c9d",
+   "firstLine": "```json"
+  },
+  {
+   "index": 19,
+   "stage": "sprint-review",
+   "kind": "review",
+   "sha256": "f4128cf95a50ec253ce0658a8fb3996b19c6658fa229ee8206fa060765bf2777",
+   "firstLine": "```json"
+  },
+  {
+   "index": 20,
+   "stage": "sprint-review",
+   "kind": "review",
+   "sha256": "e0be5445c6c0887a044e5a64f831e8f4f8e9a89567d1e8e22dd2bc09fe4c1d86",
+   "firstLine": "```json"
+  },
+  {
+   "index": 21,
+   "stage": "sprint-review",
+   "kind": "blocker",
+   "sha256": "45e5ef77eaf2437182f326b505847bd1f07dc57a779834166ba9dc70cd6221a6",
+   "firstLine": "## S-10 sprint review round 1: blocked, owner decision needed"
+  },
+  {
+   "index": 22,
+   "stage": "sprint",
+   "kind": "sprint-brief",
+   "sha256": "dbbade4aa9fa3eeac33622845a9cdc342d014a25866142572aace4d322756f13",
+   "firstLine": "# S-10 approved brief, restated with amendments 1, 2 and 3"
+  },
+  {
+   "index": 23,
+   "stage": "sprint-review",
+   "kind": "summary",
+   "sha256": "8655b175c3206b0af38be5ca07bc4f140db18147433ec7d805d922e0e34373c2",
+   "firstLine": "# S-10 review packet, round 2"
+  },
+  {
+   "index": 24,
+   "stage": "sprint-review",
+   "kind": "summary",
+   "sha256": "7d300d7e499823e4e4797521dd05941e85501d0e2f295b1b7ac3bf9e4a0b8f7e",
+   "firstLine": "**Sprint review round 2, area documentation, initial lens (blind), recorded before the audit.** Reviewer `gpt-6.3-astra` (reasoningEffort high, T3 `delegate_tas"
+  },
+  {
+   "index": 25,
+   "stage": "sprint-review",
+   "kind": "summary",
+   "sha256": "c3816604617e3a2ed07da935d4f0daaefdcc8291492670af24252aba3e2686c0",
+   "firstLine": "**Sprint review round 2, area implementation, initial lens (blind), recorded before the audit.** Reviewer `gpt-6.3-astra` (reasoningEffort high, T3 `delegate_ta"
+  },
+  {
+   "index": 26,
+   "stage": "sprint-review",
+   "kind": "summary",
+   "sha256": "c3e92ff2a6db5cfded6734d72ea44d1a049bc79698a6cf891eac60cdbd324db7",
+   "firstLine": "**Sprint review round 2, area verification, initial lens (blind), recorded before the audit.** Reviewer `gpt-6.3-astra` (reasoningEffort high, T3 `delegate_task"
+  },
+  {
+   "index": 27,
+   "stage": "sprint-review",
+   "kind": "summary",
+   "sha256": "0637c4353b3e8e54dde992a079f1c5bdde15de853a451b5bb65f3cd4538803a7",
+   "firstLine": "**Sprint review round 2, area retrospective, initial lens (blind), recorded before the audit.** Reviewer `gpt-6.3-astra` (reasoningEffort high, T3 `delegate_tas"
+  },
+  {
+   "index": 28,
+   "stage": "sprint-review",
+   "kind": "review",
+   "sha256": "bf417d367b33729b8feb4f695f12353ce83bf300aa28198b4d3e6ff7b114ae7f",
+   "firstLine": "```json"
+  },
+  {
+   "index": 29,
+   "stage": "sprint-review",
+   "kind": "review",
+   "sha256": "0233d8aac0ea6e29d82b4c9aa8c2b7e35ae0d98814b746c9afa6bc1e054af899",
+   "firstLine": "```json"
+  },
+  {
+   "index": 30,
+   "stage": "sprint-review",
+   "kind": "review",
+   "sha256": "17dbc54fd003373e32b68054faea79dbfe1ac5a80504e52fb5d96c8fd60c7b4a",
+   "firstLine": "```json"
+  },
+  {
+   "index": 31,
+   "stage": "sprint-review",
+   "kind": "review",
+   "sha256": "03f61e4d250d5981280823a1402164e4a49c4ca608f2365095f3e41099309c07",
+   "firstLine": "```json"
+  },
+  {
+   "index": 32,
+   "stage": "sprint-review",
+   "kind": "blocker",
+   "sha256": "1d638f0275195413fb41e679494c41028476a90bfff4b213373c9bdfe55cb4fc",
+   "firstLine": "## S-10 sprint review round 2: blocked, owner decision needed"
+  },
+  {
+   "index": 33,
+   "stage": "sprint",
+   "kind": "sprint-brief",
+   "sha256": "a876a50959c887c2bdd7582fe1d41660b797b1403f4a0c4f4483ea9ebe9bd7f3",
+   "firstLine": "# S-10 approved brief, restated with amendments 1, 2, 3 and 4"
+  },
+  {
+   "index": 34,
+   "stage": "sprint-review",
+   "kind": "summary",
+   "sha256": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c",
+   "firstLine": "# S-10 review packet, round 3"
+  },
+  {
+   "index": 35,
+   "stage": "sprint-review",
+   "kind": "summary",
+   "sha256": "f807c7af77d44f21832060742d675a0635b732747b8a38e5b0eaa0ea24ce4026",
+   "firstLine": "**Sprint review round 3, area retrospective, initial lens (blind), recorded before the audit.** Reviewer `gpt-6.3-astra` (reasoningEffort high, T3 `delegate_tas"
+  },
+  {
+   "index": 36,
+   "stage": "sprint-review",
+   "kind": "summary",
+   "sha256": "1d3bad884077122bfd2cee0b8377b7e7130536f52441f025af8b5dc2cf55db18",
+   "firstLine": "**Sprint review round 3, area implementation, initial lens (blind), recorded before the audit.** Reviewer `gpt-6.3-astra` (reasoningEffort high, T3 `delegate_ta"
+  },
+  {
+   "index": 37,
+   "stage": "sprint-review",
+   "kind": "summary",
+   "sha256": "c057fa462501ae36992fd97ae4827f8a597e40a252fc8963821200dcc0c8db2a",
+   "firstLine": "**Sprint review round 3, area documentation, initial lens (blind), recorded before the audit.** Reviewer `gpt-6.3-astra` (reasoningEffort high, T3 `delegate_tas"
+  },
+  {
+   "index": 38,
+   "stage": "sprint-review",
+   "kind": "summary",
+   "sha256": "7e2fa1bc70440b3fdf7c03b8584422700b8200a0db8e3f7c66fd2c7865a3251c",
+   "firstLine": "**Sprint review round 3, area verification, initial lens (blind), recorded before the audit.** Reviewer `gpt-6.3-astra` (reasoningEffort high, T3 `delegate_task"
+  },
+  {
+   "index": 39,
+   "stage": "sprint-review",
+   "kind": "correction",
+   "sha256": "9bb1838117a4461c19b0069a45aa90e7b13364466c8fd0775de458d88a6ffac3",
+   "firstLine": "**S-10 sprint review round 3: evidence corrections and fresh receipts (below the repeat threshold).**"
+  },
+  {
+   "index": 40,
+   "stage": "sprint-review",
+   "kind": "review",
+   "sha256": "0acf64d0e5f3d2f05cb7e8781e3ca6d03f0a2141ae78c9139949d8ae3f7738af",
+   "firstLine": "```json"
+  },
+  {
+   "index": 41,
+   "stage": "sprint-review",
+   "kind": "review",
+   "sha256": "264273d630432d74318f6f1fb37648b17f377f3a9106f982ab185360ce2b506d",
+   "firstLine": "```json"
+  },
+  {
+   "index": 42,
+   "stage": "sprint-review",
+   "kind": "review",
+   "sha256": "24f280101ce5a8120a1333637182edd4e24bb8046e1ba7278abf88c09a98888b",
+   "firstLine": "```json"
+  },
+  {
+   "index": 43,
+   "stage": "sprint-review",
+   "kind": "review",
+   "sha256": "acd17dfb7e8ac2037734ad9f132af4f28129e084654f0147b8d69cec81c8dab2",
+   "firstLine": "```json"
+  },
+  {
+   "index": 44,
+   "stage": "sprint-review",
+   "kind": "report-check",
+   "sha256": "d6d1544189d8399d00f933498f35668d7a0ad02b21543737acba09c2e1ed0114",
+   "firstLine": "**S-10 sprint review round 3: report check 1 (bounded, after the documentation decision audit).**"
+  },
+  {
+   "index": 45,
+   "stage": "sprint-review",
+   "kind": "report-check",
+   "sha256": "cb6680b4d3d871eff7dd813732db6e9fcbea89b939a6013cf4be377b1f92ed3a",
+   "firstLine": "**S-10 sprint review round 3: report check 2 (bounded, final check under closure plan section 10 step 7).**"
+  }
+ ]
+}

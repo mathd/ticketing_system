@@ -1,0 +1,1820 @@
+{
+ "schemaVersion": 1,
+ "report": {
+  "id": "S-10-release",
+  "version": 1,
+  "language": "en",
+  "generatedAt": "2026-12-15T19:22:48+00:00",
+  "preparedBy": "claude-opus-5-5",
+  "packetDigest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c",
+  "fictional": false
+ },
+ "project": {
+  "key": "TKT",
+  "name": "Ticketing System"
+ },
+ "sprint": {
+  "vault": "sdlc",
+  "key": "S-10",
+  "name": "Sprint 10: safe seated reservation retries after refund or expiry",
+  "goal": "A retry after a full refund or expiry cannot claim another buyer's seat or restore an obsolete pin. Verify capacity and pin cleanup, align the decisions with observed behavior and update shared Go and web dependencies together.",
+  "state": "active",
+  "startDate": "2026-12-14T09:00:00-05:00",
+  "endDate": "2026-12-28T17:00:00-05:00",
+  "scopeDigest": "e0c85313322c4588b15f5705a172a408c04ccbdffaf862e3421fb58cb6030d9c",
+  "closureTask": "TKT-670"
+ },
+ "release": {
+  "repository": "https://github.com/mathd/ticketing_system",
+  "base": {
+   "ref": null,
+   "sha": "b889a6294b987ca12e70b3c21e028afbb702fc5d"
+  },
+  "candidate": {
+   "sha": "1398f0f292d6e96bd158af0e1780e2fb3e9b9670",
+   "url": "https://github.com/mathd/ticketing_system/commit/1398f0f292d6e96bd158af0e1780e2fb3e9b9670"
+  },
+  "publishTag": false,
+  "tag": null
+ },
+ "outcome": {
+  "readiness": "ready",
+  "headline": "Sprint 10 stops a retry after a full refund or an expiry from taking another buyer's seat or restoring an obsolete pin, verifies pin cleanup, aligns ADR-010, ADR-024, ADR-031 and ADR-035 with the code, and moves Go to 1.27.5 and OpenTelemetry to v1.48.0. Main reservations: the accepted post-commit pin race, the deferred lagging-finalize sites (TKT-674) and unproven hosted Dependabot grouping (TKT-673).",
+  "summary": "Ten functional members are merged in ten squash commits from b889a629 to the candidate 1398f0f2, including two members the owner added by amendment (TKT-671, TKT-675). The candidate passed the standalone gate (C1), hermetic smoke, 20 browser specs in real host Chrome, the service tests, focused Go checks, the TKT-662 guard reproduction and predicate mutations, and the TKT-630 seed-omission control. All ten merge commits have an exact-revision gate PASS; three of them came from late runs.\n\nThe sprint review needed three rounds; round 3 passed in all four areas (HUMAN_REVIEW). No round found a product defect. Rounds 1 and 2 found packet, input and record defects (decision text in the blind inputs, inferred facts presented as observed, an unauthorized dependency bump and dispatch, missing recaps), including High findings; the owner decided each one and authorized each new round. Round 3 found no High finding. Its Medium findings needed new runs (VER-15, IMPL-15, DOC-16) or report and evidence corrections (IMPL-12, DOC-9, DOC-10, DOC-13 to DOC-15, DOC-17); the runs passed, and the corrections are in the correction record and this report. DOC-11 goes to TKT-673.\n\nProcess deviations and their owner dispositions are in risks R8 and R9: the verification-order deviations (owner accepted 2026-12-15T08:32:30-05:00); the TKT-671 dependency bumps and workflow dispatch on main (ratified after the fact, amendment 3); missing or orchestrator-written plan recaps, the early TKT-627 A1 disposition, the B9 change and closeout gaps (accepted with record fixes, amendment 3); the TKT-675 COS 8 change without the material-change review (accepted, amendment 4); the late D17 record. No tag is planned."
+ },
+ "scope": {
+  "summary": "The owner approved nine members on 2026-12-14 (eight functional members and the closure task TKT-670) and added two by amendment: TKT-671 (Go 1.27.5 for the standard-library advisories, before TKT-668) and TKT-675 (the remaining OpenTelemetry modules, after TKT-668). Nothing was removed or deferred. All ten functional members are Done and merged in ten squash commits from b889a629 to the candidate 1398f0f2. One condition stays open inside a delivered member: TKT-663 COS 6 (proof of a hosted grouped Dependabot update) moved to TKT-673, as brief item 5 permits. On 2026-12-14 the owner moved the plan role from gemini-4-neon to claude-opus-5-5 (directive 3ed5ec1f); four plans drafted earlier by gemini-4-neon kept that author. Decisions that the orchestrator took and the owner accepted later are listed in risks R8 and R9.",
+  "items": [
+   {
+    "key": "TKT-662",
+    "title": "A named-seat replay of a fully refunded seated claim may answer success and re-pin seats that now belong to another buyer (not executed)",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Reproduced on the base (replay 201, one added pin). Inventory now refuses a named-seat replay unless every claim row is live, the live count equals the quantity and the rows are the request's seats (bare 409, no pin). New gateway smoke test; ADR-010, ADR-024 and ADR-031 amended. PR #633."
+   },
+   {
+    "key": "TKT-630",
+    "title": "Smoke pin reconciliation: assert the expired-claim pin exists before the first reconcile run (TKT-622 follow-up)",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "The reconcile-pins smoke script asserts the expired-claim pin exists before the first run; cleanup runs twice. PR #636."
+   },
+   {
+    "key": "TKT-627",
+    "title": "Seated replay expiry neither reconciles capacity nor checks the claim UPDATE row count (TKT-619 follow-up)",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "A seated replay expiry now settles a pending capacity cut and checks the claim UPDATE row count (zero rows: plain conflict before history, release or reconcile). Conditional reconcile at the replay site; five other sites go to TKT-674. ADR-010 amended. PR #635."
+   },
+   {
+    "key": "TKT-666",
+    "title": "ADR-024 and the ADR register lag the S-9 amendments (stale citation, incomplete retirement list, TKT-627 pin ownership, register rows)",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "ADR-024 retirement text, Claim.expired reference, pin ownership and the ADR-024 and ADR-069 register rows corrected against the code. PR #651."
+   },
+   {
+    "key": "TKT-663",
+    "title": "Decide Dependabot batching for shared Go dependencies (ADR-035 trigger met: five Goose PRs failed check-dep-drift)",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "ADR-035 amended; Dependabot go-shared group across the eight Go directories. Hosted proof (COS 6) stays open under TKT-673. PR #637."
+   },
+   {
+    "key": "TKT-664",
+    "title": "gateway/go.mod: mark otel sdk and trace as direct so `go work sync` leaves the tree clean",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "gateway/go.mod marks the OTel sdk and trace requirements direct with no version change; go work sync on a clean commit leaves the tree clean. The automated check is decided, not built (TKT-672). PR #634."
+   },
+   {
+    "key": "TKT-671",
+    "title": "Patch Go to 1.27.5 to clear GO-2026-7037, -7038, -7039, -7049, -7051 and -7052",
+    "origin": "added",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Added by amendment 1 (owner, 2026-12-14). Go 1.27.5 in all modules, the builder image and CI; x/net v0.64.0 and x/crypto v0.60.0 for the standard-library advisories. PR #638."
+   },
+   {
+    "key": "TKT-668",
+    "title": "Coordinate the S-10 OpenTelemetry, OpenAPI runtime and four web dependency updates",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "OpenTelemetry v1.48.0, oapi-codegen/runtime v1.10.0, Astro 7.4.14, @astrojs/node 11.1.15, fake-indexeddb 6.2.9 and @vitejs/plugin-react 6.3.1 in one PR. PR #650."
+   },
+   {
+    "key": "TKT-675",
+    "title": "Update the remaining OpenTelemetry modules to the v1.48.0 release set (GHSA-g3pw-h497-xqr9; TKT-668 decision 2 follow-up)",
+    "origin": "added",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Added by amendment 2 (owner, 2026-12-14). OTLP exporters and sdk/log on the v1.48.0 release set (GHSA-g3pw-h497-xqr9 deferred from TKT-668 by amendment 2). PO validation: TKT-675 c35 (30c1f713). PR #652."
+   },
+   {
+    "key": "TKT-669",
+    "title": "Simplify the S-10 sprint diff",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Four cuts (C1-C4, 4 files +5/-8); production +73/-12 and tests +1331/-29 after, against +72/-9 and +1331/-28 before. PR #653."
+   }
+  ]
+ },
+ "areas": {
+  "implementation": {
+   "status": "passed",
+   "decision": "HUMAN_REVIEW",
+   "round": 3,
+   "reviewers": [
+    "gpt-6.3-astra"
+   ],
+   "findings": {
+    "raised": 6,
+    "resolved": 6,
+    "deferred": 0
+   },
+   "summary": "The reviewers traced the ten merges from b889a629 to the candidate 1398f0f2: both seated writers through canonicalization, the organizer-scoped pool lock, idempotency lookup, expiry, claimedSeats and commitAvailability; Inventory finishSeatHold and its error mapping; Commerce refusal mapping; Catalog PinSeats under the ADR-029 family lock; the go.mod and go.sum pairs, go.work, builder and CI pins, Dependabot grouping and the web manifests. They found no product defect, no security defect and no missing ADR. The refunded-seat replay now answers a code-less 409 and pins nothing; an elapsed or terminal claim still answers hold_spent; a transient pin failure keeps the claim available for retry.\n\nAll six round-3 findings were about evidence, not code. IMPL-12 (Medium): the executed browser was Chrome 158.0.8127.107, not 159. IMPL-15 (Medium): the C3, C4 and C9 runs did not follow the closure plan procedure (preflight, checked git status); the first replacement runs (C3r, C4r, C9r) passed but used explicit exit checks instead of the plan's errexit form, and the AM33-form repeats (C3r2, C4r2, C9r2) passed with the same results. IMPL-13, IMPL-14, IMPL-16 and IMPL-17 (Low) corrected the toolchain claim, the standalone-gate labels, the deviation dates and the missing decision record before round 3. The post-commit pin race (R1) stays an accepted ADR-031 limit, and five other reconcile sites stay with TKT-674 (R2). An optional test-helper cut of about 12 lines in seat_claims_smoke_test.go was noted, not required.",
+   "evidence": [
+    {
+     "label": "Round 3 implementation review record (S-10 sprint-review review)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "0acf64d0e5f3d2f05cb7e8781e3ca6d03f0a2141ae78c9139949d8ae3f7738af"
+     }
+    },
+    {
+     "label": "Round 3 implementation initial lens (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "1d3bad884077122bfd2cee0b8377b7e7130536f52441f025af8b5dc2cf55db18"
+     }
+    },
+    {
+     "label": "S-10 round-3 correction record (sprint-review correction)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "9bb1838117a4461c19b0069a45aa90e7b13364466c8fd0775de458d88a6ffac3"
+     }
+    },
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    }
+   ]
+  },
+  "verification": {
+   "status": "passed",
+   "decision": "HUMAN_REVIEW",
+   "round": 3,
+   "reviewers": [
+    "gpt-6.3-astra"
+   ],
+   "findings": {
+    "raised": 7,
+    "resolved": 7,
+    "deferred": 0
+   },
+   "summary": "Every release criterion maps to proof on the candidate or to a labelled historical record at its own revision. Direct candidate proof: the gateway refund-replay smoke test in C1 and C2 (code-less 409, claims, live seats and holder-specific pins unchanged); real-PostgreSQL store tests in C4 and C4r; the guard reproduction in C9 and C9r; the C16 predicate mutations with restored runs after the compiling P3 form; the TKT-630 cleanup in C1 and C2; the new C17 seed-omission control; 20 browser specs in C3 and C3r; workspace sync, trace propagation and the OTLP diagnostics test in C7.\n\nVER-15 (Medium) found that the seed-omission control had run only on older TKT-630 commits; C17 ran it on the candidate (red at the pre-run assertion with no scan, then six clean runs). The Low findings corrected stack slots and the C7 toolchain (VER-17), the standalone-gate labels (VER-18, VER-20), two dropped earlier gate failures (VER-19) and the C16 attempt index (VER-21). The audit refuted VER-16 as a status defect; the C13 text now separates the inconclusive eligibility check from the missing hosted observation. Not demonstrated: the post-commit refund window, the lagging-finalize interleaving and diagnostic inputs other than the five tested variables. Coverage and complexity were not measured. No all-jobs security run exists on the candidate commit (C12).",
+   "evidence": [
+    {
+     "label": "Round 3 verification review record (S-10 sprint-review review)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "264273d630432d74318f6f1fb37648b17f377f3a9106f982ab185360ce2b506d"
+     }
+    },
+    {
+     "label": "Round 3 verification initial lens (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "7e2fa1bc70440b3fdf7c03b8584422700b8200a0db8e3f7c66fd2c7865a3251c"
+     }
+    },
+    {
+     "label": "S-10 round-3 correction record (sprint-review correction)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "9bb1838117a4461c19b0069a45aa90e7b13364466c8fd0775de458d88a6ffac3"
+     }
+    },
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    }
+   ]
+  },
+  "documentation": {
+   "status": "passed",
+   "decision": "HUMAN_REVIEW",
+   "round": 3,
+   "reviewers": [
+    "gpt-6.3-astra"
+   ],
+   "findings": {
+    "raised": 13,
+    "resolved": 12,
+    "deferred": 1
+   },
+   "summary": "The initial lens read the eight changed documentation files against the code and found the ADR-010, ADR-024, ADR-031, ADR-035 and ADR-069 changes consistent with the candidate. It raised DOC-9 (Medium, wrong browser version), DOC-10 (Medium, contradictory standalone-gate statements), DOC-11 (Low, ADR-035 still says no hosted Dependabot run executed the grouping configuration, and the dependency guide still calls the grouping unproven) and DOC-12 (Low, C7 toolchain). The decision audit checked the report draft against the packet, the other three area results and the records. It confirmed DOC-9 to DOC-12, found the round-1 and round-2 documentation findings resolved except DOC-3 and DOC-4, which stay deferred to TKT-679 and TKT-680, and raised nine more: DOC-13 (Medium, the risk register dropped the High findings and merged DOC-3 and DOC-4 under a lower severity), DOC-14 (Medium, C15 called the gate results standalone and the owner-required process-order risk was missing), DOC-15 (Medium, owner directives and the chronology of accepted departures were missing), DOC-16 (Medium, the replacement runs were called conforming but used explicit exit checks instead of the plan's errexit form), DOC-17 (Medium, the evidence index could not reproduce its own receipts), and DOC-18 to DOC-21 (Low: superseded retrospective statements, two miscounted measurements, missing cutoff and timing, inexact commands and receipt labels). All were fixed in this report except DOC-11, which TKT-673 corrects when it closes COS 6; the candidate code does not change. For DOC-16, C17, C9, C4 and C3 were repeated in the exact plan form (conform2) with the same results. The audit found no product defect. A later bounded report check (gpt-6.3-astra) found eight more report and evidence defects (DOC-22 to DOC-29: the missing C10 row, one leftover conforming claim, the R8 item list, unpublished indexed receipts, the DOC-11 wording, the DOC-3 and DOC-4 wording, the cutoff split and the page-check link inventory); they are fixed in this version and checked again (report-check records on S-10).",
+   "evidence": [
+    {
+     "label": "Round 3 documentation review record (S-10 sprint-review review)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "24f280101ce5a8120a1333637182edd4e24bb8046e1ba7278abf88c09a98888b"
+     }
+    },
+    {
+     "label": "Round 3 documentation initial lens (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "c057fa462501ae36992fd97ae4827f8a597e40a252fc8963821200dcc0c8db2a"
+     }
+    },
+    {
+     "label": "S-10 round-3 correction record (sprint-review correction)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "9bb1838117a4461c19b0069a45aa90e7b13364466c8fd0775de458d88a6ffac3"
+     }
+    },
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    }
+   ]
+  },
+  "retrospective": {
+   "status": "passed",
+   "decision": "HUMAN_REVIEW",
+   "round": 3,
+   "reviewers": [
+    "gpt-6.3-astra"
+   ],
+   "findings": {
+    "raised": 6,
+    "resolved": 6,
+    "deferred": 0
+   },
+   "summary": "The review totals, stage times and merge statistics reconcile with the records. The main pattern is in how the pipeline records and checks evidence, not in the product: evidence in temporary storage was lost on the reboot; results were collected against the wrong revision or inputs; shell commands hid failures; claims overstated what a check proved, including three rounds of the S-10 packet itself. Eleven candidates are listed for owner selection; none needs a new ADR. The six findings corrected the standalone-gate labels (RETRO-19), two dropped earlier gate failures (RETRO-20), the lost-evidence classes (RETRO-21), the cost-test statement (RETRO-22), the TKT-675 PO validation reference (RETRO-23) and the missing decision record before round 3 (RETRO-24).",
+   "evidence": [
+    {
+     "label": "Round 3 retrospective review record (S-10 sprint-review review)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "acd17dfb7e8ac2037734ad9f132af4f28129e084654f0147b8d69cec81c8dab2"
+     }
+    },
+    {
+     "label": "Round 3 retrospective initial lens (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "f807c7af77d44f21832060742d675a0635b732747b8a38e5b0eaa0ea24ce4026"
+     }
+    },
+    {
+     "label": "S-10 round-3 correction record (sprint-review correction)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "9bb1838117a4461c19b0069a45aa90e7b13364466c8fd0775de458d88a6ffac3"
+     }
+    },
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    }
+   ]
+  }
+ },
+ "checks": [
+  {
+   "id": "C1",
+   "name": "Full gate on the candidate (make check, standalone)",
+   "kind": "gate",
+   "required": true,
+   "status": "passed",
+   "command": "PATH=/home/mathieu/.nvm/versions/node/v26.13.1/bin:$PATH make -C /home/mathieu/sources/ticketing_system.TKT-670-s10-report check > /tmp/s10/TKT-670/gate-3.out 2>&1",
+   "detail": "Attempt 3, the only counted attempt: 2026-12-15 07:09:27Z to 07:25:09Z, smoke slot 12, after a separate preflight receipt (node v26.13.1, pnpm 12.22.0, clean tree). Verdict PASS exit=0 head=1398f0f2, gate tree digest 9f8d2539. Named PASS for TestSeatedRefundedKeyReplayCannotTakeAnotherBuyersSeat; two inventory reconcile-pins scans (2 reclaimed, then 0); go dependency drift none and go build-list lag none across 8 modules (the lag check resolves the selected build list with go list -m). Attempt 1 passed on the same tree without a host Node receipt; attempt 2 passed inside a wrapper and is not counted. Standalone invocation observed: the preflight ran in its own call and the gate was the sole command.",
+   "evidence": [
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    },
+    {
+     "label": "evidence/gate/gate-3.log.gz (file sha256 959d0bf6, payload sha256 eacd3418)",
+     "url": null
+    },
+    {
+     "label": "evidence/gate/gate-3.verdict.gz (file sha256 0be80350, payload sha256 894760fc)",
+     "url": null
+    },
+    {
+     "label": "evidence/preflight-C1c.txt.gz (file sha256 e5bc7b43, payload sha256 417c38c8)",
+     "url": null
+    },
+    {
+     "label": "evidence/gate/gate.log.gz (file sha256 56622abb, payload sha256 24951e05)",
+     "url": null
+    },
+    {
+     "label": "evidence/gate/gate-2.out.gz (file sha256 476c34ab, payload sha256 625edc3b)",
+     "url": null
+    },
+    {
+     "label": "evidence/preflights/preflight-C1b.txt.gz (file sha256 645b949b, payload sha256 187d522e)",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C2",
+   "name": "Hermetic smoke on the candidate (make smoke-hermetic)",
+   "kind": "e2e",
+   "required": true,
+   "status": "passed",
+   "command": "make smoke-hermetic",
+   "detail": "2026-12-15 06:44:22Z to 06:52:56Z, exit 0, smoke slot 12. Parts e2e and e2e-slow on images built from the candidate (Go 1.27.5 builder). TestSeatedRefundedKeyReplayCannotTakeAnotherBuyersSeat PASS; ticketing/smoke ok 453.6 s.",
+   "evidence": [
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    },
+    {
+     "label": "evidence/hermetic.log.gz (file sha256 cb748964, payload sha256 26b1f787)",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C3",
+   "name": "Browser journeys in real host Chrome (make browser)",
+   "kind": "e2e",
+   "required": true,
+   "status": "passed",
+   "command": "make browser",
+   "detail": "2026-12-15 14:41:51Z to 14:46:48Z, exit 0, browser stack slot 31. 20 of 20 specs ran and passed, including seated-spent-reserve.mjs (seated retry after a spent key), checkout.mjs and scanner.mjs. The executed browser is Chrome 158.0.8127.107 (scanner timing JSON and log lines); 159.0.8154.59 was a host inventory value. The preflight of this run checked smoke slot 12, not browser slot 31, and the git status exit code was not checked. Rerun C3r, 17:41:17Z to 17:45:13Z: own preflight on browser slot 31, exit 0, 20 of 20 specs, Chrome 158.0.8127.107; its script used set -uo pipefail with explicit exit checks, not the AM33 form. Repeated in the AM33 form (set -euo pipefail; each clean-tree check a standalone st=$(git -C <dir> status --porcelain), bytes saved to the receipt, then a standalone [ -z \"$st\" ]) by conform2.sh, 18:00:33Z to 18:57:42Z (its receipt shows a harmless ERR-trap line per preflight, explained in evidence/candidate-receipts.json): C3r2 exit 0, 20 spec headers, browser 158.0.8127.107, clean status before and after. Browser retry evidence does not cover a refunded seat; C1, C2 and C9 cover it. The S-2 scanner timing file was restored after every run (677c6e65 before and after).",
+   "evidence": [
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    },
+    {
+     "label": "S-10 round-3 correction record (sprint-review correction)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "9bb1838117a4461c19b0069a45aa90e7b13364466c8fd0775de458d88a6ffac3"
+     }
+    },
+    {
+     "label": "evidence/browser.log.gz (file sha256 b00ccda6, payload sha256 d4e3f714)",
+     "url": null
+    },
+    {
+     "label": "evidence/browser-r.log.gz (file sha256 239ef2c3, payload sha256 bb90b682)",
+     "url": null
+    },
+    {
+     "label": "evidence/browser-scanner-timing-1.json.gz (file sha256 85ce1b0e, payload sha256 8e9835ce)",
+     "url": null
+    },
+    {
+     "label": "evidence/browser-r-scanner-timing.json.gz (file sha256 6cd4892c, payload sha256 c5ca6d0b)",
+     "url": null
+    },
+    {
+     "label": "evidence/conform2.tar.gz, member conform2/C3r2-browser.out (sha256 88464000)",
+     "url": null
+    },
+    {
+     "label": "evidence/conform2.tar.gz, member conform2/receipt.txt (sha256 de1b8700)",
+     "url": null
+    },
+    {
+     "label": "evidence/preflights/preflight-C3.txt.gz (file sha256 ea6064df, payload sha256 4f2beb23)",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C4",
+   "name": "Service tests with named lines (services-inventory, services-rest)",
+   "kind": "integration",
+   "required": true,
+   "status": "passed",
+   "command": "GOFLAGS=-v SMOKE_PARTS=\"services-inventory services-rest\" ./scripts/smoke.sh",
+   "detail": "2026-12-15 14:35:21Z to 14:41:25Z, exit 0, real PostgreSQL, smoke slot 12. 5469 lines match ^\\s*--- PASS:, 0 FAIL, 5 SKIP (four optional migration-volume skips and one pre-existing exchange-fixture skip). The listed Inventory tests (11 new and 3 expanded at the candidate), the six TestNamedSeatReplay cases (services.out:10438-10448), TestPinSeatsAllowsMultipleHoldersOnOneSeat and the TestSeatedExpiredReplay best-available and named subtests passed. The original run did not check the git status exit code. Rerun C4r, 17:35:37Z to 17:41:16Z: own preflight, exit 0, 5469 PASS, 0 FAIL, 5 SKIP; its script used set -uo pipefail with explicit exit checks. Repeated in the AM33 form (set -euo pipefail; each clean-tree check a standalone st=$(git -C <dir> status --porcelain), bytes saved to the receipt, then a standalone [ -z \"$st\" ]) by conform2.sh, 18:00:33Z to 18:57:42Z (its receipt shows a harmless ERR-trap line per preflight, explained in evidence/candidate-receipts.json): C4r2 exit 0, 5469 PASS, 0 FAIL, 5 SKIP, clean status before and after. It repeats C1 service tests on the same tree to get named lines.",
+   "evidence": [
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    },
+    {
+     "label": "S-10 round-3 correction record (sprint-review correction)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "9bb1838117a4461c19b0069a45aa90e7b13364466c8fd0775de458d88a6ffac3"
+     }
+    },
+    {
+     "label": "evidence/services.log.gz (file sha256 7564aaac, payload sha256 05e24ca8)",
+     "url": null
+    },
+    {
+     "label": "evidence/services-r.log.gz (file sha256 9a7d59ac, payload sha256 3d8fe365)",
+     "url": null
+    },
+    {
+     "label": "evidence/conform2.tar.gz, member conform2/C4r2-services.out (sha256 9bcb7144)",
+     "url": null
+    },
+    {
+     "label": "evidence/conform2.tar.gz, member conform2/receipt.txt (sha256 de1b8700)",
+     "url": null
+    },
+    {
+     "label": "evidence/preflights/preflight-C4.txt.gz (file sha256 316a7191, payload sha256 9a327404)",
+     "url": null
+    },
+    {
+     "label": "evidence/c4-named-lines.txt.gz (file sha256 7f1243e3, payload sha256 a3f39ff8)",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C5",
+   "name": "Refunded-seat replay through the gateway (TKT-662)",
+   "kind": "e2e",
+   "required": true,
+   "status": "passed",
+   "command": null,
+   "detail": "The gateway smoke test sells a named seat, refunds it fully, verifies the release and the missing old pin, reserves the seat for a second buyer, retries the old key and terms, and compares the HTTP result, both claims, live seat identities and exact Catalog pins before and after. C1 and C2 show the code-less 409 with every set unchanged. The guarantee covers the locked check and the refund-before-retry order; the post-commit race that ADR-031 accepts is not tested.",
+   "evidence": [
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    },
+    {
+     "label": "Receipt in evidence/gate/gate-3.log.gz, uncompressed sha256 eacd3418",
+     "url": null
+    },
+    {
+     "label": "Receipt in evidence/hermetic.log.gz, uncompressed sha256 26b1f787",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C6",
+   "name": "Expired pin cleanup asserted before and after reconcile (TKT-630)",
+   "kind": "e2e",
+   "required": true,
+   "status": "passed",
+   "command": null,
+   "detail": "scripts/smoke-reconcile-pins.sh runs inside C1 and C2. The script checks the expired pin before the real reconcile-pins command and checks the four references after each of two runs. C1 and C2 each show two scans: 2 reclaimed, then 0. The omitted-seed failure and seven repeats are historical member records on b850058b.",
+   "evidence": [
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    },
+    {
+     "label": "evidence/gate/gate-3.log.gz (file sha256 959d0bf6, payload sha256 eacd3418)",
+     "url": null
+    },
+    {
+     "label": "evidence/hermetic.log.gz (file sha256 cb748964, payload sha256 26b1f787)",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C7",
+   "name": "Focused Go checks: clean workspace sync, OTLP diagnostics, trace propagation",
+   "kind": "unit",
+   "required": true,
+   "status": "passed",
+   "command": null,
+   "detail": "Script c7.sh (set -euo pipefail) in a disposable clone of the candidate, 2026-12-15 14:22:59Z to 14:23:02Z: (cd <clone> && go work sync); (cd <clone>/shared/go && go test -count=1 -v -run '^TestSetupDiagnosticsPrintNoPlantedOTLPHeaderOrQueueValue$' ./obs/); (cd <clone>/gateway && go test -count=1 -v -run '^TestGatewayProxyTracePropagation$' ./cmd/gateway/). All three exits 0; git status --porcelain empty before sync, after sync and at the end. The original receipt recorded go1.27.4 from outside the clone. C7r (17:29:40Z) observed go1.27.5 with GOTOOLCHAIN=auto and GOVERSION=go1.27.5 inside the clone in shared/go and gateway.",
+   "evidence": [
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    },
+    {
+     "label": "S-10 round-3 correction record (sprint-review correction)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "9bb1838117a4461c19b0069a45aa90e7b13364466c8fd0775de458d88a6ffac3"
+     }
+    },
+    {
+     "label": "evidence/c7.tar.gz, member c7/exits.txt (sha256 ac72a1c1)",
+     "url": null
+    },
+    {
+     "label": "evidence/c7.tar.gz, member c7/obs.log (sha256 7b4662dc)",
+     "url": null
+    },
+    {
+     "label": "evidence/c7.tar.gz, member c7/gateway.log (sha256 c0333f77)",
+     "url": null
+    },
+    {
+     "label": "evidence/conform.tar.gz, member conform/receipt.txt (sha256 546a7b71), C7r lines",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C8",
+   "name": "The S-2 scanner timing evidence file is unchanged",
+   "kind": "manual",
+   "required": true,
+   "status": "passed",
+   "command": "sha256sum docs/sprints/S-2/evidence/TKT-559-strict-commits.json",
+   "detail": "Run before and after each make browser (C3, C3r, C3r2): 677c6e65 every time; the fresh scanner timing JSON is kept in the S-10 evidence instead.",
+   "evidence": [
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    },
+    {
+     "label": "evidence/browser-scanner-timing-1.json.gz (file sha256 85ce1b0e, payload sha256 8e9835ce)",
+     "url": null
+    },
+    {
+     "label": "evidence/conform2.tar.gz, member conform2/receipt.txt (sha256 de1b8700)",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C9",
+   "name": "Historical member evidence classified; TKT-662 guard reproduced on the candidate",
+   "kind": "integration",
+   "required": true,
+   "status": "passed",
+   "command": "SMOKE_PARTS=e2e ./scripts/smoke.sh",
+   "detail": "94 member claims classified by evidence class (92 observation texts visible; 2 withheld by hand). Raw logs lost on 2026-12-15 stay historical member records. Targeted reproduction of TKT-662-08 in a private clone of the candidate with the seat_claims.go:747 guard wrapped in false && (...), 14:29:10Z to 14:34:46Z, smoke slot 39: with the guard off, TestSeatedRefundedKeyReplayCannotTakeAnotherBuyersSeat fails (replay 201, want 409; pinned Stalls/A/1 for the refunded claim); inventory binary H0 6837214a, H1 26b831e3, H2 = H0. That run had no heavy-job preflight and did not check the git status exit code. An earlier attempt (14:23:22Z to 14:28:50Z) is superseded and not counted: its evidence directory resolved to the clone directory, so the clone removal deleted the full logs. Rerun C9r, 17:29:40Z to 17:35:32Z, smoke slot 31: own preflight, same mutation (diff ee8cab6e), the same test fails, H0 and H2 6837214a, H1 26b831e3; its script used set -uo pipefail with explicit exit checks. Repeated in the AM33 form (set -euo pipefail; each clean-tree check a standalone st=$(git -C <dir> status --porcelain), bytes saved to the receipt, then a standalone [ -z \"$st\" ]) by conform2.sh, 18:00:33Z to 18:57:42Z (its receipt shows a harmless ERR-trap line per preflight, explained in evidence/candidate-receipts.json): C9r2 mutated smoke exit 1, the same test fails, H0 6837214a, H1 26b831e3, H2 = H0, restored status clean.",
+   "evidence": [
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    },
+    {
+     "label": "S-10 round-3 correction record (sprint-review correction)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "9bb1838117a4461c19b0069a45aa90e7b13364466c8fd0775de458d88a6ffac3"
+     }
+    },
+    {
+     "label": "TKT-670 D18 (decision to rerun C3, C4 and C9)",
+     "url": null,
+     "ref": {
+      "key": "TKT-670",
+      "digest": "20dd46c7ff58b4a4c06fbcb3a7caa0c10fd6f72b804dac555bbd754e0f62017c"
+     }
+    },
+    {
+     "label": "evidence/mut662-ev.tar.gz, member mut662-ev/smoke-mutated.out (sha256 8215f342)",
+     "url": null
+    },
+    {
+     "label": "evidence/conform.tar.gz, member conform/receipt.txt (sha256 546a7b71)",
+     "url": null
+    },
+    {
+     "label": "evidence/conform2.tar.gz, member conform2/C9r2-smoke-mutated.out (sha256 522fd24d)",
+     "url": null
+    },
+    {
+     "label": "evidence/conform2.tar.gz, member conform2/receipt.txt (sha256 de1b8700)",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C10",
+   "name": "Four-area sprint review on the final packet (round 3)",
+   "kind": "other",
+   "required": true,
+   "status": "passed",
+   "command": "python3 /home/mathieu/sources/ticketing_system/.claude/skills/sdlc-ticket/scripts/review_round.py sprint-round sprint-round-r3.json --config /home/mathieu/sources/ticketing_system/.claude/sdlc.config.json --artifact S-10:packet:sha256:ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c --reviewer implementation=gpt-6.3-astra --reviewer verification=gpt-6.3-astra --reviewer documentation=gpt-6.3-astra --reviewer retrospective=gpt-6.3-astra --author claude-opus-5-5 --author gemini-4-neon --author claude-sonnet-5-5",
+   "detail": "Round 3 on packet ec2050ff: eight gpt-6.3-astra lens calls (an initial and an audit lens per area), all executed on gpt-6.3-astra. Each area record passed review_round.py review with HUMAN_REVIEW. The aggregate of the four posted records (parsed from the S-10 bodies 0acf64d0, 264273d6, 24f28010 and acd17dfb) returned HUMAN_REVIEW, exit 0, on 2026-12-15, run from /tmp/s10/TKT-670/review-ev against the owner's effective local configuration fb390594 (the committed configuration at the candidate is d46f220e) with review_round.py bf6ebd5a (equal to the candidate copy) and the effective configuration fb390594. Rounds 1 and 2 were blocked by High findings and the owner authorized each next round (risks RETRO-1, RETRO-6, RETRO-15).",
+   "evidence": [
+    {
+     "label": "Round 3 implementation review record",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "0acf64d0e5f3d2f05cb7e8781e3ca6d03f0a2141ae78c9139949d8ae3f7738af"
+     }
+    },
+    {
+     "label": "Round 3 verification review record",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "264273d630432d74318f6f1fb37648b17f377f3a9106f982ab185360ce2b506d"
+     }
+    },
+    {
+     "label": "Round 3 documentation review record",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "24f280101ce5a8120a1333637182edd4e24bb8046e1ba7278abf88c09a98888b"
+     }
+    },
+    {
+     "label": "Round 3 retrospective review record",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "acd17dfb7e8ac2037734ad9f132af4f28129e084654f0147b8d69cec81c8dab2"
+     }
+    },
+    {
+     "label": "evidence/review.tar.gz, member sprint-round-r3.receipt.txt (sha256 6ef5f3f1)",
+     "url": null
+    },
+    {
+     "label": "evidence/review.tar.gz, member sprint-round-r3.json (sha256 284e4977)",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C12",
+   "name": "Security workflow on the exact candidate commit",
+   "kind": "other",
+   "required": false,
+   "status": "not_run",
+   "command": null,
+   "detail": "No security workflow dispatch on main was authorized in this run. The scoped PR security run 49474000053 on the TKT-669 head ce5ef5ee (same tree as the candidate) succeeded; it ran only the legs that its changed paths select and does not verify the main commit.",
+   "evidence": [
+    {
+     "label": "PR #653 security run on ce5ef5ee",
+     "url": "https://github.com/mathd/ticketing_system/actions/runs/49474000053"
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C13",
+   "name": "Hosted grouped Go Dependabot update (TKT-663 COS 6)",
+   "kind": "other",
+   "required": false,
+   "status": "not_run",
+   "command": null,
+   "detail": "The ADR-035 read-only eligibility procedure ran on #642, #645, #646, #647 and #649 and is inconclusive: #645 passes checks 2-4; check 1 (update job type) has no source that ADR-035 names. Actions run 49411773380 shows a version-update job that logs a PR creation for oapi-codegen/runtime 6 s before #645, without the PR number. The qualifying hosted observation is not_run under the closure plan mapping; open under TKT-673.",
+   "evidence": [
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    },
+    {
+     "label": "S-10 round-3 correction record (sprint-review correction)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "9bb1838117a4461c19b0069a45aa90e7b13364466c8fd0775de458d88a6ffac3"
+     }
+    },
+    {
+     "label": "Dependabot Updates run 49411773380",
+     "url": "https://github.com/mathd/ticketing_system/actions/runs/49411773380"
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C14",
+   "name": "Product LLM evaluations",
+   "kind": "llm_eval",
+   "required": false,
+   "status": "not_applicable",
+   "command": null,
+   "detail": "No changed path calls an LLM; the brief says product LLM evaluations do not apply.",
+   "evidence": [],
+   "cost": null
+  },
+  {
+   "id": "C15",
+   "name": "Exact-revision gate PASS on every merge commit",
+   "kind": "gate",
+   "required": true,
+   "status": "passed",
+   "command": null,
+   "detail": "make check on each of the ten merge commits. Ten of ten have an exact-revision PASS: seven from member records, three from late runs on 2026-12-15 (5ce06308 tree cac54c2b, cc9bdb65 tree d96d0a05, a075da8c tree 8698176a). This check proves exact-revision results only; a PASS does not establish standalone invocation or gate-before-push order. Standalone invocation: 3 yes (the three late runs), 6 unknown, 1 mixed. Order: gate after merge at merge time on 7, late on 3. Earlier failures on member heads do not change the final counts: 89c44771 (TKT-666) had a FAIL exit=2 verdict under host load before its PASS; 22aeadcb (TKT-668) had two smoke stack-start failures before its PASS; TKT-675's first post-merge gate on d95922af failed in TestArchivedLifecycleMigrationRollbackGuard (TKT-677) and passed on rerun. The owner accepted the verification-order deviations on 2026-12-15T08:32:30-05:00 (risk R8).",
+   "evidence": [
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    },
+    {
+     "label": "S-10 round-3 correction record (sprint-review correction)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "9bb1838117a4461c19b0069a45aa90e7b13364466c8fd0775de458d88a6ffac3"
+     }
+    },
+    {
+     "label": "Owner disposition of the verification-order deviations (S-10 decision)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "2c6d45d31b3feee80b5efc5040fd6b0b0d93dff93ac2f9489d264a0c3756a14a"
+     }
+    },
+    {
+     "label": "TKT-666 record quoting the 89c44771 FAIL verdict",
+     "url": null,
+     "ref": {
+      "key": "TKT-666",
+      "digest": "b95e5b0be16a8a44c6d4bc532246a2271a05bf0c6808132269fa3f9d29d6a589"
+     }
+    },
+    {
+     "label": "evidence/gate/pm/5ce06308.log.gz (file sha256 342a6744, payload sha256 3a66a92d)",
+     "url": null
+    },
+    {
+     "label": "evidence/gate/pm/cc9bdb65.log.gz (file sha256 9767c99d, payload sha256 a6033040)",
+     "url": null
+    },
+    {
+     "label": "evidence/gate/pm/a075da8c.log.gz (file sha256 745af25c, payload sha256 eaa570e0)",
+     "url": null
+    },
+    {
+     "label": "evidence/preflights/preflight-PM-5ce06308.txt.gz (file sha256 ef265363, payload sha256 5413d251)",
+     "url": null
+    },
+    {
+     "label": "evidence/preflights/preflight-PM-cc9bdb65.txt.gz (file sha256 43952422, payload sha256 36673b1d)",
+     "url": null
+    },
+    {
+     "label": "evidence/preflights/preflight-PM-a075da8c.txt.gz (file sha256 27e8e28c, payload sha256 d85a5e0e)",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C16",
+   "name": "TKT-662 guard predicates mutated one at a time (store, candidate)",
+   "kind": "integration",
+   "required": true,
+   "status": "passed",
+   "command": "go test -tags smoke -count=1 -v -run '^TestNamedSeat' ./internal/store",
+   "detail": "Owner-authorized on 2026-12-15 after round 1. Run in services/inventory of a private clone of the candidate against a throwaway PostgreSQL. Attempt 1 (15:31:22Z, end not recorded): baseline 7 PASS, then a setup error before any mutation; not counted. Attempt 2 (15:31:54Z to 15:32:26Z): P1 off: only TestNamedSeatReplayRefusesPartiallyReleasedRowWithMatchingQuantity fails; P2 off: only TestNamedSeatReplayRefusesQuantitySkewWithAllRowsLive fails; the first P3 form did not compile; a nonzero Claim on refusal (B1): the six refusal cases fail; eight restored runs, 7 PASS each. Attempt 3 (15:48:26Z to 15:48:35Z): the compiling P3 form fails only TestNamedSeatReplayRefusesSubstitutedSeatIdentity and TestNamedSeatReplayRefusesAMissingRow. Attempt 4 (16:07:24Z to 16:07:40Z): eight restored runs, 7 PASS each. Attempts 2 to 4 use errexit, a preflight and a checked empty git status.",
+   "evidence": [
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    },
+    {
+     "label": "S-10 round-3 correction record (sprint-review correction)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "9bb1838117a4461c19b0069a45aa90e7b13364466c8fd0775de458d88a6ffac3"
+     }
+    },
+    {
+     "label": "evidence/c16.tar.gz, member ver1-attempt1/receipt.txt (sha256 b31207ee)",
+     "url": null
+    },
+    {
+     "label": "evidence/c16.tar.gz, member ver1/receipt.txt (sha256 ec63723e)",
+     "url": null
+    },
+    {
+     "label": "evidence/c16.tar.gz, member ver1-p3/receipt.txt (sha256 6b0de1f9)",
+     "url": null
+    },
+    {
+     "label": "evidence/c16.tar.gz, member ver1-rep/receipt.txt (sha256 342b8073)",
+     "url": null
+    },
+    {
+     "label": "TKT-670 C16 result",
+     "url": null,
+     "ref": {
+      "key": "TKT-670",
+      "digest": "225ad6bbadf444d2037b9ce32ddc4a0eed0b0809e37650f71194c0a0362833a2"
+     }
+    },
+    {
+     "label": "TKT-670 C16 repeat addendum",
+     "url": null,
+     "ref": {
+      "key": "TKT-670",
+      "digest": "f7664d0c81d0cbb02a38b1b06a4fe19b1dee6324710c48c34597b0d29099b92e"
+     }
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C17",
+   "name": "TKT-630 seed-omission control on the candidate (pre-run assertion fails without the expired-claim pin)",
+   "kind": "e2e",
+   "required": true,
+   "status": "passed",
+   "command": "SMOKE_PARTS=e2e ./scripts/smoke.sh",
+   "detail": "Round-3 finding VER-15. Private clone of the candidate; the expired-claim pin row removed from scripts/smoke-reconcile-pins.sh (diff b9cdc071). Run 1 (seedctl.sh), 16:47:44Z to 17:29:10Z, smoke slot 30, own preflight: mutated exit 1 at 'smoke: reconcile-pins (pre-run): found 0 pin(s) for hold:..., want 1' and no reconcile-pins scan line; restored status clean; six unmutated e2e runs exit 0 each with two scans (scanned=29 reclaimed=2, then scanned=27 reclaimed=0) and no FAIL line; its script used set -uo pipefail with explicit exit checks. Repeated in the AM33 form (set -euo pipefail; each clean-tree check a standalone st=$(git -C <dir> status --porcelain), bytes saved to the receipt, then a standalone [ -z \"$st\" ]) by conform2.sh, 18:00:33Z to 18:57:42Z (its receipt shows a harmless ERR-trap line per preflight, explained in evidence/candidate-receipts.json) (C17r): mutated exit 1 with 0 scan lines; six restored runs: exits 0, 0, 0, 0, 0, 0, scan lines 2, 2, 2, 2, 2, 2, FAIL lines 0, 0, 0, 0, 0, 0; restored and end status clean.",
+   "evidence": [
+    {
+     "label": "S-10 round-3 correction record (sprint-review correction)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "9bb1838117a4461c19b0069a45aa90e7b13364466c8fd0775de458d88a6ffac3"
+     }
+    },
+    {
+     "label": "TKT-670 D18 (decision to rerun C3, C4 and C9)",
+     "url": null,
+     "ref": {
+      "key": "TKT-670",
+      "digest": "20dd46c7ff58b4a4c06fbcb3a7caa0c10fd6f72b804dac555bbd754e0f62017c"
+     }
+    },
+    {
+     "label": "evidence/seedctl.tar.gz, member seedctl/receipt.txt (sha256 2a2c7cb2)",
+     "url": null
+    },
+    {
+     "label": "evidence/conform2.tar.gz, member conform2/C17r-mutated.out (sha256 e5451dd9)",
+     "url": null
+    },
+    {
+     "label": "evidence/conform2.tar.gz, member conform2/receipt.txt (sha256 de1b8700)",
+     "url": null
+    }
+   ],
+   "cost": null
+  }
+ ],
+ "measurements": [
+  {
+   "metric": "Sprint diff size",
+   "scope": "b889a629 to candidate",
+   "baseline": "+2590/−949",
+   "candidate": "+2591/−953",
+   "tool": "git diff --stat and --numstat with the TKT-669 path classes",
+   "observation": "Baseline b889a629..d95922af (before simplification); candidate b889a629..1398f0f2. 41 files changed before the simplification, 42 in the candidate diff. Production Go: 1 file +72/−9 before, +73/−12 after. Tests: 6 files +1331/−28 before, 7 files +1331/−29 after. Docs (8 files +703/−53), build and CI (6 files +14/−10) and dependency manifests and locks (20 files +470/−849) did not change. TKT-669 made four cuts (C1-C4: 4 files +5/−8). Tests carry the most changed lines (1360); dependency manifests and locks carry the most files (20 files, 1319 lines). Two optional test-helper cuts that the reviewers found (about 12 lines in seat_claims_smoke_test.go and a smoke-helper duplicate) were not made."
+  },
+  {
+   "metric": "Review convergence: plan-review",
+   "scope": "Ten functional members",
+   "baseline": null,
+   "candidate": "58 findings, 57 fixed",
+   "tool": "review records on the board (reviews-extract.json)",
+   "observation": "58 findings: 57 fixed, 1 noted; below threshold 50 of 51 fixed. In nine of ten members the first round with a passing contract is the final round; TKT-627 is the exception (first pass round 1, final round 2). First pass in round 1: eight members; TKT-671 passed and ended in round 2; TKT-668 needed four rounds. Severity: Medium 44, High 7, Low 7."
+  },
+  {
+   "metric": "Review convergence: ai-review",
+   "scope": "Ten functional members",
+   "baseline": null,
+   "candidate": "37 findings, 33 fixed",
+   "tool": "review records and summaries on the board (reviews-extract.json)",
+   "observation": "37 findings with summary-only rounds (28 in records): 33 fixed, 2 noted, 2 deferred; below threshold 33 of 37 fixed. In nine of ten members the first passing round is the final round; TKT-627 is the exception (first pass round 1, final round 4). Eight members ended in round 1, TKT-663 in round 2 and TKT-627 in round 4. TKT-627 round 1 was not blind, round 2 was invalid for the gate and rounds 2 and 3 were summary-only, so its first contract pass overstates convergence. Deferred: TKT-668 A1 to TKT-675 (amendment 2), TKT-669 A1 to TKT-678."
+  },
+  {
+   "metric": "Below-threshold cost assessment",
+   "scope": "88 below-threshold findings, both stages",
+   "baseline": null,
+   "candidate": "24 / 47 / 17 of 88",
+   "tool": "packet author's two-fact reading (consequence and cost) against a stated rubric",
+   "observation": "Two-fact records: 24 recorded, 47 partial, 17 missing. 83 of 88 were fixed. Of the 74 fixes that changed a plan or code: 20 recorded both facts, 39 one, 15 neither. No fixed below-threshold finding has a prospective cost-test line; two noted findings use the cost-test form (TKT-669 plan-review A1, recorded; TKT-627 AI-review N2, partial). The high fix rate with incomplete records shows that the cost test did not reliably guide discretionary fixes."
+  },
+  {
+   "metric": "Test coverage",
+   "scope": "Changed Go and TypeScript paths",
+   "baseline": null,
+   "candidate": null,
+   "tool": null,
+   "observation": "Not measured in this sprint. The changed guard paths are covered by named tests (C4, C16) and the gateway smoke test (C1, C2), but no line or branch figure exists."
+  },
+  {
+   "metric": "Complexity",
+   "scope": "services/inventory/internal/store/seat_claims.go",
+   "baseline": null,
+   "candidate": null,
+   "tool": null,
+   "observation": "Not measured. Production Go grew by 61 net lines in one file."
+  },
+  {
+   "metric": "Stage time from board history",
+   "scope": "Ten functional members, label time",
+   "baseline": null,
+   "candidate": "2037 label-min",
+   "tool": "board history (evidence/timing-summary.json.gz)",
+   "observation": "Label minutes: planning 75, plan-review 245, coding 777, ai-review 940. Label time includes CI wait and idle, and members ran partly in parallel, so these are not active effort. Ready to Done, planning, plan-review, coding, ai-review (min): TKT-662 185, 8, 14, 83, 79; TKT-630 328, 4, 7, 109, 101; TKT-627 425, 14, 10, 38, 179; TKT-666 248, 4, 7, 76, 159; TKT-663 425, 5, 8, 147, 146; TKT-664 235, 4, 9, 77, 27; TKT-671 102, 9, 26, 37, 12; TKT-668 295, 13, 144, 61, 77; TKT-675 245, 8, 11, 103, 123; TKT-669 99, 6, 9, 47, 37. Closeout estimates where a member recorded them: TKT-662 implementation about 80 min, fix verification about 45 min, CI wait about 15 min (closeout c24); TKT-671 gate wait for a smoke slot about 25 min (c33). CI wait and unexplained idle for the sprint cannot be separated: n/a."
+  },
+  {
+   "metric": "Review convergence: sprint review",
+   "scope": "Four areas, packets r1 to r3",
+   "baseline": null,
+   "candidate": "3 rounds, 22 calls",
+   "tool": "sprint-review lens results and S-10 review records",
+   "observation": "Lens calls 7, 7 and 8; 94 lens findings (41, 21, 32). Round 1: 41 findings, 3 High rows (RETRO-1 from both lenses, RETRO-6), blocked; the documentation audit did not run. Round 2: 21 findings, 1 High (RETRO-15), blocked; the documentation audit did not run. Round 3: 32 findings, no Critical or High (10 Medium, 22 Low), all four areas complete. No round found a product defect."
+  }
+ ],
+ "risks": [
+  {
+   "id": "RETRO-1",
+   "severity": "High",
+   "area": "retrospective",
+   "title": "Round 1: the blind initial lenses received the brief, decision records and author reasons",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "Round 1 was blocked and taken to the owner, who authorized round 2 (amendment 3, 2026-12-15T10:30:11-05:00). The round-2 packet left out the brief narrative, decision records, owner-disposition text and earlier findings. RETRO-15 then found the same class in the round-2 fact files.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Round 1 retrospective review record",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "e0be5445c6c0887a044e5a64f831e8f4f8e9a89567d1e8e22dd2bc09fe4c1d86"
+     }
+    },
+    {
+     "label": "Sprint review round 1 blocker",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "45e5ef77eaf2437182f326b505847bd1f07dc57a779834166ba9dc70cd6221a6"
+     }
+    },
+    {
+     "label": "S-10 brief amendment 3 (owner decisions after round 1)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "dbbade4aa9fa3eeac33622845a9cdc342d014a25866142572aace4d322756f13"
+     }
+    }
+   ]
+  },
+  {
+   "id": "RETRO-6",
+   "severity": "High",
+   "area": "retrospective",
+   "title": "Round 1: no recorded authorization for the TKT-671 x/net and x/crypto bumps and workflow dispatch 49402866372 on main",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "Not fixed by a change: the owner ratified both after the fact (\"Ratify both, record\", amendment 3, 2026-12-15T10:30:11-05:00). The bumps stay as merged; the ratification is a recorded deviation (R9).",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Round 1 retrospective review record",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "e0be5445c6c0887a044e5a64f831e8f4f8e9a89567d1e8e22dd2bc09fe4c1d86"
+     }
+    },
+    {
+     "label": "Sprint review round 1 blocker",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "45e5ef77eaf2437182f326b505847bd1f07dc57a779834166ba9dc70cd6221a6"
+     }
+    },
+    {
+     "label": "S-10 brief amendment 3 (owner decisions after round 1)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "dbbade4aa9fa3eeac33622845a9cdc342d014a25866142572aace4d322756f13"
+     }
+    },
+    {
+     "label": "TKT-671 reconciliation record",
+     "url": null,
+     "ref": {
+      "key": "TKT-671",
+      "digest": "dea201bb965f42aa672fe5a4e87d7d2414990f83de1e991231e0344d16e19ece"
+     }
+    }
+   ]
+  },
+  {
+   "id": "RETRO-15",
+   "severity": "High",
+   "area": "retrospective",
+   "title": "Round 2: the blind verification and retrospective inputs still held verbatim decision text",
+   "status": "resolved",
+   "blocking": false,
+   "resolution": "Round 2 was blocked and taken to the owner, who authorized round 3 (amendment 4, 2026-12-15T11:23:54-05:00). Round-3 initial inputs were built from field-allowlisted extracts and scanned automatically before dispatch (r3init manifest e10ca8b1, published under evidence/inputs/). Round 3 had no High finding.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Round 2 retrospective review record",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "03f61e4d250d5981280823a1402164e4a49c4ca608f2365095f3e41099309c07"
+     }
+    },
+    {
+     "label": "Sprint review round 2 blocker",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "1d638f0275195413fb41e679494c41028476a90bfff4b213373c9bdfe55cb4fc"
+     }
+    },
+    {
+     "label": "S-10 brief amendment 4 (owner decisions after round 2)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "a876a50959c887c2bdd7582fe1d41660b797b1403f4a0c4f4483ea9ebe9bd7f3"
+     }
+    },
+    {
+     "label": "evidence/inputs/r3init-MANIFEST.sha256.gz (file sha256 4b1e0b8b, payload sha256 e10ca8b1)",
+     "url": null
+    }
+   ]
+  },
+  {
+   "id": "R1",
+   "severity": "Low",
+   "area": "implementation",
+   "title": "A replay that passes the guard can pin a seat after a full refund commits in the window before PinSeats (accepted ADR-031 race)",
+   "status": "open",
+   "blocking": false,
+   "resolution": "Accepted by ADR-031 (lines 315-327). The pool lock ends when commitAvailability commits, before finishSeatHold calls Catalog PinSeats. A stale hold:<claim> pin blocks a seat-map edit, not a sale. Operator remedy: inventory reconcile-pins. No test covers this window; the demonstrated guarantee is the locked replay check and the tested refund-before-retry order.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    }
+   ]
+  },
+  {
+   "id": "R2",
+   "severity": "Medium",
+   "area": "implementation",
+   "title": "Five capacity reconcile sites skip the sweep, so a lagging finalize can confirm demand above stored capacity",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Pre-existing; found by TKT-627. TKT-627 added the conditional reconcile at the seated replay expiry site only. The actual lagging-finalize interleaving was not executed.",
+   "followup": "TKT-674",
+   "evidence": [
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    }
+   ]
+  },
+  {
+   "id": "R8",
+   "severity": "Medium",
+   "area": "verification",
+   "title": "Process-order deviations",
+   "status": "open",
+   "blocking": false,
+   "resolution": "Accepted by the owner, not fixed: Mathieu Dupuis answered \"Accept as recorded\" on 2026-12-15T08:32:30-05:00 (S-10 decision 2c6d45d3…, full digest in the evidence link). The six numbered items of that decision: (1) TKT-627 b2eeb226 pushed and sent to AI review before its own gate, with no verdict on that exact commit (7f604767 passed before its push); (2) TKT-664 fix de602ba3 pushed before its gate (a standalone PASS on it came later, before the merge); (3) TKT-664 PR #634 merged while its security workflow was red (Go 1.27.4 standard-library advisories, fixed by TKT-671); (4) no gate on the exact merge commits of TKT-662 (5ce06308) and TKT-664 (cc9bdb65), and TKT-663 (a075da8c) covered only by the later shared gate on 44727a4c; the three late gates ran on 2026-12-15 and do not restore the order; (5) most S-10 gates ran inside a compound shell command, not as the sole command; the verdict files are the receipts; (6) first gates on host Node 24.11.1 for TKT-666 and TKT-668 (rerun and passed on Node 26.13.1), and TKT-668's gate ran from a second checkout at the same commit. Other deviations shown with that decision: the orchestrator implemented TKT-630 and TKT-669; TKT-627 AI-review round 1 had a non-blind initial lens and round 2 had fixes between lenses (round not counted); TKT-669 had a late plan recap and one blind smoke mutation before its rerun; the TKT-668 go.work.sum side effect (restored); the host reboot erased raw member logs. The decision does not change the verification policy for future work and is not the close approval.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Owner disposition of the verification-order deviations (S-10 decision)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "2c6d45d31b3feee80b5efc5040fd6b0b0d93dff93ac2f9489d264a0c3756a14a"
+     }
+    },
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    },
+    {
+     "label": "S-10 round-3 correction record (sprint-review correction)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "9bb1838117a4461c19b0069a45aa90e7b13364466c8fd0775de458d88a6ffac3"
+     }
+    }
+   ]
+  },
+  {
+   "id": "DOC-3",
+   "severity": "Medium",
+   "area": "documentation",
+   "title": "Pre-existing: the inventory runbook classifies a fully returned confirmed claim as live for reconcile-pins",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Found in round 1; pre-existing and outside the S-10 changes. Correction pending under TKT-679 (Backlog).",
+   "followup": "TKT-679",
+   "evidence": [
+    {
+     "label": "Round 1 documentation review record",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "f4128cf95a50ec253ce0658a8fb3996b19c6658fa229ee8206fa060765bf2777"
+     }
+    }
+   ]
+  },
+  {
+   "id": "R3",
+   "severity": "Low",
+   "area": "verification",
+   "title": "Hosted grouped Dependabot behavior is unproven (TKT-663 COS 6)",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "The ADR-035 eligibility procedure ran on #642, #645, #646, #647 and #649 and is inconclusive: #645 passes checks 2-4, and check 1 (update job type) has no source that ADR-035 names. Check C13 is not_run under the closure plan mapping.",
+   "followup": "TKT-673",
+   "evidence": [
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    }
+   ]
+  },
+  {
+   "id": "DOC-11",
+   "severity": "Low",
+   "area": "documentation",
+   "title": "ADR-035 still says no hosted Dependabot run has executed the grouping configuration; the dependency guide still calls the intended grouping unproven",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "The ADR-035 statement was true when TKT-663 merged (2026-12-14 17:43 -05:00); Dependabot Updates run 49411773380 executed later, and its grouping result stays inconclusive (C13). The guide's statement (no hosted run has demonstrated the intended cross-directory grouping) stays accurate. TKT-673 updates both passages when it closes COS 6; the candidate is not changed.",
+   "followup": "TKT-673",
+   "evidence": [
+    {
+     "label": "S-10 round-3 correction record (sprint-review correction)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "9bb1838117a4461c19b0069a45aa90e7b13364466c8fd0775de458d88a6ffac3"
+     }
+    },
+    {
+     "label": "TKT-673 scope note for DOC-11",
+     "url": null,
+     "ref": {
+      "key": "TKT-673",
+      "digest": "4f84b69c1e0beb743652f9a3f5919ba1ec3c1ee60d5490e5944da5af73f3d786"
+     }
+    }
+   ]
+  },
+  {
+   "id": "R4",
+   "severity": "Low",
+   "area": "implementation",
+   "title": "The non-mutating go work sync gate check is decided (ADR-035) but not implemented",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "TKT-664 decision 1. C7 shows a clean tree after go work sync on the candidate.",
+   "followup": "TKT-672",
+   "evidence": [
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    }
+   ]
+  },
+  {
+   "id": "R5",
+   "severity": "Low",
+   "area": "verification",
+   "title": "TestArchivedLifecycleMigrationRollbackGuard shares one 20-second context across 28 subtests and failed once on d95922af",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "The rerun on the same revision passed. The test creates one context before its subtests (migration_smoke_test.go:43-49 in services/catalog/internal/store).",
+   "followup": "TKT-677",
+   "evidence": [
+    {
+     "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+     }
+    }
+   ]
+  },
+  {
+   "id": "R6",
+   "severity": "Low",
+   "area": "verification",
+   "title": "No all-jobs security workflow run on the candidate commit on main",
+   "status": "open",
+   "blocking": false,
+   "resolution": "A dispatch on main was not authorized in this run. PR run 49474000053 passed on ce5ef5ee, whose tree equals the candidate tree, but path scoping skipped govulncheck and pnpm-audit.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "PR #653 security run 49474000053 on ce5ef5ee",
+     "url": "https://github.com/mathd/ticketing_system/actions/runs/49474000053"
+    }
+   ]
+  },
+  {
+   "id": "R9",
+   "severity": "Low",
+   "area": "retrospective",
+   "title": "Decisions taken by the orchestrator and accepted or ratified by the owner later",
+   "status": "open",
+   "blocking": false,
+   "resolution": "Chronology. 2026-12-14: owner directive 3ed5ec1f: the plan role moved from gemini-4-neon to claude-opus-5-5; the plans already drafted by gemini-4-neon (TKT-662, TKT-630, TKT-663, TKT-664) and the TKT-662 and TKT-630 recaps keep that author. 2026-12-14, orchestrator: TKT-671 bumped x/net to v0.64.0 and x/crypto to v0.60.0 beyond the Go 1.27.5 scope and dispatched workflow run 49402866372 on main; plan recaps were missing for TKT-666, TKT-668 and TKT-675; the orchestrator wrote the TKT-671 recap and the revised TKT-627 recap; TKT-627 plan-review A1 was recorded fixed before its corrective change and B9 changed at agent Gate 4; closeouts and cost assessments had gaps; TKT-675 changed COS 8 with materialChange false, so the material-change review and plan gate did not run. 2026-12-15T10:30:11-05:00, owner (amendment 3): ratified the TKT-671 bumps and dispatch, accepted the record gaps with record fixes (late recaps and reconciliations posted). 2026-12-15T11:23:54-05:00, owner (amendment 4): accepted the missed TKT-675 material-change review as a deviation. 2026-12-15, orchestrator: no decision record before sprint-review round 3 (late record D17); closure checks C3, C4 and C9 first ran without the plan procedure, then were rerun (D18) and repeated in the AM33 form (conform2).",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Owner directive: plan role on claude-opus-5-5, no Gemini (S-10 decision)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "3ed5ec1f215dd95075e9236177d3b6dfe357f0c020ab3d0418eea50874333201"
+     }
+    },
+    {
+     "label": "S-10 brief amendment 3 (owner decisions after round 1)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "dbbade4aa9fa3eeac33622845a9cdc342d014a25866142572aace4d322756f13"
+     }
+    },
+    {
+     "label": "S-10 brief amendment 4 (owner decisions after round 2)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "a876a50959c887c2bdd7582fe1d41660b797b1403f4a0c4f4483ea9ebe9bd7f3"
+     }
+    },
+    {
+     "label": "TKT-627 reconciliation record",
+     "url": null,
+     "ref": {
+      "key": "TKT-627",
+      "digest": "56d8227edbd8b83269e2b015513fc97bf9875ed31d5622dbaa50793276a05079"
+     }
+    },
+    {
+     "label": "TKT-670 D17 (late approach decision before round 3)",
+     "url": null,
+     "ref": {
+      "key": "TKT-670",
+      "digest": "a964a6c23a3968b43afd6042655890fb3fd2ed43adbd3d7ba93042ac983e1e62"
+     }
+    },
+    {
+     "label": "TKT-670 D18 (decision to rerun C3, C4 and C9)",
+     "url": null,
+     "ref": {
+      "key": "TKT-670",
+      "digest": "20dd46c7ff58b4a4c06fbcb3a7caa0c10fd6f72b804dac555bbd754e0f62017c"
+     }
+    },
+    {
+     "label": "S-10 round-3 correction record (sprint-review correction)",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "9bb1838117a4461c19b0069a45aa90e7b13364466c8fd0775de458d88a6ffac3"
+     }
+    }
+   ]
+  },
+  {
+   "id": "DOC-4",
+   "severity": "Low",
+   "area": "documentation",
+   "title": "Pre-existing: the dependency guide overstates weekly Dependabot Docker coverage (web/backoffice is not configured)",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Found in round 1; pre-existing and outside the S-10 changes. Correction pending under TKT-680 (Backlog).",
+   "followup": "TKT-680",
+   "evidence": [
+    {
+     "label": "Round 1 documentation review record",
+     "url": null,
+     "ref": {
+      "key": "S-10",
+      "digest": "f4128cf95a50ec253ce0658a8fb3996b19c6658fa229ee8206fa060765bf2777"
+     }
+    }
+   ]
+  },
+  {
+   "id": "R10",
+   "severity": "Low",
+   "area": "documentation",
+   "title": "At a 390 px viewport this report scrolls horizontally to about 570 px: long test names in check and risk text do not wrap",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Found by the closure page check (Chrome, light and dark). Desktop width has no overflow. The renderer at the candidate does not wrap long tokens in detail paragraphs; it is not changed in this closure. Every text stays readable.",
+   "followup": "TKT-681",
+   "evidence": []
+  }
+ ],
+ "followups": [
+  {
+   "key": "TKT-672",
+   "title": "Implement the non-mutating go work sync gate check (TKT-664 decision 1)",
+   "reason": "TKT-664 decision 1: the non-mutating go work sync gate check is decided in ADR-035 and not built."
+  },
+  {
+   "key": "TKT-673",
+   "title": "Verify the first hosted grouped Go Dependabot PR (TKT-663 COS-6)",
+   "reason": "Check C13 and risks R3 and DOC-11; TKT-663 COS 6 (hosted grouped Dependabot proof) is open."
+  },
+  {
+   "key": "TKT-674",
+   "title": "Five capacity reconcile sites skip the sweep, so a lagging finalize can confirm demand above stored capacity (TKT-627 follow-up)",
+   "reason": "TKT-627 follow-up: five capacity reconcile sites skip the sweep (lagging finalize)."
+  },
+  {
+   "key": "TKT-676",
+   "title": "ADR-031 decision 4 cites seat_claims.go line numbers that have moved; cite symbols or anchor a revision (TKT-666 plan follow-up)",
+   "reason": "TKT-666 plan follow-up: ADR-031 decision 4 cites moved line numbers."
+  },
+  {
+   "key": "TKT-677",
+   "title": "TestArchivedLifecycleMigrationRollbackGuard shares one 20-second context across 28 migration subtests and fails when the host is slower (S-10 gate flake)",
+   "reason": "TKT-675 post-merge gate FAIL on d95922af (shared 20-second context in a migration test)."
+  },
+  {
+   "key": "TKT-678",
+   "title": "buyer_ttl_clock_smoke_test.go says ConvertOperational's lock text is a prefix of DrawDownGroupReservation's; it is not (TKT-669 review follow-up)",
+   "reason": "TKT-669 AI-review A1 (pre-existing comment error in buyer_ttl_clock_smoke_test.go)."
+  },
+  {
+   "key": "TKT-679",
+   "title": "Inventory runbook: reconcile-pins treats a fully returned confirmed claim as dead, not live",
+   "reason": "Risk DOC-3: sprint-review round 1 DOC-3 (Medium, pre-existing; inventory runbook classifies a fully returned confirmed claim as live)."
+  },
+  {
+   "key": "TKT-680",
+   "title": "Dependency guide overstates weekly Dependabot Docker coverage (web/backoffice is not configured)",
+   "reason": "Risk DOC-4: sprint-review round 1 DOC-4 (Low, pre-existing; dependency guide overstates weekly Docker coverage)."
+  },
+  {
+   "key": "TKT-681",
+   "title": "Report renderer: long identifiers in check and risk text overflow the page at narrow width",
+   "reason": "Risk R10: closure page check, narrow-width overflow from long identifiers in report text."
+  }
+ ],
+ "retrospective": {
+  "summary": "Data cutoff: member records at 2026-12-15T14:47:14+00:00 (cutoff manifest d32e2af7, published under evidence/inputs/) plus the records appended after it (late recaps, reconciliations, C16, C17 and the replacement runs). Closure-task work after the cutoff is excluded from the member timing figures and reported separately below.\n\nPlan review took 1 to 4 rounds (TKT-668 four, TKT-627 and TKT-671 two); AI review took 1 round for eight members, 2 for TKT-663 and 4 for TKT-627. 58 plan-review and 37 AI-review findings; 50 of 51 and 33 of 37 below-threshold findings were fixed. Seven High plan findings were all fixed or escalated; AI review had no Critical or High finding. This sprint review had High findings in round 1 (RETRO-1, RETRO-6) and round 2 (RETRO-15), all about review inputs or records; each went to the owner, who authorized the next round. Round 3 had none.\n\nObserved cost (board label time; includes CI wait, idle and overlap): planning 75 min, plan review 245, coding 777, AI review 940. Implementation, review, verification, CI wait and unexplained idle cannot be separated from the board history: n/a. Per-member times and the two closeout estimates are in the stage-time measurement. Before the cutoff (06:27Z to 14:46:48Z) the closure task ran the original candidate checks C1 to C4, C7 and C9 and the three late merge gates. After the cutoff it added three sprint-review rounds (22 gpt-6.3-astra lens calls: 7, 7 and 8; the round-1 and round-2 documentation audits did not run), two report checks, the C16 mutations, the C17 seed-omission control and the first replacement runs (C7r, C9r, C4r, C3r) and the AM33-form repeats (C17r, C9r2, C4r2, C3r2). All closure work is excluded from the member label-time totals.\n\nRepeated causes: evidence in temporary storage (110 citations to 70 paths: 37 files missing, 6 files exist, 8 templates, 18 directories, 1 unknown), results bound to the wrong revision or inputs (5 stories), hidden shell failures (3 stories and the closure checks), mutations or observations that did not prove the claim (5 stories), claims that overstated a check (4 stories and the packet), incomplete closeouts and cost assessments, and routing or blind-input errors (2 stories and two packet replacements).",
+  "candidates": [
+   {
+    "id": "P1",
+    "type": "process",
+    "observation": "Evidence lived in /tmp and was lost on the 2026-12-15 reboot: 110 citations to 70 normalized paths in member records: 37 files missing, 6 files exist, 8 templates, 18 directories (1 exists), 1 unknown; 43 operations-ledger lines lost. Push and gate order is unknown for 12 of 18 pushed heads; 3 merge commits needed late gates (48 min 42 s).",
+    "proposal": "Keep a durable per-operation receipt (command, runtime, exact head, verdict, start and end, push or merge observation) outside temporary storage, with compact summaries where raw logs are large or sensitive. Measure unknown-order heads, missing receipts and recovery time.",
+    "recommendation": "adopt",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 3 retrospective initial lens (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "f807c7af77d44f21832060742d675a0635b732747b8a38e5b0eaa0ea24ce4026"
+      }
+     },
+     {
+      "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P2",
+    "type": "skill",
+    "observation": "Evidence was collected against the wrong revision or inputs: TKT-627 plan K1 and AI P1, TKT-630 AI B1, TKT-668 plan L2, TKT-671 plan J2. TKT-627 repeated mutations and restored runs on successive revisions; TKT-630 repeated seven fresh-stack runs; the TKT-630 seed-omission control had no candidate observation until round 3 (VER-15).",
+    "proposal": "Bind each verification result to the commit, the fixture digest and the runtime, and list the checks an edit invalidates immediately after the edit. Keep mandatory gates and fixture checks.",
+    "recommendation": "adopt",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 3 retrospective initial lens (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "f807c7af77d44f21832060742d675a0635b732747b8a38e5b0eaa0ea24ce4026"
+      }
+     },
+     {
+      "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P3",
+    "type": "skill",
+    "observation": "Shell commands hid failures: TKT-664 plan I1, TKT-668 plan I6 and AI E2, TKT-671 plan J3; the closure checks C3, C4 and C9 measured git output length without the exit status (IMPL-15); the first reruns used explicit exit checks instead of the plan's errexit form (DOC-16) and were repeated in that form.",
+    "proposal": "Add a verification command template to the ticket skill that captures each exit status before it uses the output or cleans up. Test it with a failing producer and a consumer that closes early (TKT-671 I3).",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 3 retrospective initial lens (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "f807c7af77d44f21832060742d675a0635b732747b8a38e5b0eaa0ea24ce4026"
+      }
+     },
+     {
+      "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P4",
+    "type": "process",
+    "observation": "Mutations missed the intended guard or observations did not prove the claim: TKT-627 plan I2 and I3, TKT-662 plan I1 and AI A1/B1, TKT-669 AI E1, TKT-675 plan I2/A1; C16 first had a P3 mutant that did not compile.",
+    "proposal": "Ask in the engineering guidance for the distinguishing input, the first expected failing assertion and a compiling mutant before a mutation counts. Count invalid mutations found after implementation.",
+    "recommendation": "adopt",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 3 retrospective initial lens (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "f807c7af77d44f21832060742d675a0635b732747b8a38e5b0eaa0ea24ce4026"
+      }
+     },
+     {
+      "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P5",
+    "type": "process",
+    "observation": "Documentation and acceptance text overstated what a check proved: TKT-663 AI A1/A3/B1/C1, TKT-664 AI A1, TKT-666 plan I1 and AI A1, TKT-675 AI A1; the S-10 packet itself presented inferred values as observed in three review rounds (Chrome version, Go toolchain, standalone invocation).",
+    "proposal": "Record the observed predicate and the limit of the conclusion beside each material claim, in member records and in the sprint packet.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 3 retrospective initial lens (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "f807c7af77d44f21832060742d675a0635b732747b8a38e5b0eaa0ea24ce4026"
+      }
+     },
+     {
+      "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P6",
+    "type": "skill",
+    "observation": "83 of 88 below-threshold findings were fixed; only 20 of 74 plan or code fixes recorded both consequence and cost, and no fixed finding has a prospective cost-test line (two noted findings do).",
+    "proposal": "Record consequence, estimated cost and the mandatory basis or exception in the review record before a below-threshold fix. Measure complete assessments and discretionary fixes next sprint.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 3 retrospective initial lens (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "f807c7af77d44f21832060742d675a0635b732747b8a38e5b0eaa0ea24ce4026"
+      }
+     },
+     {
+      "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P7",
+    "type": "skill",
+    "observation": "Closeouts were incomplete or inconsistent: six members without defect classes, TKT-666 and TKT-675 without retro, three audit yields that do not balance, a TKT-675 diff that disagrees with the merge.",
+    "proposal": "Check required closeout fields, yield arithmetic, review counts and git statistics before Done.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 3 retrospective initial lens (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "f807c7af77d44f21832060742d675a0635b732747b8a38e5b0eaa0ea24ce4026"
+      }
+     },
+     {
+      "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P8",
+    "type": "skill",
+    "observation": "Routing and blind-input errors caused repeated reviews: TKT-627 and TKT-630 non-blind initial passes; the sprint-review packet was replaced twice because initial lenses received decision text.",
+    "proposal": "Record the effective model directive and actor at dispatch, and build blind inputs from a field allowlist with an automatic marker scan before dispatch (the round-3 method).",
+    "recommendation": "adopt",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 3 retrospective initial lens (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "f807c7af77d44f21832060742d675a0635b732747b8a38e5b0eaa0ea24ce4026"
+      }
+     },
+     {
+      "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P9",
+    "type": "skill",
+    "observation": "Pushes before the gate on TKT-627 b2eeb226 and TKT-664 de602ba3; both member closeouts propose an exact-HEAD check before push.",
+    "proposal": "Check that a PASS verdict for the exact HEAD exists before a push. Keep the separate post-merge gate.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 3 retrospective initial lens (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "f807c7af77d44f21832060742d675a0635b732747b8a38e5b0eaa0ea24ce4026"
+      }
+     },
+     {
+      "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P10",
+    "type": "process",
+    "observation": "The same capacity-write schedule (transaction-start liveness) was found twice in TKT-627 (plan A1, AI C1).",
+    "proposal": "Ask for the concurrent writers and a distinguishing regression case when a review covers a capacity write.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 3 retrospective initial lens (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "f807c7af77d44f21832060742d675a0635b732747b8a38e5b0eaa0ea24ce4026"
+      }
+     },
+     {
+      "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+      }
+     }
+    ]
+   },
+   {
+    "id": "P11",
+    "type": "process",
+    "observation": "The automated scanner missed an applicable advisory in TKT-668 and TKT-675 (GHSA-g3pw-h497-xqr9 added late by amendment 2).",
+    "proposal": "Check the advisory sources during dependency shaping and compare the extra review time with late scope additions.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 3 retrospective initial lens (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "f807c7af77d44f21832060742d675a0635b732747b8a38e5b0eaa0ea24ce4026"
+      }
+     },
+     {
+      "label": "S-10 review packet, round 3 (S-10 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-10",
+       "digest": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "decision": {
+  "approval": {
+   "status": "pending",
+   "approver": null,
+   "decidedAt": null,
+   "ref": null,
+   "sprint": null,
+   "scopeDigest": null,
+   "candidate": null,
+   "reportDigest": null,
+   "reportUrl": null,
+   "tag": null,
+   "note": "The owner approves the exact sprint (S-10), scope digest, candidate 1398f0f2 and report HTML digest after publication. No tag is planned. Retrospective candidates P1 to P11 wait for owner selection."
+  },
+  "tagPublication": {
+   "status": "not_required",
+   "tag": null,
+   "candidate": null,
+   "object": null,
+   "verifiedAt": null,
+   "evidence": []
+  }
+ }
+}
