@@ -6,7 +6,7 @@ replace ticketing/shared => ../../shared/go
 
 require (
 	github.com/felixge/httpsnoop v1.1.0
-	github.com/getkin/kin-openapi v0.153.0
+	github.com/getkin/kin-openapi v0.154.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0
