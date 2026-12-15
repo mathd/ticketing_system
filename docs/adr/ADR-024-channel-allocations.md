@@ -293,11 +293,11 @@ We adopt allocation rows with derived usage. Specifics:
           it blocks a map edit, not a sale. A page reload reaches the same state with a new key, so
           TKT-654 adds no new state class. Smoke and browser tests execute the elapsed replay and
           the fresh hold on the same seat, but none of them checks the old Catalog pin, so the claim
-          that the pin stays is inferred from the code. The reclaim is executed only on a seeded
-          `expired` claim: `scripts/smoke-reconcile-pins.sh` checks that the pin exists before the
-          first run (TKT-630) and is gone after it. TKT-627 made the replay expiry check that its
-          claim UPDATE changed one row, and reconcile a pending capacity target unless another
-          lapsed `held` claim of the pool exists
+          that the pin stays is inferred from the code. The smoke suite verifies the reclaim only
+          for a seeded `expired` claim: `scripts/smoke-reconcile-pins.sh` checks that its pin exists
+          before the first run (TKT-630) and is gone after it. TKT-627 made the replay expiry check
+          that its claim UPDATE changed one row, and reconcile a pending capacity target unless
+          another lapsed `held` claim of the pool exists
           ([ADR-010](./ADR-010-postgres-claim-transaction.md), TKT-627 amendment). It does not
           unpin. Immediate unpinning on this path has no owner ticket and needs a separate decision.
           TKT-652 rejected a separate code ticket for it, because the pin fails safe and
