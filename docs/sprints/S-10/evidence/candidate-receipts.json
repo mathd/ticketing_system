@@ -1,0 +1,450 @@
+{
+ "candidate": "1398f0f292d6e96bd158af0e1780e2fb3e9b9670",
+ "packet": "S-10:packet:sha256:ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c",
+ "runs": [
+  {
+   "job": "C1 gate",
+   "cmd": "make -C /home/mathieu/sources/ticketing_system.TKT-670-s10-report check",
+   "head": "1398f0f292d6e96bd158af0e1780e2fb3e9b9670",
+   "start": "2026-12-15T06:27:48Z",
+   "end": "2026-12-15T06:43:55Z",
+   "exit": 0,
+   "verdict": "PASS exit=0 head=1398f0f292d6e96bd158af0e1780e2fb3e9b9670 tree=9f8d25395229a27802f42a666d054505453568ca log=/home/mathieu/sources/ticketing_system.TKT-670-s10-report/.gate.log",
+   "log": "gate/gate.log",
+   "sha256": "24951e05e40fc6128777f9c72c978bd582e4a6dadbe9b0447fed308f5f16168a",
+   "node": "v26.13.1 (PATH set by the orchestrator; the gate log does not print it)"
+  },
+  {
+   "job": "C2 hermetic",
+   "cmd": "make smoke-hermetic",
+   "head": "1398f0f292d6e96bd158af0e1780e2fb3e9b9670",
+   "start": "2026-12-15T06:44:22Z",
+   "end": "2026-12-15T06:52:56Z",
+   "exit": 0,
+   "log": "hermetic.log",
+   "sha256": "26b1f787322989e4d2e884aa699a282fd2720020489800101ed7101993752292"
+  },
+  {
+   "job": "C1b",
+   "cmd": "make check",
+   "head": "1398f0f292d6e96bd158af0e1780e2fb3e9b9670",
+   "start": "2026-12-15T06:53:15Z",
+   "end": "2026-12-15T07:09:15Z",
+   "exit": 0,
+   "log": "gate-2.out",
+   "sha256": "625edc3b60d49c357cb41758a092886a56ead85035433c7a188d3f536bee6a30",
+   "preflight": "preflight-C1b.txt"
+  },
+  {
+   "job": "C1c",
+   "cmd": "PATH=/home/mathieu/.nvm/versions/node/v26.13.1/bin:$PATH make -C /home/mathieu/sources/ticketing_system.TKT-670-s10-report check > /tmp/s10/TKT-670/gate-3.out 2>&1",
+   "head": "1398f0f292d6e96bd158af0e1780e2fb3e9b9670",
+   "start": "2026-12-15T07:09:27Z",
+   "end": "2026-12-15T07:25:09Z",
+   "exit": 0,
+   "verdict": "PASS exit=0 head=1398f0f292d6e96bd158af0e1780e2fb3e9b9670 tree=9f8d25395229a27802f42a666d054505453568ca",
+   "log": "gate/gate-3.log",
+   "sha256": "eacd3418a2d9364cffba1acb463eb482fb2f3aaf8e4c9bc86b067060eaa77d8c",
+   "preflight": "preflight-C1c.txt",
+   "standalone": true
+  },
+  {
+   "job": "PM-5ce06308",
+   "cmd": "PATH=…node v26.13.1…:$PATH make -C ticketing_system.S10-pm-5ce06308 check > gate-pm-5ce06308.out 2>&1",
+   "head": "5ce06308b4ebe7481f68f3d713544780a54356b9",
+   "start": "2026-12-15T13:33:00Z",
+   "end": "2026-12-15T13:49:14Z",
+   "exit": 0,
+   "verdict": "PASS exit=0 head=5ce06308b4ebe7481f68f3d713544780a54356b9 tree=cac54c2b8eb9dd34756de302fa981ece8c3c8469",
+   "log": "gate/pm/5ce06308.log",
+   "sha256": "3a66a92d6a4cc84f63f3a419cc0fb3f3e2f0ff19ff9abec9d02f17cfd792f5b4",
+   "preflight": "preflight-PM-5ce06308.txt",
+   "standalone": true,
+   "late": true
+  },
+  {
+   "job": "PM-cc9bdb65",
+   "ticket": "TKT-664",
+   "command": "PATH=/home/mathieu/.nvm/versions/node/v26.13.1/bin:$PATH make -C <S10-pm-cc9bdb65> check",
+   "head": "cc9bdb65e4855d06c4a26798a5f2d52362f0d34e",
+   "start": "2026-12-15T13:49:37Z",
+   "end": "2026-12-15T14:05:45Z",
+   "exit": 0,
+   "verdict": "PASS exit=0 head=cc9bdb65e4855d06c4a26798a5f2d52362f0d34e tree=d96d0a05b8a3ab81cfff8fd00dda6ef1bc1636f1",
+   "log": "gate/pm/cc9bdb65.log",
+   "logSha256": "a60330407f29200e14a3c07ad0cabb72e06a198157961b3bf6a83ed6c0f4d338",
+   "verdictSha256": "d817a31a79cecd07ef976c253ab6a403b6e01808572b86d0fa00b6e8b6f7180b",
+   "preflight": "preflight-PM-cc9bdb65.txt",
+   "standalone": true,
+   "late": true
+  },
+  {
+   "job": "PM-a075da8c",
+   "ticket": "TKT-663",
+   "command": "PATH=/home/mathieu/.nvm/versions/node/v26.13.1/bin:$PATH make -C <S10-pm-a075da8c> check",
+   "head": "a075da8cd303111ca370ef282ef419d9e7fb80e1",
+   "start": "2026-12-15T14:06:12Z",
+   "end": "2026-12-15T14:22:32Z",
+   "exit": 0,
+   "verdict": "PASS exit=0 head=a075da8cd303111ca370ef282ef419d9e7fb80e1 tree=8698176acf12a38db2f10cce0c31b868fa08a15a",
+   "log": "gate/pm/a075da8c.log",
+   "logSha256": "eaa570e00badffef1f962597353bb556b355a7015038d5e4de90966153b827d5",
+   "verdictSha256": "41cd9d311c16bb711bcc1310f698514724bc63a8b0dcb32bbbe98aade0b9c690",
+   "preflight": "preflight-PM-a075da8c.txt",
+   "standalone": true,
+   "late": true
+  },
+  {
+   "job": "C7",
+   "command": "c7.sh (disposable clone at 1398f0f2: go work sync; go test -count=1 -v -run ^TestSetupDiagnosticsPrintNoPlantedOTLPHeaderOrQueueValue$ ./obs/ in shared/go; go test -count=1 -v -run ^TestGatewayProxyTracePropagation$ ./cmd/gateway/ in gateway)",
+   "head": "1398f0f292d6e96bd158af0e1780e2fb3e9b9670",
+   "start": "2026-12-15T14:22:59Z",
+   "end": "2026-12-15T14:23:02Z",
+   "exits": [
+    "work-sync exit=0",
+    "obs exit=0",
+    "gateway exit=0"
+   ],
+   "go": "go version go1.27.4 linux/amd64",
+   "statusAfterSyncBytes": 0,
+   "statusEndBytes": 0,
+   "logs": {
+    "work-sync.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "obs.log": "7b4662dc8c829c8553b8223188337d030817ef849ae487783d408eeee09362ef",
+    "gateway.log": "c0333f77f55c346568019dfb11ea83a38e7dac53593494dcf9c105494b57b96a",
+    "exits.txt": "ac72a1c163b09176776a45e70dbfc35ee28867c5c0b807561d7c64016ce95511"
+   }
+  },
+  {
+   "job": "C7-note",
+   "note": "c7/go.txt was captured outside the modules (host default go1.27.4). C7r (conform/receipt.txt) observed go1.27.5 with GOTOOLCHAIN=auto and GOVERSION=go1.27.5 inside shared/go and gateway of the candidate clone."
+  },
+  {
+   "job": "MUT662-attempt1",
+   "head": "1398f0f2",
+   "start": "2026-12-15T14:23:22Z",
+   "end": "2026-12-15T14:28:50Z",
+   "result": "H0 bf0348f9 != H1 26b831e3; TestSeatedRefundedKeyReplayCannotTakeAnotherBuyersSeat FAIL (smoke rc=1); H2 = H0",
+   "kept": "mut662-attempt1.out",
+   "defect": "The evidence directory resolved to the clone directory through the /tmp/s10 link, so rm -rf removed the full logs and the status after restore (84 bytes) was the evidence files inside the clone. Superseded by MUT662-attempt2; only mut662-attempt1.out was kept (not published)."
+  },
+  {
+   "job": "MUT662-attempt2",
+   "head": "1398f0f292d6e96bd158af0e1780e2fb3e9b9670",
+   "start": "2026-12-15T14:29:10Z",
+   "end": "2026-12-15T14:34:46Z",
+   "mutation": "seat_claims.go:747 guard wrapped in `false && (...)` (mutation.diff sha256 ee8cab6e…)",
+   "H0": "6837214a59dc498e28354861518bf59c96cd56ed346a15cc681defe48cdd30fe",
+   "H1": "26b831e3ee324508a451824db54470f776b99f4ca525620217d7833a93af9a92",
+   "H2": "6837214a59dc498e28354861518bf59c96cd56ed346a15cc681defe48cdd30fe",
+   "smokeRc": 1,
+   "failingTest": "TestSeatedRefundedKeyReplayCannotTakeAnotherBuyersSeat (replay 201 want 409; pinned Stalls/A/1 for the refunded claim)",
+   "statusAfterRestoreBytes": 0,
+   "logs": {
+    "smoke-mutated.out": "8215f342eb7d78adad14530a0d55303ac40e79d7d09bcc7d0c51502525d2428d",
+    "receipt.txt": "fd7b6196121874107e05ea73282b0cda7f699f8c788c0f3af02d24aac36e151d"
+   },
+   "result": "passed"
+  },
+  {
+   "job": "C4",
+   "command": "GOFLAGS=-v SMOKE_PARTS=\"services-inventory services-rest\" ./scripts/smoke.sh (closure worktree, slot 12)",
+   "head": "1398f0f292d6e96bd158af0e1780e2fb3e9b9670",
+   "start": "2026-12-15T14:35:21Z",
+   "end": "2026-12-15T14:41:25Z",
+   "exit": 0,
+   "failLines": 0,
+   "statusAfterBytes": 0,
+   "log": "c4/services.out",
+   "logSha256": "05e24ca8a60a8ac2f623bc433739cffce2d3029e6dd637cd5e043648fa54bdf3",
+   "namedLines": "c4/named-lines.txt a3f39ff8…",
+   "preflight": "preflight-C4.txt",
+   "passLinesAllDepths": 5469,
+   "passLinesUpTo4Spaces": 5369,
+   "countRule": "5469 lines match ^\\s*--- PASS: (all depths), the figure the report uses; the earlier index value 5369 counted lines with at most four leading spaces."
+  },
+  {
+   "job": "C3",
+   "command": "make browser (closure worktree); S-2 scanner JSON saved then restored (AM31)",
+   "head": "1398f0f292d6e96bd158af0e1780e2fb3e9b9670",
+   "start": "2026-12-15T14:41:51Z",
+   "end": "2026-12-15T14:46:48Z",
+   "exit": 0,
+   "specs": 20,
+   "log": "c3/browser-1.out",
+   "logSha256": "d4e3f7141e8181bd1d600330b6936a68cdae43da04a21a4292620e2ee1e4e07a",
+   "freshScannerJson": "browser-scanner-timing-1.json 8e9835ce…",
+   "s2Restored": "677c6e65… match",
+   "statusAfterBytes": 0,
+   "preflight": "preflight-C3.txt",
+   "summary": "20 of 20 specs ran and passed (exit 0; 0 lines contain FAIL); named passes for seated-spent-reserve.mjs, checkout.mjs and scanner.mjs.",
+   "browserObserved": "Chrome 158.0.8127.107 (scanner timing JSON and log lines); 159.0.8154.59 was a host inventory value, not the executed browser"
+  },
+  {
+   "job": "ver1",
+   "head": "1398f0f292d6e96bd158af0e1780e2fb3e9b9670",
+   "exit": 0,
+   "log": "ver1/receipt.txt",
+   "sha256": "ec63723e9aaa81dd543ad88757d9f99e289cb764a1ac4f337381644d1d2209db",
+   "preflight": "ver1/preflight.txt"
+  },
+  {
+   "job": "ver1p3",
+   "head": "1398f0f292d6e96bd158af0e1780e2fb3e9b9670",
+   "exit": 0,
+   "log": "ver1-p3/receipt.txt",
+   "sha256": "6b0de1f95930756957d686a9f4cbd1b7ce777eba16066b4bf071027e78611702",
+   "preflight": "ver1-p3/preflight.txt"
+  },
+  {
+   "job": "ver1rep",
+   "head": "1398f0f292d6e96bd158af0e1780e2fb3e9b9670",
+   "exit": 0,
+   "log": "ver1-rep/receipt.txt",
+   "sha256": "342b8073690b6f3131b8afeb3c833566b60987c6cc3d1a530c885b1d2d78e92e",
+   "preflight": "ver1-rep/preflight.txt"
+  },
+  {
+   "job": "C17 seedctl (VER-15)",
+   "command": "seedctl.sh: private clone; remove the expired-claim pin row from scripts/smoke-reconcile-pins.sh; SMOKE_PARTS=e2e ./scripts/smoke.sh; restore; 6 unmutated e2e runs",
+   "head": "1398f0f292d6e96bd158af0e1780e2fb3e9b9670",
+   "start": "2026-12-15T16:47:44Z",
+   "end": "2026-12-15T17:29:10Z",
+   "log": "seedctl/receipt.txt",
+   "sha256": "2a2c7cb226ef69a2640e40516df36f95cf211fe5a51df3b4b869c4c734f47e51",
+   "manifest": "a31a149eccd136f79d324aaa3ea2813c44e2f96f32283b8b448a8d827eae73d5",
+   "preflight": "seedctl/preflight.txt",
+   "script": "9f58fb077c0c23b4e39a71f560d515e123c7ddbb2a7a53f5413d55a695139487"
+  },
+  {
+   "job": "C7r C9r C4r C3r conform (IMPL-15, VER-17, IMPL-13)",
+   "command": "conform.sh",
+   "head": "1398f0f292d6e96bd158af0e1780e2fb3e9b9670",
+   "start": "2026-12-15T17:29:40Z",
+   "end": "2026-12-15T17:45:13Z",
+   "log": "conform/receipt.txt",
+   "sha256": "546a7b71714340e65a4f30663225736da4e4eadb763a2e21f2f6c0eceda4a016",
+   "manifest": "1dcda652bab6ef5b9dcab6f69c1e07d522bac1b2ecbbf8e3b7f0471c19bbf49a",
+   "preflights": [
+    "conform/preflight-C9r.txt",
+    "conform/preflight-C4r.txt",
+    "conform/preflight-C3r.txt"
+   ],
+   "script": "4d41ef9ab2a428d4763e53c24bc98ff708fdd6fae9112482989ba2670cc3d84d"
+  },
+  {
+   "job": "ver1-attempt1 (C16 setup failure, indexed late for VER-21)",
+   "head": "1398f0f292d6e96bd158af0e1780e2fb3e9b9670",
+   "start": "2026-12-15T15:31:22Z",
+   "end": null,
+   "result": "baseline 7 PASS, then FileNotFoundError before any mutation, exit 1",
+   "console": "00a39e949a4d582331c0ebf810b1b9b2d3b21ab7ea61591deadb07df10479a6b",
+   "preflight": "3b90a890e838b02b9863fcced9910255e10df68643d41d2a68cfbe897af17bba",
+   "receipt": "b31207ee8f0ecbcaf3d48c177adce1aab6b9ac91b1728098e873e02445a6f291"
+  },
+  {
+   "job": "C17r C9r2 C4r2 C3r2 conform2 (DOC-16, AM33 form)",
+   "command": "conform2.sh",
+   "head": "1398f0f292d6e96bd158af0e1780e2fb3e9b9670",
+   "log": "conform2/receipt.txt",
+   "sha256": "de1b8700ff98a6523f397ca07de5dc8a3d5a3966ec0aedf9c6541162f79ec510",
+   "script": "339842ffe3666b6b157b66c9441391403b5bbe0c8fa84b5f54c2a43d692a6e2c",
+   "complete": true
+  }
+ ],
+ "files": {
+  "browser-r-scanner-timing.json.gz": {
+   "sha256": "6cd4892c32c99ebff55746ab09fba261100d137343f3cbd61d9a99a47bd82b3a",
+   "bytes": 4046,
+   "uncompressedSha256": "c5ca6d0b870e549a61936ceda117a9a4105e500ddd34733cd7fa0b57ada21e88"
+  },
+  "browser-r.log.gz": {
+   "sha256": "239ef2c3f3bce3de2b78632e44f7a176a131e4764c004f578ad65bfc8425a9cb",
+   "bytes": 28666,
+   "uncompressedSha256": "bb90b682c9dbfaf0f97779ecea356d69711718e1c873776bef085697038d7c32"
+  },
+  "browser-scanner-timing-1.json.gz": {
+   "sha256": "85ce1b0e5c589d0ba3406221f992258392c9091323e4e0c5fc3e81eaf589875b",
+   "bytes": 4105,
+   "uncompressedSha256": "8e9835cedfef8d9f572ad3ef9cd0dd713c72619f818204d33d1fb337b50f66a9"
+  },
+  "browser.log.gz": {
+   "sha256": "b00ccda670ee423e5ab8692527e48055d6cf8adc4f160548b13732e2f70d5d55",
+   "bytes": 28758,
+   "uncompressedSha256": "d4e3f7141e8181bd1d600330b6936a68cdae43da04a21a4292620e2ee1e4e07a"
+  },
+  "c16.tar.gz": {
+   "sha256": "0ea2bb4cedd8675b123331eeba674652dc6da86319b24e1948769851ce798220",
+   "bytes": 5969
+  },
+  "c7.tar.gz": {
+   "sha256": "3b4dc196ca7381abf1aa8c40e5f629ccce7661d8a77c5cb7557c09f8d399bbfb",
+   "bytes": 1371
+  },
+  "conform.tar.gz": {
+   "sha256": "df7fb3175b53286db41756a6bc3568c4fc23938033e96f898f4c8bc05082e2fc",
+   "bytes": 42647
+  },
+  "correction-r3.md.gz": {
+   "sha256": "9499013d547ed111d07bb0742be020e2062a5e9ca74610fd50d25dce34c84f4b",
+   "bytes": 4044,
+   "uncompressedSha256": "9bb1838117a4461c19b0069a45aa90e7b13364466c8fd0775de458d88a6ffac3"
+  },
+  "gate/gate-3.log.gz": {
+   "sha256": "959d0bf6d72d164ca246f0c5f47a8d5a916522efb36359f24f4be770ad8d087f",
+   "bytes": 23381,
+   "uncompressedSha256": "eacd3418a2d9364cffba1acb463eb482fb2f3aaf8e4c9bc86b067060eaa77d8c"
+  },
+  "gate/gate-3.verdict.gz": {
+   "sha256": "0be80350b026faa799560a0d4ebd3d8ad5c7d220cb52eeed2c8ad99f97b7f640",
+   "bytes": 168,
+   "uncompressedSha256": "894760fca349c68c4e469c21cefe3548f5ec1d2f8a6d3e36023bc8a803a8a504"
+  },
+  "gate/pm/5ce06308.log.gz": {
+   "sha256": "342a6744328e5d910f8c527247bd62ee6eb9a0f0d33a62a74e67370f110516f2",
+   "bytes": 23522,
+   "uncompressedSha256": "3a66a92d6a4cc84f63f3a419cc0fb3f3e2f0ff19ff9abec9d02f17cfd792f5b4"
+  },
+  "gate/pm/5ce06308.verdict.gz": {
+   "sha256": "6a71dbcc0a3925aeb252b769c2bbe26ae499f553db2a70e5439cf688033a6b7a",
+   "bytes": 163,
+   "uncompressedSha256": "7210ff110eea26e02c4bd4decb1b02b920d7442e29b1babce9e447fa9130a857"
+  },
+  "gate/pm/a075da8c.log.gz": {
+   "sha256": "745af25c26f1089510744aea4bb365c38fdcd39b92f68fa68b900b88ed80fcb4",
+   "bytes": 23587,
+   "uncompressedSha256": "eaa570e00badffef1f962597353bb556b355a7015038d5e4de90966153b827d5"
+  },
+  "gate/pm/a075da8c.verdict.gz": {
+   "sha256": "f3c59d2146b7dd6c6981b12eb1628132385698bbc0f38d83ac8452d00c9d6763",
+   "bytes": 163,
+   "uncompressedSha256": "41cd9d311c16bb711bcc1310f698514724bc63a8b0dcb32bbbe98aade0b9c690"
+  },
+  "gate/pm/cc9bdb65.log.gz": {
+   "sha256": "9767c99d76e9e3e1a5ffd80a0d3136eca5a65a5062e5b91982503463b20693b8",
+   "bytes": 23584,
+   "uncompressedSha256": "a60330407f29200e14a3c07ad0cabb72e06a198157961b3bf6a83ed6c0f4d338"
+  },
+  "gate/pm/cc9bdb65.verdict.gz": {
+   "sha256": "7efe212e736dc51e57a11b93a6647728171a5d49306e30dcd719b0c1931a97be",
+   "bytes": 164,
+   "uncompressedSha256": "d817a31a79cecd07ef976c253ab6a403b6e01808572b86d0fa00b6e8b6f7180b"
+  },
+  "hermetic.log.gz": {
+   "sha256": "cb748964ea151cf9919d3dade23420bde71bdb2ce4af1facd8e24f5365645e12",
+   "bytes": 16846,
+   "uncompressedSha256": "26b1f787322989e4d2e884aa699a282fd2720020489800101ed7101993752292"
+  },
+  "mut662-ev.tar.gz": {
+   "sha256": "db5711393a0133f08b6f3c2620342ff7fd3baff33a189aacd6ba1fabd5c9c445",
+   "bytes": 40211
+  },
+  "packet-r3.md.gz": {
+   "sha256": "c17fcc7b8d9d27260c1447d0cc9529638bdc91141f6106c9dc8e6488efd56788",
+   "bytes": 20349,
+   "uncompressedSha256": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+  },
+  "preflight-C1c.txt.gz": {
+   "sha256": "e5bc7b430a190d53c8c376a08e83be79903cf2c626a1f5e2be83c11a20abe3db",
+   "bytes": 330,
+   "uncompressedSha256": "417c38c82431e871fd86d8f4c975cadfd53d5fdaacdf35bbf692aa107cfb6d31"
+  },
+  "seedctl.tar.gz": {
+   "sha256": "196e5bace82404b24dcfde168ef343a03682fb830412fc3add5c1b3efcc4f610",
+   "bytes": 99182
+  },
+  "services-r.log.gz": {
+   "sha256": "9a7d59ac4b86a4441f52d56f0598803348ec8cc395e186a0c7e7b68990888c37",
+   "bytes": 120102,
+   "uncompressedSha256": "3d8fe3654395e406f7715686a6ce7a60b2518fb5cb66e51246472879670a90f4"
+  },
+  "services.log.gz": {
+   "sha256": "7564aaacf5739d11346fed04af8c35586d8051a2c9edda9abcfa6dbf519153bf",
+   "bytes": 120272,
+   "uncompressedSha256": "05e24ca8a60a8ac2f623bc433739cffce2d3029e6dd637cd5e043648fa54bdf3"
+  }
+ },
+ "sourceMap": {
+  "gate/gate-3.log.gz": "/tmp/s10/TKT-670/gate-3.out (C1 attempt 3)",
+  "gate/gate-3.verdict.gz": "closure worktree .gate.verdict after C1 attempt 3",
+  "preflight-C1c.txt.gz": "/tmp/s10/TKT-670/preflight-C1c.txt",
+  "gate/pm/<sha>.log.gz": "/tmp/s10/TKT-670/gate-pm-<sha>.out",
+  "gate/pm/<sha>.verdict.gz": "S10-pm-<sha> worktree .gate.verdict",
+  "hermetic.log.gz": "/tmp/s10/TKT-670/hermetic.log (C2)",
+  "services.log.gz": "/tmp/s10/TKT-670/c4/services.out (C4)",
+  "browser.log.gz": "/tmp/s10/TKT-670/c3/browser-1.out (C3)",
+  "browser-scanner-timing-1.json.gz": "/tmp/s10/TKT-670/browser-scanner-timing-1.json (C3, AM31)",
+  "services-r.log.gz": "conform/C4r-services.out (listed in conform/MANIFEST.sha256, not in conform.tar.gz)",
+  "browser-r.log.gz": "conform/C3r-browser.out (listed in conform/MANIFEST.sha256, not in conform.tar.gz)",
+  "browser-r-scanner-timing.json.gz": "conform/C3r-scanner-timing.json (listed in conform/MANIFEST.sha256, not in conform.tar.gz)",
+  "c7.tar.gz": "/tmp/s10/TKT-670/c7/ and c7.sh (C7)",
+  "mut662-ev.tar.gz": "/tmp/s10/TKT-670/mut662-ev/ and mut662.sh (C9 attempt 2)",
+  "c16.tar.gz": "/tmp/s10/TKT-670/ver1-attempt1/, ver1/, ver1-p3/, ver1-rep/ and their scripts (C16 attempts 1 to 4)",
+  "seedctl.tar.gz": "seedctl/ and seedctl.sh (C17)",
+  "conform.tar.gz": "conform/ and conform.sh (C7r, C9r; C4r and C3r logs published separately)",
+  "conform2.tar.gz": "conform2/ and conform2.sh (C17r, C9r2, C4r2, C3r2 in the AM33 form)",
+  "packet-r3.md.gz": "S-10 sprint-note record 34 (round-3 packet)",
+  "correction-r3.md.gz": "S-10 sprint-note record 39 (round-3 correction)",
+  "records/TKT-670-D17.md.gz": "TKT-670 decision D17 body as posted",
+  "records/TKT-670-D18.md.gz": "TKT-670 decision D18 body as posted",
+  "inputs/*": "review inputs: inputs.sha256, inputs-tests.sha256, the round-3 initial-lens manifest, the record cutoff manifest and the effective configuration (byte copy of the owner's uncommitted .claude/sdlc.config.json, sha256 fb390594)",
+  "timing-summary.json.gz": "/tmp/s10/TKT-670/timing-summary.json (board history per member; member cutoff 2026-12-15T14:47:14+00:00)",
+  "lost-evidence-extract.json.gz": "round-3 lost-evidence extract (the correction record gives the corrected path classes)"
+ },
+ "publishedPaths": {
+  "gate/gate.log (C1 attempt 1, .gate.log copy)": "gate/gate.log.gz",
+  "gate-2.out (C1b, attempt 2)": "gate/gate-2.out.gz",
+  "gate/gate-3.log": "gate/gate-3.log.gz",
+  "preflight-C1b.txt": "preflights/preflight-C1b.txt.gz",
+  "preflight-C1c.txt": "preflight-C1c.txt.gz",
+  "preflight-C3.txt": "preflights/preflight-C3.txt.gz",
+  "preflight-C4.txt": "preflights/preflight-C4.txt.gz",
+  "preflight-PM-5ce06308.txt": "preflights/preflight-PM-5ce06308.txt.gz",
+  "preflight-PM-cc9bdb65.txt": "preflights/preflight-PM-cc9bdb65.txt.gz",
+  "preflight-PM-a075da8c.txt": "preflights/preflight-PM-a075da8c.txt.gz",
+  "c4/services.out": "services.log.gz",
+  "c4/named-lines.txt": "c4-named-lines.txt.gz",
+  "c3/browser-1.out": "browser.log.gz",
+  "hermetic.log": "hermetic.log.gz",
+  "gate/pm/<sha>.log": "gate/pm/<sha>.log.gz",
+  "ver1/*, ver1-p3/*, ver1-rep/*, ver1-attempt1/*": "c16.tar.gz members",
+  "seedctl/*": "seedctl.tar.gz members",
+  "conform/*": "conform.tar.gz members (C3r and C4r logs: browser-r.log.gz, browser-r-scanner-timing.json.gz, services-r.log.gz)",
+  "conform2/*": "conform2.tar.gz members",
+  "c7/*": "c7.tar.gz members",
+  "mut662-ev/*": "mut662-ev.tar.gz members",
+  "versions.txt": "versions.txt.gz",
+  "snap-cutoff.json (board snapshot at the cutoff)": "inputs/board-snapshot-cutoff.json.gz",
+  "review evidence (round 1 to 3 lens results, round-3 briefs, posted round-3 records, sprint-round input and receipt, report check 1, renderer digests and test log)": "review.tar.gz"
+ },
+ "omitted": [
+  {
+   "what": "the operations ledger (/tmp/sdlc-S-10-operations.jsonl) and its cutoff extract",
+   "reason": "not published by the sprint rule for raw operation logs; 43 helper-written lines were lost in the reboot"
+  },
+  {
+   "what": "MUT662 attempt-1 full logs",
+   "reason": "deleted by that attempt's own clone removal (defect recorded above); only mut662-attempt1.out exists and it is superseded"
+  },
+  {
+   "what": "member raw logs cited in member records",
+   "reason": "lost in the 2026-12-15 host reboot; classes in lost-evidence-extract.json and the correction record"
+  },
+  {
+   "what": "gate/gate.verdict and gate/gate-2.verdict",
+   "reason": "byte-identical to gate/gate-3.verdict.gz payload (894760fc); the verdict file is rewritten by each gate run on the same tree"
+  },
+  {
+   "what": "report check 2 result",
+   "reason": "it checks this bundle; it is on the S-10 sprint note as a report-check record and cited in the report-artifact record"
+  }
+ ],
+ "historicalManifestErrors": [
+  "seedctl/MANIFEST.sha256 line 1 lists MANIFEST.sha256 itself with e3b0c442... (the empty file at hashing time); its actual sha256 is a31a149e.... Ignore that line.",
+  "conform/MANIFEST.sha256 lists MANIFEST.sha256 itself with 6e9d0dae...; its actual sha256 is 1dcda652.... Ignore that line. Its lines for C3r-browser.out, C3r-scanner-timing.json and C4r-services.out match browser-r.log.gz, browser-r-scanner-timing.json.gz and services-r.log.gz after decompression.",
+  "The C9r build logs H0, H1 and H2 share one digest (0c3b0a6b...) because the build prints the same lines; the binary digests are in conform/receipt.txt."
+ ],
+ "receiptNotes": [
+  "conform2/receipt.txt has one line 'ABORT: line 38 exit 2' after the start line and in each of the four preflights. It is the ERR trap (set -E) firing inside the command substitution $(ls .../.gate.lock | wc -l): ls found no gate lock and exited 2. Command substitutions do not inherit errexit, so the script continued, recorded gate_locks 0 and ended with 'result COMPLETE'. No check aborted."
+ ]
+}

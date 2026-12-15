@@ -1,0 +1,641 @@
+{
+ "note": "Publication manifest of docs/sprints/S-10/evidence/. It lists every published file except itself, the payload digest of each .gz file and every archive member. innerManifests maps each line of the raw MANIFEST.sha256 files to the published file that holds those bytes.",
+ "candidate": "1398f0f292d6e96bd158af0e1780e2fb3e9b9670",
+ "files": {
+  "browser-r-scanner-timing.json.gz": {
+   "sha256": "6cd4892c32c99ebff55746ab09fba261100d137343f3cbd61d9a99a47bd82b3a",
+   "bytes": 4046,
+   "uncompressedSha256": "c5ca6d0b870e549a61936ceda117a9a4105e500ddd34733cd7fa0b57ada21e88"
+  },
+  "browser-r.log.gz": {
+   "sha256": "239ef2c3f3bce3de2b78632e44f7a176a131e4764c004f578ad65bfc8425a9cb",
+   "bytes": 28666,
+   "uncompressedSha256": "bb90b682c9dbfaf0f97779ecea356d69711718e1c873776bef085697038d7c32"
+  },
+  "browser-scanner-timing-1.json.gz": {
+   "sha256": "85ce1b0e5c589d0ba3406221f992258392c9091323e4e0c5fc3e81eaf589875b",
+   "bytes": 4105,
+   "uncompressedSha256": "8e9835cedfef8d9f572ad3ef9cd0dd713c72619f818204d33d1fb337b50f66a9"
+  },
+  "browser.log.gz": {
+   "sha256": "b00ccda670ee423e5ab8692527e48055d6cf8adc4f160548b13732e2f70d5d55",
+   "bytes": 28758,
+   "uncompressedSha256": "d4e3f7141e8181bd1d600330b6936a68cdae43da04a21a4292620e2ee1e4e07a"
+  },
+  "c16.tar.gz": {
+   "sha256": "0ea2bb4cedd8675b123331eeba674652dc6da86319b24e1948769851ce798220",
+   "bytes": 5969,
+   "members": {
+    "ver1-attempt1/baseline.out": "9d69eb582684f0ff0bee35f301bb93bf726584f14006750c7770e6877f654107",
+    "ver1-attempt1/console.txt": "00a39e949a4d582331c0ebf810b1b9b2d3b21ab7ea61591deadb07df10479a6b",
+    "ver1-attempt1/preflight.txt": "3b90a890e838b02b9863fcced9910255e10df68643d41d2a68cfbe897af17bba",
+    "ver1-attempt1/receipt.txt": "b31207ee8f0ecbcaf3d48c177adce1aab6b9ac91b1728098e873e02445a6f291",
+    "ver1/B1-nonzero-claim.diff": "c7123d571a1ca5584b38620905e936fbf3308f79d64c79d8f9e3f13e1b3435ea",
+    "ver1/B1-nonzero-claim.out": "7e4ace83de712bb6af987ee8402b9cd0f5213bb84bfb886037a00ab6abbd53da",
+    "ver1/P1-off.diff": "57200de1f94f838da0e535258809bd01fa3531cef3086b4321eaaa74e44c9cc0",
+    "ver1/P1-off.out": "e6fed16bbaf7359e170e64109e4b6d71bd3c89eba4b4f36cbf24db4553b885cb",
+    "ver1/P2-off.diff": "48a9ed9bb1981fa1753d79520c70c236f85565ccdcebf46eed6bb034e78bcccd",
+    "ver1/P2-off.out": "9befccad2dbe1b1a68364429ff41ac3454b999a3280dcaf27ff07ef49938301f",
+    "ver1/P3-off.diff": "3f753ea6f04007100fa60214ba3b596404d6644093c789909ecc971230bdff19",
+    "ver1/P3-off.out": "4567f5317fe4f08d3d0b65ef386531224e4c4ac50062845e38168460a71972a0",
+    "ver1/baseline.out": "4cc75d30acaa2f7b4da9b49bdf9f6f4b35ab71c8b47c6cdb7b6d6c5244617f58",
+    "ver1/preflight.txt": "6a3df9911e22649f9ffcd82eaa8d80b7bd84d68c42c98ee453e907751807ae06",
+    "ver1/receipt.txt": "ec63723e9aaa81dd543ad88757d9f99e289cb764a1ac4f337381644d1d2209db",
+    "ver1/restored-1.out": "ea922b5cab090c61b215072bca21770cc61dd899a4af3861d3106cb342a6c446",
+    "ver1/restored-2.out": "4ccf6f2fc17f209cf9e2f6964dd7c1555b072be3f377fba5de06b013f72b4bb4",
+    "ver1/restored-3.out": "c21f532c2909b7a0f042c498bd58d4029dada490a85ede6cdea394cdb9a9021d",
+    "ver1/restored-4.out": "91085cbc780ec141101029283b9d2b942c5c1bf037b4051cbf16780e2d89ca84",
+    "ver1/restored-5.out": "585d4ec3f9190bc5b0a4db9729e7a6b2bd7bf36a89c1255c9f120c4deafa50de",
+    "ver1/restored-6.out": "ed854ab75e55174cce42808ba95fb71a23276cb938f91c4ac352d4f1a4a178e1",
+    "ver1/restored-7.out": "df78c91e0075ba86a8da8a83a25b2c935e521014c764a5d0671bb8c87d4153f8",
+    "ver1/restored-8.out": "f44ab7695ab0bf91bc924939d48a6a1e2f10a3a905a62cd9f78c4df67985116f",
+    "ver1-p3/P3-off.diff": "fbaa090a48bcbc661aa7098e1705013657c72e4e50965e1e191523553abf08b6",
+    "ver1-p3/P3-off.out": "96658d02972efa22420f847eb21c5870bfa80374f3962cda2b34c9c2cad9a6ab",
+    "ver1-p3/baseline.out": "45f9693f11e3a613c3771f88a83e5d996f0865ca60e2b8e48ebba37145f95681",
+    "ver1-p3/preflight.txt": "fb92bec11b8490f2dddf7da3479409e423e0b7357093facf45878e739457a565",
+    "ver1-p3/receipt.txt": "6b0de1f95930756957d686a9f4cbd1b7ce777eba16066b4bf071027e78611702",
+    "ver1-rep/preflight.txt": "cfe7534b396058c4a026572575b09f8e15e75ef9fcc167fe08dca47917e0ce77",
+    "ver1-rep/receipt.txt": "342b8073690b6f3131b8afeb3c833566b60987c6cc3d1a530c885b1d2d78e92e",
+    "ver1-rep/restored-1.out": "5d2cf3a3766a5ca019f6d1d1dd3e7174780a645c84081baa843ef957d2eeb77e",
+    "ver1-rep/restored-2.out": "c004593a4deafbb20c3f3f718c82d02abf71cedfc3bdeaded7e769a15502f71e",
+    "ver1-rep/restored-3.out": "7915d5678754166eca079fce859c85a6c995b448fe746ac027213c99a6082fc3",
+    "ver1-rep/restored-4.out": "a61a20acbd680fddf40aa40e366bd1345d4280d2343a19c9c5bf0ef8dc0bd57e",
+    "ver1-rep/restored-5.out": "0230b23b5016ed960eabb101d5579ba9d0d0a8e4bb8c28d53d580ebacc4c2163",
+    "ver1-rep/restored-6.out": "d53349ba6ff0e155c5558b4e0941be8d907ee36b2c30f0dac676752308308947",
+    "ver1-rep/restored-7.out": "51a83827a75391285d14d11ed05b7b2cb4ae61850dc686a345bbd3b597e93fcd",
+    "ver1-rep/restored-8.out": "692bccd8731f6081d0b7c14568d5224b9ad4cd14e3eb8081c76cb5f846b2ecb8",
+    "ver1.sh": "2be2882bf9e2d8245c52000cce23b9545d822865c1fe49e84b945d98281b6be6",
+    "ver1p3.sh": "5113ba768887d3afbf36e04fba5513288a250dc5f4cf3cb670a53cb4a915e7d1",
+    "ver1rep.sh": "9dc8dabbb157017c22a9833244e834d9d6b3cb205b6d0400826c9509ec0ca759"
+   }
+  },
+  "c4-named-lines.txt.gz": {
+   "sha256": "7f1243e39e1c384e4e7840d10c2d3c60dbd787a33f21ad44a0e3cadba8faea18",
+   "bytes": 1493,
+   "uncompressedSha256": "a3f39ff81db9fb6a08a0ca8e17117a4543b0248f6b97b0a4e67503fa8b838507"
+  },
+  "c7.tar.gz": {
+   "sha256": "3b4dc196ca7381abf1aa8c40e5f629ccce7661d8a77c5cb7557c09f8d399bbfb",
+   "bytes": 1371,
+   "members": {
+    "c7/end.txt": "b95c635407299a7657cb28c921628cf9a9333dee8396d126a1bf1aabdbd54bfb",
+    "c7/exits.txt": "ac72a1c163b09176776a45e70dbfc35ee28867c5c0b807561d7c64016ce95511",
+    "c7/gateway.log": "c0333f77f55c346568019dfb11ea83a38e7dac53593494dcf9c105494b57b96a",
+    "c7/go.txt": "a29205bd83967c2f70e6768fae009600038d6056499fa289de9d5f9b79beaef4",
+    "c7/head.txt": "a54002c41f9dc650dd3ceeda11b1c922c378c34f14aa5ff00bc86b0b433f1ffd",
+    "c7/obs.log": "7b4662dc8c829c8553b8223188337d030817ef849ae487783d408eeee09362ef",
+    "c7/start.txt": "b75a6b0d6aafe7a6ac09379310cc8c671d4b6c44506e732af44374ed93f7d19b",
+    "c7/status-after-sync.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "c7/status-before.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "c7/status-end.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "c7/work-sync.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "c7.sh": "7c39a6d3ae978b9e00ac9fa4f5343e533f2de858733986af45daf564e24db7b5"
+   }
+  },
+  "candidate-receipts.json": {
+   "sha256": "b236ae18706ec29170248f8a1582516fce05ce532b63899e4d655c642857ae8d",
+   "bytes": 21961
+  },
+  "conform.tar.gz": {
+   "sha256": "df7fb3175b53286db41756a6bc3568c4fc23938033e96f898f4c8bc05082e2fc",
+   "bytes": 42647,
+   "members": {
+    "conform/receipt.txt": "546a7b71714340e65a4f30663225736da4e4eadb763a2e21f2f6c0eceda4a016",
+    "conform/preflight-C9r.txt": "501d697685143d5efc44ab32072a0ebdd0e6770763ce93b0cc58eb062077bb16",
+    "conform/preflight-C4r.txt": "676839c7c824e21e19e4ed97d2ccee1826b73cf72a36faa1525bf3db24244e97",
+    "conform/preflight-C3r.txt": "373bd35f56310a97c6f562722b75e9ff4bacd0497e6d3aef32650d117185c529",
+    "conform/C9r-mutation.diff": "ee8cab6ea9a78ac7eee160024b234d66ca2979d2c0a4150eeb8a2a235c537fec",
+    "conform/C9r-smoke-mutated.out": "5d2af928fcd76211d2a8be28c554d59da338590345382292bceda74e2c3bd57a",
+    "conform/C9r-build-H0.out": "0c3b0a6bf4a3c53de6f4b524ff9a72678ec00bb716fd912ea72aa2f32ad2ff8e",
+    "conform/C9r-build-H1.out": "0c3b0a6bf4a3c53de6f4b524ff9a72678ec00bb716fd912ea72aa2f32ad2ff8e",
+    "conform/C9r-build-H2.out": "0c3b0a6bf4a3c53de6f4b524ff9a72678ec00bb716fd912ea72aa2f32ad2ff8e",
+    "conform/MANIFEST.sha256": "1dcda652bab6ef5b9dcab6f69c1e07d522bac1b2ecbbf8e3b7f0471c19bbf49a",
+    "conform.sh": "4d41ef9ab2a428d4763e53c24bc98ff708fdd6fae9112482989ba2670cc3d84d"
+   }
+  },
+  "conform2.tar.gz": {
+   "sha256": "4abd17205ab1d04adce322e912b488983d10ba2cd3f575a31537d3450ff3fbe7",
+   "bytes": 297114,
+   "members": {
+    "conform2.sh": "339842ffe3666b6b157b66c9441391403b5bbe0c8fa84b5f54c2a43d692a6e2c",
+    "conform2/C17r-build.out": "0c3b0a6bf4a3c53de6f4b524ff9a72678ec00bb716fd912ea72aa2f32ad2ff8e",
+    "conform2/C17r-mutated.out": "e5451dd9899085c3ab532fec16837199c4fd1df41ca4c83b0ec6d6b8c9ac7a3d",
+    "conform2/C17r-mutation.diff": "b9cdc071a5a7a662a18574f5d37b642815e0a3542af86903e3c1aa7d372d3580",
+    "conform2/C17r-restored-1.out": "3797900994e07e2f4cb6da9d4e7edec509edb63ae9bb45bedae2d96a460fbcb5",
+    "conform2/C17r-restored-2.out": "123ed6634e604c75925251ae1250123eabf50772cb62e0ec27ae6e3abdf0fabc",
+    "conform2/C17r-restored-3.out": "393ec32577df21fdea56cec64238680f5418675df053af70ce2c066a870da31b",
+    "conform2/C17r-restored-4.out": "e9f9cf2104addd03bf9af35c527e4d2ece910c393c4ced6062a0031117e2e56e",
+    "conform2/C17r-restored-5.out": "8a631c98025759de46fa2a26fa3e6a5d7191441bb5ca9b145e28b4bcde9a3a75",
+    "conform2/C17r-restored-6.out": "5f5d5ac7106d271c8ba7dba838e2cb429c5fdbde1626bcdc8bc57dbad76d0824",
+    "conform2/C3r2-browser.out": "884640007a38a7f3853deec20ca1f3c3a6e068a60731354044d28670c4cb5c7e",
+    "conform2/C3r2-scanner-timing.json": "98d963685375ea963b4d1936b5c0b5a4ac457ac9a9f339e0a2fdea2b9466bca2",
+    "conform2/C4r2-services.out": "9bcb71443460b2e766710bcff4118d93154b091b631ff83ee429a9c75baa5d92",
+    "conform2/C9r2-build-H0.out": "0c3b0a6bf4a3c53de6f4b524ff9a72678ec00bb716fd912ea72aa2f32ad2ff8e",
+    "conform2/C9r2-build-H1.out": "0c3b0a6bf4a3c53de6f4b524ff9a72678ec00bb716fd912ea72aa2f32ad2ff8e",
+    "conform2/C9r2-build-H2.out": "0c3b0a6bf4a3c53de6f4b524ff9a72678ec00bb716fd912ea72aa2f32ad2ff8e",
+    "conform2/C9r2-mutation.diff": "ee8cab6ea9a78ac7eee160024b234d66ca2979d2c0a4150eeb8a2a235c537fec",
+    "conform2/C9r2-smoke-mutated.out": "522fd24d4a14954be2cd755b73bb2f0772e36da14ab871261cf552a675fb8d28",
+    "conform2/preflight-C17r.txt": "3e15e1353053666f96b3b61a48f3221066814d1be65fca78ae89deefb9e7a10d",
+    "conform2/preflight-C3r2.txt": "70f3531997435f3013a98cb985366cd376589718ffbc2f13c579e7ccce32a9e2",
+    "conform2/preflight-C4r2.txt": "259f1a07fb4751fad112c97bdc9de0a04aa4e1730d1ca9f9288872a753403f58",
+    "conform2/preflight-C9r2.txt": "a30fec967a3f329e3fc4aaa7284cb9fe5eff8a625429f2593482f68e5550cbc7",
+    "conform2/receipt.txt": "de1b8700ff98a6523f397ca07de5dc8a3d5a3966ec0aedf9c6541162f79ec510",
+    "conform2/status-C17r-begin.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "conform2/status-C17r-end.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "conform2/status-C17r-restored.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "conform2/status-C3r2-begin.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "conform2/status-C3r2-end.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "conform2/status-C4r2-begin.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "conform2/status-C4r2-end.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "conform2/status-C9r2-begin.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "conform2/status-C9r2-restored.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   }
+  },
+  "correction-r3.md.gz": {
+   "sha256": "9499013d547ed111d07bb0742be020e2062a5e9ca74610fd50d25dce34c84f4b",
+   "bytes": 4044,
+   "uncompressedSha256": "9bb1838117a4461c19b0069a45aa90e7b13364466c8fd0775de458d88a6ffac3"
+  },
+  "gate/gate-2.out.gz": {
+   "sha256": "476c34ab439ab7b689c08661ae04dd88053f2d31adcb1579990092d11e58555b",
+   "bytes": 23886,
+   "uncompressedSha256": "625edc3b60d49c357cb41758a092886a56ead85035433c7a188d3f536bee6a30"
+  },
+  "gate/gate-3.log.gz": {
+   "sha256": "959d0bf6d72d164ca246f0c5f47a8d5a916522efb36359f24f4be770ad8d087f",
+   "bytes": 23381,
+   "uncompressedSha256": "eacd3418a2d9364cffba1acb463eb482fb2f3aaf8e4c9bc86b067060eaa77d8c"
+  },
+  "gate/gate-3.verdict.gz": {
+   "sha256": "0be80350b026faa799560a0d4ebd3d8ad5c7d220cb52eeed2c8ad99f97b7f640",
+   "bytes": 168,
+   "uncompressedSha256": "894760fca349c68c4e469c21cefe3548f5ec1d2f8a6d3e36023bc8a803a8a504"
+  },
+  "gate/gate.log.gz": {
+   "sha256": "56622abb4e115268a336242aa8aaf114634b237a8a814490b7b7e078530edf82",
+   "bytes": 23886,
+   "uncompressedSha256": "24951e05e40fc6128777f9c72c978bd582e4a6dadbe9b0447fed308f5f16168a"
+  },
+  "gate/pm/5ce06308.log.gz": {
+   "sha256": "342a6744328e5d910f8c527247bd62ee6eb9a0f0d33a62a74e67370f110516f2",
+   "bytes": 23522,
+   "uncompressedSha256": "3a66a92d6a4cc84f63f3a419cc0fb3f3e2f0ff19ff9abec9d02f17cfd792f5b4"
+  },
+  "gate/pm/5ce06308.verdict.gz": {
+   "sha256": "6a71dbcc0a3925aeb252b769c2bbe26ae499f553db2a70e5439cf688033a6b7a",
+   "bytes": 163,
+   "uncompressedSha256": "7210ff110eea26e02c4bd4decb1b02b920d7442e29b1babce9e447fa9130a857"
+  },
+  "gate/pm/a075da8c.log.gz": {
+   "sha256": "745af25c26f1089510744aea4bb365c38fdcd39b92f68fa68b900b88ed80fcb4",
+   "bytes": 23587,
+   "uncompressedSha256": "eaa570e00badffef1f962597353bb556b355a7015038d5e4de90966153b827d5"
+  },
+  "gate/pm/a075da8c.verdict.gz": {
+   "sha256": "f3c59d2146b7dd6c6981b12eb1628132385698bbc0f38d83ac8452d00c9d6763",
+   "bytes": 163,
+   "uncompressedSha256": "41cd9d311c16bb711bcc1310f698514724bc63a8b0dcb32bbbe98aade0b9c690"
+  },
+  "gate/pm/cc9bdb65.log.gz": {
+   "sha256": "9767c99d76e9e3e1a5ffd80a0d3136eca5a65a5062e5b91982503463b20693b8",
+   "bytes": 23584,
+   "uncompressedSha256": "a60330407f29200e14a3c07ad0cabb72e06a198157961b3bf6a83ed6c0f4d338"
+  },
+  "gate/pm/cc9bdb65.verdict.gz": {
+   "sha256": "7efe212e736dc51e57a11b93a6647728171a5d49306e30dcd719b0c1931a97be",
+   "bytes": 164,
+   "uncompressedSha256": "d817a31a79cecd07ef976c253ab6a403b6e01808572b86d0fa00b6e8b6f7180b"
+  },
+  "hermetic.log.gz": {
+   "sha256": "cb748964ea151cf9919d3dade23420bde71bdb2ce4af1facd8e24f5365645e12",
+   "bytes": 16846,
+   "uncompressedSha256": "26b1f787322989e4d2e884aa699a282fd2720020489800101ed7101993752292"
+  },
+  "inputs/board-snapshot-cutoff.json.gz": {
+   "sha256": "601a34592cce5ccfdad473b4c3b6deca3066f41f2099f48c3a3bb9a82e39279a",
+   "bytes": 1576,
+   "uncompressedSha256": "ab5656f5e4078903b8b4f45b77c2e6a5c7123b51a0c5ad1061920cd97eca58e2"
+  },
+  "inputs/cutoff.sha256.gz": {
+   "sha256": "8e1acdb24303785e7ededd2be49824e61b2a85a55616374ecac0f6721d44355e",
+   "bytes": 18329,
+   "uncompressedSha256": "d32e2af73e4696b7fc05a111c965665781037d39237bdee15b0f6c55c055796b"
+  },
+  "inputs/effective-config.json.gz": {
+   "sha256": "ca04230b418647ab14c43cbe2f0ed377c36e7c4574c2137e849924e8c1b30fab",
+   "bytes": 380,
+   "uncompressedSha256": "fb3905947f33da036273cb5a476dfb9b5684157ac561fd8affd42d2f20c23723"
+  },
+  "inputs/inputs-tests.sha256.gz": {
+   "sha256": "55ae0334e5a21cb0b9e5c9a05eb51800f716a93443081a06150b3855e7f59fb4",
+   "bytes": 417,
+   "uncompressedSha256": "1090db051824211aa3a50de864383d2925dd5beec4c0f20232b0a626099e1c44"
+  },
+  "inputs/inputs.sha256.gz": {
+   "sha256": "e64b15a46362a427e180843f37725d1520b544889056e9928826f2c170b95abb",
+   "bytes": 1614,
+   "uncompressedSha256": "fa94bed0ec7d5021679803cfebd94d400b2b12df0947bfd844d204f892977a3b"
+  },
+  "inputs/r3init-MANIFEST.sha256.gz": {
+   "sha256": "4b1e0b8b4c420508eeda55b549dd4038a8052322d15e14ffb0b475a9ac36144a",
+   "bytes": 4499,
+   "uncompressedSha256": "e10ca8b17dd683ef14cdee2c7665cd1297eda3f3d099eba8e3a670242149165a"
+  },
+  "lost-evidence-extract.json.gz": {
+   "sha256": "20669a84fac8e7755a383d653c6e6ddd28d508b603c6dd6356eff33b3d0136d7",
+   "bytes": 2011,
+   "uncompressedSha256": "9bd598810958f04ea0138050c4cee443cd1eb496b83cb652c391e6852861f7ab"
+  },
+  "mut662-ev.tar.gz": {
+   "sha256": "db5711393a0133f08b6f3c2620342ff7fd3baff33a189aacd6ba1fabd5c9c445",
+   "bytes": 40211,
+   "members": {
+    "mut662-ev/build-H0.out": "0c3b0a6bf4a3c53de6f4b524ff9a72678ec00bb716fd912ea72aa2f32ad2ff8e",
+    "mut662-ev/build-H1.out": "0c3b0a6bf4a3c53de6f4b524ff9a72678ec00bb716fd912ea72aa2f32ad2ff8e",
+    "mut662-ev/build-H2.out": "0c3b0a6bf4a3c53de6f4b524ff9a72678ec00bb716fd912ea72aa2f32ad2ff8e",
+    "mut662-ev/mutation.diff": "ee8cab6ea9a78ac7eee160024b234d66ca2979d2c0a4150eeb8a2a235c537fec",
+    "mut662-ev/receipt.txt": "fd7b6196121874107e05ea73282b0cda7f699f8c788c0f3af02d24aac36e151d",
+    "mut662-ev/smoke-mutated.out": "8215f342eb7d78adad14530a0d55303ac40e79d7d09bcc7d0c51502525d2428d",
+    "mut662.sh": "38d373e27bed19a7735c6c7ac2d0019dfd6f91acb84f88a4e49b3a94df0fbcad"
+   }
+  },
+  "packet-r3.md.gz": {
+   "sha256": "c17fcc7b8d9d27260c1447d0cc9529638bdc91141f6106c9dc8e6488efd56788",
+   "bytes": 20349,
+   "uncompressedSha256": "ec2050ff686c41c75c20e4c93d0e797d1613875b199fd54586c4b0a22ce8304c"
+  },
+  "page-check.txt.gz": {
+   "sha256": "ba82fbaba4734c7eb0b715adca3a634fd670fd937e48582300b102217fbb7432",
+   "bytes": 1022,
+   "uncompressedSha256": "45d03bfc05bdf341d9dbabaada30940d2dce0126e97a0591df359a65ccc014de"
+  },
+  "preflight-C1c.txt.gz": {
+   "sha256": "e5bc7b430a190d53c8c376a08e83be79903cf2c626a1f5e2be83c11a20abe3db",
+   "bytes": 330,
+   "uncompressedSha256": "417c38c82431e871fd86d8f4c975cadfd53d5fdaacdf35bbf692aa107cfb6d31"
+  },
+  "preflights/preflight-C1b.txt.gz": {
+   "sha256": "645b949b99c4ff80d3c8e2e90b2a1a6aec9f2d9291bc5ca66ec60f58bb586c9c",
+   "bytes": 664,
+   "uncompressedSha256": "187d522eaa10fae6913fb058a1d8f3f10d892d740317ac25c4a435b4b10225a4"
+  },
+  "preflights/preflight-C3.txt.gz": {
+   "sha256": "ea6064dfb6f50c98b2272959497b70f7fe4ba90f22a12de4d0895df55e34045d",
+   "bytes": 342,
+   "uncompressedSha256": "4f2beb23088d6726b854e40ae4ba8cece43eb16a58c1541c8bf977bf1b52d335"
+  },
+  "preflights/preflight-C4.txt.gz": {
+   "sha256": "316a71913a902ef3dd4f14747320d34e3b356ff411979586db4146072a599086",
+   "bytes": 342,
+   "uncompressedSha256": "9a327404de7baf543b167cd81408061053b9c5c87848dfe6f206f9f00e2c9cdf"
+  },
+  "preflights/preflight-PM-5ce06308.txt.gz": {
+   "sha256": "ef265363819b33539285abf3f76e1a983219818827d7cba81bba20a564f692b8",
+   "bytes": 296,
+   "uncompressedSha256": "5413d251e55835937b727a2cee73f609ee02d93a05a6cd71df30f3af4df70f16"
+  },
+  "preflights/preflight-PM-a075da8c.txt.gz": {
+   "sha256": "27e8e28c752f2a387c505edd7927b94961cb6d30893ea87f12f7213f1bd0a1be",
+   "bytes": 295,
+   "uncompressedSha256": "d85a5e0e8e49bfc5391c2a893581ff98b77f8677d6aa0869150ed411145bbedc"
+  },
+  "preflights/preflight-PM-cc9bdb65.txt.gz": {
+   "sha256": "439524229c144ff30f474a93ad5114dd3fd5c333ce0c7e4d84e2b13017f65553",
+   "bytes": 297,
+   "uncompressedSha256": "36673b1d5789c0132eb9c2ab7c5728ecac1871090860c1f4d9b9e8ab9f2c56c2"
+  },
+  "records/S-10-board-records.json": {
+   "sha256": "5c501709359adee29f2fa78a60f77c64f1b125dab7057037285228c40966cab0",
+   "bytes": 12327
+  },
+  "records/TKT-670-D17.md.gz": {
+   "sha256": "80094137c33256f6f503fb1e940a9494f55547eac715fbfd9ad34633d2c6ee48",
+   "bytes": 746,
+   "uncompressedSha256": "a964a6c23a3968b43afd6042655890fb3fd2ed43adbd3d7ba93042ac983e1e62"
+  },
+  "records/TKT-670-D18.md.gz": {
+   "sha256": "fa192b35834a8a439f3ff3646dfe0631339a5893bfb98db7d2d79543e692c20d",
+   "bytes": 1171,
+   "uncompressedSha256": "20dd46c7ff58b4a4c06fbcb3a7caa0c10fd6f72b804dac555bbd754e0f62017c"
+  },
+  "review.tar.gz": {
+   "sha256": "82a5bf031682e7ef894837efea2e8c862e0eb18793b86121babca5b5c106f3c5",
+   "bytes": 149469,
+   "members": {
+    "briefs-r3/brief-documentation-audit.txt": "a81b4e65a91343571279167a3264ac2b18f83c733f9e0a94595e447818f37fea",
+    "briefs-r3/brief-documentation-initial.txt": "db88c803c941dae0ca6e94454f97abee243bedcdbc70c84d6b06f523a7e08572",
+    "briefs-r3/brief-implementation-audit.txt": "7c6587630875382daee29035a3312ba90bdf09f67f337e05b1c1b18f9943d3c6",
+    "briefs-r3/brief-implementation-initial.txt": "57e947ca63ebb1b5bfd7e93fecaf3ae10e7392db81637fdf5106143f593e8d6a",
+    "briefs-r3/brief-retrospective-audit.txt": "cd5025c48cd3504c1816a8b196854e614cc529045e066f8df706d30e2a04e939",
+    "briefs-r3/brief-retrospective-initial.txt": "f60e2dbcdff7fa130fe1a6fa106a9201c68000b9dc39e7ff4e67f51f19003b70",
+    "briefs-r3/brief-verification-audit.txt": "4f4450b766c38c4c88fc12e63615886a25ec66a33911c6e819267444fac1167d",
+    "briefs-r3/brief-verification-initial.txt": "8666f89a22f90d338d5973b499c50d61c85e66ff3b34fc85f1805c835c2ab4ad",
+    "record-r3-documentation.md": "24f280101ce5a8120a1333637182edd4e24bb8046e1ba7278abf88c09a98888b",
+    "record-r3-implementation.md": "0acf64d0e5f3d2f05cb7e8781e3ca6d03f0a2141ae78c9139949d8ae3f7738af",
+    "record-r3-retrospective.md": "acd17dfb7e8ac2037734ad9f132af4f28129e084654f0147b8d69cec81c8dab2",
+    "record-r3-verification.md": "264273d630432d74318f6f1fb37648b17f377f3a9106f982ab185360ce2b506d",
+    "renderer-tests.log": "8c59a5768d3525f264cfeb83d039079647bea8f6cbe4fe810f73e0b223c3bf0e",
+    "renderer.sha256": "34a51f73ad1981027a2cc9dc10429fb809e7442ef851b21bb7aa310fbce01265",
+    "report-check-1.json": "e46dcb7625aaabd90f5d7c15c8d69ce88780013cf3905e64fcd0682dc8924727",
+    "results/sr1-documentation-initial.json": "4509cdfe784d99faedfaa9ec86a9e4560a5d4a67395dd1aa942ead188f1a8ae9",
+    "results/sr1-implementation-audit.json": "a4acacd862bddf29c1b78232adedafdd53c280866e3bc753a326763ab3d958d1",
+    "results/sr1-implementation-initial.json": "7ec79cfba6ffdbbbd3bead228efc1ed82f7213c1e85202c0c7e4b109b033283b",
+    "results/sr1-retrospective-audit.json": "4067b0241a1cc96984c965ab39632b0d12ad1750dc1cc6fd22ff6a2fbb28096a",
+    "results/sr1-retrospective-initial.json": "f1cf3588d8fd877fbae72aa1ffef2f632351b006bd9f804fb67fbdb85653d991",
+    "results/sr1-verification-audit.json": "d282bd20a1a0f4329fab429fcb85d2886293b4548eaa586fe2029e64151031c2",
+    "results/sr1-verification-initial.json": "159bf4f07e2a3acd5ee7d9677c877e456409fe53752e98c55f53975f7a097c72",
+    "results/sr2-documentation-initial.json": "801f605f00bbdfdb9fb0860dc625da5ccf94a9d2c01b5ce67d2fbd7de397ab4c",
+    "results/sr2-implementation-audit.json": "f0e3fe4788da570c603f9d41dd880cea49bc9de360340b0cc6218f44e2e6cc84",
+    "results/sr2-implementation-initial.json": "cb6b1c8a22b21a5e662b4f7234ac35ede796fb4ba37190490536ceab821f1459",
+    "results/sr2-retrospective-audit.json": "788b812e4b7ed00dee38a2b01878478b28a6c2b0eebf07d899b4477207176738",
+    "results/sr2-retrospective-initial.json": "9b4c6ede5b967264e6f9cf830014353f3f22a690563a1b23c97968e0bdc9dd36",
+    "results/sr2-verification-audit.json": "199af3fc5d71132d3a399815bf5a89f9fb23c283aa7827d2ce0fd4370a402a7c",
+    "results/sr2-verification-initial.json": "1e3c6e92b6cf66994558e8f9ff8ade1c249f0ba611f454a313d25a4696752d73",
+    "results/sr3-documentation-audit.json": "659c68875eee0aaccba76ab5b083050a877d6933fec2b2a9482a79c355d31877",
+    "results/sr3-documentation-initial.json": "58fa25a52b478e6841d1cc0a40320b2ae045e19f5c4e4ab94192886688697121",
+    "results/sr3-implementation-audit.json": "793965575e67ceb61c8a5849caa8cdbd2f0b8dca358ed0e3d690fa7cca667432",
+    "results/sr3-implementation-initial.json": "cde4e97e20b46b4d29ed4f80a2dd62562b894e8c394c84131ded785e52fd344d",
+    "results/sr3-retrospective-audit.json": "724d799e59ffa9bbd38a997378e6a70a421f182c8f7ae6e16f382a7621da4fb9",
+    "results/sr3-retrospective-initial.json": "c221ca36348f8ac2d62435717df3cfbfb5dfdd67f3b7d24dbc2fd00273ce788d",
+    "results/sr3-verification-audit.json": "8b1f578aa348bdb719a49ea1bc369eefa50fbcbd1d866df346e5652cc172072b",
+    "results/sr3-verification-initial.json": "5334b98843339627c4a780511a01c91fbb1735c4b6af6ca6b61417dca1c9fff9",
+    "sprint-round-r3.json": "284e4977482e6c992a7f3eba0416317062d70808141e3ca40a5a40183255bae9",
+    "sprint-round-r3.receipt.txt": "6ef5f3f1696749f92c98d3d09099933d93f10c1422d0b021d0125d370bb2e054"
+   }
+  },
+  "seedctl.tar.gz": {
+   "sha256": "196e5bace82404b24dcfde168ef343a03682fb830412fc3add5c1b3efcc4f610",
+   "bytes": 99182,
+   "members": {
+    "seedctl/MANIFEST.sha256": "a31a149eccd136f79d324aaa3ea2813c44e2f96f32283b8b448a8d827eae73d5",
+    "seedctl/build.out": "0c3b0a6bf4a3c53de6f4b524ff9a72678ec00bb716fd912ea72aa2f32ad2ff8e",
+    "seedctl/mutated.out": "0486749edc534bcd4d66d96157728455e88d42280d13a56ed7b4551f9465d347",
+    "seedctl/mutation.diff": "b9cdc071a5a7a662a18574f5d37b642815e0a3542af86903e3c1aa7d372d3580",
+    "seedctl/preflight.txt": "3ae8c333853885f9eaef85b8a840e1918769156c2b673cd99cf8ca1357106e02",
+    "seedctl/receipt.txt": "2a2c7cb226ef69a2640e40516df36f95cf211fe5a51df3b4b869c4c734f47e51",
+    "seedctl/restored-1.out": "ff8881c9946bd1277f2f3b7f9cbbc4cc791cb3b36be0a46806bcf4a9d39451bf",
+    "seedctl/restored-2.out": "d07d10bb6b94315caa244ec47a1c9c48763362740e91752e6d48b21543b34c43",
+    "seedctl/restored-3.out": "071bf275a8c241643f0cf7bbb76b6975ab7f4bc14f45dc992040895d580061aa",
+    "seedctl/restored-4.out": "508aec6e6c202939baff175eba65a6648a37daec698a6ffde5724186650c5991",
+    "seedctl/restored-5.out": "34333893878e1280b746f790803074ef70e3222a0c9330ed6e6ff129ebcf9261",
+    "seedctl/restored-6.out": "79a9bb7a22ad7603aec23859c44fecca88ba20cfc2a607f7742550505ba97c29",
+    "seedctl.sh": "9f58fb077c0c23b4e39a71f560d515e123c7ddbb2a7a53f5413d55a695139487"
+   }
+  },
+  "services-r.log.gz": {
+   "sha256": "9a7d59ac4b86a4441f52d56f0598803348ec8cc395e186a0c7e7b68990888c37",
+   "bytes": 120102,
+   "uncompressedSha256": "3d8fe3654395e406f7715686a6ce7a60b2518fb5cb66e51246472879670a90f4"
+  },
+  "services.log.gz": {
+   "sha256": "7564aaacf5739d11346fed04af8c35586d8051a2c9edda9abcfa6dbf519153bf",
+   "bytes": 120272,
+   "uncompressedSha256": "05e24ca8a60a8ac2f623bc433739cffce2d3029e6dd637cd5e043648fa54bdf3"
+  },
+  "timing-summary.json.gz": {
+   "sha256": "ddfea9c8386a8e6afed53c7648ba8577504d4d5cabe26951919e6123168f46a8",
+   "bytes": 966,
+   "uncompressedSha256": "bb35b383d3514f45387dfd39b419ad234ca68e42e4d275f1b7e0459394d8c076"
+  },
+  "versions.txt.gz": {
+   "sha256": "147d5f3c9a4003446ef0e63b553037fe58328368356213441f9cfc8ba59a8c90",
+   "bytes": 202,
+   "uncompressedSha256": "db023947936ed023a47986676795c450105913042c68b6b2b1110f4554b5ac49"
+  }
+ },
+ "innerManifests": {
+  "conform.tar.gz:conform/MANIFEST.sha256": [
+   {
+    "name": "C3r-browser.out",
+    "sha256": "bb90b682c9dbfaf0f97779ecea356d69711718e1c873776bef085697038d7c32",
+    "publishedAs": [
+     "browser-r.log.gz"
+    ]
+   },
+   {
+    "name": "C3r-scanner-timing.json",
+    "sha256": "c5ca6d0b870e549a61936ceda117a9a4105e500ddd34733cd7fa0b57ada21e88",
+    "publishedAs": [
+     "browser-r-scanner-timing.json.gz"
+    ]
+   },
+   {
+    "name": "C4r-services.out",
+    "sha256": "3d8fe3654395e406f7715686a6ce7a60b2518fb5cb66e51246472879670a90f4",
+    "publishedAs": [
+     "services-r.log.gz"
+    ]
+   },
+   {
+    "name": "C9r-build-H0.out",
+    "sha256": "0c3b0a6bf4a3c53de6f4b524ff9a72678ec00bb716fd912ea72aa2f32ad2ff8e",
+    "publishedAs": [
+     "conform.tar.gz:conform/C9r-build-H0.out",
+     "conform.tar.gz:conform/C9r-build-H1.out",
+     "conform.tar.gz:conform/C9r-build-H2.out",
+     "conform2.tar.gz:conform2/C17r-build.out",
+     "conform2.tar.gz:conform2/C9r2-build-H0.out",
+     "conform2.tar.gz:conform2/C9r2-build-H1.out",
+     "conform2.tar.gz:conform2/C9r2-build-H2.out",
+     "mut662-ev.tar.gz:mut662-ev/build-H0.out",
+     "mut662-ev.tar.gz:mut662-ev/build-H1.out",
+     "mut662-ev.tar.gz:mut662-ev/build-H2.out",
+     "seedctl.tar.gz:seedctl/build.out"
+    ]
+   },
+   {
+    "name": "C9r-build-H1.out",
+    "sha256": "0c3b0a6bf4a3c53de6f4b524ff9a72678ec00bb716fd912ea72aa2f32ad2ff8e",
+    "publishedAs": [
+     "conform.tar.gz:conform/C9r-build-H0.out",
+     "conform.tar.gz:conform/C9r-build-H1.out",
+     "conform.tar.gz:conform/C9r-build-H2.out",
+     "conform2.tar.gz:conform2/C17r-build.out",
+     "conform2.tar.gz:conform2/C9r2-build-H0.out",
+     "conform2.tar.gz:conform2/C9r2-build-H1.out",
+     "conform2.tar.gz:conform2/C9r2-build-H2.out",
+     "mut662-ev.tar.gz:mut662-ev/build-H0.out",
+     "mut662-ev.tar.gz:mut662-ev/build-H1.out",
+     "mut662-ev.tar.gz:mut662-ev/build-H2.out",
+     "seedctl.tar.gz:seedctl/build.out"
+    ]
+   },
+   {
+    "name": "C9r-build-H2.out",
+    "sha256": "0c3b0a6bf4a3c53de6f4b524ff9a72678ec00bb716fd912ea72aa2f32ad2ff8e",
+    "publishedAs": [
+     "conform.tar.gz:conform/C9r-build-H0.out",
+     "conform.tar.gz:conform/C9r-build-H1.out",
+     "conform.tar.gz:conform/C9r-build-H2.out",
+     "conform2.tar.gz:conform2/C17r-build.out",
+     "conform2.tar.gz:conform2/C9r2-build-H0.out",
+     "conform2.tar.gz:conform2/C9r2-build-H1.out",
+     "conform2.tar.gz:conform2/C9r2-build-H2.out",
+     "mut662-ev.tar.gz:mut662-ev/build-H0.out",
+     "mut662-ev.tar.gz:mut662-ev/build-H1.out",
+     "mut662-ev.tar.gz:mut662-ev/build-H2.out",
+     "seedctl.tar.gz:seedctl/build.out"
+    ]
+   },
+   {
+    "name": "C9r-mutation.diff",
+    "sha256": "ee8cab6ea9a78ac7eee160024b234d66ca2979d2c0a4150eeb8a2a235c537fec",
+    "publishedAs": [
+     "conform.tar.gz:conform/C9r-mutation.diff",
+     "conform2.tar.gz:conform2/C9r2-mutation.diff",
+     "mut662-ev.tar.gz:mut662-ev/mutation.diff"
+    ]
+   },
+   {
+    "name": "C9r-smoke-mutated.out",
+    "sha256": "5d2af928fcd76211d2a8be28c554d59da338590345382292bceda74e2c3bd57a",
+    "publishedAs": [
+     "conform.tar.gz:conform/C9r-smoke-mutated.out"
+    ]
+   },
+   {
+    "name": "MANIFEST.sha256",
+    "sha256": "6e9d0daeaeb238fa59b9f43036ddb4ccc7d838dba95cad9af0ba70dd1e57459e",
+    "publishedAs": "self-hash, ignore"
+   },
+   {
+    "name": "preflight-C3r.txt",
+    "sha256": "373bd35f56310a97c6f562722b75e9ff4bacd0497e6d3aef32650d117185c529",
+    "publishedAs": [
+     "conform.tar.gz:conform/preflight-C3r.txt"
+    ]
+   },
+   {
+    "name": "preflight-C4r.txt",
+    "sha256": "676839c7c824e21e19e4ed97d2ccee1826b73cf72a36faa1525bf3db24244e97",
+    "publishedAs": [
+     "conform.tar.gz:conform/preflight-C4r.txt"
+    ]
+   },
+   {
+    "name": "preflight-C9r.txt",
+    "sha256": "501d697685143d5efc44ab32072a0ebdd0e6770763ce93b0cc58eb062077bb16",
+    "publishedAs": [
+     "conform.tar.gz:conform/preflight-C9r.txt"
+    ]
+   },
+   {
+    "name": "receipt.txt",
+    "sha256": "546a7b71714340e65a4f30663225736da4e4eadb763a2e21f2f6c0eceda4a016",
+    "publishedAs": [
+     "conform.tar.gz:conform/receipt.txt"
+    ]
+   }
+  ],
+  "seedctl.tar.gz:seedctl/MANIFEST.sha256": [
+   {
+    "name": "MANIFEST.sha256",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "publishedAs": [
+     "c7.tar.gz:c7/status-after-sync.txt",
+     "c7.tar.gz:c7/status-before.txt",
+     "c7.tar.gz:c7/status-end.txt",
+     "c7.tar.gz:c7/work-sync.log",
+     "conform2.tar.gz:conform2/status-C17r-begin.txt",
+     "conform2.tar.gz:conform2/status-C17r-end.txt",
+     "conform2.tar.gz:conform2/status-C17r-restored.txt",
+     "conform2.tar.gz:conform2/status-C3r2-begin.txt",
+     "conform2.tar.gz:conform2/status-C3r2-end.txt",
+     "conform2.tar.gz:conform2/status-C4r2-begin.txt",
+     "conform2.tar.gz:conform2/status-C4r2-end.txt",
+     "conform2.tar.gz:conform2/status-C9r2-begin.txt",
+     "conform2.tar.gz:conform2/status-C9r2-restored.txt"
+    ]
+   },
+   {
+    "name": "build.out",
+    "sha256": "0c3b0a6bf4a3c53de6f4b524ff9a72678ec00bb716fd912ea72aa2f32ad2ff8e",
+    "publishedAs": [
+     "conform.tar.gz:conform/C9r-build-H0.out",
+     "conform.tar.gz:conform/C9r-build-H1.out",
+     "conform.tar.gz:conform/C9r-build-H2.out",
+     "conform2.tar.gz:conform2/C17r-build.out",
+     "conform2.tar.gz:conform2/C9r2-build-H0.out",
+     "conform2.tar.gz:conform2/C9r2-build-H1.out",
+     "conform2.tar.gz:conform2/C9r2-build-H2.out",
+     "mut662-ev.tar.gz:mut662-ev/build-H0.out",
+     "mut662-ev.tar.gz:mut662-ev/build-H1.out",
+     "mut662-ev.tar.gz:mut662-ev/build-H2.out",
+     "seedctl.tar.gz:seedctl/build.out"
+    ]
+   },
+   {
+    "name": "mutated.out",
+    "sha256": "0486749edc534bcd4d66d96157728455e88d42280d13a56ed7b4551f9465d347",
+    "publishedAs": [
+     "seedctl.tar.gz:seedctl/mutated.out"
+    ]
+   },
+   {
+    "name": "mutation.diff",
+    "sha256": "b9cdc071a5a7a662a18574f5d37b642815e0a3542af86903e3c1aa7d372d3580",
+    "publishedAs": [
+     "conform2.tar.gz:conform2/C17r-mutation.diff",
+     "seedctl.tar.gz:seedctl/mutation.diff"
+    ]
+   },
+   {
+    "name": "preflight.txt",
+    "sha256": "3ae8c333853885f9eaef85b8a840e1918769156c2b673cd99cf8ca1357106e02",
+    "publishedAs": [
+     "seedctl.tar.gz:seedctl/preflight.txt"
+    ]
+   },
+   {
+    "name": "receipt.txt",
+    "sha256": "2a2c7cb226ef69a2640e40516df36f95cf211fe5a51df3b4b869c4c734f47e51",
+    "publishedAs": [
+     "seedctl.tar.gz:seedctl/receipt.txt"
+    ]
+   },
+   {
+    "name": "restored-1.out",
+    "sha256": "ff8881c9946bd1277f2f3b7f9cbbc4cc791cb3b36be0a46806bcf4a9d39451bf",
+    "publishedAs": [
+     "seedctl.tar.gz:seedctl/restored-1.out"
+    ]
+   },
+   {
+    "name": "restored-2.out",
+    "sha256": "d07d10bb6b94315caa244ec47a1c9c48763362740e91752e6d48b21543b34c43",
+    "publishedAs": [
+     "seedctl.tar.gz:seedctl/restored-2.out"
+    ]
+   },
+   {
+    "name": "restored-3.out",
+    "sha256": "071bf275a8c241643f0cf7bbb76b6975ab7f4bc14f45dc992040895d580061aa",
+    "publishedAs": [
+     "seedctl.tar.gz:seedctl/restored-3.out"
+    ]
+   },
+   {
+    "name": "restored-4.out",
+    "sha256": "508aec6e6c202939baff175eba65a6648a37daec698a6ffde5724186650c5991",
+    "publishedAs": [
+     "seedctl.tar.gz:seedctl/restored-4.out"
+    ]
+   },
+   {
+    "name": "restored-5.out",
+    "sha256": "34333893878e1280b746f790803074ef70e3222a0c9330ed6e6ff129ebcf9261",
+    "publishedAs": [
+     "seedctl.tar.gz:seedctl/restored-5.out"
+    ]
+   },
+   {
+    "name": "restored-6.out",
+    "sha256": "79a9bb7a22ad7603aec23859c44fecca88ba20cfc2a607f7742550505ba97c29",
+    "publishedAs": [
+     "seedctl.tar.gz:seedctl/restored-6.out"
+    ]
+   }
+  ]
+ },
+ "missingFromPublication": []
+}
