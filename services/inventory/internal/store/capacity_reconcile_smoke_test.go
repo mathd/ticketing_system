@@ -167,7 +167,7 @@ var reconcileSites = []reconcileSite{
 		// (ADR-027).
 		name: "reservation-expiry",
 		seedA: func(t *testing.T, fx reconcileState) uuid.UUID {
-			r, _, err := fx.st.PlaceGroupReservation(fx.ctx, fx.org, fx.slot, 2, "Acme Travel", dbClockOffset(t, fx.db, "1 hour"), "", "staff:amy", "fixture", uuid.NewString())
+			r, _, err := fx.st.PlaceGroupReservation(fx.ctx, fx.org, fx.slot, 2, "Acme Travel", dbNow(t, fx.ctx, fx.db).Add(time.Hour), "", "staff:amy", "fixture", uuid.NewString())
 			if err != nil {
 				t.Fatalf("fixture: group reservation: %v", err)
 			}

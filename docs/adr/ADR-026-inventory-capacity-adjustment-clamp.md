@@ -70,7 +70,8 @@ not resized by a cut — caps are upper bounds — but replacement sets validate
     - `reconcileCapacity` runs (cheaply, guarded by `target_capacity IS NOT NULL`) inside
       release/expiry transactions — a small hot-path cost for a settled materialized row.
       It also leaves the pool row unchanged while the pool has a lapsed `held` claim that no
-      sweep has expired, because a lagging finalize can still confirm that claim
+      sweep has expired, because a lagging finalize can still confirm such a claim when it is
+      a buyer hold (the guard covers lapsed reservations conservatively)
       ([ADR-010 TKT-674 amendment](./ADR-010-postgres-claim-transaction.md#amendment--the-lapsed-hold-guard-lives-in-reconcilecapacity-tkt-674-2026-12-19)).
     - `capacity = 0` remains unrepresentable by decision: stopping all sales is closure's job
       (TKT-75), not a capacity of zero.

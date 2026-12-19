@@ -272,11 +272,12 @@ matches: it is live demand. The check runs under the pool lock that each caller 
 `now()` just before. `expireSeatedReplay` no longer runs its own query; its replayed claim does
 not match, because its first write moved that claim to `expired`.
 
-**The schedule.** A finalize that is already queued on the pool lock before the reconciler takes
-it goes first and is safe: it finalizes the claim, and the reconcile then counts it as live. The
-defect needs a `Transition` that finalizes claim B to BEGIN before B's expiry and to request the
-pool lock after the reconciler did. The reconciler then sees B `held` and elapsed, so
-`liveClaims` does not count it. Before TKT-674 the reconcile stored the lower capacity and
+**The schedule.** If the `Transition` F that finalizes buyer claim B gets the pool lock before
+the reconciler R, the schedule is safe: F moves B to `finalizing`, and R then counts B as live.
+The defect needs three things: F begins before B's expiry, R begins at or after B's expiry, and
+R gets the pool lock before F. The order in which F and R request the lock does not decide this,
+because a third transaction can hold the lock while both wait. R then sees B `held` and elapsed,
+so `liveClaims` does not count it. Before TKT-674 the reconcile stored the lower capacity and
 cleared the target. The `Transition` then took the pool lock and admitted B on its
 transaction-start time ([ADR-024](ADR-024-channel-allocations.md), on purpose), so B was
 finalized and confirmed above the stored capacity.
@@ -314,22 +315,26 @@ finalized and confirmed above the stored capacity.
   capacity after its sweep, so it returned `capacity_before` 1, not the 2 that staff saw, and
   recorded 1 in `claim_history.quantity`.
 
-**Settle rule.** A kept cut settles only in a transaction that reconciles while the pool has no
-lapsed `held` claim, or sweeps first, and then commits. A rollback settles nothing: a fresh hold
+**Settle rule.** A kept cut settles in a later transaction that reconciles while the pool has no
+lapsed `held` claim and then commits: after a sweep, or after the last lapsed claim was expired on
+its own (for example a group reservation that `DrawDownGroupReservation` expires). A rollback settles nothing: a fresh hold
 that sweeps and is then refused rolls back its sweep. This replaces the "every fresh hold
 settles a kept cut" consequence that the TKT-674 shaping recorded.
 
 **Consequences.**
 
 - A lapsed group reservation, or a lapsed hold that no checkout will ever finalize, also keeps
-  the cut until a committed sweep. The guard cannot know whether a lagging finalize exists.
+  the cut until a committed transaction reconciles with no lapsed `held` claim left. Only a buyer
+  claim can enter the finalize path of `Transition`, so the guard keeps the cut for a lapsed
+  reservation conservatively: it does not check the claim kind, and it cannot know whether a
+  lagging finalize exists.
 - A kept cut can stay stored for a long time while a cut drains, because a refused fresh hold
   rolls back its sweep. The stored capacity then stays above demand, which is the safe side:
   admission and effective capacity derive from `liveClaims`. Before TKT-674 a release or a
   refund settled the row at once.
 - While the cut is kept, the staff availability read returns the stored `target_capacity`.
-- Each reconcile does one more probe of the `claims_pool_status_expiry` index. It is not
-  measured.
+- Each reconcile runs one more existence check. It can use the existing
+  `claims_pool_status_expiry` index. Its cost is not measured.
 
 **Rejected options.**
 

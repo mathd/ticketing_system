@@ -109,16 +109,18 @@ func effectiveCapacity(capacity int32, target sql.NullInt32, confirmed, held int
 //
 // It leaves the pool row unchanged while the pool has a 'held' claim whose expiry has
 // elapsed and that no sweep has marked 'expired' yet. liveClaims does not count that
-// claim as demand, but a Transition that began before the expiry and requests the pool
-// lock after this transaction can still finalize and confirm it: Transition decides
-// expiry on transaction-start time (ADR-024). Had the cut settled first, confirmed demand
+// claim as demand, but when it is a buyer hold, a Transition that began before the
+// expiry and gets the pool lock after this transaction can still finalize and confirm it:
+// Transition decides expiry on transaction-start time (ADR-024). A lapsed reservation
+// cannot be finalized; the check keeps the cut for it conservatively. Had the cut settled first, confirmed demand
 // could go above the stored capacity (the ADR-026 clamp). The check uses now(), the same
 // clock as liveClaims in this statement. A claim with no expiry (an operational hold,
 // ADR-023) never matches, because it is live demand. In sweepExpired the check matches
 // nothing, because the sweep expired those claims on the same now() just before.
 //
 // A kept cut settles in a later transaction that reconciles while the pool has no such
-// claim, or sweeps first, and commits (ADR-010 TKT-674 amendment).
+// claim (after a sweep, or after the last one expired on its own) and commits (ADR-010
+// TKT-674 amendment).
 func reconcileCapacity(ctx context.Context, tx *sql.Tx, pool uuid.UUID) error {
 	_, err := tx.ExecContext(ctx, `UPDATE inventory_pools p SET
 			capacity=GREATEST(p.target_capacity, p.confirmed_quantity + d.held),
