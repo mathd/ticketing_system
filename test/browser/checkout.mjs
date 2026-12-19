@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { enrolScanner, provisionAdmin, resultRecorder } from './lib/support.mjs';
+import { enrolScanner, provisionAdmin, resultRecorder, sql } from './lib/support.mjs';
 import { publishOffer, waitForAvailability, waitForOffer } from './lib/checkout-offer.mjs';
 
 const BASE = process.env.BASE ?? 'http://localhost:18080';
@@ -15,6 +15,8 @@ const ACCESS = process.env.ACCESS_CONTAINER;
 const CATALOG = process.env.CATALOG_CONTAINER;
 if (!ACCESS) throw new Error('ACCESS_CONTAINER is unset. Run this spec through ./scripts/browser.sh');
 if (!CATALOG) throw new Error('CATALOG_CONTAINER is unset. Run this spec through ./scripts/browser.sh');
+const PG = process.env.POSTGRES_CONTAINER;
+if (!PG) throw new Error('POSTGRES_CONTAINER is unset. Run this spec through ./scripts/browser.sh');
 
 const FIXTURE_CAPACITY = 2;
 const stamp = Date.now();
@@ -416,6 +418,7 @@ try {
   // no invalid-token choice, so a route scoped to the exact same-origin POST /checkout
   // changes only `payment_token`. The real bridge, gateway, Commerce, Inventory and fake
   // PSP then produce the real coded 400, which Commerce sends only after a 200 release.
+  const baseOrigin = new URL(BASE).origin;
   const invalidTokenContext = await browser.newContext({ baseURL: BASE });
   try {
     const invalidTokenPage = await invalidTokenContext.newPage();
@@ -436,7 +439,6 @@ try {
       reserveLabel: 'Reserve',
     });
 
-    const baseOrigin = new URL(BASE).origin;
     let rewroteCheckout = 0;
     let originalCheckout = {};
     let rewrittenCheckout = {};
@@ -584,6 +586,164 @@ try {
     }
   } finally {
     await invalidTokenContext.close();
+  }
+
+  // TKT-610. A checkout replay of an order that recovery refunded answers 402
+  // `{order_id, status: "refunded", replay: true}`. The refunded state is staged with SQL,
+  // as in smoke/psp_recovery_test.go: a real captured-then-claim-gone order needs a
+  // mid-protocol crash the composed stack cannot stage. The first POST goes to the real
+  // stack through route.fetch() and the page receives the bridge's lost-hop 503, so the
+  // island keeps the hold. The replay is a browser-submitted POST through the storefront
+  // bridge, the gateway and commerce.
+  const refundedContext = await browser.newContext({ baseURL: BASE });
+  try {
+    const refundedPage = await refundedContext.newPage();
+    const refundedOffer = await publishOffer(refundedPage, check, {
+      identifier,
+      password,
+      capacity: 1,
+      nameEn: `Browser refunded replay ${stamp}`,
+      nameFr: `Relance remboursée ${stamp}`,
+      startsAt,
+      timezone: 'UTC',
+    });
+    await waitForOffer(refundedPage, {
+      eventId: refundedOffer.eventId,
+      performanceId: refundedOffer.performanceId,
+      capacity: 1,
+      locale: 'en',
+      reserveLabel: 'Reserve',
+    });
+
+    const isCheckout = (url) => url.origin === baseOrigin && url.pathname === '/checkout';
+    const intercepted = [];
+    await refundedPage.route(isCheckout, async (route) => {
+      const request = route.request();
+      if (request.method() !== 'POST' || intercepted.length > 0) {
+        await route.continue();
+        return;
+      }
+      const record = {
+        key: request.headers()['idempotency-key'] ?? '',
+        body: request.postData() ?? '',
+        status: 0,
+        text: '',
+      };
+      intercepted.push(record);
+      const upstream = await route.fetch();
+      record.status = upstream.status();
+      record.text = await upstream.text();
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        headers: { 'cache-control': 'no-store' },
+        body: JSON.stringify({ error: 'the payment outcome is unknown; it is being checked' }),
+      });
+    });
+
+    await reserve(refundedPage, 'refunded replay');
+    await refundedPage.getByLabel('Fake payment').selectOption('fake-decline');
+    const checkoutResponse = () => refundedPage.waitForResponse((response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).origin === baseOrigin &&
+      new URL(response.url()).pathname === '/checkout');
+    const live = refundedPage.locator('span[aria-live="polite"]');
+    const liveText = async () => ((await live.textContent()) ?? '').trim();
+    const checking = /^Payment status is being checked \d+s$/;
+
+    const lostPromise = checkoutResponse();
+    await refundedPage.getByRole('button', { name: /^Pay / }).click();
+    const lost = await lostPromise;
+    let first = null;
+    try {
+      first = JSON.parse(intercepted[0]?.text ?? '');
+    } catch {
+      // Not JSON: the check below reports it.
+    }
+    check(
+      'refunded replay: the real first checkout answers 402 declined',
+      intercepted.length === 1 && intercepted[0].status === 402 && first?.status === 'declined',
+      JSON.stringify(intercepted),
+    );
+    check('refunded replay: the island receives the lost-hop 503', lost.status() === 503, `${lost.status()}`);
+    let checkingText = '';
+    try {
+      await refundedPage.waitForFunction(
+        (pattern) => new RegExp(pattern).test(
+          document.querySelector('span[aria-live="polite"]')?.textContent?.trim() ?? ''),
+        checking.source,
+      );
+      checkingText = await liveText();
+    } catch (error) {
+      checkingText = `${await liveText()} (${error instanceof Error ? error.message : String(error)})`;
+    }
+    const formsWhileChecking = await refundedPage.locator('.checkout-form').count();
+    check(
+      'refunded replay: the island keeps the hold and says the payment is being checked',
+      checking.test(checkingText) && formsWhileChecking === 1,
+      JSON.stringify({ checkingText, formsWhileChecking }),
+    );
+
+    const orderId = typeof first?.order_id === 'string' ? first.order_id : '';
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(orderId)) {
+      throw new Error(`refunded replay: the first checkout returned no order id: ${intercepted[0]?.text}`);
+    }
+    const staged = sql(PG, 'commerce',
+      `UPDATE orders SET status='refunded', terminal_outcome=NULL WHERE id='${orderId}' AND status='declined' RETURNING id`);
+
+    await refundedPage.unroute(isCheckout);
+    const replayPromise = checkoutResponse();
+    await refundedPage.getByRole('button', { name: /^Pay / }).click();
+    const replay = await replayPromise;
+    const replayText = await replay.text();
+    let replayBody = null;
+    try {
+      replayBody = JSON.parse(replayText);
+    } catch {
+      // Not JSON: the check below reports it.
+    }
+    const detached = await refundedPage.locator('.checkout-form')
+      .waitFor({ state: 'detached' }).then(() => true, () => false);
+
+    const stagedLines = staged.split('\n').filter((line) => line.trim() !== '');
+    check(
+      'refunded replay: exactly one declined order is staged as refunded',
+      stagedLines.length === 1 && stagedLines[0].trim() === orderId,
+      JSON.stringify({ staged, orderId }),
+    );
+    const replayKey = replay.request().headers()['idempotency-key'] ?? '';
+    const replayPost = replay.request().postData() ?? '';
+    check(
+      'refunded replay: the replay sends the same Idempotency-Key and a byte-identical body',
+      intercepted[0].key !== '' && intercepted[0].body !== '' &&
+        replayKey === intercepted[0].key && replayPost === intercepted[0].body,
+      JSON.stringify({ first: intercepted[0].key, replayKey, firstBody: intercepted[0].body, replayPost }),
+    );
+    check(
+      'refunded replay: the replay answers 402 refunded with replay true',
+      replay.status() === 402 && replayBody?.status === 'refunded' && replayBody?.replay === true &&
+        replayBody?.order_id === orderId,
+      `${replay.status()} ${replayText}`,
+    );
+    const refunded = 'Your payment was refunded and your order was not completed. Please select your tickets again.';
+    const rendered = await liveText();
+    check(
+      'refunded replay: shows the exact refunded copy with no countdown',
+      rendered === refunded,
+      JSON.stringify({ rendered, detached }),
+    );
+    check(
+      'refunded replay: the refunded copy is visible',
+      (await live.isVisible()) && (await liveText()) === refunded,
+      await liveText(),
+    );
+    check('refunded replay: closes the checkout form', (await refundedPage.locator('.checkout-form').count()) === 0);
+    check(
+      'refunded replay: enables Reserve',
+      await refundedPage.getByRole('button', { name: 'Reserve', exact: true }).isEnabled(),
+    );
+  } finally {
+    await refundedContext.close();
   }
 } finally {
   await browser.close();

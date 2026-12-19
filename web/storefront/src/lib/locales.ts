@@ -147,6 +147,10 @@ const ENGLISH_UI_STRINGS = {
     orderConfirmed: 'Order confirmed',
     viewMyTickets: 'View my tickets',
     paymentDeclined: 'Payment declined — try again',
+    // Only for commerce's 402 with `status: "refunded"` and an order id (TKT-610): recovery
+    // refunded a captured payment and released the claim, so the buyer must reserve again.
+    // The copy makes no promise about when the refund arrives.
+    paymentRefunded: 'Your payment was refunded and your order was not completed. Please select your tickets again.',
     // Only for commerce's 408 with `status: "timeout"` and an order id (TKT-503): commerce
     // released the checkout, so the buyer must reserve again. The copy makes no charge
     // claim (owner decision D5).
@@ -292,6 +296,7 @@ const FRENCH_UI_STRINGS = {
     orderConfirmed: 'Commande confirmée',
     viewMyTickets: 'Voir mes billets',
     paymentDeclined: 'Paiement refusé — réessayez',
+    paymentRefunded: 'Votre paiement a été remboursé et votre commande n’a pas abouti. Veuillez sélectionner de nouveau vos billets.',
     paymentNotCompleted: "Votre commande n'a pas abouti. Veuillez sélectionner de nouveau vos billets.",
     serviceUnavailable: 'Service indisponible',
     paymentChecking: 'Vérification du paiement en cours',

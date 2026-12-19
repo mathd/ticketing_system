@@ -807,6 +807,10 @@ describe('a confirmed checkout stays confirmed', () => {
 describe('a released checkout says the order was not completed', () => {
   const NOT_COMPLETED = 'Your order was not completed. Please select your tickets again.';
   const DECLINED = 'Payment declined — try again';
+  const REFUNDED = 'Your payment was refunded and your order was not completed. Please select your tickets again.';
+  const REFUNDED_BODY = { order_id: ORDER, status: 'refunded', replay: true };
+  // `replay` is optional in the OrderFailure schema (services/commerce/api/openapi.yaml).
+  const REFUNDED_NO_REPLAY = { order_id: ORDER, status: 'refunded' };
   const RELEASED = { order_id: ORDER, status: 'timeout', replay: false, error: 'payment timed out' };
   const HOLD_MS = 1_000;
 
@@ -855,6 +859,29 @@ describe('a released checkout says the order was not completed', () => {
 
     await advance(HOLD_MS + 250);
     expect.soft(liveText(), 'past the old hold deadline').toBe(NOT_COMPLETED);
+    expect.soft(checkoutForms(), 'checkout forms past the old hold deadline').toBe(0);
+    expect(reserveButton().disabled, 'Reserve past the old hold deadline').toBe(false);
+  });
+
+  // TKT-610. A refunded 402 ends the hold like every 402. Its body has no `replay`
+  // field, so a guard that requires `replay` fails here.
+  it('stops the countdown after a refunded 402 and keeps the exact copy past the old deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    const stub = purchaseFetch(() => new Response(JSON.stringify(REFUNDED_NO_REPLAY), { status: 402 }), shortHold);
+    mountGA(stub);
+    await act(async () => { fireEvent.click(reserveButton()); });
+    await until(() => screen.queryByRole('button', { name: /^Pay / }) !== null, 'the Pay button');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Pay / })); });
+    await until(() => keysFor(stub, '/checkout').length === 1 && !reserveButton().disabled, 'the checkout answer');
+
+    // Exact: no countdown suffix after the copy.
+    expect.soft(liveText(), 'right after the refunded 402').toBe(REFUNDED);
+    expect.soft(checkoutForms(), 'checkout forms right after the refunded 402').toBe(0);
+    expect.soft(reserveButton().disabled, 'Reserve right after the refunded 402').toBe(false);
+    expect.soft(vi.getTimerCount(), 'countdown intervals right after the refunded 402').toBe(0);
+
+    await advance(HOLD_MS + 250);
+    expect.soft(liveText(), 'past the old hold deadline').toBe(REFUNDED);
     expect.soft(checkoutForms(), 'checkout forms past the old hold deadline').toBe(0);
     expect(reserveButton().disabled, 'Reserve past the old hold deadline').toBe(false);
   });
@@ -928,6 +955,7 @@ describe('a released checkout says the order was not completed', () => {
   it.each([
     ['402', { order_id: ORDER, status: 'declined', replay: false }, 402, DECLINED, 'fake-decline', '402'],
     ['400 invalid_payment_token', INVALID_TOKEN, 400, NOT_COMPLETED, null, 'the coded 400'],
+    ['a refunded 402', REFUNDED_BODY, 402, REFUNDED, null, 'the refunded 402'],
   ])('uses a fresh reserve key after %s for the same GA quantity', async (_name, checkoutBody, checkoutStatus, text, payment, refusal) => {
     const stub = retryAfter402Fetch(false, checkoutBody, checkoutStatus);
     mountGA(stub);
@@ -961,7 +989,7 @@ describe('a released checkout says the order was not completed', () => {
   });
 
   it.each([
-    ['402', { order_id: ORDER, status: 'refunded', replay: true }, 402, DECLINED, '402'],
+    ['a refunded 402', REFUNDED_BODY, 402, REFUNDED, 'the refunded 402'],
     ['400 invalid_payment_token', INVALID_TOKEN, 400, NOT_COMPLETED, 'the coded 400'],
   ])('uses a fresh reserve key after %s for the same seated selection', async (_name, checkoutBody, checkoutStatus, text, refusal) => {
     const stub = retryAfter402Fetch(true, checkoutBody, checkoutStatus);
@@ -997,6 +1025,8 @@ describe('a released checkout says the order was not completed', () => {
     ['a 408 with another status', 408, () => JSON.stringify({ ...RELEASED, status: 'failed' })],
     ['a 408 with a numeric order id', 408, () => JSON.stringify({ ...RELEASED, order_id: 42 })],
     ['the released body on HTTP 500', 500, () => JSON.stringify(RELEASED)],
+    ['the refunded body on HTTP 408', 408, () => JSON.stringify(REFUNDED_BODY)],
+    ['the refunded body on HTTP 500', 500, () => JSON.stringify(REFUNDED_BODY)],
   ])('keeps the hold and replays the same checkout for %s', async (_name, status, body) => {
     const stub = purchaseFetch(() => new Response(body(), { status }));
     mountGA(stub);
@@ -1099,6 +1129,36 @@ describe('a released checkout says the order was not completed', () => {
 
     await waitFor(() => expect(liveText()).toBe('Payment declined — try again'));
     expect(screen.queryByText(NOT_COMPLETED)).toBeNull();
+    expect(checkoutForms()).toBe(0);
+  });
+
+  // TKT-610. Only an object body with the exact status "refunded" and a string order id
+  // shows the refunded copy. Every other 402 keeps the decline copy of its locale.
+  const declinedCopy = { en: DECLINED, fr: 'Paiement refusé — réessayez' } as const;
+  const reserveName = { en: 'Reserve', fr: 'Réserver' } as const;
+  const payName = { en: /^Pay /, fr: /^Payer / } as const;
+  const FIRST_DECLINE = { order_id: ORDER, status: 'declined', replay: false };
+
+  it.each([
+    ['en', 'a body that is not JSON', (): string => '<html>Bad Gateway</html>'],
+    ['en', 'JSON null', (): string => 'null'],
+    ['en', 'a first decline', (): string => JSON.stringify(FIRST_DECLINE)],
+    ['fr', 'a first decline', (): string => JSON.stringify(FIRST_DECLINE)],
+    ['en', 'a replayed decline', (): string => JSON.stringify({ order_id: ORDER, status: 'declined', replay: true })],
+    ['en', 'status Refunded', (): string => JSON.stringify({ ...REFUNDED_BODY, status: 'Refunded' })],
+    ['en', 'status refunded with a trailing space', (): string => JSON.stringify({ ...REFUNDED_BODY, status: 'refunded ' })],
+    ['en', 'no status', (): string => JSON.stringify({ order_id: ORDER, replay: true })],
+    ['en', 'an unknown status', (): string => JSON.stringify({ order_id: ORDER, status: 'invalid_instrument', replay: false })],
+    ['en', 'a refunded body with no order_id', (): string => JSON.stringify({ status: 'refunded', replay: true })],
+    ['en', 'a refunded body with a numeric order_id', (): string => JSON.stringify({ ...REFUNDED_BODY, order_id: 42 })],
+  ] as const)('keeps the decline copy (%s) for a 402 with %s', async (locale, _name, body) => {
+    const stub = purchaseFetch(() => new Response(body(), { status: 402 }));
+    vi.stubGlobal('fetch', stub);
+    render(<HoldPicker organizerId={ORG} ticketTypeId={TT} locale={locale} />);
+    fireEvent.click(screen.getByRole('button', { name: reserveName[locale] }));
+    fireEvent.click(await screen.findByRole('button', { name: payName[locale] }));
+
+    await waitFor(() => expect(liveText()).toBe(declinedCopy[locale]));
     expect(checkoutForms()).toBe(0);
   });
 });
