@@ -317,7 +317,7 @@ finalized and confirmed above the stored capacity.
 **Settle rule.** A kept cut settles only in a transaction that reconciles while the pool has no
 lapsed `held` claim, or sweeps first, and then commits. A rollback settles nothing: a fresh hold
 that sweeps and is then refused rolls back its sweep. This replaces the "every fresh hold
-settles a kept cut" consequence of TKT-674 shaping decision D1.
+settles a kept cut" consequence that the TKT-674 shaping recorded.
 
 **Consequences.**
 
