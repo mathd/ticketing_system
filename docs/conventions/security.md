@@ -89,7 +89,7 @@ suppress. An entry with no finding would also hide a later change to the advisor
 
 - **The advisory.** CVE-2026-93748 is GHSA-ch52-4w7c-c8xp. It concerns the `max-stale` handling.
   The advisory lists affected versions through 4.2.0 and lists no patched version. (`pnpm audit`
-  shows ">=4.2.1" as patched. It derives that value from the affected range.) Astro 7.4.14 resolves
+  shows ">=4.2.1" as patched. It derives that value from the affected range.) Astro 7.5.1 resolves
   4.3.0. The scanners do not report 4.3.0. The TKT-504 code review executed a probe against 4.3.0.
   With `max-stale` in the request, the cache policy returned the cached response, with its
   `Set-Cookie` headers, although the response had a zero cache lifetime. We treat 4.3.0 as
@@ -101,14 +101,18 @@ suppress. An entry with no finding would also hide a later change to the advisor
   the redirect targets. The TKT-504 code review executed the loader with empty allowlists: it
   fetched the URL and made a `CachePolicy`. Astro calls only `new CachePolicy()`, `storable()` and
   `timeToLive()`. It does not call `evaluateRequest()`, which holds the `max-stale` logic. We read
-  this in the Astro 7.4.14 and `http-cache-semantics` 4.3.0 code. We did not execute it.
-- **The runtime images.** The built `dist` of the back office and the storefront contains no copy of
-  the package. The runtime images ship `dist` only.
+  this in the Astro 7.5.1 and `http-cache-semantics` 4.3.0 code. We did not execute it.
+- **The runtime images.** In the built `dist` of the back office and the storefront, a search of
+  every file found neither the package name nor its code signatures: the class name `CachePolicy`,
+  the string `rfc7234 5.5.4` and the three error strings `Invalid serialization`,
+  `Request headers missing` and `Response headers missing` from the 4.3.0 source. The storefront
+  image ships `dist` only. The back-office image also ships `start.mjs` and `credentials.mjs`
+  (`web/backoffice/Dockerfile`); neither file imports the package.
 - **The guard.** `make check-astro-image-premise` runs `scripts/check-astro-image-premise.mjs` in
   `make check`. The guard evaluates each app config two times: with `NODE_ENV` unset, and with
   `NODE_ENV=production`. `astro build` sets `NODE_ENV=production` before it loads the config, but
-  only when `NODE_ENV` is unset or empty. It keeps a value that is not empty (Astro 7.4.14
-  `dist/core/util.js:88-92`, called at `dist/core/build/index.js:37`). The production Dockerfiles
+  only when `NODE_ENV` is unset or empty. It keeps a value that is not empty (Astro 7.5.1
+  `dist/core/util.js:88-92`, called at `dist/core/build/index.js:39`). The production Dockerfiles
   set `NODE_ENV=production` only in the runtime stage (`web/backoffice/Dockerfile:16`,
   `web/storefront/Dockerfile:17`). The build stage does not set it. The pinned `node` base images
   do not set it (we ran them). Thus `astro build` in the image loads the config with
@@ -118,7 +122,7 @@ suppress. An entry with no finding would also hide a later change to the advisor
   pipeline, imports `http-cache-semantics`, or imports a module under `astro/dist/`. The last rule
   exists because the loader does not check the initial URL. The guard does not run the hooks of the
   allowed integration and adapter. We read the hooks of `@astrojs/react` 7.1.9 and `@astrojs/node`
-  11.1.15. They add no remote image domains or patterns. We did not execute them. The guard does not
+  11.2.0. They add no remote image domains or patterns. We did not execute them. The guard does not
   read dependency code. The guard detects honest drift: a change that starts to use Astro image
   optimization without knowledge of this risk. It does not stop a writer who changes the config or
   the imports to evade it. That writer can also remove the guard. The script lists its other limits.

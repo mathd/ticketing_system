@@ -44,10 +44,20 @@ existing volumes, an ADR-007 amendment, and a new check of the PostgreSQL ADR cl
   `oapi-codegen` moves. Since TKT-675 the OpenTelemetry OTLP exporters import `cenkalti/backoff/v7`,
   and the `// indirect` requirement is on `backoff/v7`. `backoff/v5` is not in the build list. v7 is
   the newest path. A v6 path exists, but no exporter uses it.
-- **Hold: `golang.org/x/net` v0.64.0 and `golang.org/x/crypto` v0.60.0 (TKT-671).** These are not
-  the latest releases (v0.65.0 and v0.61.0). The latest releases also raise `golang.org/x/sys` and
-  `golang.org/x/text`, and those changes are outside the TKT-671 boundary. A later dependency
-  update can raise these modules together.
+- **Go module versions and holds (TKT-682, 2026-12-19).** `golang.org/x/net` is at v0.65.0, the
+  latest release, with its companions `golang.org/x/sys` v0.51.0 and `golang.org/x/text` v0.45.0
+  in all eight modules. `golang.org/x/crypto` is held at v0.61.0: v0.62.0 is a new minor release
+  outside the TKT-682 selection. `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`
+  is held at v0.72.0: v0.73.0 adds `url.query` to server spans and does not redact `token`, so a
+  storefront span for `/<locale>/account/reset-password?token=...` would export the raw
+  password-reset token (TKT-682 finding R1, follow-up TKT-686).
+- **kin-openapi v0.154.0 accepts lowercase `t` and `z` in `date-time` (TKT-682).** The `date-time`
+  format check follows RFC 3339 §5.6, so the contract validator now accepts `2026-01-02t03:04:05z`.
+  The request bodies with `date-time` fields (catalog `POST /performances`, inventory
+  `POST /internal/group-reservations` and `PUT /internal/slots/{id}/channel-allocations`, payments
+  `POST /internal/facts`) decode them into `time.Time`, and Go's `time.Time` JSON decoding refuses
+  the lowercase form. An otherwise valid, authorized request in that form now passes the
+  validator and gets the handler's 400 instead of the validator's 400.
 - **npm comes with the Node image (TKT-596).** The web Dockerfiles install pnpm with the npm bundled
   in `node:26.13.1-alpine3.24` (npm 11.20.0). npm is not pinned on its own: it moves with the Node
   image pin.
@@ -61,8 +71,9 @@ upstream tag moves.
 
 Dependabot checks all eight Go modules, the root pnpm workspace, GitHub Actions, Compose, and every
 Dockerfile directory weekly. The Go modules have a `go-shared` cross-directory group by dependency
-name for direct declarations; hosted proof is pending (see
-[ADR-035](../adr/ADR-035-go-module-dependency-declarations.md), amendment TKT-663). An update PR must preserve both the human-readable version and its
+name for direct declarations; hosted proof is pending: the COS 6 procedure applied to #657 to
+#661 on 2026-12-19 left it open (see [ADR-035](../adr/ADR-035-go-module-dependency-declarations.md),
+amendment TKT-663 and its TKT-682 result). An update PR must preserve both the human-readable version and its
 matching immutable digest or SHA. Verify the pair against the upstream project's official registry
 or release before merging; do not copy a digest between architecture-specific and multi-platform
 manifests.
@@ -86,18 +97,21 @@ import a dependency should not pin it.
 
 Dependabot `gomod` has one group, `go-shared`, with `group-by: dependency-name` (TKT-663, ADR-035
 §Amendment). The configured intent is one PR for each dependency, across the directories that
-declare that dependency directly. Grouping decided, hosted proof pending: no hosted Dependabot run
-has shown this yet. The sampled Dependabot `gomod` PR titles did not target a directory where the
-dependency is only `// indirect`. But a PR can also change `// indirect` rows in the module that
-it targets: #608 raised an `// indirect` `otel` row in access (ADR-035 records the evidence).
-Thus a PR for a mixed dependency (direct in some modules, `// indirect` in others, for example
-`otel`) can leave the `// indirect` declarations in the other directories at the old version.
-That is a prediction, not a proven result. Without the group, Dependabot opened one PR for each
-dependency in each directory. A PR that leaves a shared declaration at two versions **will fail
-the gate** at `check-dep-drift` until the siblings are raised. This can occur for a mixed
-dependency, and for an ungrouped PR that bumps a dependency that two or more modules declare. A
-dependency that only one module declares cannot fail that check. That is the check working: add a
-`go work sync` commit to the PR.
+declare that dependency directly. Grouping decided, hosted proof pending: hosted grouping is
+unproven until ADR-035 COS 6 is met, and the hosted runs of 2026-12-14 and 2026-12-15 did not meet
+it (S-10, TKT-682). The five PRs that Dependabot opened on 2026-12-15 showed this, as observations of those PRs
+only: #657
+(kin-openapi, all-direct) changed seven directories in one PR and passed `check-dep-drift`. #660
+(otelslog) and #661 (otelhttp), both mixed dependencies, passed it with no companion change; they
+also raised the `// indirect` rows in directories that do not declare the dependency directly.
+#658 (`golang.org/x/net`) and #659 (`golang.org/x/crypto`) failed it: their new versions require
+newer companions (`x/crypto`, `x/sys`, `x/text`), and a directory that declares a companion but not
+the updated dependency kept the old companion version. ADR-035 records the evidence. Without the
+group, Dependabot opened one PR for each dependency in each directory. A PR that leaves a shared
+declaration at two versions **will fail the gate** at `check-dep-drift` until the siblings are
+raised. This can occur for a mixed dependency, and for an ungrouped PR that bumps a dependency
+that two or more modules declare. A dependency that only one module declares cannot fail that
+check. That is the check working: add a `go work sync` commit to the PR.
 
 ## Go HTTP conventions (TKT-25 plan gate, 2026-07-12)
 
