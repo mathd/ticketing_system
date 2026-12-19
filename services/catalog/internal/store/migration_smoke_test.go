@@ -40,13 +40,16 @@ const (
 	versionBeforeChannelRevision    = 24 // roll 0025_channel_revision down (TKT-325)
 )
 
+// migrationSubtestBudget limits one subtest of the rollback-guard test: its
+// schema, its migrations and its queries. newDB starts one budget for each
+// subtest, so a slow subtest cannot use up the time of later ones (TKT-677).
+const migrationSubtestBudget = 60 * time.Second
+
 func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	dsn := os.Getenv("CATALOG_MIGRATION_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("CATALOG_MIGRATION_TEST_DATABASE_URL is not set")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
 	admin, err := sql.Open("pgx", dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -57,8 +60,17 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	newDB := func(t *testing.T) (*sql.DB, *goose.Provider) {
+	newDB := func(t *testing.T) (context.Context, *sql.DB, *goose.Provider) {
 		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), migrationSubtestBudget)
+		t.Cleanup(func() {
+			// A refusal check accepts any error, the deadline included, so a
+			// subtest that used up its budget fails here.
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				t.Errorf("subtest used up its %s budget", migrationSubtestBudget)
+			}
+			cancel()
+		})
 		schema := "catalog_migration_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
 		if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
 			t.Fatal(err)
@@ -73,11 +85,11 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return db, provider
+		return ctx, db, provider
 	}
 
 	t.Run("rollback succeeds without archived rows", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -101,7 +113,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	})
 
 	t.Run("festival migration installs capacity-group integrity constraints and index", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -128,7 +140,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	})
 
 	t.Run("festival rollback guard preserves schema", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -171,7 +183,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	})
 
 	t.Run("festival membership requires matching organizer", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -200,7 +212,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	})
 
 	t.Run("only festival days may carry a capacity group", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -224,7 +236,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	})
 
 	t.Run("series and season rollback guard preserves schema", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -252,7 +264,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	})
 
 	t.Run("existing performance backfills to kind performance", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -279,7 +291,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	})
 
 	t.Run("typed-slot CHECK constraints reject invalid rows", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -325,7 +337,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 		}
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
-				db, provider := newDB(t)
+				ctx, db, provider := newDB(t)
 				if _, err := provider.Up(ctx); err != nil {
 					t.Fatal(err)
 				}
@@ -360,7 +372,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	})
 
 	t.Run("rollback refuses non-performance slots without partial DDL", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -395,7 +407,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	})
 
 	t.Run("0010 down refuses a seated performance", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -438,7 +450,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 		// organizer or another venue must be UNREPRESENTABLE — the composite FK
 		// (seat_map_id, organizer_id, venue_id) -> seat_maps(id, organizer_id,
 		// venue_id) makes it fail, exactly as the festival capacity-group FK does.
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -480,7 +492,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	})
 
 	t.Run("0010 down refuses a published seat map", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -507,7 +519,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	})
 
 	t.Run("rollback refuses archived rows without partial DDL", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -553,7 +565,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	// the test's private copy would still have raised. Caught at ai-review. A
 	// rollback guard can only be proved by rolling back.
 	t.Run("0016 down refuses to discard fee rules", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -591,7 +603,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	// wall: with no fee rows the rollback SUCCEEDS and removes the table.
 	// Without this, an unconditional `RAISE` would pass the test above.
 	t.Run("0016 down succeeds with no fee rules", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -613,7 +625,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	// the mistake ai-review caught on 0016, where the test's private copy would
 	// have raised even with the guard deleted from the migration.
 	t.Run("0018 down refuses to discard channels", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -648,7 +660,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	// channel_code, and these two subtests are what prove that — the first needs
 	// a channelled row to be refused, the second needs plain legacy rows to pass.
 	t.Run("0019 down refuses to discard per-channel price rules", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -685,7 +697,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	// exactly like every row that existed before 0019, so a guard counting rows
 	// rather than non-NULL values would refuse this rollback and fail here.
 	t.Run("0019 down succeeds over legacy channel-less price rules", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -715,7 +727,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 
 	// The half that makes it a guard rather than a wall.
 	t.Run("0018 down succeeds with no channels", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -742,7 +754,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	// zero rows in BOTH halves, and a present-then-absent shape would read as
 	// proof while proving nothing.
 	t.Run("money-bounds migration installs both ticket_types CHECKs and rolls them back", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -769,7 +781,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	})
 
 	t.Run("seat-identity migration refuses legacy overflow and installs the bound", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.UpTo(ctx, versionBeforeSeatIdentityLength); err != nil {
 			t.Fatal(err)
 		}
@@ -841,7 +853,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	})
 
 	t.Run("seat-map-pins length migration refuses legacy overflow and installs the bounds", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.UpTo(ctx, versionBeforeSeatMapPinLengths); err != nil {
 			t.Fatal(err)
 		}
@@ -992,7 +1004,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	// before it keeps every field and starts at revision 0: the default needs
 	// no backfill, and zero is what a client reads and sends back.
 	t.Run("0025 starts an existing channel at revision 0 and keeps its fields", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.UpTo(ctx, versionBeforeChannelRevision); err != nil {
 			t.Fatalf("up to 24: %v", err)
 		}
@@ -1039,7 +1051,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	// because "column revision does not exist" is also an error, and a test
 	// that accepted any error would pass with the migration missing.
 	t.Run("0025 CHECK refuses a negative revision", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -1060,7 +1072,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	// The half that makes it a guard rather than a wall: every channel is still
 	// at 0, so nothing relies on the revision yet and the rollback proceeds.
 	t.Run("0025 down succeeds while every revision is 0", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -1101,7 +1113,7 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	// moved through UpdateChannel, not a raw UPDATE, so the guard is tested
 	// against the state production creates.
 	t.Run("0025 down refuses once a revision is in use", func(t *testing.T) {
-		db, provider := newDB(t)
+		ctx, db, provider := newDB(t)
 		if _, err := provider.Up(ctx); err != nil {
 			t.Fatal(err)
 		}
