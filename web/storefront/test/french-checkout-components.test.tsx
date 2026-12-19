@@ -144,6 +144,29 @@ describe('a released checkout, in French', () => {
   });
 });
 
+// TKT-610. The refunded-replay copy is spelled out here, byte for byte, with the U+2019
+// apostrophe. HoldPicker.test.tsx holds the French 402 decline control.
+describe('a refunded checkout, in French', () => {
+  const REFUNDED = { order_id: '00000000-0000-0000-0000-000000000006', status: 'refunded', replay: true };
+  const message = 'Votre paiement a été remboursé et votre commande n\u2019a pas abouti. Veuillez sélectionner de nouveau vos billets.';
+
+  it('a 402 refunded answer shows its exact copy and closes the form', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/reservations')) return new Response(JSON.stringify(heldReservation()), { status: 201 });
+      if (url.includes('/checkout')) return new Response(JSON.stringify(REFUNDED), { status: 402 });
+      throw new Error(`unexpected fetch ${url}`);
+    }));
+    render(<HoldPicker organizerId={ORG} ticketTypeId={TT} locale="fr" />);
+    fireEvent.click(screen.getByRole('button', { name: UI_STRINGS.fr.reserve }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Payer / }));
+
+    const live = await screen.findByText(message, EXACT);
+    expect(live.textContent).toBe(message);
+    expect(document.querySelectorAll('.checkout-form').length).toBe(0);
+  });
+});
+
 // The conflict messages agree with the NUMBER of seats they name.
 describe('seat refusals agree with the seat count', () => {
   it.each([

@@ -193,6 +193,14 @@ function isInvalidPaymentTokenRefusal(httpStatus: number, value: unknown): boole
   return value.code === 'invalid_payment_token';
 }
 
+// isRefundedFailure reads commerce's answer for an order that recovery refunded after
+// capture (TKT-610, ADR-016): an object body, exactly `status: "refunded"`, and a string
+// `order_id`. `replay` is optional. The caller checks HTTP 402 first. Any other 402 body,
+// including one that does not parse, keeps the decline copy.
+function isRefundedFailure(value: unknown): boolean {
+  return isObject(value) && value.status === 'refunded' && typeof value.order_id === 'string';
+}
+
 export function remainingMilliseconds(hold: Pick<Hold, 'expires_at' | 'server_time'>): number {
   return Math.max(0, Date.parse(hold.expires_at) - Date.parse(hold.server_time));
 }
@@ -440,7 +448,7 @@ export default function HoldPicker({ organizerId, ticketTypeId, locale, slotId, 
         // Commerce has released the hold. The old key can only replay it or be refused.
         // The shared inFlight lock prevents Reserve from replacing the key during checkout.
         reserveKey.current = null;
-        setStatus(released ? t.paymentNotCompleted : t.paymentDeclined); return;
+        setStatus(released ? t.paymentNotCompleted : isRefundedFailure(body) ? t.paymentRefunded : t.paymentDeclined); return;
       }
       // 401 = the customer assertion was refused (expired, or signed with a key
       // that has since rotated). It is NOT the payment-uncertainty answer, which
