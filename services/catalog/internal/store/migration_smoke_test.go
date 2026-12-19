@@ -63,7 +63,14 @@ func TestArchivedLifecycleMigrationRollbackGuard(t *testing.T) {
 	newDB := func(t *testing.T) (context.Context, *sql.DB, *goose.Provider) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), migrationSubtestBudget)
-		t.Cleanup(cancel)
+		t.Cleanup(func() {
+			// A refusal check accepts any error, the deadline included, so a
+			// subtest that used up its budget fails here.
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				t.Errorf("subtest used up its %s budget", migrationSubtestBudget)
+			}
+			cancel()
+		})
 		schema := "catalog_migration_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
 		if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
 			t.Fatal(err)
