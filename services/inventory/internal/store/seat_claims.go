@@ -882,16 +882,10 @@ func (p *Postgres) CreateSeatHold(ctx context.Context, org, slot, ticketType uui
 // ErrConflict), so the writes commit together and invalidation follows the commit
 // (ADR-044).
 //
-// It skips the fourth write when another claim of the pool is still 'held' with an
-// elapsed expires_at, which no sweep has marked 'expired' yet. reconcileCapacity counts
-// only live claims, so it does not count that claim as demand. But a finalize that
-// started before the TTL elapsed can still be in the pool lock queue: Transition decides
-// expiry on transaction-start time (Claim.expired, ADR-024), so that finalize can still
-// move the claim to 'finalizing' and then confirm it. If the reconcile lowered capacity
-// or cleared the target first, the confirmed demand could go above the stored capacity
-// (the ADR-026 clamp). So the replay keeps the pending cut. The claim of this replay
-// does not match the query, because the first write already moved it to 'expired' in
-// this transaction.
+// The fourth write leaves the pool row unchanged while another claim of the pool is
+// still 'held' with an elapsed expires_at that no sweep has marked 'expired' yet (see
+// reconcileCapacity). The claim of this replay does not match, because the first write
+// already moved it to 'expired' in this transaction.
 //
 // A kept cut settles only when a later transaction runs reconcileCapacity (directly, or
 // through sweepExpired, which decides expiry on that transaction's start time) and
@@ -928,13 +922,6 @@ func expireSeatedReplay(ctx context.Context, tx *sql.Tx, org uuid.UUID, claim Cl
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE claim_seats SET released_at=now() WHERE claim_id=$1 AND released_at IS NULL`, claim.ID); err != nil {
 		return err
-	}
-	var lapsedHeld bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM claims WHERE pool_id=$1 AND status='held' AND expires_at IS NOT NULL AND expires_at <= now())`, claim.PoolID).Scan(&lapsedHeld); err != nil {
-		return err
-	}
-	if lapsedHeld {
-		return nil
 	}
 	return reconcileCapacity(ctx, tx, claim.PoolID)
 }
