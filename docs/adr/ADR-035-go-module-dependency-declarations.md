@@ -318,7 +318,8 @@ Stated in ADR-021's register:
   also outside `group-by: dependency-name`, which applies to version updates only.
 - **Unproven:** hosted grouping is **UNPROVEN**. Two hosted Dependabot `gomod` runs used this
   configuration: run 49411773380 (2026-12-14, update job 1790688193) and run 49646796753
-  (2026-12-15, update job 1793236942, which opened #657 to #661). The COS 6 procedure was
+  (2026-12-15, update job 1793236942). #657 to #661 were opened during the second run; that this
+  job opened them is an inference from timing and dependency names. The COS 6 procedure was
   inconclusive for the PRs of both runs: S-10 for #645, and TKT-682 for #657 to #661 (see
   "Hosted proof result" below). No document in this repository may say that grouping works
   before COS 6 is met.
@@ -460,8 +461,9 @@ acceptance and for revert.
 
 #### Hosted proof result (TKT-682, 2026-12-19)
 
-The procedure above ran read-only on the five `gomod` PRs that Dependabot run 49646796753 (update
-job 1793236942) opened on 2026-12-15. The TKT-663 configuration merged at 2026-12-14T22:43:40Z
+The procedure above ran read-only on the five `gomod` PRs that Dependabot opened on 2026-12-15
+between 21:04:28Z and 21:05:22Z. That run 49646796753 (update job 1793236942) opened them is an
+inference from the timing and the dependency names: no named source links a PR to the job. The TKT-663 configuration merged at 2026-12-14T22:43:40Z
 (#637, `a075da8c`). Each PR has one commit, by Dependabot.
 
 | PR | Dependency | Class | Head | Check 1 | Check 2 | Check 3 | Check 4 (`gate-static`) | Outcome |
@@ -478,8 +480,9 @@ names gives the job type, and each PR has outcome (c). Supporting evidence, whic
 check 1: the log of run 49646796753 has the job definition `"command":"version"`,
 `"security-updates-only":false` and `"security-advisories":[]`. It logs `Creating a pull request
 for 'go-shared/github.com/getkin/kin-openapi'` at 21:04:20 and the `create_pull_request` call at
-21:04:26, two seconds before #657 `createdAt` (21:04:28Z), without a PR number. Dependabot
-security updates are disabled for the repository.
+21:04:26, two seconds before #657 `createdAt` (21:04:28Z), without a PR number. On 2026-12-19
+the repository API field `security_and_analysis.dependabot_security_updates.status` read
+`disabled`.
 
 Causes of the failures:
 

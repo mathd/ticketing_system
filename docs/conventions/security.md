@@ -103,8 +103,11 @@ suppress. An entry with no finding would also hide a later change to the advisor
   `timeToLive()`. It does not call `evaluateRequest()`, which holds the `max-stale` logic. We read
   this in the Astro 7.5.1 and `http-cache-semantics` 4.3.0 code. We did not execute it.
 - **The runtime images.** In the built `dist` of the back office and the storefront, a search of
-  every file found neither the package name nor its code signatures (the class name `CachePolicy`
-  and three error strings from the 4.3.0 source). The runtime images ship `dist` only.
+  every file found neither the package name nor its code signatures: the class name `CachePolicy`,
+  the string `rfc7234 5.5.4` and the three error strings `Invalid serialization`,
+  `Request headers missing` and `Response headers missing` from the 4.3.0 source. The storefront
+  image ships `dist` only. The back-office image also ships `start.mjs` and `credentials.mjs`
+  (`web/backoffice/Dockerfile`); neither file imports the package.
 - **The guard.** `make check-astro-image-premise` runs `scripts/check-astro-image-premise.mjs` in
   `make check`. The guard evaluates each app config two times: with `NODE_ENV` unset, and with
   `NODE_ENV=production`. `astro build` sets `NODE_ENV=production` before it loads the config, but

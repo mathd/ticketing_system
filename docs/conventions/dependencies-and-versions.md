@@ -56,8 +56,8 @@ existing volumes, an ADR-007 amendment, and a new check of the PostgreSQL ADR cl
   The request bodies with `date-time` fields (catalog `POST /performances`, inventory
   `POST /internal/group-reservations` and `PUT /internal/slots/{id}/channel-allocations`, payments
   `POST /internal/facts`) decode them into `time.Time`, and Go's `time.Time` JSON decoding refuses
-  the lowercase form. Such a request now passes the validator and gets the handler's 400 instead
-  of the validator's 400.
+  the lowercase form. An otherwise valid, authorized request in that form now passes the
+  validator and gets the handler's 400 instead of the validator's 400.
 - **npm comes with the Node image (TKT-596).** The web Dockerfiles install pnpm with the npm bundled
   in `node:26.13.1-alpine3.24` (npm 11.20.0). npm is not pinned on its own: it moves with the Node
   image pin.
@@ -99,7 +99,7 @@ Dependabot `gomod` has one group, `go-shared`, with `group-by: dependency-name` 
 §Amendment). The configured intent is one PR for each dependency, across the directories that
 declare that dependency directly. Grouping decided, hosted proof pending: hosted grouping is
 unproven until ADR-035 COS 6 is met, and the hosted runs of 2026-12-14 and 2026-12-15 did not meet
-it (S-10, TKT-682). The five PRs of the 2026-12-15 run showed this, as observations of those PRs
+it (S-10, TKT-682). The five PRs that Dependabot opened on 2026-12-15 showed this, as observations of those PRs
 only: #657
 (kin-openapi, all-direct) changed seven directories in one PR and passed `check-dep-drift`. #660
 (otelslog) and #661 (otelhttp), both mixed dependencies, passed it with no companion change; they
