@@ -186,7 +186,7 @@ rather than left, so that a future `go work sync` does not regenerate an unexpla
 
 ### Amendment (TKT-663, 2026-12-14): cross-directory Go dependency grouping
 
-**Status: grouping decided, hosted proof pending (COS 6 open).**
+**Status: grouping decided, hosted proof pending (COS 6 open; procedure applied to #657-#661 on 2026-12-19, TKT-682).**
 
 The Dependabot bullet in Consequences below deferred grouping until "real friction". That
 friction occurred two times. This amendment records the grouping decision. The ADR status above
@@ -305,13 +305,24 @@ Stated in ADR-021's register:
   dependency arrives as one cross-directory PR that changes each module that declares it.
 - **Adversary:** none. The claim applies to honest Dependabot runs only. It is not a security
   boundary and not an integrity boundary.
-- **Not closed:** the 16 mixed dependencies, which include the `otel` family. A PR is predicted to
-  change only the directories that declare the dependency directly (see the observed behaviour
-  below). Thus it is predicted to fail `check-dep-drift` until a `go work sync` commit aligns the
-  `// indirect` rows. Security updates are also outside `group-by: dependency-name`, which applies
-  to version updates only.
-- **Unproven:** hosted grouping is **UNPROVEN**. No hosted Dependabot run has used this
-  configuration. No document in this repository may say that grouping works before COS 6 is met.
+- **Not closed:** the 16 mixed dependencies, which include the `otel` family. Before the first
+  hosted run, a PR was predicted to change only the directories that declare the dependency
+  directly, and thus to fail `check-dep-drift` until a `go work sync` commit aligns the
+  `// indirect` rows. The four mixed-dependency PRs of 2026-12-15 showed this (TKT-682): #658
+  (`golang.org/x/net`), #660 (otelslog) and #661 (otelhttp) also changed the `// indirect` rows
+  of the dependency in directories that do not declare it directly (for example `gateway`). #660
+  and #661 passed `check-dep-drift` with one Dependabot commit. #658 and #659
+  (`golang.org/x/crypto`) failed it: a companion module (`x/crypto`, `x/sys` or `x/text`) is
+  declared in a directory that does not declare the updated dependency, and that directory kept
+  the old companion version. These are observations of these four PRs only. Security updates are
+  also outside `group-by: dependency-name`, which applies to version updates only.
+- **Unproven:** hosted grouping is **UNPROVEN**. Two hosted Dependabot `gomod` runs used this
+  configuration: run 49411773380 (2026-12-14, update job 1790688193) and run 49646796753
+  (2026-12-15, update job 1793236942). #657 to #661 were opened during the second run; that this
+  job opened them is an inference from timing and dependency names. The COS 6 procedure was
+  inconclusive for the PRs of both runs: S-10 for #645, and TKT-682 for #657 to #661 (see
+  "Hosted proof result" below). No document in this repository may say that grouping works
+  before COS 6 is met.
 
 #### Dependabot behaviour: documented, observed, unverified
 
@@ -370,9 +381,16 @@ and
 - Whether one cross-directory grouped PR counts once against `open-pull-requests-limit`.
 - Whether `allow` with `dependency-type: all` and name patterns updates `// indirect`-only
   declarations correctly.
-- Whether a grouped PR changes the `// indirect` rows of a directory that does not declare the
-  dependency directly.
-- Whether a hosted grouped PR for an all-direct dependency passes `check-dep-drift`.
+
+**Observed after the first hosted grouped run (TKT-682, 2026-12-19):**
+
+- A grouped PR can change the `// indirect` rows of a directory that does not declare the
+  dependency directly. #658, #660 and #661 did, for example in `gateway`.
+- A hosted grouped PR for an all-direct dependency passed `check-dep-drift`: #657
+  (`github.com/getkin/kin-openapi` v0.154.0 in seven directories), `gate-static` job 152909217345
+  of run 49647036611, head `8c865764`. The mixed-dependency PRs #660 and #661 also passed it with
+  one Dependabot commit. This does not meet COS 6: check 1 has no source for #657 (see "Hosted
+  proof result" below).
 
 #### Local evidence limit
 
@@ -440,6 +458,55 @@ There are three outcomes:
 A hand-made update (TKT-668 or another) and a PR with a pushed fix-up commit never meet COS 6.
 The follow-up ticket for COS 6 uses this procedure, with the same eligibility rule for
 acceptance and for revert.
+
+#### Hosted proof result (TKT-682, 2026-12-19)
+
+The procedure above ran read-only on the five `gomod` PRs that Dependabot opened on 2026-12-15
+between 21:04:28Z and 21:05:22Z. That run 49646796753 (update job 1793236942) opened them is an
+inference from the timing and the dependency names: no named source links a PR to the job. The TKT-663 configuration merged at 2026-12-14T22:43:40Z
+(#637, `a075da8c`). Each PR has one commit, by Dependabot.
+
+| PR | Dependency | Class | Head | Check 1 | Check 2 | Check 3 | Check 4 (`gate-static`) | Outcome |
+|---|---|---|---|---|---|---|---|---|
+| #657 | kin-openapi v0.154.0, 7 directories | all-direct | `8c865764` | unknown | pass | pass | pass: run 49647036611, job 152909217345, drift `none`, `success` | (c) |
+| #658 | `golang.org/x/net` v0.65.0 | mixed | `451a6ea5` | unknown | pass | fail | fail: run 49647097064, job 152909440560 | (c) |
+| #659 | `golang.org/x/crypto` v0.61.0 | mixed | `be69a235` | unknown | pass | fail | fail: run 49647128574, job 152909548027 | (c) |
+| #660 | otelslog v0.21.1 | mixed | `c3933ba6` | unknown | pass | fail | pass: run 49647176728, job 152909710191, drift `none`, `success` | (c) |
+| #661 | otelhttp v0.73.0 | mixed | `48850f67` | unknown | pass | fail | pass: run 49647213591, job 152909839670, drift `none`, `success` | (c) |
+
+Check 1 for each PR: the labels are `dependencies` and `go`, and the PR body does not give the
+job type. The Dependabot "Recent update jobs" list was not inspected. Thus no source that check 1
+names gives the job type, and each PR has outcome (c). Supporting evidence, which cannot pass
+check 1: the log of run 49646796753 has the job definition `"command":"version"`,
+`"security-updates-only":false` and `"security-advisories":[]`. It logs `Creating a pull request
+for 'go-shared/github.com/getkin/kin-openapi'` at 21:04:20 and the `create_pull_request` call at
+21:04:26, two seconds before #657 `createdAt` (21:04:28Z), without a PR number. On 2026-12-19
+the repository API field `security_and_analysis.dependabot_security_updates.status` read
+`disabled`.
+
+Causes of the failures:
+
+- **#659 `gate-static`.** Drift on `golang.org/x/sys` and `golang.org/x/text`: gateway, payments
+  and shared/go stayed at v0.50.0 and v0.44.0, the other five modules went to v0.51.0 and
+  v0.45.0. `x/crypto` v0.61.0 requires the new companions, and the PR changed only the five
+  directories that declare `x/crypto`.
+- **#658 `gate-static`.** Drift on `x/crypto`, `x/sys` and `x/text`, with smoke alone at the old
+  versions. `x/net` v0.65.0 requires the new companions, and `smoke/go.mod` declares them but not
+  `x/net`.
+- **`gate-selftest` on #658 and #659.** The self-test baseline is the checked-out merge commit,
+  which had the drift and lag above. Its two clean-baseline controls, the drift control after
+  the lag seed and case 8g failed. Each seeded case still failed as expected. The self-test has
+  no defect.
+- **#658 smoke parts and `tree=changed-during-run`.** Reproduced at merge commit `f9b472ab` in
+  two fresh clones: `make build-gate-linux` (smoke path) and `make generate` (static path) each
+  add the `golang.org/x/net` v0.64.0 and `golang.org/x/term` v0.49.0 `go.mod` checksums to
+  `go.work.sum`. The smoke tests passed; the tree change failed the parts.
+- **#660 `govulncheck (services/inventory)`.** Job 152913747419 could not download
+  `golang.org/x/vuln@v1.10.0`: `sum.golang.org` returned a stream error (`INTERNAL_ERROR`). The
+  scanner did not run. This is not an advisory finding.
+
+The follow-up trigger above is met: #658 is the first hosted grouped PR for a mixed dependency
+that needs a fix-up commit.
 
 ### What this guarantees — and against whom
 
