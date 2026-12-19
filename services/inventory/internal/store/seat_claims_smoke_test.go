@@ -970,9 +970,10 @@ func TestSeatedExpiredReplaySettlesPendingCut(t *testing.T) {
 // has marked it 'expired'. reconcileCapacity does not count B as demand, but a finalize
 // that started before B's TTL elapsed can still confirm B (Transition decides expiry on
 // transaction-start time, ADR-024). So the replay must keep the pending cut: capacity 4
-// and target 1 stay. The other three writes of the expiry still commit. The exact
-// interleaving with a lagging finalize needs a production hook to execute; this test pins
-// the state that the replay sees when it holds the pool lock.
+// and target 1 stay. The other three writes of the expiry still commit. This test pins
+// the state that the replay sees when it holds the pool lock;
+// TestReconcileKeepsCutBesideALaggingFinalize executes the interleaving with a lagging
+// finalize at the other five reconcile sites.
 //
 // Then a call that sweeps the pool removes the ambiguity and settles the cut.
 // ReconcileSeatClaimStates is the smallest store call that does this: it takes the pool
@@ -1459,8 +1460,8 @@ func readExpiryGateState(ctx context.Context, q interface {
 // pending cut and a hold (L) that stops being demand after the cut, with no reconcile. The
 // fixture sets L's status to 'expired' with direct SQL after the cut, because
 // AdjustCapacity sweeps and reconciles first. This models "demand fell, and no reconcile
-// ran yet". L must not be a lapsed 'held' claim: expireSeatedReplay skips the reconcile
-// while the pool has one (TKT-627 decision 20), so a lapsed L would hide a reconcile that
+// ran yet". L must not be a lapsed 'held' claim: reconcileCapacity leaves the pool row
+// unchanged while the pool has one (TKT-674), so a lapsed L would hide a reconcile that
 // runs before the gate. L's seat rows stay live, so the live seat set keeps its values;
 // reconcileCapacity counts claims, not seat rows. A reconcile in the transaction would then
 // drop the stored capacity and clear the target. Each class checks the status, the

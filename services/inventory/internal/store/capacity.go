@@ -106,13 +106,27 @@ func effectiveCapacity(capacity int32, target sql.NullInt32, confirmed, held int
 // still exceeds the target, capacity follows demand down; once demand reaches the target,
 // capacity lands there and the target clears. Bookkeeping only — reads and admission
 // checks re-derive from liveClaims, so correctness never depends on this running.
+//
+// It leaves the pool row unchanged while the pool has a 'held' claim whose expiry has
+// elapsed and that no sweep has marked 'expired' yet. liveClaims does not count that
+// claim as demand, but a Transition that began before the expiry and requests the pool
+// lock after this transaction can still finalize and confirm it: Transition decides
+// expiry on transaction-start time (ADR-024). Had the cut settled first, confirmed demand
+// could go above the stored capacity (the ADR-026 clamp). The check uses now(), the same
+// clock as liveClaims in this statement. A claim with no expiry (an operational hold,
+// ADR-023) never matches, because it is live demand. In sweepExpired the check matches
+// nothing, because the sweep expired those claims on the same now() just before.
+//
+// A kept cut settles in a later transaction that reconciles while the pool has no such
+// claim, or sweeps first, and commits (ADR-010 TKT-674 amendment).
 func reconcileCapacity(ctx context.Context, tx *sql.Tx, pool uuid.UUID) error {
 	_, err := tx.ExecContext(ctx, `UPDATE inventory_pools p SET
 			capacity=GREATEST(p.target_capacity, p.confirmed_quantity + d.held),
 			target_capacity=CASE WHEN p.confirmed_quantity + d.held <= p.target_capacity THEN NULL ELSE p.target_capacity END,
 			updated_at=now()
 		FROM (SELECT COALESCE(sum(quantity),0)::int AS held FROM claims WHERE pool_id=$1 AND `+liveClaims+`) d
-		WHERE p.slot_id=$1 AND p.target_capacity IS NOT NULL`, pool)
+		WHERE p.slot_id=$1 AND p.target_capacity IS NOT NULL
+			AND NOT EXISTS (SELECT 1 FROM claims WHERE pool_id=$1 AND status='held' AND expires_at IS NOT NULL AND expires_at <= now())`, pool)
 	return err
 }
 
