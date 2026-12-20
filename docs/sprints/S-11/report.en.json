@@ -2,9 +2,9 @@
  "schemaVersion": 1,
  "report": {
   "id": "S-11-release",
-  "version": 1,
+  "version": 2,
   "language": "en",
-  "generatedAt": "2026-12-20T05:42:12+00:00",
+  "generatedAt": "2026-12-20T15:18:59+00:00",
   "preparedBy": "claude-opus-5-5",
   "packetDigest": "8b9700c8e05a3cb7f17c5db187efe2c174feb02e4666242d83a86801fa1934e0",
   "fictional": false
@@ -38,9 +38,9 @@
   "tag": null
  },
  "outcome": {
-  "readiness": "blocked",
-  "headline": "Sprint 11 makes a refunded checkout replay say refunded in English and French, stops all five capacity reconcile sites from confirming demand above stored capacity, fixes the Catalog migration-test flake and lands the grouped Go and web updates. The invalid-token fix (TKT-661) is not delivered, and readiness is blocked by one historical gate-order deviation that the owner chose to report (D144).",
-  "summary": "Five squash merges from c0b31900 to the candidate 57ee638b deliver TKT-677, TKT-682, TKT-674, TKT-610 and the simplification TKT-683. The candidate passes the standalone gate, hermetic smoke and 20 browser specs in real Chrome, and the focused checks with red mutants and seven restored repeats each.\n\nReadiness is blocked by C9 (VP2): TKT-682 head 4e590d68 was pushed about 4 s before its gate launched, and nine gate launches shared their shell call with other commands. Every revision has an exact-revision PASS, so the code is not in doubt; the record of order is. The owner chose to report this and continue (D144). Close approval under the report contract needs readiness ready, so a close needs an owner decision on these lines.\n\nThe sprint review raised 25 findings in four areas, none High or Critical; some overlap across areas (IMPL-1, VER-1 and DOC-2; IMPL-2, VER-2 and DOC-1). It found that the packet overstated two proofs; new candidate runs closed them without a code change (D146): a 22-row French fallback matrix (C13, an uncommitted overlay that TKT-688 will commit) and single-predicate mutants for the capacity guard. Receipt errors were corrected without changing the frozen packet (D147), and the documentation audit corrected six statements in this report before publication.\n\nOther residuals: the invalid-token defect stays in the product (TKT-661, next sprint), otelhttp stays at v0.72.0 (TKT-686), hosted Dependabot grouping is unproven (TKT-673), no security workflow ran on the candidate, and reviews ran at high effort against a medium configuration (D108). The refunded wording is an agent decision that the owner can reverse."
+  "readiness": "ready",
+  "headline": "Sprint 11 makes a refunded checkout replay say refunded in English and French, stops all five capacity reconcile sites from confirming demand above stored capacity, fixes the Catalog migration-test flake and lands the grouped Go and web updates. The invalid-token fix (TKT-661) is not delivered, and one historical gate-order deviation (C9) is reported and waived by the owner (D148).",
+  "summary": "Five squash merges from c0b31900 to the candidate 57ee638b deliver TKT-677, TKT-682, TKT-674, TKT-610 and the simplification TKT-683. The candidate passes the standalone gate, hermetic smoke and 20 browser specs in real Chrome, and the focused checks with red mutants and seven restored repeats each.\n\nVersion 2 of this report. C9 (VP2) failed: TKT-682 head 4e590d68 was pushed about 4 s before its gate launched, and nine gate launches shared their shell call with other commands. Every revision has an exact-revision PASS, so the code is not in doubt; the record of order is. The owner chose to report this and continue (D144). Version 1 (HTML 5c1a9395 at 2c629288) was blocked on these lines alone. The owner then waived VP2 as a release requirement for these deviations (D148): C9 stays failed and is no longer required, RETRO-3 stays open and no longer blocks, and readiness is ready. The candidate, the packet and the four area reviews are unchanged.\n\nThe sprint review raised 25 findings in four areas, none High or Critical; some overlap across areas (IMPL-1, VER-1 and DOC-2; IMPL-2, VER-2 and DOC-1). It found that the packet overstated two proofs; new candidate runs closed them without a code change (D146): a 22-row French fallback matrix (C13, an uncommitted overlay that TKT-688 will commit) and single-predicate mutants for the capacity guard. Receipt errors were corrected without changing the frozen packet (D147), and the documentation audit corrected six statements in this report before publication.\n\nOther residuals: the invalid-token defect stays in the product (TKT-661, next sprint), otelhttp stays at v0.72.0 (TKT-686), hosted Dependabot grouping is unproven (TKT-673), no security workflow ran on the candidate, and reviews ran at high effort against a medium configuration (D108). The refunded wording is an agent decision that the owner can reverse."
  },
  "scope": {
   "summary": "The owner approved seven members on 2026-12-19: six work items and the closure task TKT-684. TKT-661 stopped at the plan-review cap with five unresolved High findings; the owner split it into TKT-589, TKT-661 and TKT-687 for the next sprint and removed it from S-11 (D66, amended brief). No TKT-661 code was written. The first clause of the sprint goal (an invalid payment token ends its order) is not delivered. No other scope change.",
@@ -260,7 +260,7 @@
     "resolved": 8,
     "deferred": 2
    },
-   "summary": "The reviewers checked the seven changed documentation files (ADR-010, ADR-026, ADR-035, ADR-038, the ADR index, the dependency guide and the security conventions) against the code and receipts at the candidate, and found no defect in them. The audit checked the report draft against the packet, the three other records and the evidence: all 84 board references and all 40 evidence labels resolve to the stated digests, identity, scope and the blocked readiness are right, and approval and publication stay apart.\n\nDOC-1 (Low after the audit) and DOC-2 (Medium) match IMPL-2 and IMPL-1 and are closed by the candidate runs (D146). DOC-3 and DOC-4 (Low) are two wrong code comments, deferred to TKT-688. DOC-5 to DOC-10 were errors in the report draft, fixed before this version: a reversed decision in candidate N8, an unsupported TKT-661 unique-count bound, an inferred pnpm version shown as observed, missing C9 corrections from D147, a wrong attribution of the capacity proof gap, and shortened commands in exact-command fields. The audit reads them as one pattern: the draft stated evidence with more certainty than the receipts support.",
+   "summary": "The reviewers checked the seven changed documentation files (ADR-010, ADR-026, ADR-035, ADR-038, the ADR index, the dependency guide and the security conventions) against the code and receipts at the candidate, and found no defect in them. The audit checked the report draft against the packet, the three other records and the evidence: all 84 board references and all 40 evidence labels resolve to the stated digests, identity, scope and the blocked readiness of version 1 were right, and approval and publication stay apart.\n\nDOC-1 (Low after the audit) and DOC-2 (Medium) match IMPL-2 and IMPL-1 and are closed by the candidate runs (D146). DOC-3 and DOC-4 (Low) are two wrong code comments, deferred to TKT-688. DOC-5 to DOC-10 were errors in the report draft, fixed before this version: a reversed decision in candidate N8, an unsupported TKT-661 unique-count bound, an inferred pnpm version shown as observed, missing C9 corrections from D147, a wrong attribution of the capacity proof gap, and shortened commands in exact-command fields. The audit reads them as one pattern: the draft stated evidence with more certainty than the receipts support.",
    "evidence": [
     {
      "label": "Round 1 documentation review record (S-11 sprint-review review)",
@@ -634,10 +634,10 @@
    "id": "C9",
    "name": "Exact-revision gate before each push and after each merge (VP2)",
    "kind": "gate",
-   "required": true,
+   "required": false,
    "status": "failed",
    "command": null,
-   "detail": "Inventory of 14 revisions from GitHub check runs, the session transcript and the kept verdicts. Every pushed head and every merge has an exact-revision PASS whose tree equals the clean digest of that commit, and the five final PR heads have a passing GitHub check. It fails on two counts. Order: TKT-682 head 4e590d68 was pushed at 15:27:10Z and its gate launched 4 s later; the PASS came before the merge. Strict standalone form: on nine launches (TKT-677, TKT-682, TKT-674 heads and merges) make check shared its shell call with other commands. A later run proves behaviour, not the earlier order. The nine strict-form launches still met the repository standalone rule (make check invoked directly, no tracked-file edit during the run, docs/development.md:29). The owner answered \"Report, continue\" (D144); readiness stays withheld for these lines.\n\nCorrections (D147): D144 cites the inventory version 4c1cfc31 (written 04:02:54Z); the packet cites the frozen version 83d7fa4f. The only change between them is a wording edit at 04:59:50Z to the order.detail text of row 71028427; every verdict, standalone and order field is equal. The blind review copy d319f7a2 changed 14 method strings and the standaloneRule text, nothing else. The order.basis text of row 4e590d68 is template text that says the verdict came before the push; that is wrong for this row: push 15:27:10.168Z, gate launch 15:27:14.811Z, PASS first observed 15:43:19.006Z, merge 15:43:57Z. Its order field (fail) is right.",
+   "detail": "Inventory of 14 revisions from GitHub check runs, the session transcript and the kept verdicts. Every pushed head and every merge has an exact-revision PASS whose tree equals the clean digest of that commit, and the five final PR heads have a passing GitHub check. It fails on two counts. Order: TKT-682 head 4e590d68 was pushed at 15:27:10Z and its gate launched 4 s later; the PASS came before the merge. Strict standalone form: on nine launches (TKT-677, TKT-682, TKT-674 heads and merges) make check shared its shell call with other commands. A later run proves behaviour, not the earlier order. The nine strict-form launches still met the repository standalone rule (make check invoked directly, no tracked-file edit during the run, docs/development.md:29). The owner answered \"Report, continue\" (D144), and later waived VP2 as a release requirement for these deviations (D148). The check keeps its failed result and is not required in this version.\n\nCorrections (D147): D144 cites the inventory version 4c1cfc31 (written 04:02:54Z); the packet cites the frozen version 83d7fa4f. The only change between them is a wording edit at 04:59:50Z to the order.detail text of row 71028427; every verdict, standalone and order field is equal. The blind review copy d319f7a2 changed 14 method strings and the standaloneRule text, nothing else. The order.basis text of row 4e590d68 is template text that says the verdict came before the push; that is wrong for this row: push 15:27:10.168Z, gate launch 15:27:14.811Z, PASS first observed 15:43:19.006Z, merge 15:43:57Z. Its order field (fail) is right.",
    "evidence": [
     {
      "label": "S-11 review packet, round 1 (S-11 sprint-review summary)",
@@ -653,6 +653,22 @@
      "ref": {
       "key": "TKT-684",
       "digest": "dccb86afdfe2f6b71ed3db6bec65e2878f23267d7dad635afcd247085d18f480"
+     }
+    },
+    {
+     "label": "TKT-684 decision D148: owner waiver of VP2 for the deviations reported in D144",
+     "url": null,
+     "ref": {
+      "key": "TKT-684",
+      "digest": "3e4ae732615972eddd87eec26e0581c7ec3352f3632d6cf561b198c109853cdd"
+     }
+    },
+    {
+     "label": "TKT-684 decision D148 correction: answer time 15:17:20Z and exact waiver scope",
+     "url": null,
+     "ref": {
+      "key": "TKT-684",
+      "digest": "e85e454106b8cc430ddbe1161ba94d55196ac487af99bec47c92e90456493b2d"
      }
     },
     {
@@ -694,6 +710,10 @@
     {
      "label": "main check run on the candidate",
      "url": "https://github.com/mathd/ticketing_system/actions/runs/50570270047"
+    },
+    {
+     "label": "Report v1 (HTML 5c1a9395, blocked) at 2c629288, superseded by this version",
+     "url": "https://github.com/mathd/ticketing_system/blob/2c629288624dcc174730fc60d6ab3bc736e0467e/docs/sprints/S-11/report.en.html"
     }
    ],
    "cost": null
@@ -845,7 +865,7 @@
    "baseline": null,
    "candidate": "1 round, 25 findings: 18 fixed, 3 rejected, 4 deferred",
    "tool": "review_round.py review and sprint-round on the four area records",
-   "observation": "Round 1 on one frozen packet: 8 completed lens calls (gpt-6.3-astra, medium, plan mode), plus 4 initial calls cancelled after about 3 minutes because they lacked plan mode and re-run. Findings per area: implementation 3, verification 7, documentation 10, retrospective 5; Medium 15, Low 10, none High or Critical. These are observations: IMPL-1, VER-1 and DOC-2 are one gap, and IMPL-2, VER-2 and DOC-1 are another. Three rejections were refuted by the audit lens. Deferred: IMPL-3 (TKT-689), DOC-3 and DOC-4 (TKT-688), and RETRO-3 under D144, which stays an open risk here. Every area returned HUMAN_REVIEW in round 1; no fix was inspected again by a reviewer except through the report check."
+   "observation": "Round 1 on one frozen packet: 8 completed lens calls (gpt-6.3-astra, medium, plan mode), plus 4 initial calls cancelled after about 3 minutes because they lacked plan mode and re-run. Findings per area: implementation 3, verification 7, documentation 10, retrospective 5; Medium 15, Low 10, none High or Critical. These are observations: IMPL-1, VER-1 and DOC-2 are one gap, and IMPL-2, VER-2 and DOC-1 are another. Three rejections were refuted by the audit lens. Deferred: IMPL-3 (TKT-689), DOC-3 and DOC-4 (TKT-688), and RETRO-3 under D144, which stays an open, nonblocking risk here after the D148 waiver. Every area returned HUMAN_REVIEW in round 1; no fix was inspected again by a reviewer except through the report check."
   }
  ],
  "risks": [
@@ -855,8 +875,8 @@
    "area": "retrospective",
    "title": "VP2 not met: one push before its gate (4e590d68) and nine gate launches not in the strict sole-command form",
    "status": "open",
-   "blocking": true,
-   "resolution": "History cannot change. The owner chose to report the deviations and continue (D144). The review record defers RETRO-3 under that decision; it stays open here because no ticket can change the earlier order. Retro candidate S-10 P9 (exact-HEAD check before push) addresses the cause.",
+   "blocking": false,
+   "resolution": "History cannot change. The owner chose to report the deviations and continue (D144), then waived VP2 as a release requirement for these launches (D148), so this risk no longer blocks. The review record defers RETRO-3 under that decision; it stays open here because no ticket can change the earlier order. Retro candidate S-10 P9 (exact-HEAD check before push) addresses the cause.",
    "followup": null,
    "evidence": [
     {
@@ -873,6 +893,22 @@
      "ref": {
       "key": "TKT-684",
       "digest": "dccb86afdfe2f6b71ed3db6bec65e2878f23267d7dad635afcd247085d18f480"
+     }
+    },
+    {
+     "label": "TKT-684 decision D148: owner waiver of VP2 for the deviations reported in D144",
+     "url": null,
+     "ref": {
+      "key": "TKT-684",
+      "digest": "3e4ae732615972eddd87eec26e0581c7ec3352f3632d6cf561b198c109853cdd"
+     }
+    },
+    {
+     "label": "TKT-684 decision D148 correction: answer time 15:17:20Z and exact waiver scope",
+     "url": null,
+     "ref": {
+      "key": "TKT-684",
+      "digest": "e85e454106b8cc430ddbe1161ba94d55196ac487af99bec47c92e90456493b2d"
      }
     },
     {
