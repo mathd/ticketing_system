@@ -311,7 +311,6 @@ func (p *Postgres) ReleaseOperational(ctx context.Context, org, id uuid.UUID, qt
 	if err = appendHistory(ctx, tx, org, id, nil, "release", actor, reason, qty, remaining, status, &key, &fp); err != nil {
 		return OperationalHold{}, false, err
 	}
-	// Release lowers demand: settle a draining capacity cut (TKT-76).
 	if err = reconcileCapacity(ctx, tx, pool); err != nil {
 		return OperationalHold{}, false, err
 	}

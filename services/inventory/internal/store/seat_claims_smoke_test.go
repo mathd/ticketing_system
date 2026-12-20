@@ -962,9 +962,9 @@ func TestSeatedExpiredReplaySettlesPendingCut(t *testing.T) {
 	}
 }
 
-// TestSeatedExpiredReplayKeepsCutBesideALapsedHold is the skip of the reconcile in the
-// expiry branch of a seated replay (ADR-010 TKT-627 amendment, TKT-627 decision 20), in
-// both writers.
+// TestSeatedExpiredReplayKeepsCutBesideALapsedHold is the lapsed-hold guard of
+// reconcileCapacity in the expiry branch of a seated replay (ADR-010 TKT-627 and TKT-674
+// amendments), in both writers.
 //
 // Another claim of the pool (B) is still 'held' with an elapsed expires_at, and no sweep
 // has marked it 'expired'. reconcileCapacity does not count B as demand, but a finalize
@@ -1087,7 +1087,7 @@ func TestSeatedExpiredReplayKeepsCutBesideALapsedHold(t *testing.T) {
 }
 
 // TestSeatedExpiredReplayIgnoresALapsedHoldInAnotherPool pins the pool_id predicate of the
-// reconcile skip in the expiry branch of a seated replay (TKT-627 decision 20). A lapsed,
+// lapsed-hold guard of reconcileCapacity, through a seated replay (TKT-674). A lapsed,
 // unswept 'held' claim in another pool of the same organizer cannot finalize against this
 // pool, so it must not stop the reconcile here. The replayed pool settles as in
 // TestSeatedExpiredReplaySettlesPendingCut, case "above": capacity 2, target 1. Both

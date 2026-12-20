@@ -18,7 +18,7 @@ import (
 )
 
 // The tests in this file cover the lapsed-hold guard of reconcileCapacity (ADR-010 TKT-674
-// amendment, ADR-026) at the five sites that reconcile a pending cut without a sweep.
+// amendment, ADR-026) at the five sites that TKT-674 newly guarded (not the seated replay).
 
 // lagKey marks the context of the one Transition call that lagTracer pauses.
 type lagKey struct{}
@@ -434,8 +434,8 @@ func TestReconcileSettlesCutAtEverySite(t *testing.T) {
 	}
 }
 
-// TestReconcileGuardCountsOnlyLapsedHoldsOfThePool gives the pool and NULL-expiry
-// predicates of the guard one GA case each. In "other-pool", a lapsed, unswept hold C in
+// TestReconcileGuardCountsOnlyLapsedHoldsOfThePool gives the pool predicate one GA case and
+// pins the guard's NULL-expiry behaviour. In "other-pool", a lapsed, unswept hold C in
 // another pool of the organizer does not keep the cut of pool P. In "no-expiry", an
 // operational hold (expires_at NULL, ADR-023) is live demand and does not keep the cut.
 func TestReconcileGuardCountsOnlyLapsedHoldsOfThePool(t *testing.T) {

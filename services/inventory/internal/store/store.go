@@ -965,8 +965,7 @@ func (p *Postgres) Transition(ctx context.Context, org, id uuid.UUID, target str
 	action, after := "confirm", c.Quantity
 	if target == "released" {
 		action, after = "release", 0
-		// Release lowers demand: settle a draining capacity cut (TKT-76). A seated
-		// claim's seats free in the same txn (ADR-031).
+		// A seated claim's seats free in the same txn (ADR-031).
 		if err = releaseSeatsForTerminal(ctx, tx, pool); err != nil {
 			return Claim{}, err
 		}

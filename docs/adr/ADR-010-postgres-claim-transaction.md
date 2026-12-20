@@ -258,7 +258,7 @@ predicate:
 
 ```sql
 AND NOT EXISTS (SELECT 1 FROM claims WHERE pool_id=$1 AND status='held'
-                AND expires_at IS NOT NULL AND expires_at <= now())
+                AND expires_at <= now())
 ```
 
 The check uses `now()`, the same clock as `liveClaims` in the same statement. A claim with no

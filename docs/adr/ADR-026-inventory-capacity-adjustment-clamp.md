@@ -67,8 +67,8 @@ not resized by a cut — caps are upper bounds — but replacement sets validate
 - **Negative:**
     - `capacity` alone no longer tells the whole story while a cut drains; staff reads carry
       `target_capacity` and every operator surface must render it.
-    - `reconcileCapacity` runs (cheaply, guarded by `target_capacity IS NOT NULL`) inside
-      release/expiry transactions — a small hot-path cost for a settled materialized row.
+    - `reconcileCapacity` runs inside release/expiry transactions and changes the pool row only
+      while `target_capacity IS NOT NULL`; its cost on that path is not measured.
       It also leaves the pool row unchanged while the pool has a lapsed `held` claim that no
       sweep has expired, because a lagging finalize can still confirm such a claim when it is
       a buyer hold (the guard covers lapsed reservations conservatively)

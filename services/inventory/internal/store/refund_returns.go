@@ -148,9 +148,8 @@ func (p *Postgres) ReturnRefundedCapacity(ctx context.Context, org, claimID, ref
 	if _, err = tx.ExecContext(ctx, `UPDATE claims SET returned_quantity=returned_quantity+$1,updated_at=now() WHERE id=$2`, quantity, claimID); err != nil {
 		return RefundCapacityReturn{}, err
 	}
-	// A return lowers demand, which is exactly the condition a draining capacity cut is
-	// waiting on (TKT-76). Without this the materialized capacity stays stale at the old
-	// clamp floor even though the cut could now settle.
+	// A return lowers demand, so a draining capacity cut can settle (TKT-76), unless a
+	// lapsed hold remains (ADR-010 TKT-674 amendment).
 	if err = reconcileCapacity(ctx, tx, pool); err != nil {
 		return RefundCapacityReturn{}, err
 	}
