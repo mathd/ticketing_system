@@ -643,9 +643,9 @@ do not change with this amendment.
   follow-up `go work sync` commit, and the checker's failure message says so. Grouping was left
   out of the original change, to be decided against real friction. That friction occurred, and
   the "Amendment (TKT-663, 2026-12-14)" section above adds the `go-shared` cross-directory
-  group. Mixed dependencies (direct in some modules, `// indirect` in others) are predicted to
-  still need the `go work sync` commit. Grouping decided, hosted proof pending: hosted grouping
-  is not proven until COS 6 of that amendment is met.
+  group. Mixed dependencies (direct in some modules, `// indirect` in others) can still need a
+  fix-up commit ("Hosted proof result", TKT-682, above). Grouping decided, hosted proof pending:
+  hosted grouping is not proven until COS 6 of that amendment is met.
 - Realignment raised eight declarations (`gorilla/mux`, `x/crypto`, `x/mod`, `x/net`, `x/sync`,
   `x/sys`, `x/text`, `x/tools`) and added five test-only indirect requirements that `go work sync`
   pulls from the workspace build list (`go-spew`, `go-difflib`, `go-cmp`, `kr/pretty`,

@@ -128,7 +128,7 @@ func reconcileCapacity(ctx context.Context, tx *sql.Tx, pool uuid.UUID) error {
 			updated_at=now()
 		FROM (SELECT COALESCE(sum(quantity),0)::int AS held FROM claims WHERE pool_id=$1 AND `+liveClaims+`) d
 		WHERE p.slot_id=$1 AND p.target_capacity IS NOT NULL
-			AND NOT EXISTS (SELECT 1 FROM claims WHERE pool_id=$1 AND status='held' AND expires_at IS NOT NULL AND expires_at <= now())`, pool)
+			AND NOT EXISTS (SELECT 1 FROM claims WHERE pool_id=$1 AND status='held' AND expires_at <= now())`, pool)
 	return err
 }
 

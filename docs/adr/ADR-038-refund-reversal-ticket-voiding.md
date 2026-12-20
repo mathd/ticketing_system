@@ -248,8 +248,8 @@ expression, `consumedQuantity`, which subtracts `returned_quantity` for confirme
 the six never used the `consumingClaims` constant at all, so a grep for it would have missed the
 site — which is the argument for one expression rather than six edits.
 
-`reconcileCapacity` runs on this path: a return lowers demand, which is exactly the condition a
-draining capacity cut waits on (TKT-76).
+`reconcileCapacity` runs on this path: a return lowers demand, so a draining capacity cut can
+settle (TKT-76) unless a lapsed hold remains ([ADR-010 TKT-674 amendment](./ADR-010-postgres-claim-transaction.md#amendment--the-lapsed-hold-guard-lives-in-reconcilecapacity-tkt-674-2026-12-19)).
 
 ### 9. Seated claims: full returns work, partial ones cannot
 

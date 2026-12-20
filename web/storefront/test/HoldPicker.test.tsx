@@ -799,11 +799,10 @@ describe('a confirmed checkout stays confirmed', () => {
 });
 
 // TKT-503. Commerce answers 408 with `status: "timeout"` and the order id when it
-// released the checkout (ADR-016 `not_attempted`). Only that exact answer tells the
-// buyer that the order was not completed and that they must select their tickets again
-// (owner decision D5: the copy makes no charge claim). Any other 408, and the same body
-// on another status, keeps the hold and the ambiguous "being checked" message, so a
-// retry replays the same checkout.
+// released the checkout (ADR-016 `not_attempted`). That exact answer tells the buyer
+// that the order was not completed and that they must select their tickets again
+// (owner decision D5: the copy makes no charge claim). Any other 408 keeps the hold
+// and the ambiguous "being checked" message, so a retry replays the same checkout.
 describe('a released checkout says the order was not completed', () => {
   const NOT_COMPLETED = 'Your order was not completed. Please select your tickets again.';
   const DECLINED = 'Payment declined — try again';
@@ -839,10 +838,15 @@ describe('a released checkout says the order was not completed', () => {
     vi.useRealTimers();
   });
 
-  it('clears the hold, enables Reserve and keeps the exact copy past the old deadline', async () => {
+  // TKT-610. A refunded 402 ends the hold like every 402. Its body has no `replay`
+  // field, so a guard that requires `replay` fails on that row.
+  it.each([
+    { what: '408', status: 408, body: RELEASED, copy: NOT_COMPLETED },
+    { what: 'refunded 402', status: 402, body: REFUNDED_NO_REPLAY, copy: REFUNDED },
+  ])('after a $what, clears the hold, enables Reserve and keeps the exact copy past the old deadline', async ({ what, status, body, copy }) => {
     // Fake the clocks BEFORE Reserve: the component sets its deadline from performance.now().
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
-    const stub = purchaseFetch(() => new Response(JSON.stringify(RELEASED), { status: 408 }), shortHold);
+    const stub = purchaseFetch(() => new Response(JSON.stringify(body), { status }), shortHold);
     mountGA(stub);
     await act(async () => { fireEvent.click(reserveButton()); });
     await until(() => screen.queryByRole('button', { name: /^Pay / }) !== null, 'the Pay button');
@@ -850,40 +854,17 @@ describe('a released checkout says the order was not completed', () => {
     await until(() => keysFor(stub, '/checkout').length === 1 && !reserveButton().disabled, 'the checkout answer');
 
     // Exact: no countdown suffix after the copy.
-    expect.soft(liveText(), 'right after the 408').toBe(NOT_COMPLETED);
-    expect.soft(checkoutForms(), 'checkout forms right after the 408').toBe(0);
-    expect.soft(reserveButton().disabled, 'Reserve right after the 408').toBe(false);
+    expect.soft(liveText(), `right after the ${what}`).toBe(copy);
+    expect.soft(checkoutForms(), `checkout forms right after the ${what}`).toBe(0);
+    expect.soft(reserveButton().disabled, `Reserve right after the ${what}`).toBe(false);
     // Dropping the hold stops the countdown. The ref guard alone would make the DOM
     // assertions below pass with the interval still running for the life of the page.
-    expect.soft(vi.getTimerCount(), 'countdown intervals right after the 408').toBe(0);
+    expect.soft(vi.getTimerCount(), `countdown intervals right after the ${what}`).toBe(0);
 
     await advance(HOLD_MS + 250);
-    expect.soft(liveText(), 'past the old hold deadline').toBe(NOT_COMPLETED);
-    expect.soft(checkoutForms(), 'checkout forms past the old hold deadline').toBe(0);
-    expect(reserveButton().disabled, 'Reserve past the old hold deadline').toBe(false);
-  });
-
-  // TKT-610. A refunded 402 ends the hold like every 402. Its body has no `replay`
-  // field, so a guard that requires `replay` fails here.
-  it('stops the countdown after a refunded 402 and keeps the exact copy past the old deadline', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
-    const stub = purchaseFetch(() => new Response(JSON.stringify(REFUNDED_NO_REPLAY), { status: 402 }), shortHold);
-    mountGA(stub);
-    await act(async () => { fireEvent.click(reserveButton()); });
-    await until(() => screen.queryByRole('button', { name: /^Pay / }) !== null, 'the Pay button');
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Pay / })); });
-    await until(() => keysFor(stub, '/checkout').length === 1 && !reserveButton().disabled, 'the checkout answer');
-
-    // Exact: no countdown suffix after the copy.
-    expect.soft(liveText(), 'right after the refunded 402').toBe(REFUNDED);
-    expect.soft(checkoutForms(), 'checkout forms right after the refunded 402').toBe(0);
-    expect.soft(reserveButton().disabled, 'Reserve right after the refunded 402').toBe(false);
-    expect.soft(vi.getTimerCount(), 'countdown intervals right after the refunded 402').toBe(0);
-
-    await advance(HOLD_MS + 250);
-    expect.soft(liveText(), 'past the old hold deadline').toBe(REFUNDED);
-    expect.soft(checkoutForms(), 'checkout forms past the old hold deadline').toBe(0);
-    expect(reserveButton().disabled, 'Reserve past the old hold deadline').toBe(false);
+    expect.soft(liveText(), `${what}: past the old hold deadline`).toBe(copy);
+    expect.soft(checkoutForms(), `${what}: checkout forms past the old hold deadline`).toBe(0);
+    expect(reserveButton().disabled, `${what}: Reserve past the old hold deadline`).toBe(false);
   });
 
   it('asks for a new hold when the buyer reserves the same quantity again', async () => {
