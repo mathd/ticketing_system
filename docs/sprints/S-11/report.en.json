@@ -1,0 +1,1655 @@
+{
+ "schemaVersion": 1,
+ "report": {
+  "id": "S-11-release",
+  "version": 1,
+  "language": "en",
+  "generatedAt": "2026-12-20T05:42:12+00:00",
+  "preparedBy": "claude-opus-5-5",
+  "packetDigest": "8b9700c8e05a3cb7f17c5db187efe2c174feb02e4666242d83a86801fa1934e0",
+  "fictional": false
+ },
+ "project": {
+  "key": "TKT",
+  "name": "Ticketing System"
+ },
+ "sprint": {
+  "vault": "sdlc",
+  "key": "S-11",
+  "name": "Sprint 11: checkout outcomes and capacity stay truthful",
+  "goal": "An invalid payment token ends its order and payments operation instead of parking it for an operator, a refunded order's checkout replay says it was refunded instead of 'Payment declined', and no capacity reconcile site can confirm demand above stored capacity. The Catalog migration-test gate flake is fixed, and the grouped Go and web dependency updates land together with the ADR-035 hosted-proof check settled (TKT-661, TKT-610, TKT-674, TKT-677 and one dependency task).",
+  "state": "active",
+  "startDate": "2026-12-21T09:00:00-05:00",
+  "endDate": "2027-01-04T17:00:00-05:00",
+  "scopeDigest": "255e295751e433108069ec3b47f63f77022ae51cad704e6095c2d88cef935c56",
+  "closureTask": "TKT-684"
+ },
+ "release": {
+  "repository": "https://github.com/mathd/ticketing_system",
+  "base": {
+   "ref": null,
+   "sha": "c0b31900012da1f18fadd6614201ab288695dcef"
+  },
+  "candidate": {
+   "sha": "57ee638bb19e1eb18e22880afaeb8b7d30c77590",
+   "url": "https://github.com/mathd/ticketing_system/commit/57ee638bb19e1eb18e22880afaeb8b7d30c77590"
+  },
+  "publishTag": false,
+  "tag": null
+ },
+ "outcome": {
+  "readiness": "blocked",
+  "headline": "Sprint 11 makes a refunded checkout replay say refunded in English and French, stops all five capacity reconcile sites from confirming demand above stored capacity, fixes the Catalog migration-test flake and lands the grouped Go and web updates. The invalid-token fix (TKT-661) is not delivered, and readiness is blocked by one historical gate-order deviation that the owner chose to report (D144).",
+  "summary": "Five squash merges from c0b31900 to the candidate 57ee638b deliver TKT-677, TKT-682, TKT-674, TKT-610 and the simplification TKT-683. The candidate passes the standalone gate, hermetic smoke and 20 browser specs in real Chrome, and the focused checks with red mutants and seven restored repeats each.\n\nReadiness is blocked by C9 (VP2): TKT-682 head 4e590d68 was pushed about 4 s before its gate launched, and nine gate launches shared their shell call with other commands. Every revision has an exact-revision PASS, so the code is not in doubt; the record of order is. The owner chose to report this and continue (D144). Close approval under the report contract needs readiness ready, so a close needs an owner decision on these lines.\n\nThe sprint review raised 25 findings in four areas, none High or Critical; some overlap across areas (IMPL-1, VER-1 and DOC-2; IMPL-2, VER-2 and DOC-1). It found that the packet overstated two proofs; new candidate runs closed them without a code change (D146): a 22-row French fallback matrix (C13, an uncommitted overlay that TKT-688 will commit) and single-predicate mutants for the capacity guard. Receipt errors were corrected without changing the frozen packet (D147), and the documentation audit corrected six statements in this report before publication.\n\nOther residuals: the invalid-token defect stays in the product (TKT-661, next sprint), otelhttp stays at v0.72.0 (TKT-686), hosted Dependabot grouping is unproven (TKT-673), no security workflow ran on the candidate, and reviews ran at high effort against a medium configuration (D108). The refunded wording is an agent decision that the owner can reverse."
+ },
+ "scope": {
+  "summary": "The owner approved seven members on 2026-12-19: six work items and the closure task TKT-684. TKT-661 stopped at the plan-review cap with five unresolved High findings; the owner split it into TKT-589, TKT-661 and TKT-687 for the next sprint and removed it from S-11 (D66, amended brief). No TKT-661 code was written. The first clause of the sprint goal (an invalid payment token ends its order) is not delivered. No other scope change.",
+  "items": [
+   {
+    "key": "TKT-677",
+    "title": "TestArchivedLifecycleMigrationRollbackGuard shares one 20-second context across 28 migration subtests and fails when the host is slower (S-10 gate flake)",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Each migration subtest now has its own budget, so a slow subtest cannot fail a later one; the rollback-guard assertions are unchanged. On the candidate the old shape fails on a slowed cluster with the cascade and the new shape passes (C4). PR #662."
+   },
+   {
+    "key": "TKT-682",
+    "title": "Coordinate the S-11 grouped Go and web dependency updates and settle the ADR-035 hosted-proof check",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "kin-openapi v0.154.0, x/net v0.65.0, x/crypto v0.61.0, x/sys v0.51.0, x/text v0.45.0, otelslog v0.21.1, astro 7.5.1, @astrojs/node 11.2.0, jsdom 31.2.0, @types/node 26.6.12. otelhttp stays at v0.72.0 after a High security finding (TKT-686). Hosted-proof outcome (c) is recorded for #657 to #661; TKT-673 stays open. PR #663."
+   },
+   {
+    "key": "TKT-674",
+    "title": "Five capacity reconcile sites skip the sweep, so a lagging finalize can confirm demand above stored capacity (TKT-627 follow-up)",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "reconcileCapacity now keeps the pending cut while a lapsed held claim of the same pool remains, at all five sites; the seated replay uses the same guard. Two-transaction PostgreSQL tests per site; ADR-010 and ADR-026 amended. PR #664."
+   },
+   {
+    "key": "TKT-610",
+    "title": "A refunded order's checkout replay reads 'Payment declined' (TKT-503 shaping follow-up)",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "A 402 whose body is an OrderFailure with status refunded shows refunded copy in English and French; every other 402 keeps the decline copy. The wording is an agent decision under the autonomous gates (TKT-610 D1) that the owner can reverse. PR #665."
+   },
+   {
+    "key": "TKT-683",
+    "title": "Simplify the S-11 sprint diff",
+    "origin": "planned",
+    "outcome": "delivered",
+    "destination": null,
+    "note": "Nine approved cuts, including the timer-test consolidation and the removal of a redundant SQL NULL check (D85). PR #666; its squash commit is the candidate."
+   },
+   {
+    "key": "TKT-661",
+    "title": "An invalid payment token leaves a created order and an unresolved payments operation that recovery parks for an operator; Stripe never maps to this refusal",
+    "origin": "planned",
+    "outcome": "deferred",
+    "destination": "TKT-661",
+    "note": "Plan review stopped at the four-round cap with five unresolved High findings. The owner split the work (D66): TKT-589 first, then TKT-661, then TKT-687, all in the next sprint. No TKT-661 code was written or merged; the invalid-token goal clause is not delivered."
+   }
+  ]
+ },
+ "areas": {
+  "implementation": {
+   "status": "passed",
+   "decision": "HUMAN_REVIEW",
+   "round": 1,
+   "reviewers": [
+    "gpt-6.3-astra"
+   ],
+   "findings": {
+    "raised": 3,
+    "resolved": 2,
+    "deferred": 1
+   },
+   "summary": "The reviewers traced the five merges from c0b31900 to the candidate: the seven reconcile call sites, the organizer-scoped pool lookup and lock, the shared guard on the transaction-start clock, the Commerce checkout and recovery paths, the storefront classifier and locales, the Catalog migration fixture, the eight go.mod files, the web manifests and the lockfile. They found no product defect, no security defect and no missing decision record. No TKT-661 code is in the diff.\n\nThe findings were about proof and one contract text. IMPL-1 (Medium): the French rows did not cover every non-refunded 402 body; C13 ran the full matrix on the candidate and TKT-688 commits it. IMPL-2 (Medium, Low in the audit): the packet claimed independent predicate coverage from candidate mutants M1, M5 and M6, which do not isolate the pool and status predicates; new candidate mutants M7 and M8 do. IMPL-3 (Low, pre-existing): the OpenAPI 402 text omits refunds; deferred to TKT-689. Possible simplification: fold the separate timeout-on-402 test into the table (about seven lines, in TKT-688).",
+   "evidence": [
+    {
+     "label": "Round 1 implementation review record (S-11 sprint-review review)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "040cf7013e3c398cb212f8ce7e2dfa19af58098e5425e5c03166c4ac65ddb550"
+     }
+    },
+    {
+     "label": "Round 1 implementation initial lens (S-11 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "53d44bf4c3cedf4bc2667baa272a8bdde9beddd1a08c54d9275c13e529dfa76e"
+     }
+    },
+    {
+     "label": "Round 1 implementation audit lens (S-11 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "b92c00f8e6e7f75579aa5a1d59e6d3bd8a71098935d0f39812e3fa8df4c561a7"
+     }
+    },
+    {
+     "label": "TKT-684 decision D146: post-packet evidence on the candidate",
+     "url": null,
+     "ref": {
+      "key": "TKT-684",
+      "digest": "12cff5bc757607a98edb1d2fb830d45c938d4ea11abdb079d58fa552483af486"
+     }
+    }
+   ]
+  },
+  "verification": {
+   "status": "passed",
+   "decision": "HUMAN_REVIEW",
+   "round": 1,
+   "reviewers": [
+    "gpt-6.3-astra"
+   ],
+   "findings": {
+    "raised": 7,
+    "resolved": 7,
+    "deferred": 0
+   },
+   "summary": "The candidate passes the standalone gate, hermetic smoke and 20 browser specs in real Chrome. RC3 and RC4 have strong candidate evidence: the five-site over-capacity failure under M1, a red witness per guard predicate, and the slowed-cluster contrast for the migration test. RC5 rests on recorded outcomes and late runs. RC1 is not delivered (D66). VP2 fails as C9 records; the owner chose to report it and continue (D144).\n\nFindings: VER-1 and VER-2 (Medium) match IMPL-1 and IMPL-2 and were fixed with new candidate runs (D146). VER-3 and VER-4 (Medium) were refuted by the audit lens: the packet C9 digest matches the original inventory, and the C7 and C8 calls each ran one job. VER-5, VER-6 and VER-7 (Low) corrected the C6 preflight expectation, added the three early AM2 jobs to the history, and recorded the C6-M2 and C2 tool-version limits (D147). The audit reads the findings as one verification-design problem: the member test matrix narrowed a sprint criterion, and the proof map mixed historical and candidate observations.",
+   "evidence": [
+    {
+     "label": "Round 1 verification review record (S-11 sprint-review review)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "12dcdfa49e6814345a3e85aa29db9313c8655654af530c63497de4c5e7d0fde5"
+     }
+    },
+    {
+     "label": "Round 1 verification initial lens (S-11 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "8afa383190f5f81017510d2dde4c9ce75f767ce823768c55dbab54d64607bd20"
+     }
+    },
+    {
+     "label": "Round 1 verification audit lens (S-11 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "f4848664f5cd5de723d2f8d81e8c277b700f6c9cfcc4c463f41296ebd4c2d15c"
+     }
+    },
+    {
+     "label": "TKT-684 decision D146: post-packet evidence on the candidate",
+     "url": null,
+     "ref": {
+      "key": "TKT-684",
+      "digest": "12cff5bc757607a98edb1d2fb830d45c938d4ea11abdb079d58fa552483af486"
+     }
+    },
+    {
+     "label": "TKT-684 decision D147: receipt and packet corrections",
+     "url": null,
+     "ref": {
+      "key": "TKT-684",
+      "digest": "203bbe15ad18e5e9a744772fbc5482ac1efa11e9eab6f6ca7f8f1cc0be567efd"
+     }
+    }
+   ]
+  },
+  "retrospective": {
+   "status": "passed",
+   "decision": "HUMAN_REVIEW",
+   "round": 1,
+   "reviewers": [
+    "gpt-6.3-astra"
+   ],
+   "findings": {
+    "raised": 5,
+    "resolved": 4,
+    "deferred": 1
+   },
+   "summary": "The retrospective counted 174 finding rows over 27 round records, the board stage times and the C9 inventory. The strongest repeated problem is how verification is planned and recorded across stories: mutation coverage, proof reuse, setup and cleanup, and order evidence.\n\nRETRO-1 (Medium): the extract had no continuation links, so raw totals counted one defect twice; a continuation table now collapses two confirmed TKT-674 chains and bounds the totals. RETRO-2 (Medium) was refuted by the audit. RETRO-3 (Medium): 4e590d68 was pushed before its gate; deferred under the owner decision D144 and listed as an open risk. RETRO-4 and RETRO-5 (Low) corrected the C9 transformation count and identified the inventory version that D144 cites (D147).",
+   "evidence": [
+    {
+     "label": "Round 1 retrospective review record (S-11 sprint-review review)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "210b137f5bc227208c28d6191473156fc4f5b40a40d95a2d881972f5f059e240"
+     }
+    },
+    {
+     "label": "Round 1 retrospective initial lens (S-11 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "6883b61ea4270893081803096195d01f1fba57461cec2c4b669686110c66498e"
+     }
+    },
+    {
+     "label": "Round 1 retrospective audit lens (S-11 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "49c0b94f9fe9c6b49426ccab0d2d6bf09639815bcc869dfeffb184c03e030451"
+     }
+    },
+    {
+     "label": "TKT-684 decision D147: receipt and packet corrections",
+     "url": null,
+     "ref": {
+      "key": "TKT-684",
+      "digest": "203bbe15ad18e5e9a744772fbc5482ac1efa11e9eab6f6ca7f8f1cc0be567efd"
+     }
+    }
+   ]
+  },
+  "documentation": {
+   "status": "passed",
+   "decision": "HUMAN_REVIEW",
+   "round": 1,
+   "reviewers": [
+    "gpt-6.3-astra"
+   ],
+   "findings": {
+    "raised": 10,
+    "resolved": 8,
+    "deferred": 2
+   },
+   "summary": "The reviewers checked the seven changed documentation files (ADR-010, ADR-026, ADR-035, ADR-038, the ADR index, the dependency guide and the security conventions) against the code and receipts at the candidate, and found no defect in them. The audit checked the report draft against the packet, the three other records and the evidence: all 84 board references and all 40 evidence labels resolve to the stated digests, identity, scope and the blocked readiness are right, and approval and publication stay apart.\n\nDOC-1 (Low after the audit) and DOC-2 (Medium) match IMPL-2 and IMPL-1 and are closed by the candidate runs (D146). DOC-3 and DOC-4 (Low) are two wrong code comments, deferred to TKT-688. DOC-5 to DOC-10 were errors in the report draft, fixed before this version: a reversed decision in candidate N8, an unsupported TKT-661 unique-count bound, an inferred pnpm version shown as observed, missing C9 corrections from D147, a wrong attribution of the capacity proof gap, and shortened commands in exact-command fields. The audit reads them as one pattern: the draft stated evidence with more certainty than the receipts support.",
+   "evidence": [
+    {
+     "label": "Round 1 documentation review record (S-11 sprint-review review)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "fbab66df924558c356d261f62b977ce849b399a8bc25a6e8bbac7421dc7b2560"
+     }
+    },
+    {
+     "label": "Round 1 documentation initial lens (S-11 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "84dcaf81f52b927c3b9ac54021f61305795bb0c3af4fef8480af724e2669a1e1"
+     }
+    },
+    {
+     "label": "Round 1 documentation audit lens (S-11 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "1f6f8c10e3a08ac6aec39fb190224532a2ce54aa06a28f2de2d863b0871e08c1"
+     }
+    }
+   ]
+  }
+ },
+ "checks": [
+  {
+   "id": "C1",
+   "name": "Full gate on the candidate (make check, standalone)",
+   "kind": "gate",
+   "required": true,
+   "status": "passed",
+   "command": null,
+   "detail": "Recorded command form (evidence/gate/C1.json.gz): env -u SMOKE_COMPOSE_PROJECT STRIPE_SECRET_KEY=fake PATH=\"$HOME/.nvm/versions/node/v26.13.1/bin:$PATH\" make -C <closure worktree> check, as the sole command of its shell call, with the closure worktree /home/mathieu/sources/ticketing_system.TKT-684-s11-report. Launched 2026-12-20T04:12:49Z after a separate preflight (clean tree, node v26.13.1, pnpm 12.22.0, go 1.27.5). Verdict PASS exit=0 head=57ee638b tree=d141057e, equal to the clean gate digest before the run; tree clean after. Named lines: go dependency drift none and build-list lag none across 8 modules; frozen pnpm install; API generation; Catalog and Inventory store packages ok; standalone Go module check over 8 modules; web tests 1025, 589 and 2136 passed; two Astro builds complete. An earlier PASS on the same tree (02:46:31Z) and the AM2 runs are history only (evidence/runs-history-am2.jsonl.gz).",
+   "evidence": [
+    {
+     "label": "S-11 review packet, round 1 (S-11 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "8b9700c8e05a3cb7f17c5db187efe2c174feb02e4666242d83a86801fa1934e0"
+     }
+    },
+    {
+     "label": "evidence/gate/C1.gate.log.gz (file sha256 926898ef, payload sha256 935d2ac0)",
+     "url": null
+    },
+    {
+     "label": "evidence/gate/C1.verdict.gz (file sha256 e3c332c2, payload sha256 9860d87f)",
+     "url": null
+    },
+    {
+     "label": "evidence/gate/preflight-C1.txt.gz (file sha256 4e320738, payload sha256 0ce31e72)",
+     "url": null
+    },
+    {
+     "label": "evidence/gate/C1-post.txt.gz (file sha256 999d3b3f, payload sha256 d972c4cc)",
+     "url": null
+    },
+    {
+     "label": "evidence/runs-history-am2.jsonl.gz (file sha256 67b8f68e, payload sha256 75f4d327)",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C2",
+   "name": "Hermetic smoke on the candidate (make smoke-hermetic)",
+   "kind": "integration",
+   "required": true,
+   "status": "passed",
+   "command": "cd /home/mathieu/sources/ticketing_system.TKT-684-s11-report && env -u SMOKE_COMPOSE_PROJECT STRIPE_SECRET_KEY=fake PATH=\"$HOME/.nvm/versions/node/v26.13.1/bin:$PATH\" make smoke-hermetic > /home/mathieu/.cache/sdlc-S-11/tkt684/stack/C2.log 2>&1",
+   "detail": "Exit 0; smoke parts e2e and e2e-slow; ok ticketing/smoke 424.040s; 0 FAIL lines; tree clean before and after. The opt-in dashboard experiment test skips, as designed. The C2 preflight has no Node, pnpm or Go version lines (evidence limit, VER-7).",
+   "evidence": [
+    {
+     "label": "S-11 review packet, round 1 (S-11 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "8b9700c8e05a3cb7f17c5db187efe2c174feb02e4666242d83a86801fa1934e0"
+     }
+    },
+    {
+     "label": "evidence/hermetic/C2.log.gz (file sha256 827cff78, payload sha256 a3b9a185)",
+     "url": null
+    },
+    {
+     "label": "evidence/hermetic/C2-pre.txt.gz (file sha256 fe208e6b, payload sha256 67b87392)",
+     "url": null
+    },
+    {
+     "label": "evidence/hermetic/C2-post.txt.gz (file sha256 96000120, payload sha256 8e37654d)",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C3",
+   "name": "Browser journeys in real host Chrome on the candidate (make browser)",
+   "kind": "e2e",
+   "required": true,
+   "status": "passed",
+   "command": "env -u SMOKE_COMPOSE_PROJECT STRIPE_SECRET_KEY=fake PATH=\"$HOME/.nvm/versions/node/v26.13.1/bin:$PATH\" make -C /home/mathieu/.cache/sdlc-S-11/tkt684/clones/browser browser > /home/mathieu/.cache/sdlc-S-11/tkt684/browser/C3.log 2>&1",
+   "detail": "Google Chrome 158.0.8127.107. Exit 0; 20 specs; 0 FAIL; 10 refunded-replay PASS lines; checkout, seated retry and scanner journeys ran. The browser test stages the refunded order with SQL and then replays checkout; it proves the replay copy, not refund recovery. After the run only the S-2 scanner timing path had changed; it was restored to the committed blob.",
+   "evidence": [
+    {
+     "label": "S-11 review packet, round 1 (S-11 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "8b9700c8e05a3cb7f17c5db187efe2c174feb02e4666242d83a86801fa1934e0"
+     }
+    },
+    {
+     "label": "evidence/browser/C3.log.gz (file sha256 642ed789, payload sha256 e5593eee)",
+     "url": null
+    },
+    {
+     "label": "evidence/browser/preflight-C3.txt.gz (file sha256 16cb2a51, payload sha256 a17a12fd)",
+     "url": null
+    },
+    {
+     "label": "evidence/browser/C3-post.txt.gz (file sha256 56b690f8, payload sha256 cd6ab29e)",
+     "url": null
+    },
+    {
+     "label": "evidence/browser/C3-fresh-timing.json.gz (file sha256 2311ba93, payload sha256 0c87c94c)",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C4",
+   "name": "Catalog migration-test flake fixed (TKT-677): slowed cluster, old shape, seven repeats",
+   "kind": "integration",
+   "required": true,
+   "status": "passed",
+   "command": null,
+   "detail": "Jobs C4a, C4b and C4c-1 to C4c-7; each exact command is in evidence/runs.jsonl.gz. All run go test -tags smoke -count=1 -v -run TestArchivedLifecycleMigrationRollbackGuard in services/catalog against a private PostgreSQL 18.6. C4a: the candidate test passes in 39.2s on a cluster slowed by a DDL event trigger (32 passes, 0 skips). C4b: the base-revision test file (go test -overlay) on the same slowed cluster fails at the shared 20s deadline with 16 cascade failures. C4c: 7 runs on a normal cluster pass, 32 passes each. The receipt records the trigger but not its function body, so the 10 ms delay is a recorded parameter. These split-form runs replaced an earlier bundled set (history) and ran after C2 and C3, not before as planned.",
+   "evidence": [
+    {
+     "label": "S-11 review packet, round 1 (S-11 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "8b9700c8e05a3cb7f17c5db187efe2c174feb02e4666242d83a86801fa1934e0"
+     }
+    },
+    {
+     "label": "evidence/focused.tar.gz member C4a.log (sha256 cb7c00b6; archive sha256 55f41927)",
+     "url": null
+    },
+    {
+     "label": "evidence/focused.tar.gz member C4b.log (sha256 5219c939; archive sha256 55f41927)",
+     "url": null
+    },
+    {
+     "label": "evidence/focused.tar.gz member C4c-7.log (sha256 d53d43cd; archive sha256 55f41927)",
+     "url": null
+    },
+    {
+     "label": "evidence/runs.jsonl.gz (file sha256 0b99b6e1, payload sha256 f80d9116)",
+     "url": null
+    },
+    {
+     "label": "evidence/runs-bundled.jsonl.gz (file sha256 70f0c9dc, payload sha256 6d727740)",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C5",
+   "name": "Capacity reconcile guard at five sites (TKT-674): green, single-predicate mutants, seven repeats",
+   "kind": "integration",
+   "required": true,
+   "status": "passed",
+   "command": null,
+   "detail": "Jobs C5-green, C5-M1, C5-M5, C5-M6, C5-restored, C5-M7, C5-M8 and C5-restored2; each exact command is in evidence/runs.jsonl.gz. Green (-count=1) selects 13 top-level tests: the three reconcile tests and ten seated-expiry and adjustment tests; all pass. M1 (guard removed from reconcileCapacity): the five per-site lagging-finalize subtests fail with confirmed demand 2 against capacity 1. M5 (every held claim counts): five settlement subtests and other-pool fail. M6 (claims with no expiry count): no-expiry fails. Restored (-count=7) selects only the three reconcile tests: 12 reconcile subtests pass in each repetition, 0 skips. After the review (D146), two single-predicate mutants ran on the candidate: M7 (pool predicate removed) fails exactly the other-pool subtests; M8 (status predicate removed) fails the expiry settlement subtests and the seated-replay and adjustment tests; a second restored run of the same three tests passed 105 times in 7 repetitions. The packet had claimed independent predicate coverage from M1, M5 and M6, which do not remove only the pool or only the status predicate (IMPL-2, VER-2, DOC-1, DOC-9). The member mutants M3 and M4 at 9526824d are history at their own revision.",
+   "evidence": [
+    {
+     "label": "S-11 review packet, round 1 (S-11 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "8b9700c8e05a3cb7f17c5db187efe2c174feb02e4666242d83a86801fa1934e0"
+     }
+    },
+    {
+     "label": "TKT-684 decision D146: post-packet evidence on the candidate",
+     "url": null,
+     "ref": {
+      "key": "TKT-684",
+      "digest": "12cff5bc757607a98edb1d2fb830d45c938d4ea11abdb079d58fa552483af486"
+     }
+    },
+    {
+     "label": "evidence/focused.tar.gz member C5-M1.log (sha256 b05a545b; archive sha256 55f41927)",
+     "url": null
+    },
+    {
+     "label": "evidence/focused.tar.gz member C5-M7.log (sha256 e8f4484e; archive sha256 55f41927)",
+     "url": null
+    },
+    {
+     "label": "evidence/focused.tar.gz member C5-M8.log (sha256 1c2af155; archive sha256 55f41927)",
+     "url": null
+    },
+    {
+     "label": "evidence/focused.tar.gz member C5-restored2.log (sha256 a4f22026; archive sha256 55f41927)",
+     "url": null
+    },
+    {
+     "label": "evidence/runs.jsonl.gz (file sha256 0b99b6e1, payload sha256 f80d9116)",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C6",
+   "name": "Refunded replay copy at the component tier (TKT-610): green, four mutants, seven repeats",
+   "kind": "unit",
+   "required": true,
+   "status": "passed",
+   "command": null,
+   "detail": "Jobs C6-build, C6-green, C6-M1 to C6-M4 and C6-rest-1 to C6-rest-7; each exact command is in evidence/runs.jsonl.gz (vitest on test/HoldPicker.test.tsx and test/french-checkout-components.test.tsx through pnpm -C in the focus clone). Build passes; green 137 tests. M1 to M4 fail 2, 11, 2 and 2 named rows; 7 restored runs pass 137 each. The first M1 receipt was marked fail by the harness, which wrongly applied the clean-tree rule to a component mutant; the verdict was recomputed from the same run with no rerun (harness corrected before M2). The preflights stated the same wrong expectation (VER-5, corrected in D147). The M2 preflight ran its version probe outside the clone and observed the host defaults pnpm 12.21.0 and Go 1.26.0. The job used pnpm -C into the clone; the repository pin and a later probe (05:21:54Z) support pnpm 12.22.0 for the job, but that version is inferred, not observed (VER-7, DOC-7). No mutated browser run on the candidate: C3 is the green browser proof.",
+   "evidence": [
+    {
+     "label": "S-11 review packet, round 1 (S-11 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "8b9700c8e05a3cb7f17c5db187efe2c174feb02e4666242d83a86801fa1934e0"
+     }
+    },
+    {
+     "label": "TKT-684 decision D147: receipt and packet corrections",
+     "url": null,
+     "ref": {
+      "key": "TKT-684",
+      "digest": "203bbe15ad18e5e9a744772fbc5482ac1efa11e9eab6f6ca7f8f1cc0be567efd"
+     }
+    },
+    {
+     "label": "evidence/focused.tar.gz member C6-green.log (sha256 9e72f61d; archive sha256 55f41927)",
+     "url": null
+    },
+    {
+     "label": "evidence/focused.tar.gz member C6-M2.log (sha256 5410338d; archive sha256 55f41927)",
+     "url": null
+    },
+    {
+     "label": "evidence/focused.tar.gz member C6-rest-7.log (sha256 179de694; archive sha256 55f41927)",
+     "url": null
+    },
+    {
+     "label": "evidence/runs.jsonl.gz (file sha256 0b99b6e1, payload sha256 f80d9116)",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C13",
+   "name": "French fallback matrix on the candidate (uncommitted test overlay, RC2)",
+   "kind": "unit",
+   "required": true,
+   "status": "passed",
+   "command": null,
+   "detail": "Jobs FR-green, FR-M1 to FR-M3 and FR-rest-1 to FR-rest-7; each exact command is in evidence/fr.tar.gz (runs-fr.jsonl and fr.sh). The overlay file was untracked in the focus clone and removed after the runs. Run after the review found that the committed French rows cover the refunded body and only one decline body (IMPL-1, VER-1). The overlay has 22 rows: English and French for the ten non-refunded 402 bodies and the timeout body, and a check that the timeout copy does not show. Green 22 passed; the C6 mutants M1, M2 and M3 turn 4, 14 and 4 rows red; 7 restored runs pass. These rows are not committed: TKT-688 adds them to the repository.",
+   "evidence": [
+    {
+     "label": "TKT-684 decision D146: post-packet evidence on the candidate",
+     "url": null,
+     "ref": {
+      "key": "TKT-684",
+      "digest": "12cff5bc757607a98edb1d2fb830d45c938d4ea11abdb079d58fa552483af486"
+     }
+    },
+    {
+     "label": "evidence/fr.tar.gz member runs-fr.jsonl (sha256 d1ac60c9; archive sha256 83249993)",
+     "url": null
+    },
+    {
+     "label": "evidence/fr.tar.gz member zz-s11-rc2-fr.test.tsx (sha256 b2f69db1; archive sha256 83249993)",
+     "url": null
+    },
+    {
+     "label": "evidence/fr.tar.gz member jobs/FR-green.log (sha256 2314d737; archive sha256 83249993)",
+     "url": null
+    },
+    {
+     "label": "evidence/fr.tar.gz member jobs/FR-M2.log (sha256 96eb07b2; archive sha256 83249993)",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C7",
+   "name": "Dependency versions and clean go work sync on the candidate (TKT-682)",
+   "kind": "other",
+   "required": true,
+   "status": "passed",
+   "command": null,
+   "detail": "Job C7-sync (go work sync in a fresh clone at 57ee638b; receipt in evidence/runs.jsonl.gz and focused.tar.gz) and version reads with git show 57ee638b:<file> for the 8 go.mod, 3 package.json and pnpm-lock.yaml (evidence/records.tar.gz c7-versions.txt). Sync tree clean after. Versions match the delivered map: kin-openapi v0.154.0 (7 modules), x/net v0.65.0, x/crypto v0.61.0, x/sys v0.51.0, x/text v0.45.0, otelslog v0.21.1, otelhttp v0.72.0 (not updated), go 1.27.5 in all eight go.mod; astro 7.5.1, @astrojs/node 11.2.0, jsdom 31.2.0, @types/node 26.6.12. ADR-035 records hosted-proof outcome (c) for #657 to #661.",
+   "evidence": [
+    {
+     "label": "S-11 review packet, round 1 (S-11 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "8b9700c8e05a3cb7f17c5db187efe2c174feb02e4666242d83a86801fa1934e0"
+     }
+    },
+    {
+     "label": "evidence/records.tar.gz member c7-versions.txt (sha256 3df3d0ef; archive sha256 568c5143)",
+     "url": null
+    },
+    {
+     "label": "evidence/focused.tar.gz member C7-sync.log (sha256 19eaf438; archive sha256 55f41927)",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C8",
+   "name": "Smoke and browser on the dependency PR head and merge (late runs)",
+   "kind": "e2e",
+   "required": true,
+   "status": "passed",
+   "command": null,
+   "detail": "Jobs C8-4e590d68-smoke, C8-4e590d68-browser, C8-d9151f0e-smoke and C8-d9151f0e-browser (make smoke-hermetic and make browser in clones at those revisions); each exact command is in evidence/runs.jsonl.gz. All four jobs exit 0: smoke parts e2e and e2e-slow pass on both revisions; 20 browser specs pass on both (0 refunded-replay lines, because TKT-610 came later). These are late runs, after the merge: they prove behaviour at those revisions, not that the checks ran before the merge. 4e590d68 and d9151f0e have the same tree.",
+   "evidence": [
+    {
+     "label": "S-11 review packet, round 1 (S-11 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "8b9700c8e05a3cb7f17c5db187efe2c174feb02e4666242d83a86801fa1934e0"
+     }
+    },
+    {
+     "label": "evidence/dep.tar.gz member C8-4e590d68-smoke.log (sha256 a4b7176e; archive sha256 0e8add36)",
+     "url": null
+    },
+    {
+     "label": "evidence/dep.tar.gz member C8-4e590d68-browser.log (sha256 774900ba; archive sha256 0e8add36)",
+     "url": null
+    },
+    {
+     "label": "evidence/dep.tar.gz member C8-d9151f0e-smoke.log (sha256 16939700; archive sha256 0e8add36)",
+     "url": null
+    },
+    {
+     "label": "evidence/dep.tar.gz member C8-d9151f0e-browser.log (sha256 90b2cfb0; archive sha256 0e8add36)",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C9",
+   "name": "Exact-revision gate before each push and after each merge (VP2)",
+   "kind": "gate",
+   "required": true,
+   "status": "failed",
+   "command": null,
+   "detail": "Inventory of 14 revisions from GitHub check runs, the session transcript and the kept verdicts. Every pushed head and every merge has an exact-revision PASS whose tree equals the clean digest of that commit, and the five final PR heads have a passing GitHub check. It fails on two counts. Order: TKT-682 head 4e590d68 was pushed at 15:27:10Z and its gate launched 4 s later; the PASS came before the merge. Strict standalone form: on nine launches (TKT-677, TKT-682, TKT-674 heads and merges) make check shared its shell call with other commands. A later run proves behaviour, not the earlier order. The nine strict-form launches still met the repository standalone rule (make check invoked directly, no tracked-file edit during the run, docs/development.md:29). The owner answered \"Report, continue\" (D144); readiness stays withheld for these lines.\n\nCorrections (D147): D144 cites the inventory version 4c1cfc31 (written 04:02:54Z); the packet cites the frozen version 83d7fa4f. The only change between them is a wording edit at 04:59:50Z to the order.detail text of row 71028427; every verdict, standalone and order field is equal. The blind review copy d319f7a2 changed 14 method strings and the standaloneRule text, nothing else. The order.basis text of row 4e590d68 is template text that says the verdict came before the push; that is wrong for this row: push 15:27:10.168Z, gate launch 15:27:14.811Z, PASS first observed 15:43:19.006Z, merge 15:43:57Z. Its order field (fail) is right.",
+   "evidence": [
+    {
+     "label": "S-11 review packet, round 1 (S-11 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "8b9700c8e05a3cb7f17c5db187efe2c174feb02e4666242d83a86801fa1934e0"
+     }
+    },
+    {
+     "label": "TKT-684 decision D144: owner answer on the C9 deviations",
+     "url": null,
+     "ref": {
+      "key": "TKT-684",
+      "digest": "dccb86afdfe2f6b71ed3db6bec65e2878f23267d7dad635afcd247085d18f480"
+     }
+    },
+    {
+     "label": "TKT-684 decision D147: receipt and packet corrections",
+     "url": null,
+     "ref": {
+      "key": "TKT-684",
+      "digest": "203bbe15ad18e5e9a744772fbc5482ac1efa11e9eab6f6ca7f8f1cc0be567efd"
+     }
+    },
+    {
+     "label": "evidence/merge-gates.json.gz (file sha256 8bcbbd11, payload sha256 83d7fa4f)",
+     "url": null
+    },
+    {
+     "label": "evidence/records.tar.gz member verdict-observations.json (sha256 469291ba; archive sha256 568c5143)",
+     "url": null
+    },
+    {
+     "label": "evidence/records.tar.gz member push-calls-real.json (sha256 a2dd840c; archive sha256 568c5143)",
+     "url": null
+    },
+    {
+     "label": "main check run on a8e70d3b",
+     "url": "https://github.com/mathd/ticketing_system/actions/runs/50454918771"
+    },
+    {
+     "label": "main check run on d9151f0e",
+     "url": "https://github.com/mathd/ticketing_system/actions/runs/50506570478"
+    },
+    {
+     "label": "main check run on 673848db",
+     "url": "https://github.com/mathd/ticketing_system/actions/runs/50514221656"
+    },
+    {
+     "label": "main check run on babcf7e4 (attempt 2)",
+     "url": "https://github.com/mathd/ticketing_system/actions/runs/50544954000"
+    },
+    {
+     "label": "main check run on the candidate",
+     "url": "https://github.com/mathd/ticketing_system/actions/runs/50570270047"
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C12",
+   "name": "Four-area sprint review on one packet (round 1)",
+   "kind": "manual",
+   "required": true,
+   "status": "passed",
+   "command": "python3 .claude/skills/sdlc-ticket/scripts/review_round.py sprint-round .review-S-11-sprint-review-r1.json --config .claude/sdlc.config.json --artifact \"S-11:packet:sha256:8b9700c8e05a3cb7f17c5db187efe2c174feb02e4666242d83a86801fa1934e0\" --reviewer implementation=gpt-6.3-astra --reviewer verification=gpt-6.3-astra --reviewer documentation=gpt-6.3-astra --reviewer retrospective=gpt-6.3-astra --author claude-opus-5-5 --author claude-fable-5-2",
+   "detail": "Run from the closure worktree on the four area records: HUMAN_REVIEW, exit 0. Each area record also returned HUMAN_REVIEW with review_round.py review. The reviewer differs from every author (claude-opus-5-5, claude-fable-5-2). HUMAN_REVIEW is a hand-off to the owner, not an approval.",
+   "evidence": [
+    {
+     "label": "Round 1 implementation review record (S-11 sprint-review review)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "040cf7013e3c398cb212f8ce7e2dfa19af58098e5425e5c03166c4ac65ddb550"
+     }
+    },
+    {
+     "label": "Round 1 verification review record (S-11 sprint-review review)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "12dcdfa49e6814345a3e85aa29db9313c8655654af530c63497de4c5e7d0fde5"
+     }
+    },
+    {
+     "label": "Round 1 documentation review record (S-11 sprint-review review)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "fbab66df924558c356d261f62b977ce849b399a8bc25a6e8bbac7421dc7b2560"
+     }
+    },
+    {
+     "label": "Round 1 retrospective review record (S-11 sprint-review review)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "210b137f5bc227208c28d6191473156fc4f5b40a40d95a2d881972f5f059e240"
+     }
+    },
+    {
+     "label": "evidence/review-doc.tar.gz (contract outputs, the documentation record and the round array)",
+     "url": null
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C10",
+   "name": "Security workflow on the exact candidate commit",
+   "kind": "other",
+   "required": false,
+   "status": "not_run",
+   "command": null,
+   "detail": "security.yaml runs on pull requests, weekly and on dispatch, not on a push to main. No run has headSha = candidate; no dispatch on main was authorized for this closure. The only run on the candidate is check run 50570270047 (success).",
+   "evidence": [
+    {
+     "label": "main check run on the candidate",
+     "url": "https://github.com/mathd/ticketing_system/actions/runs/50570270047"
+    }
+   ],
+   "cost": null
+  },
+  {
+   "id": "C11",
+   "name": "Product LLM evaluations",
+   "kind": "llm_eval",
+   "required": false,
+   "status": "not_applicable",
+   "command": null,
+   "detail": "The sprint changes no product LLM path.",
+   "evidence": [],
+   "cost": null
+  }
+ ],
+ "measurements": [
+  {
+   "metric": "Sprint diff size",
+   "scope": "c0b31900 to candidate",
+   "baseline": "+2027/−469",
+   "candidate": "+2036/−500",
+   "tool": "git diff --shortstat and --numstat with the packet path classes",
+   "observation": "Baseline c0b31900..babcf7e4 (before simplification): 37 files. Candidate c0b31900..57ee638b: 41 files. Production: 4 files +35/−19 before, 7 files +38/−25 after. Tests: 6 files +785/−39 before, +784/−57 after. Docs: 6 files +240/−93 before, 7 files +247/−100 after. Dependency manifests and locks: 21 files +967/−318, unchanged by the simplification. pnpm-lock.yaml alone is +781/−181; the new capacity test file is +490."
+  },
+  {
+   "metric": "Review convergence: plan-review",
+   "scope": "Five delivered members",
+   "baseline": null,
+   "candidate": "at most 66 fixed, 3 noted, 2 rejected",
+   "tool": "review records on the board (reviews-extract.json) and the continuation table (review-r1.tar.gz)",
+   "observation": "Raw observations: 68 fixed, 3 noted, 2 rejected, 0 deferred. Two confirmed TKT-674 continuations (F070 to F078, F079 to F082) count once, which gives at most 66 fixed and at most 63 fixed of 68 below-threshold findings. Rounds: TKT-610 and TKT-677 passed in round 1; TKT-674, TKT-682 and TKT-683 reached hand-off in round 4. A final round with Medium fixes is a hand-off under the repeat policy; nobody inspected those fixes again. With the closure plan (TKT-684, four rounds): at most 96 fixed, 3 noted, 3 rejected; 78 of 83 below threshold fixed (provisional, same basis). No member record carries priorFinding, so other continuations can exist."
+  },
+  {
+   "metric": "Review convergence: TKT-661 plan-review (not delivered)",
+   "scope": "TKT-661",
+   "baseline": null,
+   "candidate": "54 observations: 43 fixed, 11 deferred",
+   "tool": "review records on the board (reviews-extract.json)",
+   "observation": "Four rounds, cap reached, five High and six Medium deferred to the split tickets. The unique defect count is unknown: three partial continuations (round 2 A1 into three round-3 findings, round 3 P1 into two round-4 findings, round 3 A3 into one) are not classified, and their branches do not allow a bound."
+  },
+  {
+   "metric": "Review convergence: ai-review",
+   "scope": "Five delivered members",
+   "baseline": null,
+   "candidate": "16 findings: 11 fixed, 4 noted, 1 rejected",
+   "tool": "review records on the board (reviews-extract.json)",
+   "observation": "Every member ended AI review in round 1. Below threshold 11 of 16 fixed. A rejection can be a deliberate choice; the class alone does not show which."
+  },
+  {
+   "metric": "Below-threshold cost assessment",
+   "scope": "Sprint review round 1, four areas",
+   "baseline": null,
+   "candidate": "22 of 25",
+   "tool": "dispositionEvidence of the area records",
+   "observation": "Twenty-two of twenty-five Medium or Low dispositions carry a line with what fails if nothing changes and what the fix costs. The three rejections carry the audit refutation instead. Member records: not measured, because the extract holds disposition classes only, not their text."
+  },
+  {
+   "metric": "Stage time from board history",
+   "scope": "Seven committed tickets, data cutoff 2026-12-20T04:55:14Z",
+   "baseline": null,
+   "candidate": "Planning 1317 s to 28466 s; Building 2050 s to 16329 s",
+   "tool": "GET /metrics?sprint=S-11 (sdlc board)",
+   "observation": "Planning in seconds: TKT-677 1317, TKT-610 1679, TKT-684 3191, TKT-674 3365, TKT-683 3695, TKT-682 26514, TKT-661 28466. Building: TKT-683 2050, TKT-677 3568, TKT-684 4427 (at cutoff), TKT-682 5489, TKT-674 7629, TKT-610 16329. PO Review: 994 to 3112. These are board-status durations that overlap; they include owner wait (TKT-682 about 6 h 21 min), a Claude rate-limit wait (TKT-610 about 85 min) and link repair (TKT-683 about 1 h 47 min before Gate 1). They are not labour and cannot separate implementation, review, CI wait and idle time."
+  },
+  {
+   "metric": "Test coverage",
+   "scope": "Changed Go and TypeScript code",
+   "baseline": null,
+   "candidate": null,
+   "tool": null,
+   "observation": "Not measured: no coverage run on the base or the candidate."
+  },
+  {
+   "metric": "Complexity",
+   "scope": "Changed Go and TypeScript code",
+   "baseline": null,
+   "candidate": null,
+   "tool": null,
+   "observation": "Not measured: no complexity tool output for the base or the candidate."
+  },
+  {
+   "metric": "Review convergence: sprint review",
+   "scope": "S-11 sprint review, four areas",
+   "baseline": null,
+   "candidate": "1 round, 25 findings: 18 fixed, 3 rejected, 4 deferred",
+   "tool": "review_round.py review and sprint-round on the four area records",
+   "observation": "Round 1 on one frozen packet: 8 completed lens calls (gpt-6.3-astra, medium, plan mode), plus 4 initial calls cancelled after about 3 minutes because they lacked plan mode and re-run. Findings per area: implementation 3, verification 7, documentation 10, retrospective 5; Medium 15, Low 10, none High or Critical. These are observations: IMPL-1, VER-1 and DOC-2 are one gap, and IMPL-2, VER-2 and DOC-1 are another. Three rejections were refuted by the audit lens. Deferred: IMPL-3 (TKT-689), DOC-3 and DOC-4 (TKT-688), and RETRO-3 under D144, which stays an open risk here. Every area returned HUMAN_REVIEW in round 1; no fix was inspected again by a reviewer except through the report check."
+  }
+ ],
+ "risks": [
+  {
+   "id": "RETRO-3",
+   "severity": "Medium",
+   "area": "retrospective",
+   "title": "VP2 not met: one push before its gate (4e590d68) and nine gate launches not in the strict sole-command form",
+   "status": "open",
+   "blocking": true,
+   "resolution": "History cannot change. The owner chose to report the deviations and continue (D144). The review record defers RETRO-3 under that decision; it stays open here because no ticket can change the earlier order. Retro candidate S-10 P9 (exact-HEAD check before push) addresses the cause.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "Round 1 retrospective review record (S-11 sprint-review review)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "210b137f5bc227208c28d6191473156fc4f5b40a40d95a2d881972f5f059e240"
+     }
+    },
+    {
+     "label": "TKT-684 decision D144: owner answer on the C9 deviations",
+     "url": null,
+     "ref": {
+      "key": "TKT-684",
+      "digest": "dccb86afdfe2f6b71ed3db6bec65e2878f23267d7dad635afcd247085d18f480"
+     }
+    },
+    {
+     "label": "evidence/merge-gates.json.gz (file sha256 8bcbbd11, payload sha256 83d7fa4f)",
+     "url": null
+    }
+   ]
+  },
+  {
+   "id": "R1",
+   "severity": "Medium",
+   "area": "implementation",
+   "title": "The invalid-token defect is still in the product: the order stays created and recovery parks it for an operator",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "TKT-661 left the sprint at the plan-review cap. The owner split the work (D66): TKT-589, then TKT-661, then TKT-687, next sprint. The amended brief removes the goal clause from S-11.",
+   "followup": "TKT-661",
+   "evidence": [
+    {
+     "label": "TKT-661 decision D66: split and move to the next sprint (owner answer)",
+     "url": null,
+     "ref": {
+      "key": "TKT-661",
+      "digest": "00020a649475c1c2f341e1f1641d308166f7315ff43313416a4a3efbd4fb696e"
+     }
+    },
+    {
+     "label": "TKT-661 plan-review blocker after round 4",
+     "url": null,
+     "ref": {
+      "key": "TKT-661",
+      "digest": "ade34e0ac0dd4694f41c1f70b9d05f61b29733389d8b35650dcb6bc38647e6b9"
+     }
+    },
+    {
+     "label": "Amended S-11 brief (S-11 sprint-brief)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "e6359792eab1603f9840ab073e15424531154f6de22c91ddf7beca8582db775f"
+     }
+    }
+   ]
+  },
+  {
+   "id": "R2",
+   "severity": "Low",
+   "area": "verification",
+   "title": "RC2 French fallback rows are proved by an uncommitted overlay, not by committed tests",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "C13 ran the 22-row overlay on the candidate with three red mutants (D146). TKT-688 commits the rows and folds the separate timeout test into the table.",
+   "followup": "TKT-688",
+   "evidence": [
+    {
+     "label": "Round 1 verification review record (S-11 sprint-review review)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "12dcdfa49e6814345a3e85aa29db9313c8655654af530c63497de4c5e7d0fde5"
+     }
+    },
+    {
+     "label": "TKT-684 decision D146: post-packet evidence on the candidate",
+     "url": null,
+     "ref": {
+      "key": "TKT-684",
+      "digest": "12cff5bc757607a98edb1d2fb830d45c938d4ea11abdb079d58fa552483af486"
+     }
+    }
+   ]
+  },
+  {
+   "id": "IMPL-3",
+   "severity": "Low",
+   "area": "implementation",
+   "title": "Pre-existing: the public checkout 402 description says Declined and omits the refunded replay",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Not changed by the sprint and not a security defect. TKT-689 describes the 402 as declined or refunded, with status as the discriminator.",
+   "followup": "TKT-689",
+   "evidence": [
+    {
+     "label": "Round 1 implementation review record (S-11 sprint-review review)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "040cf7013e3c398cb212f8ce7e2dfa19af58098e5425e5c03166c4ac65ddb550"
+     }
+    }
+   ]
+  },
+  {
+   "id": "R3",
+   "severity": "Low",
+   "area": "implementation",
+   "title": "otelhttp stays at v0.72.0: v0.73 exports url.query, which can carry a reset token",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "TKT-682 D21 kept v0.72.0 after a High plan-review security finding. TKT-686 takes v0.73+ only with url.query redaction in the shared span processor.",
+   "followup": "TKT-686",
+   "evidence": [
+    {
+     "label": "TKT-682 PO validation",
+     "url": null,
+     "ref": {
+      "key": "TKT-682",
+      "digest": "ac97876fbc1e359b3c5fa2ff694079f51a17ca03362cb254e028d27be06c9f88"
+     }
+    },
+    {
+     "label": "TKT-682 metrics closeout",
+     "url": null,
+     "ref": {
+      "key": "TKT-682",
+      "digest": "914ea57e09986070397919572018713a62889d7cccfa8f5151b27c76924fd955"
+     }
+    }
+   ]
+  },
+  {
+   "id": "R4",
+   "severity": "Low",
+   "area": "verification",
+   "title": "Hosted grouped Go Dependabot behaviour is still unproven (ADR-035 COS 6)",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "Outcome (c) for #657 to #661: no eligible hosted run proved the grouping. TKT-673 stays in the backlog.",
+   "followup": "TKT-673",
+   "evidence": [
+    {
+     "label": "S-11 review packet, round 1 (S-11 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "8b9700c8e05a3cb7f17c5db187efe2c174feb02e4666242d83a86801fa1934e0"
+     }
+    }
+   ]
+  },
+  {
+   "id": "R5",
+   "severity": "Low",
+   "area": "verification",
+   "title": "No security workflow run on the candidate commit on main",
+   "status": "open",
+   "blocking": false,
+   "resolution": null,
+   "followup": null,
+   "evidence": [
+    {
+     "label": "main check run on the candidate",
+     "url": "https://github.com/mathd/ticketing_system/actions/runs/50570270047"
+    }
+   ]
+  },
+  {
+   "id": "R6",
+   "severity": "Low",
+   "area": "retrospective",
+   "title": "Reviews ran at high effort while the owner configuration says medium (routing deviation)",
+   "status": "open",
+   "blocking": false,
+   "resolution": "All member plan and AI reviews and the first TKT-684 plan-review round ran gpt-6.3-astra at high; the owner working-copy configuration sets medium. Later TKT-684 reviews and this sprint review ran at medium (D108). Results are not invalid; the cost and the routing rule differ.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "TKT-684 decision D108: reviewer effort medium; routing deviation",
+     "url": null,
+     "ref": {
+      "key": "TKT-684",
+      "digest": "66ef1ed3f2421a6321071b1ed4e5001ff589a03828ca556eec8fc67eadf0477e"
+     }
+    }
+   ]
+  },
+  {
+   "id": "R7",
+   "severity": "Low",
+   "area": "retrospective",
+   "title": "Agent decisions under the autonomous gates that the owner can reverse",
+   "status": "open",
+   "blocking": false,
+   "resolution": "TKT-610 D1 (refunded copy in English and French); D143, accepted by the owner in D145 (one reviewer expression in a fix commit is a conventional helper call). Each is recorded as a decision.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "TKT-610 decision D1: refunded copy wording (agent decision)",
+     "url": null,
+     "ref": {
+      "key": "TKT-610",
+      "digest": "0a2e49f97d4874599d3a5f5c6992389a62b8d19e7d6c0bb40b5aba835c8d1508"
+     }
+    },
+    {
+     "label": "TKT-684 decision D143: reviewer-authorship trace",
+     "url": null,
+     "ref": {
+      "key": "TKT-684",
+      "digest": "4a03654b5d62e968dc3cae2b196349bea3a02942a4aaa712c9ac09799120f5d2"
+     }
+    },
+    {
+     "label": "TKT-684 decision D145: owner accepts the authorship ruling",
+     "url": null,
+     "ref": {
+      "key": "TKT-684",
+      "digest": "86437b6258d8a99254a9c6fd4666839cf81d0f771c5fbfd79bcce409674d9d55"
+     }
+    }
+   ]
+  },
+  {
+   "id": "R8",
+   "severity": "Low",
+   "area": "retrospective",
+   "title": "One unexplained model observation for the retrospective audit lens",
+   "status": "open",
+   "blocking": false,
+   "resolution": "The T3 task status reports gpt-6.3-astra at medium for all seven round-1 lenses. The T3 provider-session table shows gpt-6.1-sol for the retrospective-audit thread. The cause is not known (D147).",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "TKT-684 decision D147: receipt and packet corrections",
+     "url": null,
+     "ref": {
+      "key": "TKT-684",
+      "digest": "203bbe15ad18e5e9a744772fbc5482ac1efa11e9eab6f6ca7f8f1cc0be567efd"
+     }
+    }
+   ]
+  },
+  {
+   "id": "R9",
+   "severity": "Low",
+   "area": "implementation",
+   "title": "Accepted risk CVE-2026-93748 (http-cache-semantics 4.3.0, no fixed release)",
+   "status": "open",
+   "blocking": false,
+   "resolution": "docs/conventions/security.md keeps it as an accepted risk; TKT-682 restated it for Astro 7.5.1 and @astrojs/node 11.2.0.",
+   "followup": null,
+   "evidence": [
+    {
+     "label": "S-11 review packet, round 1 (S-11 sprint-review summary)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "8b9700c8e05a3cb7f17c5db187efe2c174feb02e4666242d83a86801fa1934e0"
+     }
+    }
+   ]
+  },
+  {
+   "id": "R10",
+   "severity": "Low",
+   "area": "verification",
+   "title": "Two catalog race-test loops share one budget across iterations",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "TKT-677 follow-up; same flake class as the fixed migration test.",
+   "followup": "TKT-685",
+   "evidence": [
+    {
+     "label": "TKT-677 PO validation",
+     "url": null,
+     "ref": {
+      "key": "TKT-677",
+      "digest": "765d39424e587be57b0b92f1d3a5a8cd77266afe67e547232ee1d17eb0869548"
+     }
+    },
+    {
+     "label": "TKT-677 metrics closeout",
+     "url": null,
+     "ref": {
+      "key": "TKT-677",
+      "digest": "15bf594f001ab3366009f370eb2f370ea82df6d6de74689fe20c0adea9733838"
+     }
+    }
+   ]
+  },
+  {
+   "id": "R11",
+   "severity": "Low",
+   "area": "verification",
+   "title": "browser.sh up then run cannot pass scanner.mjs: stack-env.sh draws new credentials on every call",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "It cost five failed split-run attempts in TKT-610; full make browser runs replaced them.",
+   "followup": "TKT-554",
+   "evidence": [
+    {
+     "label": "TKT-610 PO validation",
+     "url": null,
+     "ref": {
+      "key": "TKT-610",
+      "digest": "a98bbeb587c0b8972418bea9665ea0b261ada263d01e426c4117d3e93a2fbf4c"
+     }
+    },
+    {
+     "label": "TKT-610 metrics closeout",
+     "url": null,
+     "ref": {
+      "key": "TKT-610",
+      "digest": "4293f8a98e8fdc2ac618fb3c715ac427ab2b430cf6a59113ed31c6ea98433c32"
+     }
+    }
+   ]
+  },
+  {
+   "id": "DOC-3",
+   "severity": "Low",
+   "area": "documentation",
+   "title": "Comment at locales.ts:150-152 says recovery released the claim; recovery also accepts an expired or missing claim",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "No behaviour change; the comment edit goes into TKT-688.",
+   "followup": "TKT-688",
+   "evidence": [
+    {
+     "label": "Round 1 documentation review record (S-11 sprint-review review)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "fbab66df924558c356d261f62b977ce849b399a8bc25a6e8bbac7421dc7b2560"
+     }
+    }
+   ]
+  },
+  {
+   "id": "DOC-4",
+   "severity": "Low",
+   "area": "documentation",
+   "title": "Comment at checkout.mjs:591-595 says the composed stack cannot stage the crash; the smoke recovery test does",
+   "status": "deferred",
+   "blocking": false,
+   "resolution": "No assertion change; the comment edit goes into TKT-688.",
+   "followup": "TKT-688",
+   "evidence": [
+    {
+     "label": "Round 1 documentation review record (S-11 sprint-review review)",
+     "url": null,
+     "ref": {
+      "key": "S-11",
+      "digest": "fbab66df924558c356d261f62b977ce849b399a8bc25a6e8bbac7421dc7b2560"
+     }
+    }
+   ]
+  }
+ ],
+ "followups": [
+  {
+   "key": "TKT-661",
+   "title": "An invalid payment token leaves a created order and an unresolved payments operation that recovery parks for an operator",
+   "reason": "Scope item TKT-661 and risk R1 (D66)."
+  },
+  {
+   "key": "TKT-589",
+   "title": "Commerce's shared HTTP transport follows redirects and picks the internal credential by URL prefix",
+   "reason": "Risk R1: the TKT-661 split puts peer-evidence hardening first (D66)."
+  },
+  {
+   "key": "TKT-687",
+   "title": "Stripe Authorize maps a missing payment method to the invalid-instrument outcome (TKT-661 split)",
+   "reason": "Risk R1: the Stripe slice of the TKT-661 split (D66)."
+  },
+  {
+   "key": "TKT-688",
+   "title": "Commit the RC2 French fallback rows and correct two TKT-610 checkout comments (S-11 review follow-up)",
+   "reason": "Risk R2 (IMPL-1, VER-1) and findings DOC-3 and DOC-4."
+  },
+  {
+   "key": "TKT-689",
+   "title": "Commerce OpenAPI: describe the checkout 402 as declined or refunded, with status as the discriminator (S-11 review follow-up)",
+   "reason": "Risk IMPL-3."
+  },
+  {
+   "key": "TKT-686",
+   "title": "Take otelhttp v0.73+ only with url.query redaction in the shared span processor",
+   "reason": "Risk R3 (TKT-682 D21)."
+  },
+  {
+   "key": "TKT-673",
+   "title": "Verify the first hosted grouped Go Dependabot PR (TKT-663 COS-6)",
+   "reason": "Risk R4."
+  },
+  {
+   "key": "TKT-685",
+   "title": "Give each iteration of the two catalog race-test loops its own budget (TKT-677 follow-up)",
+   "reason": "Risk R10."
+  },
+  {
+   "key": "TKT-554",
+   "title": "browser.sh up then run cannot pass scanner.mjs: stack-env.sh draws new credentials on every invocation",
+   "reason": "Risk R11."
+  }
+ ],
+ "retrospective": {
+  "summary": "Data cutoff: board reads at 2026-12-20T04:55:14Z (cutoff.sha256 ed657ec4, 348 files). Closure work after the cutoff is not in the stage times.\n\nFive of six planned stories shipped; TKT-661 stopped at the plan-review cap and was split. The repeated problem is verification planning and recording across stories: mutation coverage, proof reuse, setup and cleanup, and order evidence. The sprint review found the same problem in the closure itself (IMPL-1, IMPL-2, VER-1, VER-2).\n\nCost observations: 22 plan-review rounds (44 lens calls) including TKT-684 and TKT-661; 5 AI-review rounds (10 lens calls); sprint review round 1 used 8 completed lens calls, plus 4 initial calls cancelled after about 3 minutes because they lacked plan mode. Owner wait about 6 h 21 min on TKT-682; Claude rate-limit wait about 85 min on TKT-610; TKT-661 planning 28466 s. CI wait cannot be separated from the board data. Paid product calls: 0.\n\nThe S-10 candidates P1 to P11 are still pending the owner choice. This sprint adds evidence for them, not a second choice: the cost test (P6), the mutation checklist (P4), revision and proof reuse (P2), the pre-push check (P9, see RETRO-3), exit-status capture (P3), claim review (P5), dispatch records (P8, see R6 and R8), durable timing (P1), the closeout check (P7) and concurrent writers (P10). N1 to N9 below are new.",
+  "candidates": [
+   {
+    "id": "N1",
+    "type": "process",
+    "observation": "Closure jobs ran twice or late: C4 to C6 first ran in a bundled form that could not serve as proof and ran again after C2 and C3; C8 ran after the merge; TKT-610 lost five runs to the known TKT-554 command.",
+    "proposal": "Before an expensive closure job, check the first receipt format, the revision, known harness defects and the command order. Measure discarded runs and their time. Keep the required restored repetitions.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 1 retrospective initial lens (S-11 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "6883b61ea4270893081803096195d01f1fba57461cec2c4b669686110c66498e"
+      }
+     },
+     {
+      "label": "Round 1 retrospective audit lens (S-11 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "49c0b94f9fe9c6b49426ccab0d2d6bf09639815bcc869dfeffb184c03e030451"
+      }
+     },
+     {
+      "label": "Round 1 retrospective review record (S-11 sprint-review review)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "210b137f5bc227208c28d6191473156fc4f5b40a40d95a2d881972f5f059e240"
+      }
+     }
+    ]
+   },
+   {
+    "id": "N2",
+    "type": "skill",
+    "observation": "Audits worked from incomplete evidence: TKT-677 a missing diagnostic extract and one invalid audit call, TKT-674 a truncated test log, TKT-682 a finding rejected for missing row-test evidence.",
+    "proposal": "Give each audit a complete indexed source set and state that its verdict covers only its own findings. Count repeated calls and findings withdrawn after evidence delivery.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 1 retrospective initial lens (S-11 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "6883b61ea4270893081803096195d01f1fba57461cec2c4b669686110c66498e"
+      }
+     },
+     {
+      "label": "Round 1 retrospective audit lens (S-11 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "49c0b94f9fe9c6b49426ccab0d2d6bf09639815bcc869dfeffb184c03e030451"
+      }
+     },
+     {
+      "label": "Round 1 retrospective review record (S-11 sprint-review review)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "210b137f5bc227208c28d6191473156fc4f5b40a40d95a2d881972f5f059e240"
+      }
+     }
+    ]
+   },
+   {
+    "id": "N3",
+    "type": "skill",
+    "observation": "Board and ledger writes needed corrections: future ledger times (TKT-677, TKT-610), a lost string PR field (TKT-677), labels lost on replacement (TKT-674), a separate link repair (TKT-683 D67). Extends S-10 P1.",
+    "proposal": "Capture UTC at the event, validate the PR object, keep the full label list, and read the note back after each write. Count corrections and refused transitions.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 1 retrospective initial lens (S-11 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "6883b61ea4270893081803096195d01f1fba57461cec2c4b669686110c66498e"
+      }
+     },
+     {
+      "label": "Round 1 retrospective audit lens (S-11 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "49c0b94f9fe9c6b49426ccab0d2d6bf09639815bcc869dfeffb184c03e030451"
+      }
+     },
+     {
+      "label": "Round 1 retrospective review record (S-11 sprint-review review)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "210b137f5bc227208c28d6191473156fc4f5b40a40d95a2d881972f5f059e240"
+      }
+     }
+    ]
+   },
+   {
+    "id": "N4",
+    "type": "process",
+    "observation": "Unsafe database setup or cleanup and browser evidence contamination were found again and again in plan review: TKT-677, TKT-674 (five findings), TKT-661, TKT-682 (three) and TKT-684.",
+    "proposal": "Trial one shared disposable verification helper: isolated database and browser output, ownership check before cleanup, failure on uncertain shutdown, original exit status kept. Compare repeated setup findings with the maintenance cost.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 1 retrospective initial lens (S-11 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "6883b61ea4270893081803096195d01f1fba57461cec2c4b669686110c66498e"
+      }
+     },
+     {
+      "label": "Round 1 retrospective audit lens (S-11 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "49c0b94f9fe9c6b49426ccab0d2d6bf09639815bcc869dfeffb184c03e030451"
+      }
+     },
+     {
+      "label": "Round 1 retrospective review record (S-11 sprint-review review)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "210b137f5bc227208c28d6191473156fc4f5b40a40d95a2d881972f5f059e240"
+      }
+     }
+    ]
+   },
+   {
+    "id": "N5",
+    "type": "process",
+    "observation": "TKT-661 reached 54 plan observations and the round cap; round 4 left five High and six Medium findings about how Commerce accepts evidence from its peers. The split (D66) put that prerequisite in TKT-589.",
+    "proposal": "At shaping, check shared transport and payment-evidence prerequisites before a terminal-outcome plan is drafted. Count prerequisites found after round 2. Do not raise the round cap on this evidence.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 1 retrospective initial lens (S-11 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "6883b61ea4270893081803096195d01f1fba57461cec2c4b669686110c66498e"
+      }
+     },
+     {
+      "label": "Round 1 retrospective audit lens (S-11 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "49c0b94f9fe9c6b49426ccab0d2d6bf09639815bcc869dfeffb184c03e030451"
+      }
+     },
+     {
+      "label": "Round 1 retrospective review record (S-11 sprint-review review)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "210b137f5bc227208c28d6191473156fc4f5b40a40d95a2d881972f5f059e240"
+      }
+     },
+     {
+      "label": "TKT-661 decision D66: split and move to the next sprint (owner answer)",
+      "url": null,
+      "ref": {
+       "key": "TKT-661",
+       "digest": "00020a649475c1c2f341e1f1641d308166f7315ff43313416a4a3efbd4fb696e"
+      }
+     }
+    ]
+   },
+   {
+    "id": "N6",
+    "type": "process",
+    "observation": "TKT-682 found two behaviour changes inside version bumps: otelhttp v0.73 exports url.query (D21, deferred to TKT-686) and a kin-openapi date-time change (D25, accepted after a consumer check). Complements S-10 P11.",
+    "proposal": "Add an explicit dependency behaviour comparison to the dependency guide. Count late scope stops against review time.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 1 retrospective initial lens (S-11 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "6883b61ea4270893081803096195d01f1fba57461cec2c4b669686110c66498e"
+      }
+     },
+     {
+      "label": "Round 1 retrospective audit lens (S-11 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "49c0b94f9fe9c6b49426ccab0d2d6bf09639815bcc869dfeffb184c03e030451"
+      }
+     },
+     {
+      "label": "Round 1 retrospective review record (S-11 sprint-review review)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "210b137f5bc227208c28d6191473156fc4f5b40a40d95a2d881972f5f059e240"
+      }
+     },
+     {
+      "label": "TKT-682 PO validation",
+      "url": null,
+      "ref": {
+       "key": "TKT-682",
+       "digest": "ac97876fbc1e359b3c5fa2ff694079f51a17ca03362cb254e028d27be06c9f88"
+      }
+     },
+     {
+      "label": "TKT-682 metrics closeout",
+      "url": null,
+      "ref": {
+       "key": "TKT-682",
+       "digest": "914ea57e09986070397919572018713a62889d7cccfa8f5151b27c76924fd955"
+      }
+     }
+    ]
+   },
+   {
+    "id": "N7",
+    "type": "skill",
+    "observation": "No member review record links a finding to the earlier finding it continues, so convergence totals can count one defect twice (RETRO-1).",
+    "proposal": "Set priorFinding during triage when a finding continues an earlier one, as the review guide already asks, and check it in the closeout.",
+    "recommendation": "adopt",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 1 retrospective initial lens (S-11 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "6883b61ea4270893081803096195d01f1fba57461cec2c4b669686110c66498e"
+      }
+     },
+     {
+      "label": "Round 1 retrospective audit lens (S-11 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "49c0b94f9fe9c6b49426ccab0d2d6bf09639815bcc869dfeffb184c03e030451"
+      }
+     },
+     {
+      "label": "Round 1 retrospective review record (S-11 sprint-review review)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "210b137f5bc227208c28d6191473156fc4f5b40a40d95a2d881972f5f059e240"
+      }
+     }
+    ]
+   },
+   {
+    "id": "N8",
+    "type": "skill",
+    "observation": "The simplification plan first kept a structurally inert guard predicate (expires_at IS NOT NULL, D72); plan review then led to its removal (D85), which is what shipped.",
+    "proposal": "Ask the simplification brief to classify each guard predicate as live or structurally inert, with a compiling mutant, before review.",
+    "recommendation": "trial",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 1 retrospective initial lens (S-11 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "6883b61ea4270893081803096195d01f1fba57461cec2c4b669686110c66498e"
+      }
+     },
+     {
+      "label": "Round 1 retrospective audit lens (S-11 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "49c0b94f9fe9c6b49426ccab0d2d6bf09639815bcc869dfeffb184c03e030451"
+      }
+     },
+     {
+      "label": "Round 1 retrospective review record (S-11 sprint-review review)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "210b137f5bc227208c28d6191473156fc4f5b40a40d95a2d881972f5f059e240"
+      }
+     },
+     {
+      "label": "TKT-683 PO validation",
+      "url": null,
+      "ref": {
+       "key": "TKT-683",
+       "digest": "dd4f65293ab2788b38170a787b75bc4870c02a0340f4892bc0c55dfdbd376e9a"
+      }
+     },
+     {
+      "label": "TKT-683 metrics closeout",
+      "url": null,
+      "ref": {
+       "key": "TKT-683",
+       "digest": "fa005529b7d00509663d059da855c1f86f7ff2c3d2e210c22a1834c8fd92a39c"
+      }
+     }
+    ]
+   },
+   {
+    "id": "N9",
+    "type": "process",
+    "observation": "The independent audit lens found TKT-661 redirect findings, TKT-674 A1, TKT-682 R1 (the telemetry exposure) and a false-positive refusal test in TKT-677.",
+    "proposal": "Keep the audit lens as it is.",
+    "recommendation": "no_action",
+    "humanChoice": "pending",
+    "destination": null,
+    "evidence": [
+     {
+      "label": "Round 1 retrospective initial lens (S-11 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "6883b61ea4270893081803096195d01f1fba57461cec2c4b669686110c66498e"
+      }
+     },
+     {
+      "label": "Round 1 retrospective audit lens (S-11 sprint-review summary)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "49c0b94f9fe9c6b49426ccab0d2d6bf09639815bcc869dfeffb184c03e030451"
+      }
+     },
+     {
+      "label": "Round 1 retrospective review record (S-11 sprint-review review)",
+      "url": null,
+      "ref": {
+       "key": "S-11",
+       "digest": "210b137f5bc227208c28d6191473156fc4f5b40a40d95a2d881972f5f059e240"
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "decision": {
+  "approval": {
+   "status": "pending",
+   "approver": null,
+   "decidedAt": null,
+   "ref": null,
+   "sprint": null,
+   "scopeDigest": null,
+   "candidate": null,
+   "reportDigest": null,
+   "reportUrl": null,
+   "tag": null,
+   "note": null
+  },
+  "tagPublication": {
+   "status": "not_required",
+   "tag": null,
+   "candidate": null,
+   "object": null,
+   "verifiedAt": null,
+   "evidence": []
+  }
+ }
+}
