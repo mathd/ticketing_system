@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -265,12 +266,16 @@ func TestCheckoutConsultsTheParkedTruthWhenItsGuardedWriteLoses(t *testing.T) {
 	// first run of this test passed its code assertion while proving nothing. Refusing
 	// the confirm is what routes the handler into the guarded UPDATE whose loss is the
 	// subject here.
+	var confirms atomic.Int32
 	inventory := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/finalize") {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"status":"finalized"}`))
 			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/confirm") {
+			confirms.Add(1)
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
@@ -300,6 +305,12 @@ func TestCheckoutConsultsTheParkedTruthWhenItsGuardedWriteLoses(t *testing.T) {
 	if status != "release_pending" || !parked.Valid {
 		t.Fatalf("the race did not happen: status=%q parked=%v -- this test proves nothing",
 			status, parked.Valid)
+	}
+
+	// A charge answer without a usable capture loses the write of payment_unknown and gives the
+	// same 409. The confirm shows that the write after the capture is the one that lost.
+	if got := confirms.Load(); got != 1 {
+		t.Errorf("confirms = %d, want 1: the request did not take the captured path", got)
 	}
 
 	// THE BOUNDARY ASSERTION. A parked order tells every caller a human must act, and the
