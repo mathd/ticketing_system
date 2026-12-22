@@ -217,7 +217,9 @@ replacement's key. Checkout no longer accepts that key, but an order stored befo
 this prerequisite stays. It proves issued replacement tickets, not the owner of the charge. A
 replacement with a recorded switch or with issued tickets can still draw on the captured money of an
 older order under the same key, through a refund or through a downgrade that takes the replacement as
-its source. The abandonment refuses a completed replacement refund or one for which Payments holds a
+its source. The opposite case also stays possible: an older checkout under the literal key
+`exchange-charge:<id>`, which recovery completed on the upgrade charge before TKT-586, can draw on that
+charge in the same two ways. The abandonment refuses a completed replacement refund or one for which Payments holds a
 leg. Only Payments' own leg-absence answer counts as no leg; any other 404 stops the command for a
 retry. A pending replacement refund with Payments' leg-absence answer does not stop the abandonment,
 and stays pending afterwards.

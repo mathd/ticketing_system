@@ -519,6 +519,7 @@ session's identity.
   allowance that another order then spends. The rule does not prove who owns the charge. A replacement
   with a recorded switch or with issued tickets can still draw on the captured money of an older order
   under the same key, through a refund or through a downgrade that takes the replacement as its source.
+  An older checkout that recovery completed on another order's charge can do the same with that charge.
 
 ## Verification
 

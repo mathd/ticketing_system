@@ -1077,7 +1077,10 @@ its own key and keeps the replay rules of the TKT-145 and TKT-319 amendments.
 - Parking makes no Inventory call. A `finalizing` claim of a mismatched order keeps its seats until a person acts,
   and no command releases it (TKT-700). A `held` claim, from a crash before the finalize, can still expire.
 - Older orders are not repaired. The [runbook](../runbooks/order-recovery.md#payment-operation-of-another-order-tkt-586)
-  has the query for the candidates and the operator procedure.
+  has the query for the candidates and the operator procedure. An order that an older runner completed on another
+  order's payment can still refund or downgrade against that payment, because the Payments refund endpoints do not
+  check the owner.
+- An older Commerce runner has no owner check. A mismatched order must stay parked while one can claim it.
 - The adversary is the honest writer and a client that chooses its key. A writer with access to either database can
   change the order id, and nothing here detects it (ADR-021).
 

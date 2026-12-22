@@ -99,7 +99,8 @@ We adopt option 1.
 
    Payments sends the owner only on request, because a Commerce build from before TKT-586 refuses an
    unknown member. Deploy Payments first and roll back Commerce first. Until Payments answers the owner,
-   Commerce refuses every operation that it finds.
+   Commerce refuses every operation that it finds. The check is in Commerce, so a rollback of Commerce,
+   or an older Commerce process beside a new one, acts on another order's operation as before.
 
 ### Delivery
 

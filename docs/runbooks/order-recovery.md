@@ -129,7 +129,9 @@ this order names a payment operation that Payments stored for a different order 
   that it has. A `finalizing` claim does not expire: it keeps its seats, and no command releases it
   (TKT-700). A `held` claim can still expire. A claim that expired or was released stays gone.
 - **`unpark-order` does not help.** The owner of an operation never changes, so the next pass parks the
-  order again with the same text.
+  order again with the same text. Only a Commerce build with TKT-586 does this. An older runner has no
+  owner check, and it can refund the money of the other order. Keep the order parked while an older
+  runner can claim it: see [Deployment and rollback order](#deployment-and-rollback-order).
 
 Before you decide anything, read three things:
 
@@ -160,18 +162,28 @@ Then reconcile the two orders by hand.
 `partner:`. A buyer who repeats an older checkout under such a key also gets this 400, with no order
 state, even when that order completed. Read the state from `GET /orders/{id}` and tell the buyer.
 
-**Find the older orders.** This read-only query on the Commerce database gives orders that a checkout
-stored under a reserved key. A result is a candidate, not a proven error: read its owner in Payments
-with step 2.
+**Find the older orders.** This read-only query on the Commerce database gives the orders that a checkout
+stored under a reserved key, and the orders of one organizer that have the same key. A result is a
+candidate, not a proven error: read its owner in Payments with step 2.
 
 ```sql
-SELECT o.id, o.status, o.idempotency_key, o.recovery_parked_at
-FROM orders o JOIN reservations r ON r.id = o.reservation_id
-WHERE o.idempotency_key LIKE 'exchange-charge:%'
-   OR (o.idempotency_key LIKE 'exchange:%' AND NOT EXISTS (
-         SELECT 1 FROM order_exchanges x WHERE x.replacement_order_id = o.id))
-   OR (o.idempotency_key LIKE 'partner:%' AND r.reseller_id IS NULL);
+SELECT id, status, idempotency_key, recovery_parked_at
+FROM (SELECT o.id, o.status, o.idempotency_key, o.recovery_parked_at, r.reseller_id,
+             count(*) OVER (PARTITION BY r.organizer_id, o.idempotency_key) AS orders_with_key
+      FROM orders o JOIN reservations r ON r.id = o.reservation_id) c
+WHERE orders_with_key > 1
+   OR idempotency_key LIKE 'exchange-charge:%'
+   OR (idempotency_key LIKE 'exchange:%' AND NOT EXISTS (
+         SELECT 1 FROM order_exchanges x WHERE x.replacement_order_id = c.id))
+   OR (idempotency_key LIKE 'partner:%' AND reseller_id IS NULL);
 ```
+
+**Check a completed candidate before you refund it or exchange it for a cheaper ticket.** Before TKT-586,
+recovery could complete an order on the payment of another order, for example a checkout under the charge
+key of an exchange, or a second checkout under the key of the first. Commerce sends the stored key with a
+refund or a downgrade, and Payments does not check the owner, so the money comes out of the other order's
+payment. When the owner in Payments is not the order itself, do not refund or downgrade it. Reconcile by
+hand. A cancellation run refunds without this question, so check the candidates of that event first.
 
 #### The operation has no valid order id
 
@@ -192,8 +204,15 @@ answer. The order kept its status and parked after ten attempts. One procedure c
 **Deploy Payments first, then Commerce. Roll back Commerce first, then Payments.** With the new Commerce
 and an older Payments, every operation that Commerce finds has no owner. Recovery then retries and parks
 the orders that need the read, and for an upgrade `unwind-exchange` and `abandon-exchange` do not finish.
-No money moves on such an answer. If Commerce went first, deploy Payments. Recovery then finishes the
-orders that are not parked. Use the procedure above for the parked ones.
+No money moves on such an answer. If Commerce went first, deploy Payments. Recovery then decides the
+orders that are not parked: it finishes the ones that own their operation and parks the others. Use the
+procedure above for the parked ones.
+
+**Only the new Commerce runner has the owner check.** A rollback of Commerce brings the defect back, also
+with the new Payments: an older runner acts on the operation of another order for each order that it can
+claim. The same is true while old and new Commerce processes run together. Before a rollback, run
+`list-parked`, and do not unpark an order that has the text `payment operation belongs to another order`
+until all runners are new again.
 
 ### Knowing a parked order exists (TKT-263)
 
