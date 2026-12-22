@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"ticketing/services/commerce/internal/accessadmission"
+	"ticketing/services/commerce/internal/peercred"
 	"ticketing/services/commerce/internal/refunds"
 	"ticketing/services/commerce/internal/store"
 )
@@ -175,7 +176,7 @@ func (f *forwarder) seen(prefix string) []string {
 // credential, and the idempotency key when there is one.
 func (f *forwarder) caller(token string) refunds.Caller {
 	client := &http.Client{Timeout: 10 * time.Second}
-	return func(ctx context.Context, method, u, key string, in any, internal bool) (int, []byte, error) {
+	return func(ctx context.Context, method, u, key string, in any, kind peercred.Kind) (int, []byte, error) {
 		raw, err := json.Marshal(in)
 		if err != nil {
 			return 0, nil, err
@@ -185,7 +186,7 @@ func (f *forwarder) caller(token string) refunds.Caller {
 			return 0, nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
-		if internal {
+		if kind != peercred.None {
 			req.Header.Set("X-Internal-Token", token)
 		}
 		if key != "" {
@@ -201,11 +202,19 @@ func (f *forwarder) caller(token string) refunds.Caller {
 	}
 }
 
+// admission is the same transport as an accessadmission.Caller, which has its own signature.
+func (f *forwarder) admission(token string) accessadmission.Caller {
+	call := f.caller(token)
+	return func(ctx context.Context, method, u, key string, in any, _ bool) (int, []byte, error) {
+		return call(ctx, method, u, key, in, peercred.Internal)
+	}
+}
+
 // failedStaffRefund refunds `quantity` units of the order through the real refund service.
 // Payments binds the leg, the fake PSP fails the refund terminally, and the refund stays pending.
 func failedStaffRefund(t *testing.T, ctx context.Context, db *sql.DB, f *forwarder, p realPayments, s seeded, key string, quantity int32) uuid.UUID {
 	t.Helper()
-	svc := refunds.New(db, f.caller(p.token), accessadmission.Caller(f.caller(p.token)), f.srv.URL, "http://access.invalid", "http://inventory.invalid")
+	svc := refunds.New(db, f.caller(p.token), f.admission(p.token), f.srv.URL, "http://access.invalid", "http://inventory.invalid")
 	_, err := svc.Refund(ctx, store.RefundRequest{OrderID: s.order, OrganizerID: s.org, Quantity: quantity,
 		IdempotencyKey: key, Actor: "support@example.test", Reason: "buyer cannot attend"})
 	if !errors.Is(err, refunds.ErrProviderRefundFailed) {
@@ -348,7 +357,7 @@ func TestSharedChargeKeepsTheCapturedCeilingAfterAnOutsideCompletionWins(t *test
 	}
 
 	keyB := "staff-b-" + uuid.NewString()
-	svc := refunds.New(db, f.caller(p.token), accessadmission.Caller(f.caller(p.token)), f.srv.URL, "http://access.invalid", "http://inventory.invalid")
+	svc := refunds.New(db, f.caller(p.token), f.admission(p.token), f.srv.URL, "http://access.invalid", "http://inventory.invalid")
 	_, err = svc.Refund(ctx, store.RefundRequest{OrderID: b.order, OrganizerID: org, Quantity: 2,
 		IdempotencyKey: keyB, Actor: "support@example.test", Reason: "replacement order refund"})
 	if !errors.Is(err, refunds.ErrPaymentsRefused) {

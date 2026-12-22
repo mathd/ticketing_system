@@ -16,6 +16,7 @@ import (
 
 	"ticketing/services/commerce/internal/accessadmission"
 	"ticketing/services/commerce/internal/exchangeunwind"
+	"ticketing/services/commerce/internal/peercred"
 	"ticketing/services/commerce/internal/refunds"
 	commercestore "ticketing/services/commerce/internal/store"
 
@@ -579,7 +580,7 @@ func (s *Server) releaseExchangeHold(r *http.Request, org, hold uuid.UUID) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancel()
 	code, _, err := s.call(ctx, http.MethodPost,
-		fmt.Sprintf("%s/internal/holds/%s/release?organizer_id=%s", s.inventoryURL, hold, org), "", nil, true)
+		fmt.Sprintf("%s/internal/holds/%s/release?organizer_id=%s", s.inventoryURL, hold, org), "", nil, peercred.Internal)
 	if err != nil || code != http.StatusOK {
 		slog.Default().WarnContext(ctx, "exchange target hold not released; it will expire",
 			"hold_id", hold, "status", code, "err", err)
@@ -591,7 +592,7 @@ func (s *Server) releaseExchangeHold(r *http.Request, org, hold uuid.UUID) {
 // claim already holds is satisfied, not a conflict.
 func (s *Server) transitionExchangeHold(r *http.Request, ex commercestore.Exchange, step string) error {
 	code, _, err := s.call(r.Context(), http.MethodPost,
-		fmt.Sprintf("%s/internal/holds/%s/%s?organizer_id=%s", s.inventoryURL, ex.TargetHoldID, step, ex.OrganizerID), "", nil, true)
+		fmt.Sprintf("%s/internal/holds/%s/%s?organizer_id=%s", s.inventoryURL, ex.TargetHoldID, step, ex.OrganizerID), "", nil, peercred.Internal)
 	if err != nil || code != http.StatusOK {
 		return fmt.Errorf("target hold %s: status %d: %w", step, code, err)
 	}
@@ -629,7 +630,7 @@ func writeExchange(w http.ResponseWriter, ex commercestore.Exchange, replay bool
 // property of the claim, and inventory is the only service that knows it.
 func (s *Server) claimIsSeated(r *http.Request, org, hold uuid.UUID) (bool, error) {
 	code, body, err := s.call(r.Context(), http.MethodGet,
-		fmt.Sprintf("%s/internal/holds/%s/seating?organizer_id=%s", s.inventoryURL, hold, org), "", nil, true)
+		fmt.Sprintf("%s/internal/holds/%s/seating?organizer_id=%s", s.inventoryURL, hold, org), "", nil, peercred.Internal)
 	if err != nil || code != http.StatusOK {
 		return false, fmt.Errorf("inventory seating lookup: status %d: %w", code, err)
 	}
@@ -702,9 +703,9 @@ func (s *Server) holdExchangeTarget(r *http.Request, exchangeID, org, ticketType
 	// This is the THIRD time this ticket left the exchange target behind, which is what
 	// the comment above holdEndpoint is about: the fix belongs in the shared helper, and
 	// every caller has to use it rather than spelling the URL out.
-	targetURL, targetInternal := holdEndpoint(s.inventoryURL, body)
+	targetURL, targetKind := holdEndpoint(s.inventoryURL, body)
 	code, out, err := s.call(r.Context(), http.MethodPost, targetURL,
-		"exchange-target:"+exchangeID.String(), body, targetInternal)
+		"exchange-target:"+exchangeID.String(), body, targetKind)
 	if err != nil || (code != 200 && code != 201) {
 		return uuid.Nil, fmt.Errorf("target hold: status %d: %w", code, err)
 	}
@@ -753,7 +754,7 @@ func (s *Server) settleExchangeDelta(r *http.Request, ex commercestore.Exchange,
 					"face_value": delta, "passed_on": 0, "absorbed": 0,
 					"total_amount": delta, "currency": ex.Currency, "fees": []any{},
 				},
-			}, true)
+			}, peercred.Payments)
 		if err != nil || code != http.StatusOK {
 			return fmt.Errorf("exchange charge: status %d: %w", code, err)
 		}
@@ -763,7 +764,7 @@ func (s *Server) settleExchangeDelta(r *http.Request, ex commercestore.Exchange,
 			map[string]any{
 				"organizer_id": ex.OrganizerID, "idempotency_key": ex.PaymentSourceKey,
 				"refund_key": "exchange-refund:" + ex.ID.String(), "amount": -delta, "currency": ex.Currency,
-			}, true)
+			}, peercred.Payments)
 		if err == nil {
 			if terminal := providerRefundFailure(code, body); terminal != nil {
 				return terminal
@@ -871,7 +872,7 @@ func (s *Server) exchangeFacts(r *http.Request, ex commercestore.Exchange, targe
 			"buyer_id": ex.BuyerID, "amount": leg.amount, "currency": ex.Currency,
 			"occurred_at": occurred.Format(time.RFC3339Nano),
 			"payload":     map[string]string{"order_id": ex.SourceOrderID.String()},
-		}, true)
+		}, peercred.Payments)
 		if err != nil || code != 200 {
 			return errors.New("journal unavailable")
 		}

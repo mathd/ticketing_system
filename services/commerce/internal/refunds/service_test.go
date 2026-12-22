@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"ticketing/services/commerce/internal/peercred"
 	commercestore "ticketing/services/commerce/internal/store"
 )
 
@@ -26,7 +27,7 @@ func TestRefundPaymentClassifiesProviderTerminalAnswer(t *testing.T) {
 		{"gateway failure", http.StatusBadGateway, `{}`, ErrPaymentsUnresolved},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			service := &Service{paymentsURL: "http://payments", call: func(_ context.Context, method, url, _ string, _ any, _ bool) (int, []byte, error) {
+			service := &Service{paymentsURL: "http://payments", call: func(_ context.Context, method, url, _ string, _ any, _ peercred.Kind) (int, []byte, error) {
 				if method != http.MethodPost || !strings.HasSuffix(url, "/internal/psp/partial-refund") {
 					t.Fatalf("unexpected payment call %s %s", method, url)
 				}

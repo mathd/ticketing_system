@@ -30,6 +30,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"ticketing/services/commerce/internal/peercred"
 )
 
 // ResellerCommissionFeeCode is the fee code for reseller commission.
@@ -301,7 +303,7 @@ func (s *Server) partnerAvailability(w http.ResponseWriter, r *http.Request) {
 	}
 	code, body, err := s.call(r.Context(), http.MethodGet,
 		s.inventoryURL+"/slots/"+slot.String()+"/availability?organizer_id="+scope.OrganizerID.String()+
-			"&channel="+url.QueryEscape(scope.ChannelCode), "", nil, false)
+			"&channel="+url.QueryEscape(scope.ChannelCode), "", nil, peercred.None)
 	if err != nil {
 		write(w, http.StatusBadGateway, map[string]string{"error": "availability unavailable"})
 		return

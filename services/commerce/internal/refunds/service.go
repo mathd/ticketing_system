@@ -29,13 +29,14 @@ import (
 	"github.com/google/uuid"
 
 	"ticketing/services/commerce/internal/accessadmission"
+	"ticketing/services/commerce/internal/peercred"
 	commercestore "ticketing/services/commerce/internal/store"
 )
 
 // Caller performs a service-to-service HTTP call. A function rather than an interface so
 // the API server can pass its existing `call` method unchanged — the transport, its
-// timeouts and its internal-token handling stay in one place.
-type Caller func(ctx context.Context, method, url, key string, in any, internal bool) (int, []byte, error)
+// timeouts and its token values stay in one place. The call site names the credential kind.
+type Caller func(ctx context.Context, method, url, key string, in any, kind peercred.Kind) (int, []byte, error)
 
 // The money leg's failure modes, kept distinct because the HTTP handler answers each with
 // a different status and the bulk runner records each with a different outcome code.
@@ -67,8 +68,8 @@ type Service struct {
 	db   *sql.DB
 	call Caller
 	// admission reads Access's admission summary for the replacement guard. It is a separate
-	// caller because it must send the internal token whatever the URL and never follow a
-	// redirect (accessadmission.NewCaller, TKT-498 R2-2); `call` does neither.
+	// caller because accessadmission.Caller has its own signature and one fixed credential
+	// (accessadmission.NewCaller, TKT-498 R2-2).
 	admission                            accessadmission.Caller
 	paymentsURL, accessURL, inventoryURL string
 }
@@ -293,7 +294,7 @@ func (s *Service) discharge(ctx context.Context, rev reversal, which obligation)
 		"refund_id":    rev.OperationID,
 		"quantity":     rev.Quantity,
 	}
-	code, _, err := s.call(ctx, http.MethodPost, url, "", body, true)
+	code, _, err := s.call(ctx, http.MethodPost, url, "", body, peercred.Internal)
 	if err != nil || code != http.StatusOK {
 		slog.Default().WarnContext(ctx, "reversal obligation not discharged; left outstanding",
 			"operation_id", rev.OperationID, "order_id", rev.OrderID, "obligation", which,
@@ -390,7 +391,7 @@ func (s *Service) refundPayment(ctx context.Context, refund commercestore.Refund
 		"amount":          refund.Amount,
 		"currency":        refund.Currency,
 	}
-	code, out, err := s.call(ctx, http.MethodPost, s.paymentsURL+"/internal/psp/partial-refund", "", body, true)
+	code, out, err := s.call(ctx, http.MethodPost, s.paymentsURL+"/internal/psp/partial-refund", "", body, peercred.Payments)
 	if err != nil {
 		return uuid.Nil, ErrPaymentsUnresolved
 	}
@@ -441,7 +442,7 @@ func (s *Service) refundFact(ctx context.Context, refund commercestore.Refund) e
 		// order_id only — the journal allows no other payload key (a deliberate PII
 		// guard), and RefundFactID already ties this fact to its refund.
 		"payload": map[string]string{"order_id": refund.OrderID.String()},
-	}, true)
+	}, peercred.Payments)
 	if err != nil || code != 200 {
 		return ErrJournalUnavailable
 	}

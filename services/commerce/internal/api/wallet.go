@@ -21,6 +21,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"ticketing/services/commerce/internal/peercred"
 	commercestore "ticketing/services/commerce/internal/store"
 )
 
@@ -213,7 +214,7 @@ func (s *Server) performanceNames(ctx context.Context, orders []commercestore.Wa
 	defer cancel()
 
 	url := s.catalogURL + "/internal/performances/display-names?locale=" + locale + "&ids=" + strings.Join(ids, ",")
-	code, body, err := s.call(ctx, http.MethodGet, url, "", nil, true)
+	code, body, err := s.call(ctx, http.MethodGet, url, "", nil, peercred.Internal)
 	if err != nil || code != http.StatusOK {
 		slog.Default().WarnContext(ctx, "wallet display names unavailable; rows will render without a name",
 			"status", code, "err", err)

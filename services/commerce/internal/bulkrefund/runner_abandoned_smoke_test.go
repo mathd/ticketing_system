@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"ticketing/services/commerce/internal/peercred"
 	"ticketing/services/commerce/internal/refunds"
 	"ticketing/services/commerce/internal/store"
 )
@@ -36,7 +37,7 @@ type recordingTransport struct {
 	calls []string
 }
 
-func (c *recordingTransport) call(_ context.Context, method, u, _ string, in any, _ bool) (int, []byte, error) {
+func (c *recordingTransport) call(_ context.Context, method, u, _ string, in any, _ peercred.Kind) (int, []byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	body, _ := json.Marshal(in)
@@ -45,6 +46,11 @@ func (c *recordingTransport) call(_ context.Context, method, u, _ string, in any
 		return 422, []byte(`{"code":"provider_refund_failed","error":"provider refund failed","provider_ref":"re_failed_bulk"}`), nil
 	}
 	return 200, []byte(`{}`), nil
+}
+
+// admission is the same transport as an accessadmission.Caller, which has its own signature.
+func (c *recordingTransport) admission(ctx context.Context, method, u, key string, in any, _ bool) (int, []byte, error) {
+	return c.call(ctx, method, u, key, in, peercred.Internal)
 }
 
 func (c *recordingTransport) payments() int {
@@ -252,7 +258,7 @@ func TestBulkRunSkipsAnAbandonedRefundWithoutCallingPayments(t *testing.T) {
 				startRun(t, ctx, db, o, branch.fixed)
 
 				transport := &recordingTransport{}
-				refunder := &countingRefunder{Service: refunds.New(db, transport.call, transport.call, "http://payments.test", "http://access.test", "http://inventory.test")}
+				refunder := &countingRefunder{Service: refunds.New(db, transport.call, transport.admission, "http://payments.test", "http://access.test", "http://inventory.test")}
 				New(DBStore{DB: db}, refunder, time.Minute, 10, time.Minute).RunOnce(ctx)
 
 				if n := transport.payments(); n != 0 {
@@ -296,7 +302,7 @@ func TestBulkRunClassifiesAnAbandonmentThatLandsAfterItsLookup(t *testing.T) {
 			s.abandon = func() { recordAbandonedOutcome(t, ctx, db, o) }
 
 			transport := &recordingTransport{}
-			refunder := &countingRefunder{Service: refunds.New(db, transport.call, transport.call, "http://payments.test", "http://access.test", "http://inventory.test")}
+			refunder := &countingRefunder{Service: refunds.New(db, transport.call, transport.admission, "http://payments.test", "http://access.test", "http://inventory.test")}
 			New(s, refunder, time.Minute, 10, time.Minute).RunOnce(ctx)
 
 			if n := transport.payments(); n != 0 {
@@ -317,13 +323,18 @@ type refusingTransport struct {
 	during func()
 }
 
-func (c *refusingTransport) call(ctx context.Context, method, u, token string, in any, idem bool) (int, []byte, error) {
+func (c *refusingTransport) call(ctx context.Context, method, u, token string, in any, kind peercred.Kind) (int, []byte, error) {
 	if strings.HasSuffix(u, "/internal/psp/partial-refund") {
-		_, _, _ = c.recordingTransport.call(ctx, method, u, token, in, idem)
+		_, _, _ = c.recordingTransport.call(ctx, method, u, token, in, kind)
 		c.during()
 		return 409, []byte(`{"error":"refund leg abandoned"}`), nil
 	}
-	return c.recordingTransport.call(ctx, method, u, token, in, idem)
+	return c.recordingTransport.call(ctx, method, u, token, in, kind)
+}
+
+// admission is the same transport as an accessadmission.Caller, which has its own signature.
+func (c *refusingTransport) admission(ctx context.Context, method, u, key string, in any, _ bool) (int, []byte, error) {
+	return c.call(ctx, method, u, key, in, peercred.Internal)
 }
 
 // R2-5: payments refuses the bulk refund because an abandonment committed after the bind, and a
@@ -355,7 +366,7 @@ func TestBulkRunClassifiesAPaymentsRefusalAfterAnAbandonment(t *testing.T) {
 			startRun(t, ctx, db, o, false)
 			transport := &refusingTransport{}
 			transport.during = func() { c.during(t, ctx, db, o) }
-			refunder := &countingRefunder{Service: refunds.New(db, transport.call, transport.call, "http://payments.test", "http://access.test", "http://inventory.test")}
+			refunder := &countingRefunder{Service: refunds.New(db, transport.call, transport.admission, "http://payments.test", "http://access.test", "http://inventory.test")}
 			New(DBStore{DB: db}, refunder, time.Minute, 10, time.Minute).RunOnce(ctx)
 
 			if n := transport.payments(); n != 1 {
@@ -442,7 +453,7 @@ func TestBulkRunRetriesWhenTheReadAfterAPaymentsRefusalFails(t *testing.T) {
 					st.arm()
 				}
 			}
-			refunder := &countingRefunder{Service: refunds.New(db, transport.call, transport.call, "http://payments.test", "http://access.test", "http://inventory.test")}
+			refunder := &countingRefunder{Service: refunds.New(db, transport.call, transport.admission, "http://payments.test", "http://access.test", "http://inventory.test")}
 			runner := New(st, refunder, time.Minute, 10, time.Minute)
 
 			runner.RunOnce(ctx)
@@ -580,7 +591,7 @@ func TestBulkRunRefusesAFreshBindOnAnOrderWithAnAbandonedStaffRefund(t *testing.
 			startRun(t, ctx, db, o, false)
 
 			transport := &recordingTransport{}
-			refunder := &countingRefunder{Service: refunds.New(db, transport.call, transport.call, "http://payments.test", "http://access.test", "http://inventory.test")}
+			refunder := &countingRefunder{Service: refunds.New(db, transport.call, transport.admission, "http://payments.test", "http://access.test", "http://inventory.test")}
 			New(DBStore{DB: db}, refunder, time.Minute, 10, time.Minute).RunOnce(ctx)
 
 			if n := transport.payments(); n != 0 {
@@ -617,7 +628,7 @@ func TestBulkRunRefusesAStaffAbandonmentThatLandsBeforeItsBind(t *testing.T) {
 	s.abandon = func() { abandonRefund(t, ctx, db, o.org, staff) }
 
 	transport := &recordingTransport{}
-	refunder := &countingRefunder{Service: refunds.New(db, transport.call, transport.call, "http://payments.test", "http://access.test", "http://inventory.test")}
+	refunder := &countingRefunder{Service: refunds.New(db, transport.call, transport.admission, "http://payments.test", "http://access.test", "http://inventory.test")}
 	New(s, refunder, time.Minute, 10, time.Minute).RunOnce(ctx)
 
 	if n := transport.payments(); n != 0 {

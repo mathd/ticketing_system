@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"ticketing/services/commerce/internal/peercred"
 )
 
 // Commerce's consumer of catalog's fee resolution (TKT-215 / ADR-046).
@@ -273,7 +275,7 @@ func (s *Server) resolveTicketTypeFees(ctx context.Context, ticketTypeID, organi
 		// than an empty one, which the contract's minLength would reject anyway.
 		endpoint += "?channel_code=" + url.QueryEscape(*channel)
 	}
-	code, body, err := s.call(ctx, http.MethodGet, endpoint, "", nil, true)
+	code, body, err := s.call(ctx, http.MethodGet, endpoint, "", nil, peercred.Internal)
 	if err != nil {
 		return feeResolution{}, fmt.Errorf("%w: %v", errResolveUnavailable, err)
 	}

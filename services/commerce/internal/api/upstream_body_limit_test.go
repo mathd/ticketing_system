@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"ticketing/services/commerce/internal/peercred"
 	"ticketing/shared/httpx"
 )
 
@@ -49,7 +50,7 @@ func TestUpstreamCallBodyLimitBoundary(t *testing.T) {
 			srv := bodyServer(t, int(tc.size))
 			s := newTestServer(nil, http.DefaultClient, srv.URL, srv.URL, srv.URL, "secret")
 
-			code, body, err := s.call(context.Background(), http.MethodGet, srv.URL+"/anything", "", nil, true)
+			code, body, err := s.call(context.Background(), http.MethodGet, srv.URL+"/anything", "", nil, peercred.Internal)
 			if tc.wantErr {
 				if !errors.Is(err, httpx.ErrResponseTooLarge) {
 					t.Fatalf("want ErrResponseTooLarge, got %v", err)
