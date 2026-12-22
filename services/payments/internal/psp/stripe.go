@@ -56,6 +56,9 @@ const maxStripeResponseBytes int64 = 4 << 20
 // downgrading. Loopback is exempt because that is where httptest serves from, and
 // nowhere else. A panic rather than an error: it is a boot-time misconfiguration
 // with no recovery, and the alternative is a running payments service.
+//
+// The adapter follows no redirect (ADR-032): the answer of another request is not the answer to
+// this one. The rule is set on a copy, because the caller can share its client.
 func NewStripe(secretKey, baseURL string, client *http.Client) *Stripe {
 	if !secureBaseURL(baseURL) {
 		panic("psp: Stripe base URL must be https:// (loopback http is allowed for tests); got " + baseURL)
@@ -63,7 +66,9 @@ func NewStripe(secretKey, baseURL string, client *http.Client) *Stripe {
 	if client == nil {
 		client = &http.Client{Timeout: stripeCallTimeout}
 	}
-	return &Stripe{secretKey: secretKey, baseURL: strings.TrimRight(baseURL, "/"), client: client}
+	direct := *client
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Stripe{secretKey: secretKey, baseURL: strings.TrimRight(baseURL, "/"), client: &direct}
 }
 
 // secureBaseURL reports whether baseURL may carry the secret key. Parsed rather
@@ -191,6 +196,9 @@ func unknown(err error) (Result, error) { return Result{Outcome: Unknown}, err }
 // branch on first — a 200 here is a request Stripe answered and this adapter refused
 // to read, which is Unknown, not success.
 //
+// A 3xx is the fourth mode, with or without a Location: its status, and a non-nil error that does
+// not name the target. Its body is never read, so no caller can classify it.
+//
 // So: check err BEFORE status or the *stripeError, on every path. Every current call
 // site does, which is what keeps an unread body ambiguous rather than terminal, and
 // inventing a terminal outcome from one is how a captured payment gets recorded as
@@ -216,6 +224,9 @@ func (s *Stripe) do(ctx context.Context, method, path, idempotencyKey string, fo
 		return 0, nil, nil, err // transport failure -> Unknown at the call site
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return resp.StatusCode, nil, nil, fmt.Errorf("stripe status %d: redirect refused", resp.StatusCode)
+	}
 	raw, err := httpx.ReadResponseBody(resp.Body, maxStripeResponseBytes)
 	if err != nil {
 		return resp.StatusCode, nil, nil, err

@@ -488,6 +488,18 @@ func TestNewStripeDefaultClientIsBounded(t *testing.T) {
 	if s.client.Timeout >= 2*time.Minute {
 		t.Fatalf("default timeout %s does not bound below the recovery grace period", s.client.Timeout)
 	}
+
+	// The redirect rule belongs to the adapter. A caller can pass http.DefaultClient.
+	t.Run("a caller's client", func(t *testing.T) {
+		caller := &http.Client{Timeout: 7 * time.Second}
+		s := NewStripe("sk_test_dummy", "https://api.stripe.com", caller)
+		if caller.CheckRedirect != nil {
+			t.Error("the caller's CheckRedirect changed")
+		}
+		if s.client.Timeout != caller.Timeout {
+			t.Errorf("timeout = %s, want %s", s.client.Timeout, caller.Timeout)
+		}
+	})
 }
 
 // The secret key rides on every request as Basic auth, so a plaintext base URL is a
