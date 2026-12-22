@@ -31,6 +31,8 @@ marker can exist after a redirect on the first attempt. The Back Office redirect
 
 **Amended by TKT-607 (2026-11-23)** — *the lost-reply consequence only.*
 
+**Amended by TKT-586 (2026-12-22)** — *the consequence about the checkout-key alias only.*
+
 ## Context
 
 A staff refund or an event-cancellation (bulk) refund that the provider marks `failed` or
@@ -510,11 +512,13 @@ session's identity.
 - Like the outcome, the marker and the reservation are honest-operator evidence (ADR-003, ADR-021),
   not tamper-evidence. The shared `commerce` login is session provenance; the typed name is the
   personal attribution.
-- Checkout accepts the synthetic `exchange:<id>` key spelling, so two Commerce orders with their own
-  quantity ceilings can store the same Payments charge key. The reservation keeps an outside
-  completion and an abandonment of one refund from both committing, so this alias cannot release a
-  captured-money allowance that another order then spends. The alias itself is pre-existing and is
-  deferred to TKT-586.
+- Before TKT-586, checkout accepted the synthetic `exchange:<id>` key spelling, so two Commerce orders
+  with their own quantity ceilings could store the same Payments charge key. Checkout now refuses it,
+  but older rows stay possible, so the rule stays: the reservation keeps an outside completion and an
+  abandonment of one refund from both committing, and this alias cannot release a captured-money
+  allowance that another order then spends. The rule does not prove who owns the charge. A replacement
+  with a recorded switch or with issued tickets can still draw on the captured money of an older order
+  under the same key, through a refund or through a downgrade that takes the replacement as its source.
 
 ## Verification
 

@@ -11,6 +11,8 @@ persisted basis — also taken under waived gates, `config.gates: autonomous`).
 **Amended by TKT-498** (§2: a settled exchange whose switch Access refused because a source ticket
 was admitted is abandoned by an operator; §6: the abandoned exchange keeps its row), taken under
 `config.gates: autonomous`.
+**Amended by TKT-586** (§2, the replacement refunds and the evidence of the abandonment: checkout
+refuses the key alias, and an operation must name its order).
 
 Builds on [ADR-037](./ADR-037-post-purchase-refund-money-protocol.md) (refund money protocol) and
 [ADR-038](./ADR-038-refund-reversal-ticket-voiding.md) (reversal obligations and their ordering).
@@ -211,8 +213,11 @@ without an answer, the refund stays pending behind the existing retry path (staf
 issued replacement tickets persist and defeat the second read. A replacement refund can reach money
 only through the **TKT-586** checkout-key alias: Payments looks up the exact (organizer, key) pair,
 and a same-organizer checkout that used the literal key `exchange:<id>` holds a real charge under the
-replacement's key. This prerequisite exists because of that alias; reconsider it when TKT-586 removes
-the alias. The abandonment refuses a completed replacement refund or one for which Payments holds a
+replacement's key. Checkout no longer accepts that key, but an order stored before stays possible, so
+this prerequisite stays. It proves issued replacement tickets, not the owner of the charge. A
+replacement with a recorded switch or with issued tickets can still draw on the captured money of an
+older order under the same key, through a refund or through a downgrade that takes the replacement as
+its source. The abandonment refuses a completed replacement refund or one for which Payments holds a
 leg. Only Payments' own leg-absence answer counts as no leg; any other 404 stops the command for a
 retry. A pending replacement refund with Payments' leg-absence answer does not stop the abandonment,
 and stays pending afterwards.
@@ -230,7 +235,7 @@ producer can write:
 
 - a found operation has a valid bind time; a resolved one has a fact id and no status-replay
   deadline; only a resolved operation with status `captured` and the stored delta proves the
-  capture;
+  capture, and only when it names the source order as its owner (TKT-586);
 - a confirmation pair (`confirmed_captured_amount` or `confirmed_amount`, and `confirmed_currency`)
   is complete and agrees with the money, or is omitted on a legacy row; a refund leg that is not
   completed carries none;
