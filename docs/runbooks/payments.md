@@ -105,9 +105,18 @@ charge. This table gives the result of each pair of builds.
   Payments, it is a build that records refused tokens:
   `git grep -q invalid_payment_token <build> -- services/payments/internal/api/server.go` exits 0.
 
+These tests read a source revision. **Test the containers that run** with the commands below, because a start can
+keep an older image. `compose` is the function of the Commerce procedure. The first command prints 0 for a Commerce
+from before TKT-661, and the second prints 0 for a Payments from before TKT-661. A missing container also gives 0:
+
+```bash
+docker cp "$(compose ps -q commerce)":/app - | grep -ac 'internal/peerevidence/charge\.go'
+docker cp "$(compose ps -q payments)":/app - | grep -ac invalid_payment_token
+```
+
 | Commerce | Payments | Result |
 |---|---|---|
-| TKT-661 | TKT-661 | The target. A refused token ends the order. |
+| TKT-661 | TKT-661 | The target. A refusal that Payments records ends the order. |
 | TKT-661 | TKT-586 | Safe, also with refused operations. Payments records no new refusal, so an order with a refused token parks. For an operation that is already refused, Payments answers 200 with the status `invalid_instrument`. Commerce takes only `captured` as a payment, so it completes no order and no exchange upgrade. Recovery reads the stored status and finishes the order. |
 | TKT-586 | TKT-661 | Commerce takes no refusal for a payment, but refused orders need an operator. The buyer gets the coded 400 after the release, but recovery does not know the status and parks the order. This is also true for an order that is already `release_pending` with the outcome `invalid_instrument`. A replay for an order with the status `invalid_instrument` gets 409 `hold expired`. After the upgrade, use [the table for a refused token](order-recovery.md#refused-payment-token-tkt-661). |
 | TKT-586 | TKT-586 | Safe only with no refused operation. **Forbidden while one exists:** Commerce reads only the 200. An order or an exchange upgrade completes with no money taken. |
@@ -128,18 +137,23 @@ From a build before TKT-586, first deploy TKT-586 in
 1. Deploy Commerce first, with
    [its procedure](order-recovery.md#deploy-commerce-with-the-refused-token-state-tkt-661). Do all four steps. They
    check that the capture check runs, and that the old Commerce process and its requests ended.
-2. Then deploy Payments. `compose` is the function of that procedure:
+2. Then deploy Payments, from a checkout with no local change:
 
    ```bash
    compose build payments-migrate payments
    compose up -d --wait payments
    ```
 
+3. Test the Payments container that runs, with the second command above. If it prints 0, an older Payments runs.
+   Correct the checkout, and do step 2 again.
+
 ### Roll back
 
-**Payments alone** can go back while Commerce stays at TKT-661 or later. Do not go back past TKT-586.
+**Payments alone** can go back while Commerce stays at TKT-661 or later. Do not go back past TKT-586. Test the
+Commerce container that runs first: the command above must not print 0.
 
-**Commerce alone** can go back to TKT-586, with the effect in the table. Payments must then stay at TKT-661.
+**Commerce alone** can go back to TKT-586, with the effect in the table. Payments must then stay at TKT-661. Test the
+Payments container that runs first: the command above must not print 0.
 
 **Both services** can go back only when no refused operation exists. In this procedure, both services stay stopped
 until the last check passes:
@@ -162,7 +176,7 @@ until the last check passes:
 
    ```bash
    compose exec -T postgres psql -U postgres -d payments -Atc \
-     "SELECT count(*) FROM pg_stat_activity WHERE datname='payments' AND pid<>pg_backend_pid()"
+     "SELECT count(*) FROM pg_stat_activity WHERE datname='payments' AND backend_type='client backend' AND pid<>pg_backend_pid()"
    ```
 
 4. Count the refused operations:

@@ -62,11 +62,11 @@ func TestRefuseOperation(t *testing.T) {
 			org, key := uuid.New(), "refuse-operation"
 			f := fact(org)
 			f.Type, f.Amount = "payment.invalid_instrument", 5600
-			t.Cleanup(func() {
-				_, _ = db.Exec(`DELETE FROM payment_operations WHERE organizer_id=$1 OR idempotency_key=$2`, org, key)
-			})
 			// Two first attempts that satisfy every predicate and that this refusal does not name.
 			otherOrg, otherKey := uuid.New(), "refuse-operation-2"
+			t.Cleanup(func() {
+				_, _ = db.Exec(`DELETE FROM payment_operations WHERE organizer_id IN ($1,$2)`, org, otherOrg)
+			})
 			bindRefusal(t, j, ctx, otherOrg, key, f)
 			bindRefusal(t, j, ctx, org, otherKey, f)
 			bindRefusal(t, j, ctx, org, key, f)

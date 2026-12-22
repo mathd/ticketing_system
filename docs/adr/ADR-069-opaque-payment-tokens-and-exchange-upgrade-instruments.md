@@ -137,7 +137,9 @@ its idempotency key and needs no new instrument, and an equal exchange moves no 
       release answered 200, a same-key replay fails the Inventory `finalize` and answers
       `409 "hold expired"` (TKT-651). **This is a gap, not a resolution:** an invalid instrument has no
       status of its own, so an operator reading the order sees `created` with a released hold. Giving
-      it one is a migration plus a contract change and belongs to its own ticket. (TKT-661 is that ticket.)
+      it one is a migration plus a contract change and belongs to its own ticket. (TKT-661 is that
+      ticket. An order whose refusal Payments did not record still shows `created`, or
+      `payment_unknown` if it was resumed.)
     - **The coded 400 is gated on a 200 Inventory release (TKT-651).** (Since TKT-661 this describes a
       refusal without the code. For a recorded refusal, see the amendment below.) `POST /orders` and
       `POST /partners/orders` share this arm. Commerce writes
