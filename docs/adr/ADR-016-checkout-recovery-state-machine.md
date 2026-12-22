@@ -1145,7 +1145,9 @@ recovery resumes. The callers of `answerRecovered` after an ambiguous charge kee
 - When recovery finishes the order, Inventory can answer that the claim is absent instead of a 200. The coded 400
   then says that no claim is left, not that a release answered 200.
 - The race of the TKT-319 amendment stays open: a stalled checkout can still act after recovery takes the order. The
-  guards of steps 1 and 4 stop its writes to the order. They do not stop its calls to the peers.
+  guards of steps 1 and 4 check the status and the park marker, not a live recovery claim. So step 1 can write while
+  a pass holds the order, and step 4 clears the claim of that pass. The guards stop a write only after the order has
+  left the expected status or is parked. They do not stop calls to the peers.
 - The guards constrain honest writers. A writer with database access can set the outcome, and nothing here detects
   it (ADR-021).
 

@@ -200,8 +200,10 @@ free order.
 | Exactly `{"error":"invalid payment token","code":"invalid_payment_token"}` | Payments resolved the operation as refused. No attempt under this key had a side effect. | Records `invalid_instrument`, releases, journals `order.failed` and finishes the order ([ADR-016](./ADR-016-checkout-recovery-state-machine.md), TKT-661 amendment). A replay gets the coded 400 with no peer call. |
 | Any other body | This attempt was refused. An earlier attempt can have an unknown result. | Releases the hold. The order and the reservation keep their state, and recovery treats the operation as before. |
 
-The buyer gets the same answer in both cases: the coded 400 after a 200 release, and 202 `release_pending` after a
-failed one.
+The buyer gets 202 `release_pending` after a failed release in both cases. After a 200 release, a refusal without the
+code gives the coded 400 at once. A recorded refusal gives it after Payments acknowledged `order.failed` and the
+terminal write committed. If one of these two fails, the answer is 503 or the durable state of the order. A replay
+also gets the coded 400 when recovery finished the order, and recovery can prove the claim absent without a 200.
 
 **The gap is closed on the Commerce side only.** The order ends without an operator when Payments resolves the
 operation. An operation with no result still ends in a parked order, so the residual above stays for each refusal

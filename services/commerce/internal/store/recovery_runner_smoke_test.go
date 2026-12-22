@@ -471,11 +471,15 @@ func (i *confirmingInventory) Release(context.Context, uuid.UUID, uuid.UUID) err
 
 // submittedFact is one request payments' /internal/facts received.
 type submittedFact struct {
-	FactID     uuid.UUID `json:"fact_id"`
-	FactType   string    `json:"fact_type"`
-	Amount     int64     `json:"amount"`
-	Currency   string    `json:"currency"`
-	OccurredAt time.Time `json:"occurred_at"`
+	FactID      uuid.UUID `json:"fact_id"`
+	OrganizerID uuid.UUID `json:"organizer_id"`
+	FactType    string    `json:"fact_type"`
+	Amount      int64     `json:"amount"`
+	Currency    string    `json:"currency"`
+	OccurredAt  time.Time `json:"occurred_at"`
+	Payload     struct {
+		OrderID uuid.UUID `json:"order_id"`
+	} `json:"payload"`
 }
 
 // zeroRecoveryRun seeds a coherent zero-total order in `status`, optionally with its
@@ -868,7 +872,7 @@ func newRecoveryPeers(t *testing.T, order uuid.UUID) (*recoveryPeers, string) {
 }
 
 func factLine(f submittedFact) string {
-	return fmt.Sprintf(" %s %s %d %s %s", f.FactID, f.FactType, f.Amount, f.Currency, f.OccurredAt.UTC().Format(time.RFC3339Nano))
+	return fmt.Sprintf(" %s organizer=%s order=%s %s %d %s %s", f.FactID, f.OrganizerID, f.Payload.OrderID, f.FactType, f.Amount, f.Currency, f.OccurredAt.UTC().Format(time.RFC3339Nano))
 }
 
 // One pass finishes the order from each state that a refused token can leave, and charges no
@@ -945,10 +949,12 @@ func assertInvalidInstrumentFinished(t *testing.T, db *sql.DB, ctx context.Conte
 		t.Errorf("order.failed is stored at %s, want the earlier %s", occurred, earlier)
 	}
 	query := url.Values{"organizer_id": {s.OrganizerID.String()}, "idempotency_key": {s.IdempotencyKey}, "include_order_id": {"true"}}
+	failed := submittedFact{FactID: factID, OrganizerID: s.OrganizerID, FactType: "order.failed", Amount: amount, Currency: currency, OccurredAt: occurred}
+	failed.Payload.OrderID = s.OrderID
 	want := []string{
 		"GET /internal/operations?" + query.Encode(),
 		"POST /internal/holds/" + s.HoldID.String() + "/release?organizer_id=" + s.OrganizerID.String(),
-		"POST /internal/facts" + factLine(submittedFact{FactID: factID, FactType: "order.failed", Amount: amount, Currency: currency, OccurredAt: occurred}),
+		"POST /internal/facts" + factLine(failed),
 	}
 	peers.mu.Lock()
 	defer peers.mu.Unlock()

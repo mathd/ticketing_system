@@ -2083,8 +2083,9 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 	// Any other 400 proves only that this attempt was refused, so the order and the reservation
 	// keep their state, and recovery resolves the operation or parks the order.
 	//
-	// The answer to the buyer is the same in both cases, and Commerce writes the coded 400 only
-	// after the Inventory release answered 200 with no error (TKT-651). Inventory then refuses to
+	// In both cases Commerce writes the coded 400 only after the Inventory release answered 200
+	// with no error (TKT-651); a recorded refusal also needs the acknowledged fact and the
+	// terminal write, or 503 or the durable state is the answer. Inventory then refuses to
 	// finalize the released claim, so no order can complete behind the reserve key, and the
 	// storefront retires that key on the code. Any release failure (a transport error, a
 	// truncated body, or a status other than 200) answers 202 `release_pending`, like the

@@ -124,8 +124,8 @@ evidence exists, which protects against an accidental rollback — not against a
 No money moved. Recovery finishes such an order: it reads the operation again, releases the hold, journals
 `order.failed` and sets the status `invalid_instrument`. That status is terminal and needs no action.
 
-**Orders that parked before Commerce had this state.** Read the owner and the result of the operation before you
-unpark one. Query 1 of [the next section](#payment-operation-of-another-order-tkt-586) gives the organizer and
+**Orders that parked before Commerce had this state.** Unpark an order with a refused token only when its operation has
+a result and the table permits it. Read the owner and the result first. Query 1 of [the next section](#payment-operation-of-another-order-tkt-586) gives the organizer and
 the key. In the Payments database:
 
 ```sql
@@ -133,12 +133,11 @@ SELECT order_id, status FROM payment_operations
 WHERE organizer_id = '<organizer-id>' AND idempotency_key = '<idempotency-key>';
 ```
 
-| Order | Operation | After `unpark-order` |
+| Order | Operation | Action |
 |---|---|---|
-| `created`, `payment_unknown` or `release_pending` | Owned by this order, `status` is `invalid_instrument` | Recovery finishes the order. |
-| `created` or `payment_unknown` | Owned by this order, `status` is NULL | Recovery asks for the provider status. When the provider status proves nothing, which is normal after a refused token, the order uses its ten attempts and parks again. Reconcile it by hand. |
-| `reconciliation_required` | Owned by this order, `status` is `invalid_instrument` | Recovery asks for the provider status and does not act on `invalid_instrument`. The order uses its attempts and parks again. Reconcile it by hand. |
-| `reconciliation_required` | Owned by this order, `status` is NULL | The provider evidence decides, as in the section above. |
+| `created`, `payment_unknown` or `release_pending` | Owned by this order, `status` is `invalid_instrument` | Run `unpark-order`. Recovery finishes the order. |
+| Any | Owned by this order, `status` is NULL | Do not unpark. Payments has no result, and the provider status normally proves nothing after a refused token: the order would use ten more attempts and park again. Reconcile it by hand. |
+| `reconciliation_required` | Owned by this order, `status` is `invalid_instrument` | Do not unpark. Recovery asks for the provider status in this state and does not act on `invalid_instrument`, so the order would park again. Reconcile it by hand. |
 | Any | Another owner, or no owner | Do not unpark. Use the next section. |
 
 ### Payment operation of another order (TKT-586)
@@ -247,31 +246,40 @@ Do this before you deploy a Payments build that records refused tokens. During a
 after a Payments rollback, an older Payments process answers 200 for an operation that a newer one refused. An older
 Commerce process takes that 200 as a payment, so it must end first.
 
-1. Use the checkout and the `.env` of the running stack. The checkout must contain the commit that adds migration
-   0029, and must have no local change. The first command below prints that commit, the second must succeed, and the
-   third must print nothing:
+1. Use the checkout and the `.env` of the running stack. The checkout must contain the commit that adds the capture
+   check of the charge answer, and must have no local change. The first command below prints that commit, the second
+   must print `contained`, and the third must print nothing:
 
    ```bash
    added=$(git log --diff-filter=A --format=%H origin/main -- \
-     services/commerce/internal/store/migrations/0029_invalid_instrument_outcome.sql); echo "$added"
+     services/commerce/internal/peerevidence/charge.go); echo "$added"
    git merge-base --is-ancestor "$added" HEAD && echo contained
    git status --porcelain
+   ```
+
+   Use the project name and the Compose files of the running stack in every command below. `docker compose ls` shows
+   both. The function is correct for a stack that `make up` started. Change it for another project or other files. The
+   last command must show the running Commerce container:
+
+   ```bash
+   compose() { docker compose -p ticketing -f compose.yaml -f compose.direct-ports.yaml "$@"; }
+   compose ps commerce
    ```
 
 2. Build both images, then replace the container. Without the build, `up` can start the old image and still
    succeed:
 
    ```bash
-   docker compose build commerce-migrate commerce
-   docker compose up -d --wait commerce
+   compose build commerce-migrate commerce
+   compose up -d --wait commerce
    ```
 
 3. Check the result. The query must print `t`, and the two image ids must be equal:
 
    ```bash
-   docker compose exec -T postgres psql -U postgres -d commerce -Atc \
+   compose exec -T postgres psql -U postgres -d commerce -Atc \
      "SELECT is_applied FROM goose_db_version WHERE version_id=29 ORDER BY id DESC LIMIT 1"
-   container=$(docker compose ps -q commerce)
+   container=$(compose ps -q commerce)
    docker inspect --format '{{.Image}}' "$container"
    docker image inspect --format '{{.Id}}' "$(docker inspect --format '{{.Config.Image}}' "$container")"
    ```

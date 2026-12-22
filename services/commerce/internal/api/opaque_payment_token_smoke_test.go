@@ -3,10 +3,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -347,38 +349,41 @@ func TestARefusalWithoutACodeKeepsTheOrder(t *testing.T) {
 	}
 }
 
-// The first charge loses its answer, so the order is payment_unknown and its reservation is
-// unknown. The same key then gets the refusal. The outcome write must accept that order state, and
+// The first charge gives no usable answer, so the order is payment_unknown and its reservation is
+// unknown. The same key then gets the refusal. A recorded refusal is lost and repeats with its code.
+// A refusal without a code follows an attempt that Payments left with no result. The outcome write must accept that order state, and
 // the final write must accept that reservation state (TKT-661).
 func TestAResumedCheckoutRecordsTheRefusal(t *testing.T) {
 	releaseFails := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }
+	lostRefusal := func(w http.ResponseWriter, _ *http.Request) { cutAnswer(w, http.StatusBadRequest, codedRefusalBody) }
+	providerError := func(w http.ResponseWriter, _ *http.Request) {
+		write(w, http.StatusInternalServerError, map[string]string{"error": "payment provider error"})
+	}
 	for _, tc := range []struct {
 		name    string
-		refuse  http.HandlerFunc // nil is the coded refusal
+		first   http.HandlerFunc
+		refuse  http.HandlerFunc
 		release http.HandlerFunc // nil is a good release
 		state   string
 		calls   int
 	}{
-		{"good release", nil, nil, "invalid_instrument invalid_instrument failed", 5},
-		{"failed release", nil, releaseFails, "release_pending invalid_instrument unknown", 4},
-		{"refusal without a code", refuseWithoutACode, nil, "payment_unknown none unknown", 4},
+		{"good release", lostRefusal, refuseWithACode, nil, "invalid_instrument invalid_instrument failed", 5},
+		{"failed release", lostRefusal, refuseWithACode, releaseFails, "release_pending invalid_instrument unknown", 4},
+		{"refusal without a code", providerError, refuseWithoutACode, nil, "payment_unknown none unknown", 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, ctx := exchangeAPIDB(t)
 			call := tokenRefusalRoutes()[0].prepare(t, db, ctx)
 			requests := &requestLog{}
-			var lose atomic.Bool
-			lose.Store(true)
+			var first atomic.Bool
+			first.Store(true)
 			payments, inventory := tokenRefusalStubs(t, checkoutAnswers{requests: requests, release: tc.release,
 				charge: func(w http.ResponseWriter, r *http.Request) {
-					switch {
-					case lose.Load():
-						cutAnswer(w, http.StatusBadRequest, codedRefusalBody)
-					case tc.refuse != nil:
-						tc.refuse(w, r)
-					default:
-						refuseWithACode(w, r)
+					if first.Load() {
+						tc.first(w, r)
+						return
 					}
+					tc.refuse(w, r)
 				}})
 			handler := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok").Router(nil, true)
 
@@ -387,8 +392,8 @@ func TestAResumedCheckoutRecordsTheRefusal(t *testing.T) {
 			if got := refusalState(t, db, ctx, call.reservation); got != "payment_unknown none unknown" {
 				t.Fatalf("the first charge left %s, want payment_unknown none unknown", got)
 			}
-			requests.take()
-			lose.Store(false)
+			assertRequests(t, "first charge", requests, refusedCheckoutRequests(t, db, ctx, call.reservation, 3))
+			first.Store(false)
 
 			rec := call.post(handler, key)
 			if tc.release == nil {
@@ -762,17 +767,40 @@ func refusedCheckoutRequests(t *testing.T, db *sql.DB, ctx context.Context, rese
 		if err := db.QueryRowContext(ctx, `SELECT occurred_at FROM order_facts WHERE fact_id=$1`, id).Scan(&at); err != nil {
 			t.Fatalf("%s is not recorded: %v", typ, err)
 		}
-		return factLine(id.String(), typ, at)
+		return factLine(id.String(), typ, organizer.String(), order.String(), at)
 	}
-	lines := []string{fact("order.created"), inventory("finalize"), "/internal/charges " + key, inventory("release")}
+	lines := []string{fact("order.created"), inventory("finalize"), chargeLine(key, organizer.String(), order.String()), inventory("release")}
 	if n > len(lines) {
 		lines = append(lines, fact("order.failed"))
 	}
 	return lines[:n]
 }
 
-func factLine(id, typ string, at time.Time) string {
-	return "/internal/facts " + id + " " + typ + " " + at.UTC().Format(time.RFC3339Nano)
+func chargeLine(key, organizer, order string) string {
+	return "/internal/charges " + key + " organizer=" + organizer + " order=" + order
+}
+
+func factLine(id, typ, organizer, order string, at time.Time) string {
+	return "/internal/facts " + id + " " + typ + " organizer=" + organizer + " order=" + order + " " + at.UTC().Format(time.RFC3339Nano)
+}
+
+// factOrder is the order id in the payload of a submitted fact.
+func factOrder(t *testing.T, r *http.Request) string {
+	t.Helper()
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Errorf("read fact: %v", err)
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	var fact struct {
+		Payload struct {
+			OrderID string `json:"order_id"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal(raw, &fact); err != nil {
+		t.Errorf("decode fact: %v", err)
+	}
+	return fact.Payload.OrderID
 }
 
 // checkoutAnswers replaces the default answers of tokenRefusalStubs. A nil field keeps the default.
@@ -801,7 +829,7 @@ func tokenRefusalStubs(t *testing.T, with checkoutAnswers) (payments, inventory 
 		case strings.HasSuffix(r.URL.Path, "/internal/charges"):
 			c.hit("charges")
 			c.keepHeaders("charges", r)
-			with.requests.add(r.URL.Path + " " + r.Header.Get("Idempotency-Key"))
+			with.requests.add(chargeLine(r.Header.Get("Idempotency-Key"), bodyField(r, "organizer_id"), bodyField(r, "order_id")))
 			at(with.atCharge)
 			if with.charge != nil {
 				with.charge(w, r)
@@ -816,7 +844,7 @@ func tokenRefusalStubs(t *testing.T, with checkoutAnswers) (payments, inventory 
 			if err != nil {
 				t.Errorf("%s has no usable occurred_at: %v", typ, err)
 			}
-			with.requests.add(factLine(bodyField(r, "fact_id"), typ, occurred))
+			with.requests.add(factLine(bodyField(r, "fact_id"), typ, bodyField(r, "organizer_id"), factOrder(t, r), occurred))
 			if typ == "order.failed" {
 				at(with.atFailed)
 				if with.failed != nil {
