@@ -3,14 +3,21 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -53,7 +60,7 @@ func TestCheckoutTreatsThePaymentTokenAsOpaque(t *testing.T) {
 		}
 		c.hit("charges")
 		chargedToken = bodyField(r, "payment_token")
-		_, _ = w.Write([]byte(`{"status":"captured","fact_id":"` + uuid.NewString() + `"}`))
+		_, _ = w.Write([]byte(capturedChargeBody))
 	})
 	inventory := newCountingStub(t, func(c *countingStub, w http.ResponseWriter, r *http.Request) {
 		c.hit("inventory")
@@ -264,17 +271,10 @@ func TestAnExchangeUpgradeChargesTheSuppliedInstrument(t *testing.T) {
 // When payments refuses the token, the caller learns THAT — not that something unknown
 // happened (TKT-301) — and only after the hold is gone (TKT-651).
 //
-// This is the other half of moving the judge. Commerce used to answer its own 400 before
-// payments was asked; now payments answers, and its provider-neutral 400 has to survive the
-// trip back. Left to fall through it did not: a 400 matched no arm in the outcome switch,
-// reached the confirm call, and the request came back 202 `payment_unknown` — an order
-// parked for a recovery runner to retry, over a token that will be just as invalid every
-// time. A caller error dressed as an operational one, filling a recovery queue with work
-// that can never succeed.
-//
-// TKT-651 adds the code and the order: Commerce releases the hold first and sends
-// `code: invalid_payment_token` only after the release answered 200. The storefront retires
-// its reserve key on that code, so the code must prove that no claim is left behind.
+// Commerce records the outcome before it releases the hold, submits order.failed after the
+// release, and writes the final status after the fact (TKT-661, ADR-016). So a crash at any step
+// leaves a state that recovery finishes. The stubs read the order at the release and at
+// order.failed, because the final row looks the same for every order of these steps.
 //
 // Routed through Router(nil, true) on purpose: ADR-028's response validator rewrites a body
 // whose `code` the contract does not declare to a 500, and a bare chi router would hide that.
@@ -282,78 +282,157 @@ func TestAnExchangeUpgradeChargesTheSuppliedInstrument(t *testing.T) {
 // The partner route reaches the same executeCheckout (partner.go), so it gets the same
 // answer (D8, R1-5). Its row authenticates with a real enrolled credential.
 func TestAPaymentsTokenRefusalIsAnswered400NotParkedForRecovery(t *testing.T) {
+	const recorded = "release_pending invalid_instrument finalizing"
 	for _, route := range tokenRefusalRoutes() {
 		t.Run(route.name, func(t *testing.T) {
 			db, ctx := exchangeAPIDB(t)
-			payments, inventory := tokenRefusalStubs(t, checkoutAnswers{})
-			srv := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok")
-			handler := srv.Router(nil, true)
 			call := route.prepare(t, db, ctx)
+			requests := &requestLog{}
+			var atRelease, atFailed string
+			payments, inventory := tokenRefusalStubs(t, checkoutAnswers{
+				requests:  requests,
+				atRelease: func() { atRelease = refusalState(t, db, ctx, call.reservation) },
+				atFailed:  func() { atFailed = refusalState(t, db, ctx, call.reservation) },
+			})
+			handler := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok").Router(nil, true)
 
 			key := "bad-" + uuid.NewString()
-			rec := call.post(handler, key)
-			if rec.Code != http.StatusBadRequest {
-				t.Fatalf("status = %d, want 400: payments refused the token and the release answered "+
-					"200, which is a permanent caller error — 202 payment_unknown would queue a "+
-					"recovery retry that can never succeed. body=%s", rec.Code, rec.Body.String())
+			assertCodedRefusal(t, "checkout", call.post(handler, key))
+			if atRelease != recorded {
+				t.Errorf("at release: %s, want %s", atRelease, recorded)
 			}
-			var resp struct {
-				Error string `json:"error"`
-				Code  string `json:"code"`
+			if atFailed != recorded {
+				t.Errorf("at order.failed: %s, want %s", atFailed, recorded)
 			}
-			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-				t.Fatalf("decode 400 body %s: %v", rec.Body.String(), err)
+			const finished = "invalid_instrument invalid_instrument failed"
+			if got := refusalState(t, db, ctx, call.reservation); got != finished {
+				t.Errorf("order = %s, want %s", got, finished)
 			}
-			if resp.Error != "invalid payment token" || resp.Code != "invalid_payment_token" {
-				t.Fatalf("400 body = %s, want error=%q code=%q: the storefront retires its reserve "+
-					"key on this exact code (TKT-651)", rec.Body.String(), "invalid payment token",
-					"invalid_payment_token")
-			}
-			// And payments really was the one that decided, which is the whole point of TKT-301.
-			if got := payments.count("charges"); got != 1 {
-				t.Fatalf("payments received %d charge requests, want 1", got)
-			}
-			// The capacity comes back, and BEFORE the answer: the code promises the release.
-			if got := inventory.count("release"); got != 1 {
-				t.Fatalf("inventory releases = %d, want 1: a refused token must return the capacity", got)
-			}
-			// NOT "declined", and not any other terminal outcome. Every value the column admits
-			// would be a lie here: `declined`/`timeout` are provider answers and no provider saw
-			// this token; `not_attempted` means payments bound no charge, and payments binds
-			// before it validates. The row stays `created` (residual: TKT-661).
-			orderStatus, resStatus := tokenRefusalState(t, db, ctx, call.reservation)
-			if orderStatus != "created" {
-				t.Fatalf("order status = %q, want %q: a token the provider never saw must not be "+
-					"recorded as a provider decision, and must not park the order as payment_unknown",
-					orderStatus, "created")
-			}
-			if resStatus != "finalizing" {
-				t.Fatalf("reservation status = %q, want %q", resStatus, "finalizing")
-			}
+			assertRequests(t, "checkout", requests, refusedCheckoutRequests(t, db, ctx, call.reservation, 5))
 
-			// THE SAME-KEY REPLAY IS REFUSED BY INVENTORY. The hold was released, and the real
-			// Inventory refuses to finalize a released claim, so the stub answers the replay's
-			// finalize with 409 (D12). Commerce must then answer 409 "hold expired" — not a
-			// completed order behind the old key, and not a terminal status written now.
-			rec2 := call.post(handler, key)
-			var replay struct {
-				Error string `json:"error"`
+			assertCodedRefusal(t, "replay", call.post(handler, key))
+			assertRequests(t, "replay", requests, nil)
+			if got := refusalState(t, db, ctx, call.reservation); got != finished {
+				t.Errorf("order after the replay = %s, want %s", got, finished)
 			}
-			if err := json.Unmarshal(rec2.Body.Bytes(), &replay); err != nil {
-				t.Fatalf("decode replay body %s: %v", rec2.Body.String(), err)
+		})
+	}
+}
+
+// Only the exact coded body records a refusal (TKT-661). Another 400 of the charge endpoint keeps
+// the behaviour from before: the hold is released and the buyer gets the coded answer, but the
+// order and the reservation stay as they are and no fact is sent. The real Inventory then refuses
+// to finalize the released claim, so a replay answers 409 "hold expired" (D12).
+func TestARefusalWithoutACodeKeepsTheOrder(t *testing.T) {
+	db, ctx := exchangeAPIDB(t)
+	call := tokenRefusalRoutes()[0].prepare(t, db, ctx)
+	requests := &requestLog{}
+	payments, inventory := tokenRefusalStubs(t, checkoutAnswers{requests: requests, charge: refuseWithoutACode})
+	handler := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok").Router(nil, true)
+
+	key := "no-code-" + uuid.NewString()
+	assertCodedRefusal(t, "checkout", call.post(handler, key))
+	const kept = "created none finalizing"
+	if got := refusalState(t, db, ctx, call.reservation); got != kept {
+		t.Errorf("order = %s, want %s", got, kept)
+	}
+	want := refusedCheckoutRequests(t, db, ctx, call.reservation, 4)
+	assertRequests(t, "checkout", requests, want)
+
+	rec := call.post(handler, key)
+	if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusConflict || got != `{"error":"hold expired"}` {
+		t.Errorf("replay = %d %s, want 409 hold expired", rec.Code, got)
+	}
+	assertRequests(t, "replay", requests, want[:2])
+	if got := refusalState(t, db, ctx, call.reservation); got != kept {
+		t.Errorf("order after the replay = %s, want %s", got, kept)
+	}
+}
+
+// The first charge gives no usable answer, so the order is payment_unknown and its reservation is
+// unknown. The same key then gets the refusal. A recorded refusal is lost and repeats with its code.
+// A refusal without a code follows an attempt that Payments left with no result. The outcome write must accept that order state, and
+// the final write must accept that reservation state (TKT-661).
+func TestAResumedCheckoutRecordsTheRefusal(t *testing.T) {
+	releaseFails := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }
+	lostRefusal := func(w http.ResponseWriter, _ *http.Request) { cutAnswer(w, http.StatusBadRequest, codedRefusalBody) }
+	providerError := func(w http.ResponseWriter, _ *http.Request) {
+		write(w, http.StatusInternalServerError, map[string]string{"error": "payment provider error"})
+	}
+	for _, tc := range []struct {
+		name    string
+		first   http.HandlerFunc
+		refuse  http.HandlerFunc
+		release http.HandlerFunc // nil is a good release
+		state   string
+		calls   int
+	}{
+		{"good release", lostRefusal, refuseWithACode, nil, "invalid_instrument invalid_instrument failed", 5},
+		{"failed release", lostRefusal, refuseWithACode, releaseFails, "release_pending invalid_instrument unknown", 4},
+		{"refusal without a code", providerError, refuseWithoutACode, nil, "payment_unknown none unknown", 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, ctx := exchangeAPIDB(t)
+			call := tokenRefusalRoutes()[0].prepare(t, db, ctx)
+			requests := &requestLog{}
+			var first atomic.Bool
+			first.Store(true)
+			payments, inventory := tokenRefusalStubs(t, checkoutAnswers{requests: requests, release: tc.release,
+				charge: func(w http.ResponseWriter, r *http.Request) {
+					if first.Load() {
+						tc.first(w, r)
+						return
+					}
+					tc.refuse(w, r)
+				}})
+			handler := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok").Router(nil, true)
+
+			key := "resumed-" + uuid.NewString()
+			assertPendingCheckout(t, db, ctx, call.post(handler, key), call.reservation, "payment_unknown")
+			if got := refusalState(t, db, ctx, call.reservation); got != "payment_unknown none unknown" {
+				t.Fatalf("the first charge left %s, want payment_unknown none unknown", got)
 			}
-			if rec2.Code != http.StatusConflict || replay.Error != "hold expired" {
-				t.Fatalf("replay = %d %s, want 409 {\"error\":\"hold expired\"}: the released claim "+
-					"cannot be finalized again", rec2.Code, rec2.Body.String())
+			assertRequests(t, "first charge", requests, refusedCheckoutRequests(t, db, ctx, call.reservation, 3))
+			first.Store(false)
+
+			rec := call.post(handler, key)
+			if tc.release == nil {
+				assertCodedRefusal(t, "resumed checkout", rec)
+			} else {
+				assertPendingCheckout(t, db, ctx, rec, call.reservation, "release_pending")
 			}
-			if got := payments.count("charges"); got != 1 {
-				t.Fatalf("payments received %d charge requests after the replay, want 1", got)
+			if got := refusalState(t, db, ctx, call.reservation); got != tc.state {
+				t.Errorf("order = %s, want %s", got, tc.state)
 			}
-			if got := inventory.count("release"); got != 1 {
-				t.Fatalf("inventory releases = %d after the replay, want 1", got)
+			assertRequests(t, "resumed checkout", requests, refusedCheckoutRequests(t, db, ctx, call.reservation, tc.calls))
+		})
+	}
+}
+
+// A 200 to a charge is a payment only when its body says captured (TKT-661, ADR-069). Anything else
+// is ambiguous, as a lost answer is: no confirm, and recovery reads what Payments recorded.
+func TestA200WithoutACaptureIsPaymentUnknown(t *testing.T) {
+	for name, body := range map[string]string{
+		"the status of a refused token": olderPaymentsRefusalBody,
+		"an empty object":               `{}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, ctx := exchangeAPIDB(t)
+			call := tokenRefusalRoutes()[0].prepare(t, db, ctx)
+			payments, inventory := tokenRefusalStubs(t, checkoutAnswers{charge: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}})
+			handler := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok").Router(nil, true)
+
+			assertPendingCheckout(t, db, ctx, call.post(handler, "no-capture-"+uuid.NewString()), call.reservation, "payment_unknown")
+			if n := inventory.count("confirm"); n != 0 {
+				t.Errorf("confirms = %d, want 0", n)
 			}
-			if got, _ := tokenRefusalState(t, db, ctx, call.reservation); got != "created" {
-				t.Fatalf("order status after the replay = %q, want %q", got, "created")
+			if n := inventory.count("release"); n != 0 {
+				t.Errorf("releases = %d, want 0", n)
+			}
+			if got := refusalState(t, db, ctx, call.reservation); got != "payment_unknown none unknown" {
+				t.Errorf("order = %s, want payment_unknown none unknown", got)
 			}
 		})
 	}
@@ -365,6 +444,10 @@ func TestAPaymentsTokenRefusalIsAnswered400NotParkedForRecovery(t *testing.T) {
 // its reserve key. If the release did not answer 200, a live claim can still exist, so
 // Commerce answers 202 `release_pending` with the order id and no code, exactly like the
 // 402/408 arm.
+//
+// After a coded refusal the row says the same: release_pending with its outcome, which recovery
+// finishes (TKT-661). A replay repeats the answer, calls no peer, and leaves updated_at alone, so
+// it cannot delay that recovery.
 //
 // One row per predicate of `releaseErr != nil || releaseCode != 200`:
 //   - "transport error" closes the connection before any header: call() returns (0, err).
@@ -385,6 +468,8 @@ func TestATokenRefusalWhoseReleaseFailsIsNotAnswered400(t *testing.T) {
 		release func(t *testing.T, w http.ResponseWriter)
 		// redirect answers the release with a 302 to a server that answers 200.
 		redirect bool
+		// withoutCode is a refusal that does not carry the code, so nothing is recorded.
+		withoutCode bool
 	}{
 		{name: "redirected release", route: public, redirect: true},
 		{name: "transport error", route: public, release: func(t *testing.T, w http.ResponseWriter) {
@@ -418,6 +503,9 @@ func TestATokenRefusalWhoseReleaseFailsIsNotAnswered400(t *testing.T) {
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte(`{"error":"internal"}`))
 		}},
+		{name: "release 500, refusal without a code", route: public, withoutCode: true, release: func(_ *testing.T, w http.ResponseWriter) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}},
 		{name: "partner release 500", route: partner, release: func(_ *testing.T, w http.ResponseWriter) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusInternalServerError)
@@ -427,18 +515,26 @@ func TestATokenRefusalWhoseReleaseFailsIsNotAnswered400(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			db, ctx := exchangeAPIDB(t)
 			target := newRecordingServer(t, `{"status":"released"}`)
-			payments, inventory := tokenRefusalStubs(t, checkoutAnswers{release: func(w http.ResponseWriter, r *http.Request) {
+			requests := &requestLog{}
+			with := checkoutAnswers{requests: requests, release: func(w http.ResponseWriter, r *http.Request) {
 				if tc.redirect {
 					http.Redirect(w, r, target.URL+r.URL.RequestURI(), http.StatusFound)
 					return
 				}
 				tc.release(t, w)
-			}})
+			}}
+			want := "release_pending invalid_instrument finalizing"
+			if tc.withoutCode {
+				with.charge = refuseWithoutACode
+				want = "created none finalizing"
+			}
+			payments, inventory := tokenRefusalStubs(t, with)
 			srv := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok")
 			handler := srv.Router(nil, true)
 			call := tc.route.prepare(t, db, ctx)
 
-			rec := call.post(handler, "release-fails-"+uuid.NewString())
+			key := "release-fails-" + uuid.NewString()
+			rec := call.post(handler, key)
 			if got := target.received(); len(got) != 0 {
 				t.Errorf("the redirect target received %d request(s), want 0", len(got))
 			}
@@ -447,30 +543,23 @@ func TestATokenRefusalWhoseReleaseFailsIsNotAnswered400(t *testing.T) {
 					"a live claim can still exist and the coded 400 would retire the reserve key "+
 					"too early. body=%s", rec.Code, rec.Body.String())
 			}
-			var body map[string]any
-			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-				t.Fatalf("decode 202 body %s: %v", rec.Body.String(), err)
+			assertPendingCheckout(t, db, ctx, rec, call.reservation, "release_pending")
+			assertRequests(t, "checkout", requests, refusedCheckoutRequests(t, db, ctx, call.reservation, 4))
+			if got := refusalState(t, db, ctx, call.reservation); got != want {
+				t.Fatalf("order = %s, want %s", got, want)
 			}
-			var orderID string
-			if err := db.QueryRowContext(ctx, `SELECT id::text FROM orders WHERE reservation_id=$1`, call.reservation).Scan(&orderID); err != nil {
-				t.Fatal(err)
+			if tc.withoutCode {
+				return
 			}
-			if body["status"] != "release_pending" || body["order_id"] != orderID {
-				t.Fatalf("202 body = %s, want status=release_pending and order_id=%s", rec.Body.String(), orderID)
+
+			before := orderUpdatedAt(t, ctx, db, call.reservation)
+			assertPendingCheckout(t, db, ctx, call.post(handler, key), call.reservation, "release_pending")
+			assertRequests(t, "replay", requests, nil)
+			if after := orderUpdatedAt(t, ctx, db, call.reservation); !after.Equal(before) {
+				t.Errorf("updated_at moved from %s to %s on a replay, want no change", before, after)
 			}
-			if _, hasCode := body["code"]; hasCode {
-				t.Fatalf("202 body = %s carries a code: only a 200 release may send invalid_payment_token",
-					rec.Body.String())
-			}
-			if got := payments.count("charges"); got != 1 {
-				t.Fatalf("payments received %d charge requests, want 1", got)
-			}
-			if got := inventory.count("release"); got != 1 {
-				t.Fatalf("inventory releases = %d, want 1", got)
-			}
-			orderStatus, resStatus := tokenRefusalState(t, db, ctx, call.reservation)
-			if orderStatus != "created" || resStatus != "finalizing" {
-				t.Fatalf("order/reservation status = %q/%q, want created/finalizing", orderStatus, resStatus)
+			if got := refusalState(t, db, ctx, call.reservation); got != want {
+				t.Errorf("order after the replay = %s, want %s", got, want)
 			}
 		})
 	}
@@ -547,7 +636,7 @@ func TestAChargeWithoutADirectAnswerIsPaymentUnknown(t *testing.T) {
 		{"redirect 302", redirect(http.StatusFound)},
 		{"cut 200 body", func(string) http.HandlerFunc {
 			return func(w http.ResponseWriter, _ *http.Request) {
-				cutAnswer(w, http.StatusOK, `{"status":"captured"}`)
+				cutAnswer(w, http.StatusOK, capturedChargeBody)
 			}
 		}},
 	} {
@@ -605,41 +694,176 @@ func assertPendingCheckout(t *testing.T, db *sql.DB, ctx context.Context, rec *h
 	}
 }
 
-// checkoutAnswers replaces the default answers of tokenRefusalStubs. A nil field keeps the default.
-type checkoutAnswers struct {
-	charge, release http.HandlerFunc
+// codedRefusalBody is Payments' recorded token refusal.
+const codedRefusalBody = `{"error":"invalid payment token","code":"invalid_payment_token"}`
+
+func refuseWithACode(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusBadRequest)
+	_, _ = w.Write([]byte(codedRefusalBody))
 }
 
-// tokenRefusalStubs builds the payments stub that refuses every token and the inventory stub
-// that honours a release. After a 200 release, a finalize answers 409 "hold expired", as the
+// refuseWithoutACode is a refusal that Payments did not record as final.
+func refuseWithoutACode(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusBadRequest)
+	_, _ = w.Write([]byte(`{"error":"invalid payment token"}`))
+}
+
+// assertCodedRefusal checks the whole buyer answer for a refused token: it has no order id.
+func assertCodedRefusal(t *testing.T, step string, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	var got map[string]string
+	want := map[string]string{"error": "invalid payment token", "code": "invalid_payment_token"}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusBadRequest || !maps.Equal(got, want) {
+		t.Errorf("%s = %d %s, want 400 %v", step, rec.Code, rec.Body.String(), want)
+	}
+}
+
+// requestLog keeps the requests of one checkout in the order in which the peers received them.
+type requestLog struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *requestLog) add(line string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, line)
+}
+
+func (l *requestLog) take() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	lines := l.lines
+	l.lines = nil
+	return lines
+}
+
+func assertRequests(t *testing.T, step string, l *requestLog, want []string) {
+	t.Helper()
+	if got := l.take(); !slices.Equal(got, want) {
+		t.Errorf("%s sent\n%s\nwant\n%s", step, strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// refusedCheckoutRequests is the first n requests of a checkout whose token is refused:
+// order.created, finalize, charge, release and order.failed. The identities come from the rows.
+func refusedCheckoutRequests(t *testing.T, db *sql.DB, ctx context.Context, reservation uuid.UUID, n int) []string {
+	t.Helper()
+	var order, hold, organizer uuid.UUID
+	var key string
+	if err := db.QueryRowContext(ctx, `SELECT o.id, o.idempotency_key, r.hold_id, r.organizer_id
+		FROM orders o JOIN reservations r ON r.id=o.reservation_id WHERE r.id=$1`, reservation).Scan(&order, &key, &hold, &organizer); err != nil {
+		t.Fatal(err)
+	}
+	inventory := func(action string) string {
+		return fmt.Sprintf("/internal/holds/%s/%s?organizer_id=%s", hold, action, organizer)
+	}
+	fact := func(typ string) string {
+		id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(order.String()+":"+typ))
+		var at time.Time
+		if err := db.QueryRowContext(ctx, `SELECT occurred_at FROM order_facts WHERE fact_id=$1`, id).Scan(&at); err != nil {
+			t.Fatalf("%s is not recorded: %v", typ, err)
+		}
+		return factLine(id.String(), typ, organizer.String(), order.String(), at)
+	}
+	lines := []string{fact("order.created"), inventory("finalize"), chargeLine(key, organizer.String(), order.String()), inventory("release")}
+	if n > len(lines) {
+		lines = append(lines, fact("order.failed"))
+	}
+	return lines[:n]
+}
+
+func chargeLine(key, organizer, order string) string {
+	return "/internal/charges " + key + " organizer=" + organizer + " order=" + order
+}
+
+func factLine(id, typ, organizer, order string, at time.Time) string {
+	return "/internal/facts " + id + " " + typ + " organizer=" + organizer + " order=" + order + " " + at.UTC().Format(time.RFC3339Nano)
+}
+
+// factOrder is the order id in the payload of a submitted fact.
+func factOrder(t *testing.T, r *http.Request) string {
+	t.Helper()
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Errorf("read fact: %v", err)
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	var fact struct {
+		Payload struct {
+			OrderID string `json:"order_id"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal(raw, &fact); err != nil {
+		t.Errorf("decode fact: %v", err)
+	}
+	return fact.Payload.OrderID
+}
+
+// checkoutAnswers replaces the default answers of tokenRefusalStubs. A nil field keeps the default.
+type checkoutAnswers struct {
+	charge, release, failed http.HandlerFunc
+	// atCharge, atRelease and atFailed run when the charge, the release or order.failed arrives,
+	// before the answer.
+	atCharge, atRelease, atFailed func()
+	requests                      *requestLog
+}
+
+// tokenRefusalStubs builds the payments stub that refuses every token with a code and the inventory
+// stub that honours a release. After a 200 release, a finalize answers 409 "hold expired", as the
 // real Inventory refuses a released claim (D12). An answer in `with` replaces the default one,
 // and a replaced release does not count as a release that happened.
 func tokenRefusalStubs(t *testing.T, with checkoutAnswers) (payments, inventory *countingStub) {
 	t.Helper()
+	at := func(hook func()) {
+		if hook != nil {
+			hook()
+		}
+	}
 	payments = newCountingStub(t, func(c *countingStub, w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/internal/charges"):
 			c.hit("charges")
 			c.keepHeaders("charges", r)
+			with.requests.add(chargeLine(r.Header.Get("Idempotency-Key"), bodyField(r, "organizer_id"), bodyField(r, "order_id")))
+			at(with.atCharge)
 			if with.charge != nil {
 				with.charge(w, r)
 				return
 			}
-			// Payments' own provider-neutral refusal, verbatim.
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"invalid payment token"}`))
+			refuseWithACode(w, r)
 			return
 		case strings.HasSuffix(r.URL.Path, "/internal/facts"):
-			c.hit("fact:" + bodyField(r, "fact_type"))
+			typ := bodyField(r, "fact_type")
+			c.hit("fact:" + typ)
+			occurred, err := time.Parse(time.RFC3339Nano, bodyField(r, "occurred_at"))
+			if err != nil {
+				t.Errorf("%s has no usable occurred_at: %v", typ, err)
+			}
+			with.requests.add(factLine(bodyField(r, "fact_id"), typ, bodyField(r, "organizer_id"), factOrder(t, r), occurred))
+			if typ == "order.failed" {
+				at(with.atFailed)
+				if with.failed != nil {
+					with.failed(w, r)
+					return
+				}
+			}
+		default:
+			with.requests.add(r.URL.RequestURI())
 		}
 		_, _ = w.Write([]byte(`{}`))
 	})
 	inventory = newCountingStub(t, func(c *countingStub, w http.ResponseWriter, r *http.Request) {
 		c.hit("inventory")
+		with.requests.add(r.URL.RequestURI())
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/release"):
 			c.hit("release")
+			at(with.atRelease)
 			if with.release != nil {
 				with.release(w, r)
 				return
@@ -657,6 +881,17 @@ func tokenRefusalStubs(t *testing.T, with checkoutAnswers) (payments, inventory 
 		_, _ = w.Write([]byte(`{}`))
 	})
 	return payments, inventory
+}
+
+// refusalState reads "order-status terminal-outcome reservation-status" of one checkout.
+func refusalState(t *testing.T, db *sql.DB, ctx context.Context, reservation uuid.UUID) string {
+	t.Helper()
+	var state string
+	if err := db.QueryRowContext(ctx, `SELECT concat_ws(' ', o.status, coalesce(o.terminal_outcome,'none'), r.status)
+		FROM orders o JOIN reservations r ON r.id=o.reservation_id WHERE r.id=$1`, reservation).Scan(&state); err != nil {
+		t.Errorf("read the order of reservation %s: %v", reservation, err)
+	}
+	return state
 }
 
 // tokenRefusalState reads the order and reservation status of one checkout.

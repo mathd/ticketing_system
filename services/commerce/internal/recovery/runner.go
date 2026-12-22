@@ -451,7 +451,7 @@ func (r *Runner) resolveCreated(ctx context.Context, s store.StuckOrder) error {
 		// Payments captured, commerce crashed before recording it. Money is known
 		// captured — same position as confirmation_pending.
 		return r.confirmAndComplete(ctx, s)
-	case "declined", "timeout":
+	case "declined", "timeout", "invalid_instrument":
 		// A terminal answer proving no side effect. Record it, then release.
 		if err := r.store.RecordTerminalOutcome(ctx, s.OrderID, s.ClaimID, op.Status); err != nil {
 			return fmt.Errorf("record terminal outcome: %w", err)

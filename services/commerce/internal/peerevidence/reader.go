@@ -46,7 +46,7 @@ type Money struct {
 // Operation is the evidence about one charge.
 type Operation struct {
 	Kind       Kind
-	Status     string // "" unless Resolved; then captured, declined or timeout
+	Status     string // "" unless Resolved; then captured, declined, timeout or invalid_instrument
 	OccurredAt time.Time
 	// StatusReplayDeadlineAt is only on an Unresolved operation, and only when the provider
 	// bounds the replay of the request.
@@ -190,7 +190,7 @@ func (b operationBody) refusal() string {
 		return "no bind time"
 	case resolved && !wireUUID(b.FactID.Value):
 		return "a resolved operation has no valid fact id"
-	case resolved && b.Status.Value != "captured" && b.Status.Value != "declined" && b.Status.Value != "timeout":
+	case resolved && b.Status.Value != "captured" && b.Status.Value != "declined" && b.Status.Value != "timeout" && b.Status.Value != "invalid_instrument":
 		return "a resolved operation has no known status"
 	case !resolved && (b.Status.Set || b.FactID.Set):
 		return "an unresolved operation has a status or a fact id"

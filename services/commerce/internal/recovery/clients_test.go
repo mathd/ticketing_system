@@ -420,17 +420,18 @@ func TestLookupOperationDistinguishesAbsenceFromFailure(t *testing.T) {
 		name   string
 		status int
 		body   string
-		found  bool
+		found  string // the status of the operation that is found; "" means none
 		err    string // "" means no error
 	}{
-		{"the endpoint's own 404 is absence", http.StatusNotFound, `{"error":"operation not found"}` + "\n", false, ""},
-		{"a captured operation is found", http.StatusOK, capturedOperation, true, ""},
-		{"generic 404", http.StatusNotFound, "404 page not found\n", false, absenceRule},
-		{"404 without a body", http.StatusNotFound, "", false, absenceRule},
-		{"404 of another endpoint", http.StatusNotFound, `{"error":"refund leg not found"}`, false, absenceRule},
-		{"500", http.StatusInternalServerError, "", false, "unexpected HTTP status 500"},
-		{"declined with a capture", http.StatusOK, `{` + resolvedFact + `,"status":"declined","captured_amount":1250,"currency":"EUR"}`, false, "an operation that did not capture has capture evidence"},
-		{"a body without order_id", http.StatusOK, `{"resolved":false,"occurred_at":"2026-07-22T12:00:00Z"}`, false, "the operation has no valid order id"},
+		{"the endpoint's own 404 is absence", http.StatusNotFound, `{"error":"operation not found"}` + "\n", "", ""},
+		{"a captured operation is found", http.StatusOK, capturedOperation, "captured", ""},
+		{"a refused token is found", http.StatusOK, `{` + resolvedFact + `,"status":"invalid_instrument"}`, "invalid_instrument", ""},
+		{"generic 404", http.StatusNotFound, "404 page not found\n", "", absenceRule},
+		{"404 without a body", http.StatusNotFound, "", "", absenceRule},
+		{"404 of another endpoint", http.StatusNotFound, `{"error":"refund leg not found"}`, "", absenceRule},
+		{"500", http.StatusInternalServerError, "", "", "unexpected HTTP status 500"},
+		{"declined with a capture", http.StatusOK, `{` + resolvedFact + `,"status":"declined","captured_amount":1250,"currency":"EUR"}`, "", "an operation that did not capture has capture evidence"},
+		{"a body without order_id", http.StatusOK, `{"resolved":false,"occurred_at":"2026-07-22T12:00:00Z"}`, "", "the operation has no valid order id"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -449,12 +450,12 @@ func TestLookupOperationDistinguishesAbsenceFromFailure(t *testing.T) {
 			if wantErr != "" {
 				wantErr = "payments operation read: " + wantErr
 			}
-			if found != tc.found || text != wantErr {
-				t.Fatalf("operation = %+v, found=%t, err=%q; want found=%t, err=%q", op, found, text, tc.found, wantErr)
+			if found != (tc.found != "") || text != wantErr {
+				t.Fatalf("operation = %+v, found=%t, err=%q; want status %q, err=%q", op, found, text, tc.found, wantErr)
 			}
 			want := Operation{}
-			if tc.found {
-				want = Operation{Resolved: true, Status: "captured", OccurredAt: time.Date(2026, time.July, 22, 12, 0, 0, 0, time.UTC)}
+			if tc.found != "" {
+				want = Operation{Resolved: true, Status: tc.found, OccurredAt: time.Date(2026, time.July, 22, 12, 0, 0, 0, time.UTC)}
 			}
 			if op != want {
 				t.Fatalf("operation = %+v, want %+v", op, want)

@@ -297,7 +297,7 @@ func TestCheckoutRefusesKeysThatCommerceMints(t *testing.T) {
 			peer := newCountingStub(t, func(c *countingStub, w http.ResponseWriter, _ *http.Request) {
 				c.hit("calls")
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{}`))
+				_, _ = w.Write([]byte(capturedChargeBody))
 			})
 			srv := newTestServer(db, http.DefaultClient, "", peer.server.URL, peer.server.URL, "tok")
 			req := httptest.NewRequest(http.MethodPost, "/orders", strings.NewReader(fmt.Sprintf(

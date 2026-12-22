@@ -367,7 +367,7 @@ func TestOnlyProvenOutcomesAreRecordable(t *testing.T) {
 			t.Fatalf("outcome %q must be refused by the store guard before reaching the database; got %v", bad, err)
 		}
 	}
-	for _, good := range []string{"declined", "timeout", "not_attempted", "no_side_effect"} {
+	for _, good := range []string{"declined", "timeout", "not_attempted", "no_side_effect", "invalid_instrument"} {
 		s2 := claimStuckOne(t, seedStuck(t, "created").OrderID)
 		if err := RecordTerminalOutcome(ctx, db, s2.OrderID, s2.ClaimID, good); err != nil {
 			t.Fatalf("outcome %q must be recordable: %v", good, err)
@@ -720,29 +720,31 @@ func TestOrderStatusVocabularyIsEnforced(t *testing.T) {
 // no_side_effect mirrors not_attempted's presentation: the buyer sees a timed-out
 // checkout (nothing was charged from their side), while the audit column keeps the
 // PSP-status-proven resolution distinct from a genuine timeout (TKT-115, ADR-032).
+// invalid_instrument has a status of its own (TKT-661), so it never reads as a timeout.
 func TestNoSideEffectPresentsAsTimeoutButStaysDistinguishable(t *testing.T) {
-	db, ctx := outboxDB(t)
-	s := claimStuckOne(t, seedStuck(t, "payment_unknown").OrderID)
-	if err := RecordTerminalOutcome(ctx, db, s.OrderID, s.ClaimID, "no_side_effect"); err != nil {
-		t.Fatalf("no_side_effect must be recordable from payment_unknown: %v", err)
-	}
-	if _, err := db.ExecContext(ctx, `UPDATE orders SET updated_at=now()-interval '10 minutes',recovery_lease_until=NULL,recovery_claim_id=NULL WHERE id=$1`, s.OrderID); err != nil {
-		t.Fatal(err)
-	}
-	got := claimStuckOne(t, s.OrderID)
-	got.TerminalOutcome = "no_side_effect"
-	if err := MarkReleased(ctx, db, got); err != nil {
-		t.Fatal(err)
-	}
-	var status, outcome string
-	if err := db.QueryRowContext(ctx, `SELECT status,terminal_outcome FROM orders WHERE id=$1`, s.OrderID).Scan(&status, &outcome); err != nil {
-		t.Fatal(err)
-	}
-	if status != "timeout" {
-		t.Fatalf("no_side_effect must present as timeout to the buyer, got %q", status)
-	}
-	if outcome != "no_side_effect" {
-		t.Fatalf("the audit column must keep no_side_effect distinct, got %q", outcome)
+	for outcome, want := range map[string]string{"no_side_effect": "timeout", "invalid_instrument": "invalid_instrument"} {
+		t.Run(outcome, func(t *testing.T) {
+			db, ctx := outboxDB(t)
+			s := claimStuckOne(t, seedStuck(t, "payment_unknown").OrderID)
+			if err := RecordTerminalOutcome(ctx, db, s.OrderID, s.ClaimID, outcome); err != nil {
+				t.Fatalf("%s must be recordable from payment_unknown: %v", outcome, err)
+			}
+			if _, err := db.ExecContext(ctx, `UPDATE orders SET updated_at=now()-interval '10 minutes',recovery_lease_until=NULL,recovery_claim_id=NULL WHERE id=$1`, s.OrderID); err != nil {
+				t.Fatal(err)
+			}
+			got := claimStuckOne(t, s.OrderID)
+			got.TerminalOutcome = outcome
+			if err := MarkReleased(ctx, db, got); err != nil {
+				t.Fatal(err)
+			}
+			var status, stored string
+			if err := db.QueryRowContext(ctx, `SELECT status,terminal_outcome FROM orders WHERE id=$1`, s.OrderID).Scan(&status, &stored); err != nil {
+				t.Fatal(err)
+			}
+			if status != want || stored != outcome {
+				t.Fatalf("order = %s, terminal_outcome = %s, want %s and %s", status, stored, want, outcome)
+			}
+		})
 	}
 }
 

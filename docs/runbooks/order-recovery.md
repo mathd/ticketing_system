@@ -98,8 +98,10 @@ money moved in that pass. The rest of the text names the cause:
   SELECT count(*) FROM payment_operations WHERE provider_state='captured' AND request_currency IS NULL;
   ```
 
-After you correct the cause, run `unpark-order` for each order. For
-`the operation has no valid order id`, unpark only through its own procedure.
+After you correct the cause, run `unpark-order` for each order, with two exceptions. For
+`the operation has no valid order id`, unpark only through its own procedure. For an order whose
+`terminal_outcome` or payment operation is `invalid_instrument`, use
+[the table for a refused token](#refused-payment-token-tkt-661) first.
 
 **`unpark-order` refuses three ways, distinguishably**, because during an incident the three call for different
 next actions: the order does not exist (wrong id); the order is not parked (someone already did
@@ -117,6 +119,41 @@ record a later reader cannot reconstruct.
 by application behaviour, not tamper-evident: anyone holding commerce's database credentials can
 insert, alter or delete these rows and nothing here detects it. The migration's `Down` refuses while
 evidence exists, which protects against an accidental rollback — not against a writer.
+
+### Refused payment token (TKT-661)
+
+`terminal_outcome=invalid_instrument` means that Payments refused the payment token and recorded the refusal. While
+such an order is `release_pending` and not parked, recovery finishes it: it reads the operation again, releases the
+hold, journals `order.failed` and sets the status `invalid_instrument`. That status is terminal and needs no action.
+If Inventory answers that the claim is confirmed, the order parks as `reconciliation_required` and keeps the outcome.
+
+**Before you unpark such an order, use this table.** It also applies after you correct a lookup fault, and to an order
+that parked before Commerce had this state. `list-parked` gives the status and the `terminal_outcome`. Query 1 of
+[the next section](#payment-operation-of-another-order-tkt-586) gives the organizer and the key. In the Payments
+database, read the owner and the result:
+
+```sql
+SELECT order_id, status FROM payment_operations
+WHERE organizer_id = '<organizer-id>' AND idempotency_key = '<idempotency-key>';
+```
+
+| Order | Its own operation | Action |
+|---|---|---|
+| `created` or `payment_unknown`, no `terminal_outcome` | `invalid_instrument` | Run `unpark-order`. Recovery records the outcome, releases the hold and finishes the order. |
+| `release_pending`, `terminal_outcome=invalid_instrument` | `invalid_instrument` | Run `unpark-order`. Recovery releases the hold and finishes the order. |
+| Any other combination | | Do not unpark. Reconcile by hand. |
+
+Three examples of the last row:
+
+- The operation has no result (`status` is NULL). Payments refused the token but did not record it. Recovery asks for
+  the provider status, which normally proves nothing after a refused token, so the order would park again. Its
+  `last_error` normally says `provider status "unknown" proves nothing; retrying`.
+- The order is `release_pending` with another outcome or none. Recovery finishes with the outcome of the order and does
+  not correct it from the operation.
+- The order is `reconciliation_required`. Recovery asks for the provider status in this state and does not act on
+  `invalid_instrument`.
+
+If the operation has another owner or no owner, use the next section.
 
 ### Payment operation of another order (TKT-586)
 
@@ -196,10 +233,15 @@ answer. The order kept its status and parked after ten attempts. One procedure c
 3. For each candidate, read its key and organizer in the Commerce database (query 1 above).
 4. Read the owner in the Payments database (query 2 above).
 5. Run `unpark-order` only when that owner is the order's own id **and** the claim checks of this runbook
-   allow it. A NULL owner, the nil UUID, the id of another order or a missing row needs a manual
+   allow it. If the operation or the `terminal_outcome` is `invalid_instrument`,
+   [the table for a refused token](#refused-payment-token-tkt-661) must also allow it. A NULL owner, the nil UUID, the id of another order or a missing row needs a manual
    reconciliation.
 
 #### Deployment and rollback order
+
+This order is only for the step from a build before TKT-586 to a build with it. "New" and "older" in this
+section mean with and without TKT-586. A later release has its own order: see
+[the next section](#deploy-commerce-with-the-refused-token-state-tkt-661) for TKT-661.
 
 **Deploy Payments first, then Commerce. Roll back Commerce first, then Payments.** With the new Commerce
 and an older Payments, every operation that Commerce finds has no owner. Recovery then retries and parks
@@ -213,6 +255,60 @@ with the new Payments: an older runner acts on the operation of another order fo
 claim. The same is true while old and new Commerce processes run together. Before a rollback, run
 `list-parked`, and do not unpark an order that has the text `payment operation belongs to another order`
 until all runners are new again.
+
+#### Deploy Commerce with the refused-token state (TKT-661)
+
+Do this before you deploy a Payments build that records refused tokens. During an overlap of two Payments builds, or
+after a Payments rollback, an older Payments process answers 200 for an operation that a newer one refused. An older
+Commerce process takes that 200 as a payment, so it must end first.
+
+1. Use the checkout and the `.env` of the running stack. The checkout must contain the commit that adds the capture
+   check of the charge answer, and must have no local change. The first command below prints that commit, the second
+   must print `contained`, and the third must print nothing:
+
+   ```bash
+   added=$(git log --diff-filter=A --format=%H origin/main -- \
+     services/commerce/internal/peerevidence/charge.go); echo "$added"
+   git merge-base --is-ancestor "$added" HEAD && echo contained
+   git status --porcelain
+   ```
+
+   Use the project name and the Compose files of the running stack in every command below. `docker compose ls` shows
+   both. The function is correct for a stack that `make up` started. Change it for another project or other files. The
+   last command must show the running Commerce container:
+
+   ```bash
+   compose() { docker compose -p ticketing -f compose.yaml -f compose.direct-ports.yaml "$@"; }
+   compose ps commerce
+   ```
+
+2. Build both images, then replace the container. Without the build, `up` can start the old image and still
+   succeed:
+
+   ```bash
+   compose build commerce-migrate commerce
+   compose up -d --wait commerce
+   ```
+
+3. Check the result. The query must print `t`, and the two image ids must be equal:
+
+   ```bash
+   compose exec -T postgres psql -U postgres -d commerce -Atc \
+     "SELECT is_applied FROM goose_db_version WHERE version_id=29 ORDER BY id DESC LIMIT 1"
+   container=$(compose ps -q commerce)
+   docker inspect --format '{{.Image}}' "$container"
+   docker image inspect --format '{{.Id}}' "$(docker inspect --format '{{.Config.Image}}' "$container")"
+   ```
+
+4. After the old container exits, wait **at least 60 seconds**. The longest outbound HTTP timeout of the Commerce
+   server is 30 seconds, and `abandon-exchange` waits at most 35 seconds for one answer.
+
+**Rollback of Commerce.** The target must contain TKT-586. The Down of migration 0029 refuses while an order carries
+`invalid_instrument`, and the migration can stay: the older build does not write the value. That says nothing about the
+Payments build. After a Payments build recorded refused tokens, an older Commerce can take the 200 of an older Payments
+as a payment, so never run these two together. The older Commerce does not know the value either, and it parks a
+`release_pending` order that carries it. After the upgrade, use
+[the table for a refused token](#refused-payment-token-tkt-661) before you unpark it.
 
 ### Knowing a parked order exists (TKT-263)
 

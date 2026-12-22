@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io/fs"
 	"os"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 )
@@ -199,6 +201,58 @@ func TestMigration0005VocabularyChecks(t *testing.T) {
 	}
 	if _, err := db.ExecContext(ctx, `UPDATE orders SET terminal_outcome='captured' WHERE id=$1`, orderID); err == nil {
 		t.Fatal("terminal_outcome must still reject values that do not prove absence of a side effect")
+	}
+}
+
+// 0029 (TKT-661) adds invalid_instrument to both vocabularies. Its Down refuses while a row has the
+// status or the outcome. The restored CHECK refuses such a row too, so only the message shows that
+// the guard ran.
+func TestMigration0029VocabularyAndDown(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	db, provider := schemaDB(t, ctx)
+	if _, err := provider.UpTo(ctx, 29); err != nil {
+		t.Fatal(err)
+	}
+	order := seedV4Order(t, ctx, db, "created")
+	set := func(columns string) error {
+		_, err := db.ExecContext(ctx, `UPDATE orders SET `+columns+` WHERE id=$1`, order)
+		return err
+	}
+	refused := func(columns, constraint string) {
+		t.Helper()
+		var pgErr *pgconn.PgError
+		if err := set(columns); !errors.As(err, &pgErr) || pgErr.ConstraintName != constraint {
+			t.Errorf("%s: err = %v, want a refusal by %s", columns, err, constraint)
+		}
+	}
+	refused(`status='invalid_token'`, "orders_status_check")
+	refused(`terminal_outcome='invalid_token'`, "orders_terminal_outcome_check")
+
+	const guard = "cannot roll back 0029: rows carry invalid_instrument evidence"
+	for _, evidence := range []string{
+		`status='invalid_instrument'`,
+		`status='release_pending', terminal_outcome='invalid_instrument'`,
+	} {
+		if err := set(evidence); err != nil {
+			t.Fatalf("%s must be accepted after 0029: %v", evidence, err)
+		}
+		if _, err := provider.DownTo(ctx, 28); err == nil || !strings.Contains(err.Error(), guard) {
+			t.Fatalf("Down with %s: error = %v, want %q", evidence, err, guard)
+		}
+		if err := set(`status='created', terminal_outcome=NULL`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := provider.DownTo(ctx, 28); err != nil {
+		t.Fatalf("Down without evidence: %v", err)
+	}
+	refused(`status='invalid_instrument'`, "orders_status_check")
+	refused(`terminal_outcome='invalid_instrument'`, "orders_terminal_outcome_check")
+	for _, kept := range []string{`status='refunded'`, `terminal_outcome='no_side_effect'`} {
+		if err := set(kept); err != nil {
+			t.Errorf("%s must stay accepted after Down: %v", kept, err)
+		}
 	}
 }
 

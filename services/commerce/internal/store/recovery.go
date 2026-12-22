@@ -29,9 +29,9 @@ type StuckOrder struct {
 	IdempotencyKey string
 	// TerminalOutcome is the result recorded before a release was attempted, and is
 	// what makes the release restartable: 'declined', 'timeout', 'not_attempted'
-	// (payments never bound a charge), or 'no_side_effect' (PSP status proved the hold
-	// was released without a provider decision — TKT-115). Empty when no answer was
-	// ever persisted.
+	// (payments never bound a charge), 'no_side_effect' (PSP status proved the hold
+	// was released without a provider decision — TKT-115), or 'invalid_instrument'
+	// (payments refused the token — TKT-661). Empty when no answer was ever persisted.
 	TerminalOutcome string
 	ClaimID         uuid.UUID
 	Attempts        int
@@ -237,20 +237,26 @@ func ParkForReconciliation(ctx context.Context, db OutboxDB, orderID, claimID uu
 // releasableOutcome reports whether an outcome PROVES no side effect, which is the only
 // basis on which a claim may be released (ADR-016 §Decision 2): `declined` and `timeout`
 // are provider terminal answers, `not_attempted` means payments never bound a charge at
-// all, and `no_side_effect` is a PSP-status-proven release without a provider decision —
+// all, `no_side_effect` is a PSP-status-proven release without a provider decision —
 // a void, an external cancellation, or a replay proving the charge was never created
-// (TKT-115, ADR-032). A transport failure is not on this list and never becomes one.
+// (TKT-115, ADR-032) — and `invalid_instrument` is a token refusal that payments recorded
+// as the final result of the operation (TKT-661). A transport failure is not on this list
+// and never becomes one.
 func releasableOutcome(o string) bool {
-	return o == "declined" || o == "timeout" || o == "not_attempted" || o == "no_side_effect"
+	return o == "declined" || o == "timeout" || o == "not_attempted" || o == "no_side_effect" || o == "invalid_instrument"
 }
 
-// TerminalStatus maps a releasable outcome to the order's terminal status. Both
-// `timeout` and `not_attempted` present to the buyer as a timed-out checkout — from
-// their side nothing was charged either way — but the outcome column keeps the two
-// distinguishable for anyone auditing what actually happened.
+// TerminalStatus maps a releasable outcome to the order's terminal status. `declined` and
+// `invalid_instrument` keep their own name. `timeout`, `not_attempted` and `no_side_effect`
+// present to the buyer as a timed-out checkout — from their side nothing was charged in any
+// of them — but the outcome column keeps the three distinguishable for anyone auditing what
+// actually happened.
 func TerminalStatus(outcome string) string {
 	if outcome == "declined" {
 		return "declined"
+	}
+	if outcome == "invalid_instrument" {
+		return "invalid_instrument"
 	}
 	return "timeout"
 }

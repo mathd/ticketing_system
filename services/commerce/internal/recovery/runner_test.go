@@ -1122,10 +1122,10 @@ func TestCreatedResolvedCapturedConfirmsAndCompletes(t *testing.T) {
 	}
 }
 
-// Row: created + payments resolved `declined`/`timeout` — a durable answer proving no
-// side effect.
+// Row: created + payments resolved `declined`/`timeout`/`invalid_instrument` — a durable answer
+// proving no side effect.
 func TestCreatedResolvedTerminalFailureRecordsOutcomeThenReleases(t *testing.T) {
-	for _, status := range []string{"declined", "timeout"} {
+	for _, status := range []string{"declined", "timeout", "invalid_instrument"} {
 		t.Run(status, func(t *testing.T) {
 			p, resolved := run(t, []store.StuckOrder{stuck("created")}, func(p *ports) {
 				p.payments.found = true
@@ -1586,6 +1586,7 @@ func TestAnotherOrdersOperationIsParkedAndNeverActedOn(t *testing.T) {
 		{"release_pending, declined", releasing("declined")},
 		{"release_pending, timeout", releasing("timeout")},
 		{"release_pending, no_side_effect", releasing("no_side_effect")},
+		{"release_pending, invalid_instrument", releasing("invalid_instrument")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, resolved := run(t, []store.StuckOrder{tc.order}, func(p *ports) {

@@ -408,7 +408,7 @@ func TestPartnerConfirmDerivesItsKeyFromAReservedRawKey(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(r.URL.Path, "/internal/charges") {
 			c.keepHeaders("charge", r)
-			_, _ = fmt.Fprintf(w, `{"status":"captured","fact_id":%q}`, uuid.New())
+			_, _ = w.Write([]byte(capturedChargeBody))
 			return
 		}
 		_, _ = w.Write([]byte(`{}`))

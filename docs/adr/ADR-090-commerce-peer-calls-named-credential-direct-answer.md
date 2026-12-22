@@ -12,6 +12,8 @@ Consequences and Limits.*
 **Amended by TKT-586 (2026-12-22)** — *rule 7, Delivery, Consequences and Limits: an operation is
 evidence only for the order that owns it.*
 
+**Amended by TKT-661 (2026-12-22)** — *rule 7: its deployment order applies to one step only.*
+
 ## Context
 
 Commerce calls Catalog, Inventory, Payments and Access over HTTP. Payments has its own credential,
@@ -98,7 +100,8 @@ We adopt option 1.
      unwind and the resume the answer is inconclusive, and the abandonment stops as incomplete.
 
    Payments sends the owner only on request, because a Commerce build from before TKT-586 refuses an
-   unknown member. Deploy Payments first and roll back Commerce first. Until Payments answers the owner,
+   unknown member. For the step from a build before TKT-586 to a build with it, deploy Payments first and
+   roll back Commerce first. A later release has its own order (TKT-661). Until Payments answers the owner,
    Commerce refuses every operation that it finds. The check is in Commerce, so a rollback of Commerce,
    or an older Commerce process beside a new one, acts on another order's operation as before.
 
