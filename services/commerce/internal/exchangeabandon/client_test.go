@@ -243,6 +243,7 @@ func TestPartialRefundClassifiesEveryAnswer(t *testing.T) {
 		{"200 unknown field", 200, `{"status":"refunded","fact_id":"` + fact.String() + `","amount":1000,"currency":"EUR","replay":false,"x":1}`, ErrUnavailable},
 		{"200 trailing", 200, `{"status":"refunded","fact_id":"` + fact.String() + `","amount":1000,"currency":"EUR","replay":false} x`, ErrUnavailable},
 		{"200 with a case variant", 200, `{"status":"refunded","fact_id":"` + fact.String() + `","amount":1000,"currency":"EUR","replay":false,"Amount":1}`, ErrUnavailable},
+		{"200 case variant alone", 200, `{"status":"refunded","fact_id":"` + fact.String() + `","amount":1000,"currency":"EUR","Replay":false}`, ErrUnavailable},
 		{"200 null replay", 200, `{"status":"refunded","fact_id":"` + fact.String() + `","amount":1000,"currency":"EUR","replay":null}`, ErrUnavailable},
 	} {
 		h, _ := wire(t, tc.status, tc.body)
@@ -328,6 +329,7 @@ func TestReturnCapacityPostsTheReceiptAndDecodesStrictly(t *testing.T) {
 		{"missing remainder", 200, `{"hold_id":"` + hold.String() + `","quantity":2,"replay":false}`, ErrUnavailable},
 		{"unknown field", 200, `{"hold_id":"` + hold.String() + `","quantity":2,"unreturned_quantity":0,"replay":false,"x":1}`, ErrUnavailable},
 		{"case variant", 200, `{"hold_id":"` + hold.String() + `","quantity":2,"unreturned_quantity":2,"Unreturned_Quantity":0,"replay":false}`, ErrUnavailable},
+		{"case variant alone", 200, `{"hold_id":"` + hold.String() + `","quantity":2,"unreturned_quantity":0,"Replay":false}`, ErrUnavailable},
 	} {
 		h, _ := wire(t, tc.status, tc.body)
 		if _, err := h.ReturnCapacity(context.Background(), org, hold, receipt, 2); !errors.Is(err, tc.want) {
@@ -455,6 +457,11 @@ func TestARedirectIsUnresolvedAndIsNotFollowed(t *testing.T) {
 		_, _ = w.Write([]byte(`{}`))
 	}))
 	t.Cleanup(target.Close)
+	// The peer each call names in its refusal.
+	peers := map[string]string{
+		"admission": "access", "operation": "payments", "refund leg": "payments",
+		"partial refund": "payments", "fact": "payments", "capacity": "inventory",
+	}
 	for _, code := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
 		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, target.URL+r.URL.Path, code)
@@ -470,13 +477,44 @@ func TestARedirectIsUnresolvedAndIsNotFollowed(t *testing.T) {
 		_, calls["capacity"] = h.ReturnCapacity(ctx, org, uuid.New(), uuid.New(), 1)
 		origin.Close()
 		for name, err := range calls {
-			if err == nil || errors.Is(err, ErrRefused) {
-				t.Errorf("%d %s: err = %v, want an unresolved answer", code, name, err)
+			unresolved := ErrUnavailable
+			if name == "admission" {
+				unresolved = accessadmission.ErrUnavailable
+			}
+			if !errors.Is(err, unresolved) || errors.Is(err, ErrRefused) || errors.Is(err, ErrProviderRefundFailed) {
+				t.Errorf("%d %s: err = %v, want only %v", code, name, err, unresolved)
+			}
+			// TKT-600. The refusal names the peer and the status, so the 3xx is refused before
+			// its body is read; a class-only check cannot see that rule.
+			if want := fmt.Sprintf("%s redirect refused (HTTP %d)", peers[name], code); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%d %s: err = %v, want it to contain %q", code, name, err, want)
 			}
 		}
 	}
 	if n := reached.Load(); n != 0 {
 		t.Fatalf("the redirect target received %d request(s), want 0", n)
+	}
+}
+
+// TKT-600. Every call reads its answer through one send with one 64 KiB ceiling. A producer-valid
+// answer padded with JSON whitespace to exactly the ceiling is an answer; one more byte is
+// refused before it is decoded. The fixture sizes come from the test's own constant, not from
+// the production one.
+func TestAnswerBodyCapBoundary(t *testing.T) {
+	const capBytes = 64 << 10
+	pad := func(n int) string { return opControl + strings.Repeat(" ", n-len(opControl)) }
+	org := uuid.New()
+
+	at, _ := wire(t, 200, pad(capBytes))
+	got, err := at.ChargeOperation(context.Background(), org, "k")
+	if err != nil || !got.Found || !got.Resolved || got.Status != "captured" {
+		t.Errorf("%d bytes: evidence = %+v, %v; want a found, resolved capture", capBytes, got, err)
+	}
+
+	over, _ := wire(t, 200, pad(capBytes+1))
+	got, err = over.ChargeOperation(context.Background(), org, "k")
+	if !errors.Is(err, ErrUnavailable) || err == nil || !strings.Contains(err.Error(), "upstream response body too large") {
+		t.Errorf("%d bytes: evidence = %+v, %v; want ErrUnavailable, upstream response body too large", capBytes+1, got, err)
 	}
 }
 

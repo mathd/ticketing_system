@@ -17,6 +17,10 @@ components. The known open instances elsewhere are listed under [Known exception
 redirect confirms no abandonment. The final refund form depends on the request that the page
 tracks after the read.
 
+**Amended by TKT-600 (2026-12-21)** — *the known exceptions list only.* The Commerce exchange
+abandonment and Access admission callers now send through `exactcall`, so they are no longer an
+open instance.
+
 ## Context
 
 The Back Office server calls Catalog, Commerce, Inventory and Access. Some calls go through the
@@ -161,9 +165,6 @@ These instances of the same class are outside this rule and have their own ticke
 - Storefront server calls that send the customer assertion: TKT-603.
 - The Payments Go Stripe adapter's exact-decoding gap: TKT-604.
 - TKT-589 tracks the Commerce exchange unwind client that still follows redirects.
-- TKT-600 moves the Commerce exchange abandonment and Access admission callers to `exactcall`.
-  Both callers already stop at the first redirect response and then read its body. `exactcall`
-  refuses a redirect before it reads the body.
 
 ## Consequences
 

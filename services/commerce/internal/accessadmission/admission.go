@@ -14,19 +14,19 @@
 // Every caller reads through NewCaller (R2-2, RA2-1): it sends the shared internal token that
 // its constructor names and never follows a redirect. A transport that picks the credential
 // from the URL, or follows a 3xx, can send the internal credential to the redirect target and
-// take that target's answer as evidence.
+// take that target's answer as evidence. NewCaller sends through exactcall.Send (TKT-600),
+// which refuses a 3xx before it reads the body.
 package accessadmission
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
 
 	"github.com/google/uuid"
 
-	"ticketing/shared/httpx"
+	"ticketing/services/commerce/internal/exactcall"
 )
 
 // Caller performs one service-to-service HTTP call. It is the shape of the Commerce server's
@@ -37,10 +37,11 @@ type Caller func(ctx context.Context, method, url, key string, in any, internal 
 const maxAnswerBytes = 64 << 10
 
 // NewCaller returns the Access caller for admission reads. It always sends internalToken as
-// X-Internal-Token, whatever the URL, and it returns a 3xx answer as it is, so Read reports it
-// as ErrUnavailable and the redirect target receives no request. The rule applies to a copy of
-// client on each call, so the client's other users keep their own redirect policy. A nil client
-// makes every read unavailable.
+// X-Internal-Token, whatever the URL. A 3xx is an *exactcall.RedirectError whose body is not
+// read, so Read reports it as ErrUnavailable and the redirect target receives no request.
+// exactcall applies the rule to a copy of client on each call, so the client's other users keep
+// their own redirect policy. A nil client makes every read unavailable, and a request body is
+// refused.
 func NewCaller(client *http.Client, internalToken string) Caller {
 	return func(ctx context.Context, method, url, _ string, in any, _ bool) (int, []byte, error) {
 		if client == nil {
@@ -49,20 +50,10 @@ func NewCaller(client *http.Client, internalToken string) Caller {
 		if in != nil {
 			return 0, nil, errors.New("an admission read sends no body")
 		}
-		noRedirect := *client
-		noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		req, err := http.NewRequestWithContext(ctx, method, url, nil)
-		if err != nil {
-			return 0, nil, err
-		}
-		req.Header.Set("X-Internal-Token", internalToken)
-		resp, err := noRedirect.Do(req)
-		if err != nil {
-			return 0, nil, err
-		}
-		defer func() { _ = resp.Body.Close() }()
-		raw, err := httpx.ReadResponseBody(resp.Body, maxAnswerBytes)
-		return resp.StatusCode, raw, err
+		return exactcall.Send(ctx, client, exactcall.Request{
+			Peer: "access", Method: method, URL: url,
+			Credential: internalToken, MaxBody: maxAnswerBytes,
+		})
 	}
 }
 
@@ -100,15 +91,16 @@ func Read(ctx context.Context, call Caller, accessURL string, order, organizer u
 // unknown field, no duplicate member name, no trailing content, an issued count in 0-50, and no
 // admission without an issued ticket.
 //
-// encoding/json/v2 matches member names exactly and refuses a duplicate name, escaped spellings
-// included. The v1 decoder matches names without regard to case, so `issued_count` and
-// `Issued_Count` were two values for one field and the last one won (R2-3, R3-1).
+// It decodes through exactcall.Decode (encoding/json/v2), which matches member names exactly and
+// refuses a duplicate name, escaped spellings included. The v1 decoder matches names without
+// regard to case, so `issued_count` and `Issued_Count` were two values for one field and the last
+// one won (R2-3, R3-1).
 func decode(body []byte) (Admission, error) {
 	var answer struct {
 		Admitted    *bool  `json:"admitted"`
 		IssuedCount *int32 `json:"issued_count"`
 	}
-	if err := json.Unmarshal(body, &answer, json.RejectUnknownMembers(true)); err != nil {
+	if err := exactcall.Decode(body, &answer); err != nil {
 		return Admission{}, fmt.Errorf("%w: decode: %v", ErrUnavailable, err)
 	}
 	if answer.Admitted == nil || answer.IssuedCount == nil {

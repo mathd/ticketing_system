@@ -3,9 +3,13 @@ package accessadmission
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -127,5 +131,123 @@ func TestReadWithoutAnAccessURLAsksNobody(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "not configured") {
 		t.Fatalf("err = %v, want it to say Access is not configured", err)
+	}
+}
+
+// TKT-600. NewCaller sends through exactcall. These tests drive the real caller against
+// recording servers, so each guard and each wire rule of NewCaller has its own observation.
+
+// recordingServer counts the requests it receives and records each X-Internal-Token.
+type recordingServer struct {
+	*httptest.Server
+	mu     sync.Mutex
+	tokens []string
+}
+
+func (s *recordingServer) requests() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.tokens...)
+}
+
+func countingServer(t *testing.T, handler http.HandlerFunc) *recordingServer {
+	t.Helper()
+	s := &recordingServer{}
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		s.tokens = append(s.tokens, r.Header.Get("X-Internal-Token"))
+		s.mu.Unlock()
+		handler(w, r)
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func testClient() *http.Client { return &http.Client{Timeout: 5 * time.Second} }
+
+// A 3xx is refused before its body is read: the redirect target receives no request and no
+// credential, the origin receives exactly one request with the internal token, and Read
+// reports the refusal as ErrUnavailable with the peer and the status in its text.
+func TestNewCallerNeverFollowsARedirect(t *testing.T) {
+	for _, code := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			target := countingServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"admitted":false,"issued_count":2}`))
+			})
+			origin := countingServer(t, func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, target.URL+r.URL.RequestURI(), code)
+			})
+			got, err := Read(context.Background(), NewCaller(testClient(), "internal-token"), origin.URL, uuid.New(), uuid.New())
+			originSeen, targetSeen := origin.requests(), target.requests()
+
+			if !errors.Is(err, ErrUnavailable) || got != (Admission{}) {
+				t.Errorf("Read = %+v, %v; want the zero admission and ErrUnavailable", got, err)
+			}
+			if want := fmt.Sprintf("access redirect refused (HTTP %d)", code); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("err = %v, want it to contain %q", err, want)
+			}
+			if len(targetSeen) != 0 {
+				t.Errorf("the redirect target received %d request(s), want 0", len(targetSeen))
+			}
+			if len(originSeen) != 1 || originSeen[0] != "internal-token" {
+				t.Errorf("the origin received tokens %q, want exactly one request with %q", originSeen, "internal-token")
+			}
+		})
+	}
+}
+
+// Without a client every read is unavailable, and nothing panics.
+func TestNewCallerWithoutAClientIsUnavailable(t *testing.T) {
+	_, err := Read(context.Background(), NewCaller(nil, "internal-token"), "http://access.invalid", uuid.New(), uuid.New())
+	if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "no HTTP client is configured") {
+		t.Fatalf("err = %v, want ErrUnavailable: no HTTP client is configured", err)
+	}
+}
+
+// An admission read sends no body. Read never passes one, so the Caller is called directly: a
+// body is refused before any request, and is never dropped silently.
+func TestNewCallerRefusesARequestBody(t *testing.T) {
+	srv := countingServer(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	status, body, err := NewCaller(testClient(), "internal-token")(context.Background(), http.MethodGet, srv.URL, "",
+		map[string]string{"x": "y"}, true)
+	if err == nil || !strings.Contains(err.Error(), "sends no body") {
+		t.Errorf("err = %v, want it to say an admission read sends no body", err)
+	}
+	if status != 0 || body != nil {
+		t.Errorf("status, body = %d, %q; want 0 and nil", status, body)
+	}
+	if n := len(srv.requests()); n != 0 {
+		t.Errorf("the server received %d request(s), want 0", n)
+	}
+}
+
+// The answer is read up to 64 KiB. A well-formed answer padded with JSON whitespace to exactly
+// the ceiling is an answer; one more byte is refused before it is decoded. The fixture sizes
+// come from the test's own constant, not from the production one.
+func TestNewCallerBodyCapBoundary(t *testing.T) {
+	const capBytes = 64 << 10
+	const answer = `{"admitted":false,"issued_count":2}`
+	for _, tc := range []struct {
+		size int
+		ok   bool
+	}{{capBytes, true}, {capBytes + 1, false}} {
+		t.Run(fmt.Sprint(tc.size), func(t *testing.T) {
+			padded := answer + strings.Repeat(" ", tc.size-len(answer))
+			srv := countingServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(padded))
+			})
+			got, err := Read(context.Background(), NewCaller(testClient(), "internal-token"), srv.URL, uuid.New(), uuid.New())
+			if tc.ok {
+				if err != nil || got != (Admission{Admitted: false, IssuedCount: 2}) {
+					t.Errorf("Read = %+v, %v; want not admitted with 2 issued", got, err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "upstream response body too large") {
+				t.Errorf("Read = %+v, %v; want ErrUnavailable: upstream response body too large", got, err)
+			}
+		})
 	}
 }
