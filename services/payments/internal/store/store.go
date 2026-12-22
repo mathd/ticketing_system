@@ -835,9 +835,10 @@ func (j *Journal) CompleteOperation(ctx context.Context, org uuid.UUID, key, sta
 //
 // A refusal proves only that its own attempt had no side effect. So the operation resolves only when
 // it has no result, no provider evidence and no second attempt. The lease shows the last one: the
-// defaults of migration 0001 set lease_until to exactly occurred_at + 30 seconds, and the re-lease in
-// BindOperation always moves it later. Change the default and the predicate together, or no refusal
-// resolves, and read this predicate before you add a writer of lease_until or occurred_at.
+// defaults of migration 0001 set lease_until to exactly occurred_at + 30 seconds, the re-lease in
+// BindOperation always moves it later, and MarkStatusAttempt moves that first value earlier. Change
+// the default and the predicates together, or no refusal resolves, and read this predicate before you
+// add a writer of lease_until or occurred_at.
 //
 // The UPDATE comes before the append: a journal fact cannot be taken back.
 func (j *Journal) RefuseOperation(ctx context.Context, org uuid.UUID, key string, f Fact) (bool, error) {
@@ -865,6 +866,23 @@ func (j *Journal) RefuseOperation(ctx context.Context, org uuid.UUID, key string
 		return false, err
 	}
 	return true, nil
+}
+
+// MarkStatusAttempt records that a status call is about to reach the provider, which can send the
+// create again. RefuseOperation then refuses. false with a nil error means that the operation has a
+// result, or does not exist: the caller must answer from the records and call nobody.
+//
+// The mark moves the first lease one microsecond earlier, so it never delays the next charge, and it
+// moves no other value. Repeated marks and renewed leases therefore never bring the first value back.
+// A new writer of lease_until must keep that: once lease_until is not occurred_at + 30 seconds, it
+// must never be that value again.
+func (j *Journal) MarkStatusAttempt(ctx context.Context, org uuid.UUID, key string) (bool, error) {
+	res, err := j.db.ExecContext(ctx, `UPDATE payment_operations SET lease_until=CASE WHEN lease_until=occurred_at+interval '30 seconds' THEN lease_until-interval '1 microsecond' ELSE lease_until END WHERE organizer_id=$1 AND idempotency_key=$2 AND status IS NULL`, org, key)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // ErrOperationNotCompleted reports a charge completion that wrote no row and could not be

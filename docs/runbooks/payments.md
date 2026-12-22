@@ -117,14 +117,26 @@ docker cp "$(compose ps -q payments)":/app - | grep -ac invalid_payment_token
 | Commerce | Payments | Result |
 |---|---|---|
 | TKT-661 | TKT-661 | The target. A refusal that Payments records ends the order. |
-| TKT-661 | TKT-586 | Safe, also with refused operations. Payments records no new refusal, so an order with a refused token parks. For an operation that is already refused, Payments answers 200 with the status `invalid_instrument`. Commerce takes only `captured` as a payment, so it completes no order and no exchange upgrade. Recovery reads the stored status and finishes the order. |
+| TKT-661 | TKT-586 | Safe, also with refused operations. Payments records no new refusal, so an order with a refused token parks. For an operation that is already refused, Payments answers 200 with the status `invalid_instrument`. Commerce takes only `captured` as a payment, so it completes no order and no exchange upgrade. Recovery reads the stored status and finishes the order. **With Stripe, forbidden while a refused operation exists:** the status call of that Payments sends the create again, after Commerce released the seats. |
 | TKT-586 | TKT-661 | Commerce takes no refusal for a payment, but refused orders need an operator. The buyer gets the coded 400 after the release, but recovery does not know the status and parks the order. This is also true for an order that is already `release_pending` with the outcome `invalid_instrument`. A replay for an order with the status `invalid_instrument` gets 409 `hold expired`. After the upgrade, use [the table for a refused token](order-recovery.md#refused-payment-token-tkt-661). |
 | TKT-586 | TKT-586 | Safe only with no refused operation. **Forbidden while one exists:** Commerce reads only the 200. An order or an exchange upgrade completes with no money taken. |
 | TKT-586 or TKT-661 | Old | Not a target. Payments does not name the owner of an operation, so recovery parks each order that needs the read. With Commerce TKT-586 and a refused operation, the forbidden case of the row above applies too. |
 | Old | Any | **Forbidden as a target, also with no refused operation.** Recovery has no owner check, and it can act on the payment of another order. |
 
 An older Payments build can leave an operation without a result. A new charge under that key is a second attempt, so
-Payments does not record its refusal.
+Payments does not record its refusal. It answers 500, and Commerce keeps the hold (TKT-687).
+
+**A Payments build with TKT-687 uses the TKT-661 rows.** It also answers a refused token with a 400 only when it recorded
+the refusal, and it marks an operation before a status call. This command must not print 0 for such a build. It finds
+the build, not a second process, and a missing container also gives 0:
+
+```bash
+docker cp "$(compose ps -q payments)":/app - | grep -ac "interval '1 microsecond'"
+```
+
+**Only one Payments process may run at a time**, in a deployment and in a rollback. An older process sends a status call
+without the mark, and that call can create a payment after a recorded refusal. `up` stops the old container before it
+starts the new one. Do not scale Payments, and do not start a second copy by hand.
 
 **Do not change the provider, or its account, on a retained Payments database.** The new provider does not know the
 attempts of the old one, so its answer about an older operation proves nothing.
@@ -144,16 +156,40 @@ From a build before TKT-586, first deploy TKT-586 in
    compose up -d --wait payments
    ```
 
-3. Test the Payments container that runs, with the second command above. If it prints 0, an older Payments runs.
-   Correct the checkout, and do step 2 again.
+3. Test the Payments container that runs, with the `interval '1 microsecond'` command above. If it prints 0, a Payments
+   from before TKT-687 runs. Correct the checkout, and do step 2 again. The `invalid_payment_token` command is not
+   sufficient: a TKT-661 build passes it too.
 
 ### Roll back
 
 **Payments alone** can go back while Commerce stays at TKT-661 or later. Do not go back past TKT-586. Test the
-Commerce container that runs first: the command above must not print 0.
+Commerce container that runs first: the `peerevidence/charge` command above must not print 0. With the fake provider,
+then do step 2 of "Deploy" from the checkout of the target. **With Stripe, use this procedure:**
+
+1. Stop Payments:
+
+   ```bash
+   compose stop payments
+   ```
+
+2. Do step 3 of the joint rollback below. Continue only when the query prints `0`. A stopped process can leave a refusal
+   that still commits, and the target could send the payment again before that.
+3. If the target is from before TKT-661, also do step 4 below. If it does not print `0`, do not start that target: use a
+   TKT-661 build or roll forward. A TKT-661 target does not need this count.
+4. Start the target, from its checkout with no local change:
+
+   ```bash
+   compose build payments-migrate payments
+   compose up -d --wait payments
+   ```
+
+A rollback from TKT-687 to TKT-661 keeps the recorded refusals: that build answers them from the record. The old
+behaviour comes back: a missing Stripe payment method parks the order, and the Stripe client follows redirects. With the
+fake provider, a later attempt that is refused gets a 400 without a code, and Commerce then tries to release the hold. A
+refusal whose write failed still gets a 500, and Commerce keeps the hold.
 
 **Commerce alone** can go back to TKT-586, with the effect in the table. Payments must then stay at TKT-661. Test the
-Payments container that runs first: the command above must not print 0.
+Payments container that runs first: the `invalid_payment_token` command above must not print 0.
 
 **Both services** can go back only when no refused operation exists. In this procedure, both services stay stopped
 until the last check passes:
@@ -190,7 +226,36 @@ until the last check passes:
    the older pair. Roll forward.
 
 A refused operation is a permanent record. After the first one, a joint rollback to builds before TKT-661 is not
-possible.
+possible. With Stripe, a rollback of Payments alone to such a build is not possible either.
+
+## Stripe refusals (TKT-687)
+
+Stripe can answer that the payment method of a charge does not exist. Payments records that as a refused token, with the
+status `invalid_instrument`. [ADR-032](../adr/ADR-032-stripe-behind-the-psp-port.md) defines the one answer that counts.
+Each other answer keeps its meaning: a card error is a decline, and the rest is unknown, so the order normally parks.
+
+**What each source proves.**
+
+| Source | Meaning |
+|---|---|
+| Status `invalid_instrument` in Payments, or the coded 400 of `/internal/charges` | Payments recorded that Stripe refused the first charge attempt. |
+| The coded 400 that the buyer gets | An answer of Commerce. It does not prove the record alone. Read the operation in Payments. |
+
+**The limit.** The record is how Payments read one answer of Stripe. If other evidence contradicts it, for example a
+PaymentIntent for this order in the Stripe dashboard, stop. Reconcile in the original Stripe account before you tell the
+buyer anything about money.
+
+**Many refusals at once.** Check the Stripe account and the key first. A key of the wrong account gives the same answer
+as a missing payment method.
+
+**A refusal that Payments did not record.** The order gets 202 `payment_unknown`, keeps its hold and normally parks. The
+causes are in [the table for a refused token](order-recovery.md#refused-payment-token-tkt-661). Recovery claims an order
+only after two quiet minutes, so a client that repeats the checkout more often delays it.
+
+**A refused exchange upgrade.** The exchange stays unsettled and keeps its target hold, as after a decline. Each repeat
+gets 502 from Commerce. Behind it, Payments answers the same coded 400 for the same token, and 409 for another token. No
+command finishes or releases it, and `unwind-exchange` answers `indeterminate`. Stop the retries, and keep the binding
+and the target. TKT-704 is the ticket for the resolution.
 
 ## Journal signing key rotation
 

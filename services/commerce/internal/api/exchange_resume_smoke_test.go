@@ -362,6 +362,8 @@ type stubPolicy struct {
 	unroutedRefundKey atomic.Value
 	// chargeBody replaces the body of a 200 charge answer.
 	chargeBody atomic.Value
+	// chargeRefused makes payments answer each charge with its recorded token refusal.
+	chargeRefused atomic.Bool
 	// claims is the target claim's real state machine (TKT-255), and it exists because
 	// `finalizeFails` cannot express what TKT-255 has to prove.
 	//
@@ -561,6 +563,10 @@ func exchangeStackFor(t *testing.T, db *sql.DB, f exchangeFixture, policy *stubP
 			// under one key is answered from the record and never reaches the PSP.
 			c.hit("charge-submissions")
 			c.noteChargeToken(bodyField(r, "payment_token"))
+			if policy.chargeRefused.Load() {
+				refuseWithACode(w, r) // before the movement: a refused charge has none
+				return
+			}
 			key, order := r.Header.Get("Idempotency-Key"), bodyField(r, "order_id")
 			if c.bindCharge(key, order) == 1 {
 				c.hit("charge-movements")
@@ -660,28 +666,41 @@ func exchangeStackFor(t *testing.T, db *sql.DB, f exchangeFixture, policy *stubP
 }
 
 // An upgrade settles only on a body that says captured (TKT-661). A Payments build that does not
-// know the recorded status of a refused token answers 200 with that status.
+// know the recorded status of a refused token answers 200 with that status. A recorded refusal ends
+// the charge, so the upgrade stays unsettled on each repeat (TKT-704).
 func TestAnUpgradeIsNotSettledByA200WithoutACapture(t *testing.T) {
-	db, ctx := exchangeAPIDB(t)
-	f := seedExchangeSource(t, db, ctx, "no-capture-upgrade-"+uuid.NewString(), 2, 1000)
-	policy := &stubPolicy{}
-	policy.catalogUnit.Store(1500)
-	policy.chargeBody.Store(olderPaymentsRefusalBody)
-	s := exchangeStackFor(t, db, f, policy)
+	for _, tc := range []struct {
+		name   string
+		answer func(*stubPolicy)
+	}{
+		{"200 without a capture", func(p *stubPolicy) { p.chargeBody.Store(olderPaymentsRefusalBody) }},
+		{"coded refusal", func(p *stubPolicy) { p.chargeRefused.Store(true) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, ctx := exchangeAPIDB(t)
+			f := seedExchangeSource(t, db, ctx, "no-capture-upgrade-"+uuid.NewString(), 2, 1000)
+			policy := &stubPolicy{}
+			policy.catalogUnit.Store(1500)
+			tc.answer(policy)
+			s := exchangeStackFor(t, db, f, policy)
 
-	const key = "no-capture-upgrade-1"
-	code, out := s.exchange(t, f, key)
-	if code != http.StatusBadGateway || out["error"] != "exchange settlement unresolved" {
-		t.Errorf("status = %d, want 502 exchange settlement unresolved: %v", code, out)
-	}
-	if n := s.payments.count("charge-submissions"); n != 1 {
-		t.Errorf("charge submissions = %d, want 1", n)
-	}
-	if n := s.inventory.count("confirm"); n != 0 {
-		t.Errorf("confirms = %d, want 0", n)
-	}
-	if settled, basis, _, delta, _ := s.exchangeRow(t, ctx, f.organizer, key); settled || !basis || delta != 1000 {
-		t.Errorf("settled=%t basis=%t delta=%d, want an unsettled exchange that keeps its basis of 1000", settled, basis, delta)
+			const key = "no-capture-upgrade-1"
+			for attempt := 1; attempt <= 2; attempt++ {
+				code, out := s.exchange(t, f, key)
+				if code != http.StatusBadGateway || out["error"] != "exchange settlement unresolved" {
+					t.Errorf("attempt %d: status = %d, want 502 exchange settlement unresolved: %v", attempt, code, out)
+				}
+				if n := s.payments.count("charge-submissions"); n != attempt {
+					t.Errorf("charge submissions = %d, want %d", n, attempt)
+				}
+				if n := s.inventory.count("confirm"); n != 0 {
+					t.Errorf("confirms = %d, want 0", n)
+				}
+				if settled, basis, _, delta, _ := s.exchangeRow(t, ctx, f.organizer, key); settled || !basis || delta != 1000 {
+					t.Errorf("settled=%t basis=%t delta=%d, want an unsettled exchange that keeps its basis of 1000", settled, basis, delta)
+				}
+			}
+		})
 	}
 }
 

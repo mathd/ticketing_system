@@ -3,8 +3,8 @@ package peerevidence
 import "ticketing/services/commerce/internal/exactcall"
 
 // IsChargeRefusal reports that raw is exactly the body of a token refusal that Payments recorded as
-// the final result of the charge. Payments also refuses a token without a code, and that answer
-// says nothing about an earlier attempt.
+// the final result of the charge. A Payments build from before TKT-687 also refuses a token without a
+// code, and that answer says nothing about an earlier attempt.
 func IsChargeRefusal(raw []byte) bool {
 	var body struct {
 		Error string `json:"error"`

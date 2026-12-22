@@ -6,10 +6,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -360,7 +363,7 @@ func TestARefusedOperationAnswersFromTheRecord(t *testing.T) {
 	provider := &statusCountingPSP{PSP: psp.NewFake()}
 	h := refundServerWithPSP(t, db, provider)
 	c := newRefusedCharge()
-	assertTokenRefusal(t, "charge", postCharge(t, h, c.key, c.body), true)
+	assertTokenRefusal(t, "charge", postCharge(t, h, c.key, c.body))
 
 	res := statusRequest(t, h, c.org, c.key)
 	if provider.statuses != 0 {
@@ -381,6 +384,221 @@ func TestARefusedOperationAnswersFromTheRecord(t *testing.T) {
 	wantOperation := map[string]any{"resolved": true, "status": "invalid_instrument", "fact_id": c.fact.String()}
 	if res.Code != http.StatusOK || !maps.Equal(got, wantOperation) {
 		t.Errorf("operation = %d %v, want 200 %v and no other member", res.Code, got, wantOperation)
+	}
+}
+
+// lostStatusPSP loses the answer of each status call: the provider can have received the create.
+type lostStatusPSP struct{ psp.PSP }
+
+func (lostStatusPSP) Status(context.Context, psp.StatusRequest) (psp.Result, error) {
+	return psp.Result{Outcome: psp.Unknown}, errors.New("no answer")
+}
+
+// operationRow is the complete row, so a test can show that nothing in it changed.
+func operationRow(t *testing.T, db *sql.DB, ctx context.Context, org uuid.UUID, key string) string {
+	t.Helper()
+	var row string
+	if err := db.QueryRowContext(ctx, `SELECT to_jsonb(o)::text FROM payment_operations o WHERE organizer_id=$1 AND idempotency_key=$2`, org, key).Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+// Without a provider reference, a status call sends the create again (ADR-032). So it is an attempt:
+// a refusal that arrives after it proves nothing about what that create did, also when the answer of
+// the status call was lost.
+func TestAStatusCallDuringAChargeStopsTheRefusal(t *testing.T) {
+	db, ctx := refundDB(t)
+	c := newRefusedCharge()
+	var h http.Handler
+	h = refundServerWithPSP(t, db, &refusingPSP{PSP: lostStatusPSP{}, during: func() {
+		if res := statusRequest(t, h, c.org, c.key); res.Code != http.StatusBadGateway {
+			t.Errorf("status call = %d %s, want 502", res.Code, res.Body.String())
+		}
+	}})
+
+	logs := captureLog(t)
+	assertInternalError(t, "charge", postCharge(t, h, c.key, c.body), "payment provider error")
+	c.assertRecord(t, db, ctx, "NULL", uuid.Nil, 0)
+	c.assertWarning(t, logs)
+}
+
+// statusBehindALock sends a status request while a transaction holds the operation, and calls finish
+// when that request waits for the row. It reports whether the request waited.
+func statusBehindALock(t *testing.T, db *sql.DB, ctx context.Context, h http.Handler, org uuid.UUID, key string,
+	hold, finish func(*sql.Tx) error) (*httptest.ResponseRecorder, bool) {
+	t.Helper()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := hold(tx); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- statusRequest(t, h, org, key) }()
+	(&proofFixture{db: db, ctx: ctx}).waitForLockWaiters(t, 1, done)
+	waited := len(done) == 0
+	if err := finish(tx); err != nil {
+		t.Fatal(err)
+	}
+	return <-done, waited
+}
+
+// The operation is resolved while the status call waits to mark it. The call then answers from the
+// records, in the same order as a call that finds them at once, and the provider gets no request.
+func TestARefusalBeforeTheMarkStopsTheStatusCall(t *testing.T) {
+	const captured, refunded = 5600, 4200
+	for _, tc := range []struct {
+		name    string
+		resolve []string // each statement gets the organizer and the key
+		want    map[string]any
+	}{
+		{"refused", []string{
+			`UPDATE payment_operations SET status='invalid_instrument',fact_id=gen_random_uuid() WHERE organizer_id=$1 AND idempotency_key=$2`,
+		}, map[string]any{"outcome": "invalid_instrument", "terminal_no_side_effect": true, "captured": false, "authorized": false,
+			"authorized_amount": float64(0), "captured_amount": float64(0), "currency": "EUR"}},
+		{"captured and refunded", []string{
+			`UPDATE payment_operations SET status='captured',fact_id=gen_random_uuid(),provider_state='captured',authorized_amount=5600,captured_amount=5600,
+			 confirmed_captured_amount=5600,confirmed_currency='EUR',provider_state_at=now() WHERE organizer_id=$1 AND idempotency_key=$2`,
+			`INSERT INTO payment_compensations(organizer_id,source_idempotency_key,kind,provider_idempotency_key,status,provider_ref,fact_id,
+			 amount,currency,completed_at,confirmed_amount,confirmed_currency)
+			 VALUES($1,$2,'refund','provkey-'||$2,'refunded','re_test',gen_random_uuid(),5600,'EUR',now(),4200,'EUR')`,
+		}, map[string]any{"outcome": "refunded", "terminal_no_side_effect": false, "captured": false, "authorized": false,
+			"authorized_amount": float64(0), "captured_amount": float64(0), "currency": "EUR",
+			"confirmed_refunded_amount": float64(refunded), "confirmed_currency": "EUR"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, ctx := refundDB(t)
+			provider := &statusCountingPSP{PSP: psp.NewFake()}
+			h := refundServerWithPSP(t, db, provider)
+			org, key := uuid.New(), "status-missed-mark-"+uuid.NewString()
+			seedUnresolvedCharge(t, db, ctx, org, key, "fake-ok", captured, "EUR")
+
+			var resolved string
+			res, _ := statusBehindALock(t, db, ctx, h, org, key, func(tx *sql.Tx) error {
+				for _, statement := range tc.resolve {
+					if _, err := tx.ExecContext(ctx, statement, org, key); err != nil {
+						return err
+					}
+				}
+				return tx.QueryRowContext(ctx, `SELECT to_jsonb(o)::text FROM payment_operations o WHERE organizer_id=$1 AND idempotency_key=$2`, org, key).Scan(&resolved)
+			}, (*sql.Tx).Commit)
+
+			if provider.statuses != 0 {
+				t.Errorf("provider Status calls = %d, want 0", provider.statuses)
+			}
+			got := decodeEvidence(t, res)
+			if got["outcome"] != tc.want["outcome"] {
+				t.Errorf("outcome = %v, want %v", got["outcome"], tc.want["outcome"])
+			}
+			if res.Code != http.StatusOK || !maps.Equal(got, tc.want) {
+				t.Errorf("status = %d %v, want 200 %v", res.Code, got, tc.want)
+			}
+			if row := operationRow(t, db, ctx, org, key); row != resolved {
+				t.Errorf("operation = %s, want %s", row, resolved)
+			}
+		})
+	}
+}
+
+// assertStatusStops requires the exact answer of a status call that sends nothing and changes nothing.
+func assertStatusStops(t *testing.T, db *sql.DB, ctx context.Context, provider *statusCountingPSP, org uuid.UUID, key, message string) {
+	t.Helper()
+	before := operationRow(t, db, ctx, org, key)
+	assertInternalError(t, "status call", statusRequest(t, refundServerWithPSP(t, db, provider), org, key), message)
+	if provider.statuses != 0 {
+		t.Errorf("provider Status calls = %d, want 0", provider.statuses)
+	}
+	if after := operationRow(t, db, ctx, org, key); after != before {
+		t.Errorf("operation = %s, want %s", after, before)
+	}
+}
+
+// Without its mark, a status call could send a create that a later refusal does not know of.
+func TestAFailedMarkStopsTheStatusCall(t *testing.T) {
+	db, ctx := refundDB(t)
+	org, key := uuid.New(), "status-failed-mark-"+uuid.NewString()
+	seedUnresolvedCharge(t, db, ctx, org, key, "fake-ok", 5600, "EUR")
+	t.Cleanup(func() { _, _ = db.Exec(`DROP FUNCTION IF EXISTS refuse_update() CASCADE`) })
+	if _, err := db.ExecContext(ctx, `
+		CREATE FUNCTION refuse_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$;
+		CREATE TRIGGER refuse_update BEFORE UPDATE ON payment_operations FOR EACH ROW
+		WHEN (OLD.organizer_id='`+org.String()+`') EXECUTE FUNCTION refuse_update()`); err != nil {
+		t.Fatal(err)
+	}
+	assertStatusStops(t, db, ctx, &statusCountingPSP{PSP: psp.NewFake()}, org, key, "lookup operation")
+}
+
+// A status that this build does not know, for example after a rollback, is a result: the operation
+// gets no mark, so the provider gets no request.
+func TestAStatusCallOnAnUnknownStatusStopsBeforeTheProvider(t *testing.T) {
+	db, ctx := refundDB(t)
+	org, key := uuid.New(), "status-unknown-"+uuid.NewString()
+	seedUnresolvedCharge(t, db, ctx, org, key, "fake-ok", 5600, "EUR")
+	if _, err := db.ExecContext(ctx, `UPDATE payment_operations SET status='a_later_status',fact_id=gen_random_uuid() WHERE organizer_id=$1 AND idempotency_key=$2`, org, key); err != nil {
+		t.Fatal(err)
+	}
+	assertStatusStops(t, db, ctx, &statusCountingPSP{PSP: psp.NewFake()}, org, key, "provider evidence inconsistent")
+}
+
+// The mark can wait for a row lock. The replay deadline is checked after it, so a call that waited
+// past the deadline sends nothing.
+func TestAStatusCallThatWaitsPastTheDeadlineSendsNothing(t *testing.T) {
+	const retention = time.Hour
+	db, ctx := refundDB(t)
+	ring, err := store.NewKeyring("refund-key", []byte("payments-refund-leg-key-0123456"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &statusCountingPSP{PSP: psp.NewFake()}
+	h := New(ServerConfig{Journal: store.New(db, ring), Credential: refundCredential, Provider: provider, StatusReplayRetention: retention}).Router(nil, true)
+	org, key := uuid.New(), "status-deadline-"+uuid.NewString()
+	seedUnresolvedCharge(t, db, ctx, org, key, "fake-ok", 5600, "EUR")
+	var occurredAt time.Time
+	if err := db.QueryRowContext(ctx, `UPDATE payment_operations SET occurred_at=now()-interval '1 hour'+interval '2 seconds'
+		WHERE organizer_id=$1 AND idempotency_key=$2 RETURNING occurred_at`, org, key).Scan(&occurredAt); err != nil {
+		t.Fatal(err)
+	}
+	deadline := occurredAt.Add(retention)
+
+	res, waited := statusBehindALock(t, db, ctx, h, org, key, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `SELECT 1 FROM payment_operations WHERE organizer_id=$1 AND idempotency_key=$2 FOR UPDATE`, org, key)
+		return err
+	}, func(tx *sql.Tx) error {
+		if !time.Now().Before(deadline) {
+			t.Errorf("the request reached the lock only after the deadline")
+		}
+		time.Sleep(time.Until(deadline) + 50*time.Millisecond)
+		return tx.Rollback()
+	})
+	if !waited {
+		t.Error("the status call did not wait for the operation")
+	}
+	if provider.statuses != 0 {
+		t.Errorf("provider Status calls = %d, want 0", provider.statuses)
+	}
+	if got := decodeEvidence(t, res); res.Code != http.StatusConflict || !maps.Equal(got, map[string]any{"error": "status replay window expired; manual reconciliation required"}) {
+		t.Errorf("status = %d %v, want 409 and the expired window", res.Code, got)
+	}
+}
+
+// Recovery can poll an order just before its buyer repeats the checkout. The mark must not look like
+// a charge in progress.
+func TestAStatusCallDoesNotDelayTheNextCharge(t *testing.T) {
+	db, ctx := refundDB(t)
+	h := refundServerWithPSP(t, db, lostStatusPSP{&failingOncePSP{PSP: psp.NewFake()}})
+	c := newRefusedCharge()
+	body := strings.Replace(c.body, "not-a-token", "fake-ok", 1)
+
+	assertInternalError(t, "first attempt", postCharge(t, h, c.key, body), "payment provider error")
+	c.expireLease(t, db, ctx)
+	if res := statusRequest(t, h, c.org, c.key); res.Code != http.StatusBadGateway {
+		t.Fatalf("status call = %d %s, want 502", res.Code, res.Body.String())
+	}
+	if res := postCharge(t, h, c.key, body); res.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200: %s", res.Code, res.Body.String())
 	}
 }
 

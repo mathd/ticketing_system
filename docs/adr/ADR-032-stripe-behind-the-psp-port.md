@@ -25,6 +25,10 @@ on request.
 Amended by **TKT-661** (§Decision, normalized outcomes): a refused payment token is a normalized outcome,
 `invalid_instrument`.
 
+Amended by **TKT-687** (§Amendment — a missing payment method, redirects and status calls): the Stripe
+adapter reports one exact answer as a refused token and follows no redirect, and a status call counts as an
+attempt.
+
 Amended by **TKT-347** (§Refund rule 3, and §Amendment — a provider-failed refund is never
 re-submitted): the platform never re-submits a refund that the provider marks `failed` or
 `canceled`. This is the owner's decision D1 (2026-09-25).
@@ -101,8 +105,8 @@ concrete Stripe mappings. Constraints:
   Payments recorded that as the result of the operation (terminal-no-side-effect). No adapter returns it:
   `Authorize` reports `ErrInvalidToken`, and Payments records the outcome only when no earlier attempt can
   have had a side effect ([ADR-069](./ADR-069-opaque-payment-tokens-and-exchange-upgrade-instruments.md)).
-  Only the fake PSP reports `ErrInvalidToken` until TKT-687: the Stripe adapter maps the same case to
-  `unknown`.
+  *Amended (TKT-687):* both adapters report `ErrInvalidToken`. The Stripe adapter does it only for the answer
+  that §Amendment — a missing payment method, redirects and status calls defines.
   A `Result` additionally carries `Captured`, `Authorized`, `TerminalNoSideEffect` and an opaque
   `ProviderRef`. Recovery may release a claim on `TerminalNoSideEffect`; it must **never** release on
   `unknown` (ADR-016 §Decision 3).
@@ -639,6 +643,84 @@ test drives the `pending`-then-`failed` path of a whole refund (a stored referen
 `Status` call finds failed); the adapter test above covers only the retrieve. The recovery caller is
 the only one with a connected test that repeats the call after a failed refund.
 
+### Amendment — a missing payment method, redirects and status calls (TKT-687)
+
+**One exact answer is a refused token.** `Authorize` returns `ErrInvalidToken` only when the answer to its
+create-intent request satisfies all seven predicates. The result is `unknown` with this error, and there is no
+capture. The error text is fixed, because Stripe's message names the token.
+
+| Predicate | What a miss can mean |
+|---|---|
+| The create was sent once: the HTTP transport did not rewind its body | The first send can have made an intent. |
+| The error envelope decodes without an error | The decoder keeps the members that it read before the error, so matching values can come from an envelope that it rejected. |
+| HTTP status 400 | Another status has another meaning in Stripe's reference, for example 409 for a conflict with another request. |
+| `error.type` is `invalid_request_error` | Another class of problem. |
+| `error.code` is `resource_missing` | Another problem with the parameter. |
+| `error.param` is `payment_method` | Another object is missing. |
+| `error.payment_intent` is absent or null | An intent exists. |
+
+Each other answer keeps the mapping from before: `card_error` is a decline, and everything else is `unknown`. The
+decline reads only that type, not the HTTP status or a decoding error, so the predicates above do not protect it. Without
+that type, these stay `unknown`: 401, 403, 409, 429 and 5xx, a body that is lost, cut, too large or not JSON, and the
+other token problems (a method that was used before, is detached, belongs to another customer or has the wrong mode).
+Only the seven members decide. When one of these problems gives the same seven, it is refused too.
+
+Only `Authorize` maps the answer. A status replay, a void and a refund listing that get the same envelope stay
+`unknown`, because an earlier create can have worked.
+
+**The limits of the mapping.** Nothing here was executed against Stripe.
+
+- Stripe's reference does not confirm HTTP 400 for this code. If the status is another one, the mapping never
+  matches, and the order parks as before.
+- The mapping believes Stripe: the answer is true, each member name is canonical and occurs once, and the account
+  is the one that got the request. A key for a wrong account gives the same answer as a missing method. On a first
+  charge attempt no money moved in that case.
+
+**No request follows a redirect, and no 3xx is an answer.** This is one rule for every call of the adapter. The
+client is a copy of the caller's client that stops at the first response, and `do` refuses each status from 300 to
+399 before it reads the body. The second check is necessary: the Go client returns a 3xx without a `Location` to
+its caller, and that body could hold a `card_error`. The result is `unknown`, or an inconclusive proof for
+`ProveRefundFailure`. The error does not name the target. There is one exception: the Go client quotes a `Location`
+that it cannot parse. Payments writes no provider error to a log or to an answer.
+
+**The transport can resend a create.** The create has an `Idempotency-Key`, so the Go transport sends it again when
+a reused connection fails before the first response byte. That resend stays: without it, a connection that Stripe
+closed while it was idle would turn a good payment into an unknown one. The adapter sees the rewind of the body and
+then does not map the answer. The rewind can also occur when no byte left the process, so a real refusal can stay
+`unknown`.
+
+**A status call is an attempt.** Without a provider reference, `Status` sends the create again. So
+`GET /internal/psp/status` first marks an unresolved operation: `MarkStatusAttempt` moves the first lease one
+microsecond earlier, once. `RefuseOperation` requires the first lease value, so it records no refusal after that.
+
+- The mark never delays a charge, because it does not make a lease longer.
+- The mark and the refusal take the same row lock. When the refusal is first, the mark matches no row, and the
+  endpoint answers from the records: a completed refund or void first, then the operation. The provider gets no
+  call.
+- A mark that fails, and a status that this build does not know, answer 500, and the provider gets no call.
+- The replay deadline is checked after the mark, because the mark can wait for the lock. A call that waited past
+  the deadline answers 409 and sends nothing.
+
+**What a recorded refusal excludes.** It excludes each other create and capture that Payments can send for the same
+charge operation:
+
+| Other request | What excludes it |
+|---|---|
+| A second charge attempt | The lease: each later charge attempt moves it. |
+| A status replay, before or after | The mark. |
+| A resend by the transport | The first predicate. |
+| A followed redirect | The redirect rule. |
+| A request of an older Payments process that still runs | Only one Payments process runs at a time ([ADR-069](./ADR-069-opaque-payment-tokens-and-exchange-upgrade-instruments.md)). |
+| A status replay by an older Payments build after a rollback | The rollback rule for Stripe in ADR-069. |
+
+These are not excluded: an operation history that is incomplete or was changed by hand, a proxy that repeats
+requests, another deployment on the same Stripe account, and an action in the Stripe dashboard. The raw Stripe key is
+not the operation either. Another organizer can send the same key, and so can a derived key of the same organizer
+(`capture:…`, `psp-comp-v1:…`, `psp-refund-leg-v1:…`), because Payments accepts each charge key.
+
+**The verification stacks never call Stripe.** `scripts/stack-env.sh` pins the fake provider and a 24h replay
+retention, and each adapter test uses a loopback server.
+
 ### Delivery slices (TKT-56)
 
 This ADR governs the whole ticket; the code lands in dependency-ordered slices:
@@ -657,6 +739,9 @@ This ADR governs the whole ticket; the code lands in dependency-ordered slices:
 ## References
 
 - TKT-56, TKT-168, TKT-257 (§Provider-neutral evidence reads)
+- TKT-687: `services/payments/internal/psp/stripe.go` (`missingPaymentMethod`, `do`, `NewStripe`),
+  `stripe_test.go`, `stripe_redirect_test.go`, and `services/payments/internal/store/store.go`
+  (`MarkStatusAttempt`)
 - [ADR-016: Checkout recovery state machine](ADR-016-checkout-recovery-state-machine.md) — §Decision
   3 (normalized terminal-no-side-effect, lookup-vs-status split), §Decision 4 (compensation as facts),
   §Decision 8 (keyring)

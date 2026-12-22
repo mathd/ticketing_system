@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -385,6 +386,32 @@ func (c refusedCharge) assertRecord(t *testing.T, db *sql.DB, ctx context.Contex
 	}
 }
 
+// expireLease lets the next attempt start. Both columns move, so their distance, which RefuseOperation
+// reads, stays that of a first attempt.
+func (c refusedCharge) expireLease(t *testing.T, db *sql.DB, ctx context.Context) {
+	t.Helper()
+	if _, err := db.ExecContext(ctx, `UPDATE payment_operations SET occurred_at=occurred_at-interval '1 hour',lease_until=lease_until-interval '1 hour'
+		WHERE organizer_id=$1 AND idempotency_key=$2`, c.org, c.key); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// assertWarning requires one warning that names the organizer and the order, and no secret.
+func (c refusedCharge) assertWarning(t *testing.T, logs *lockedBuffer) {
+	t.Helper()
+	line := logs.String()
+	if n := strings.Count(line, "level=WARN"); n != 1 {
+		t.Errorf("warnings = %d, want 1: %q", n, line)
+		return
+	}
+	if !strings.Contains(line, c.org.String()) || !strings.Contains(line, c.order.String()) {
+		t.Errorf("log = %q, want the organizer and the order", line)
+	}
+	if strings.Contains(line, "not-a-token") || strings.Contains(line, c.key) {
+		t.Errorf("log = %q, want neither the token nor the key", line)
+	}
+}
+
 // The first refusal of a token is the final result of the operation (TKT-661): one fact with the
 // attempted amount, the resolved operation, and the coded 400.
 func TestAnInvalidTokenChargeResolvesTheOperation(t *testing.T) {
@@ -392,7 +419,7 @@ func TestAnInvalidTokenChargeResolvesTheOperation(t *testing.T) {
 	db, ctx := refundDB(t)
 	c := newRefusedCharge()
 
-	assertTokenRefusal(t, "first charge", postCharge(t, h, c.key, c.body), true)
+	assertTokenRefusal(t, "first charge", postCharge(t, h, c.key, c.body))
 	if n := provider.authorizeCount(); n != 1 {
 		t.Errorf("provider called %d time(s), want 1", n)
 	}
@@ -414,6 +441,7 @@ func TestAnInvalidTokenChargeResolvesTheOperation(t *testing.T) {
 
 // A refusal that Payments could not record is an error, never an answer about the token. The
 // different fact under the id of the refusal makes the append fail after the operation row changed.
+// The commit of the real failure can be lost too, so one warning names the order for an operator.
 func TestAFailedRefusalWriteIsNotAnAnswer(t *testing.T) {
 	h, _ := chargeServer(t)
 	db, ctx := refundDB(t)
@@ -427,11 +455,10 @@ func TestAFailedRefusalWriteIsNotAnAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := postCharge(t, h, c.key, c.body)
-	if res.Code != http.StatusInternalServerError || strings.TrimSpace(res.Body.String()) != `{"error":"persist payment result"}` {
-		t.Errorf("status = %d %s, want 500 persist payment result", res.Code, res.Body.String())
-	}
+	logs := captureLog(t)
+	assertInternalError(t, "charge", postCharge(t, h, c.key, c.body), "persist payment result")
 	c.assertRecord(t, db, ctx, "NULL", uuid.Nil, 0)
+	c.assertWarning(t, logs)
 }
 
 // failingOncePSP loses its first answer. The next attempt reaches the wrapped provider.
@@ -449,7 +476,8 @@ func (p *failingOncePSP) Authorize(ctx context.Context, req psp.AuthorizeRequest
 }
 
 // A refusal on a second attempt says nothing about the first one, which can have moved money. The
-// answer has no code, the operation stays unresolved, and one warning names it for an operator.
+// answer is a 500, so Commerce keeps the hold. The operation stays unresolved, and one warning names
+// it for an operator.
 func TestASecondAttemptRefusalStaysUnresolved(t *testing.T) {
 	db, ctx := refundDB(t)
 	provider := &failingOncePSP{PSP: psp.NewFake()}
@@ -459,24 +487,112 @@ func TestASecondAttemptRefusalStaysUnresolved(t *testing.T) {
 	if res := postCharge(t, h, c.key, c.body); res.Code != http.StatusInternalServerError {
 		t.Fatalf("first attempt: status=%d body=%s, want 500", res.Code, res.Body.String())
 	}
-	// Both columns move, so only the re-lease of the second attempt breaks their distance.
-	if _, err := db.ExecContext(ctx, `UPDATE payment_operations SET occurred_at=occurred_at-interval '1 hour',lease_until=lease_until-interval '1 hour'
-		WHERE organizer_id=$1 AND idempotency_key=$2`, c.org, c.key); err != nil {
-		t.Fatal(err)
-	}
+	c.expireLease(t, db, ctx)
 	logs := captureLog(t)
-	assertTokenRefusal(t, "second attempt", postCharge(t, h, c.key, c.body), false)
+	assertInternalError(t, "second attempt", postCharge(t, h, c.key, c.body), "payment provider error")
 	if provider.calls != 2 {
 		t.Errorf("provider called %d time(s), want 2", provider.calls)
 	}
 	c.assertRecord(t, db, ctx, "NULL", uuid.Nil, 0)
-	line := logs.String()
-	if strings.Count(line, "level=WARN") != 1 || !strings.Contains(line, c.org.String()) || !strings.Contains(line, c.order.String()) {
-		t.Errorf("log = %q, want one warning with the organizer and the order", line)
+	c.assertWarning(t, logs)
+}
+
+// stripeCreate is one create-intent request, in the fields that decide which payment it names.
+type stripeCreate struct{ path, key, paymentMethod string }
+
+// chargeStripe wires the real adapter to a loopback Stripe that gives these answers in order.
+func chargeStripe(t *testing.T, db *sql.DB, answers ...func(http.ResponseWriter)) (http.Handler, *[]stripeCreate) {
+	t.Helper()
+	requests := &[]stripeCreate{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*requests = append(*requests, stripeCreate{r.Method + " " + r.URL.Path, r.Header.Get("Idempotency-Key"), r.FormValue("payment_method")})
+		if len(*requests) > len(answers) {
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		answers[len(*requests)-1](w)
+	}))
+	t.Cleanup(srv.Close)
+	return refundServerWithPSP(t, db, psp.NewStripe("sk_test_dummy", srv.URL, srv.Client())), requests
+}
+
+// noSuchPaymentMethod is a hand-written answer of Stripe for a payment method that does not exist.
+func noSuchPaymentMethod(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusBadRequest)
+	_, _ = w.Write([]byte(`{"error":{"code":"resource_missing","message":"No such PaymentMethod: 'not-a-token'","param":"payment_method","type":"invalid_request_error"}}`))
+}
+
+// Stripe's answer for a missing payment method ends the operation, as a refusal of the fake does
+// (TKT-687). The replay answers from the record.
+func TestAStripeMissingPaymentMethodResolvesTheOperation(t *testing.T) {
+	db, ctx := refundDB(t)
+	h, requests := chargeStripe(t, db, noSuchPaymentMethod)
+	c := newRefusedCharge()
+
+	assertTokenRefusal(t, "charge", postCharge(t, h, c.key, c.body))
+	c.assertRecord(t, db, ctx, "invalid_instrument", c.fact, 1)
+	assertTokenRefusal(t, "replay", postCharge(t, h, c.key, c.body))
+	c.assertRecord(t, db, ctx, "invalid_instrument", c.fact, 1)
+	if want := []stripeCreate{{"POST /v1/payment_intents", c.key, "not-a-token"}}; !slices.Equal(*requests, want) {
+		t.Errorf("Stripe requests = %v, want %v", *requests, want)
 	}
-	if strings.Contains(line, "not-a-token") || strings.Contains(line, c.key) {
-		t.Errorf("log = %q, want neither the token nor the key", line)
+}
+
+// The first create can have made an intent although its answer was a 500. So the refusal of the
+// second one is not recorded, whatever the age of the operation.
+func TestALaterStripeRefusalIsNotRecorded(t *testing.T) {
+	db, ctx := refundDB(t)
+	h, requests := chargeStripe(t, db, func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":{"message":"An error occurred.","type":"api_error"}}`))
+	}, noSuchPaymentMethod)
+	c := newRefusedCharge()
+
+	assertInternalError(t, "first attempt", postCharge(t, h, c.key, c.body), "payment provider error")
+	c.expireLease(t, db, ctx)
+	logs := captureLog(t)
+	assertInternalError(t, "second attempt", postCharge(t, h, c.key, c.body), "payment provider error")
+	c.assertRecord(t, db, ctx, "NULL", uuid.Nil, 0)
+	c.assertWarning(t, logs)
+	create := stripeCreate{"POST /v1/payment_intents", c.key, "not-a-token"}
+	if want := []stripeCreate{create, create}; !slices.Equal(*requests, want) {
+		t.Errorf("Stripe requests = %v, want %v", *requests, want)
 	}
+}
+
+// refusingPSP refuses each token, after during has run inside the provider call.
+type refusingPSP struct {
+	psp.PSP
+	during func()
+}
+
+func (p *refusingPSP) Authorize(context.Context, psp.AuthorizeRequest) (psp.Result, error) {
+	p.during()
+	return psp.Result{}, psp.ErrInvalidToken
+}
+
+// Another attempt captures while this one waits for its refusal. The capture stays the result of the
+// operation, so the refusal is not an answer about it, and the next replay says captured.
+func TestACompletionDuringARefusedCallKeepsItsResult(t *testing.T) {
+	db, ctx := refundDB(t)
+	ring, err := store.NewKeyring("refund-key", []byte("payments-refund-leg-key-0123456"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newRefusedCharge()
+	captured := uuid.NewSHA1(uuid.NameSpaceOID, []byte("payment:"+c.org.String()+":"+c.key+":payment.captured"))
+	h := refundServerWithPSP(t, db, &refusingPSP{during: func() {
+		if err := store.New(db, ring).CompleteOperation(ctx, c.org, c.key, "captured", captured,
+			store.ProviderResult{State: "captured", AuthorizedAmount: 5600, CapturedAmount: 5600}); err != nil {
+			t.Errorf("complete the operation: %v", err)
+		}
+	}})
+
+	logs := captureLog(t)
+	assertInternalError(t, "refused charge", postCharge(t, h, c.key, c.body), "payment provider error")
+	c.assertRecord(t, db, ctx, "captured", captured, 0)
+	c.assertWarning(t, logs)
+	assertResolvedReplay(t, "replay", postCharge(t, h, c.key, c.body), http.StatusOK, "captured", captured)
 }
 
 // TKT-618. A resolved charge is answered from its record at TWO replay points, and both
@@ -554,7 +670,7 @@ func TestAResolvedChargeReplaysTheSameAnswerAtTheLookupAndAtTheBind(t *testing.T
 			assertReplay := func(name string, res *httptest.ResponseRecorder) {
 				t.Helper()
 				if tc.status == "invalid_instrument" {
-					assertTokenRefusal(t, name, res, true)
+					assertTokenRefusal(t, name, res)
 					return
 				}
 				assertResolvedReplay(t, name, res, tc.code, tc.status, stored.factID)
@@ -581,9 +697,17 @@ func TestAResolvedChargeReplaysTheSameAnswerAtTheLookupAndAtTheBind(t *testing.T
 	}
 }
 
+// assertInternalError requires the exact 500 body, which has no code.
+func assertInternalError(t *testing.T, name string, res *httptest.ResponseRecorder, message string) {
+	t.Helper()
+	if body := strings.TrimSpace(res.Body.String()); res.Code != http.StatusInternalServerError || body != `{"error":"`+message+`"}` {
+		t.Errorf("%s: status = %d, want 500 %s: %s", name, res.Code, message, body)
+	}
+}
+
 // assertTokenRefusal requires the exact body of a refused token. The code says that Payments
 // recorded the refusal as the result of the operation.
-func assertTokenRefusal(t *testing.T, name string, res *httptest.ResponseRecorder, coded bool) {
+func assertTokenRefusal(t *testing.T, name string, res *httptest.ResponseRecorder) {
 	t.Helper()
 	if res.Code != http.StatusBadRequest {
 		t.Fatalf("%s: status=%d body=%s, want 400", name, res.Code, res.Body.String())
@@ -592,12 +716,7 @@ func assertTokenRefusal(t *testing.T, name string, res *httptest.ResponseRecorde
 	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
 		t.Fatalf("%s: body %s: %v", name, res.Body.String(), err)
 	}
-	want := map[string]string{"error": "invalid payment token"}
-	if coded {
-		want["code"] = "invalid_payment_token"
-	} else if _, has := body["code"]; has {
-		t.Errorf("%s: body has a code, want none: %s", name, res.Body.String())
-	}
+	want := map[string]string{"error": "invalid payment token", "code": "invalid_payment_token"}
 	if !maps.Equal(body, want) {
 		t.Errorf("%s: body = %s, want %v", name, res.Body.String(), want)
 	}

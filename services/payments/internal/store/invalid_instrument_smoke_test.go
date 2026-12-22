@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -103,6 +104,83 @@ func TestRefuseOperation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A status call marks its own operation only: the same key of another organizer, and another key of
+// the same organizer, are first attempts whose refusal still counts.
+func TestMarkStatusAttemptChangesOnlyItsOperation(t *testing.T) {
+	db, ctx := journalDB(t)
+	j := New(db, fullRing(t))
+	org, otherOrg := uuid.New(), uuid.New()
+	const key, otherKey = "mark", "mark-2"
+	t.Cleanup(func() {
+		_, _ = db.Exec(`DELETE FROM payment_operations WHERE organizer_id IN ($1,$2)`, org, otherOrg)
+	})
+	for _, op := range []struct {
+		org uuid.UUID
+		key string
+	}{{org, key}, {otherOrg, key}, {org, otherKey}} {
+		bindRefusal(t, j, ctx, op.org, op.key, fact(op.org))
+	}
+	if marked, err := j.MarkStatusAttempt(ctx, org, key); !marked || err != nil {
+		t.Fatalf("mark = %v, %v, want true", marked, err)
+	}
+	const first = 30 * time.Second
+	if got := leaseLength(t, db, ctx, org, key); got != first-time.Microsecond {
+		t.Errorf("lease = %s, want %s", got, first-time.Microsecond)
+	}
+	if got := leaseLength(t, db, ctx, otherOrg, key); got != first {
+		t.Errorf("the lease of another organizer = %s, want %s", got, first)
+	}
+	if got := leaseLength(t, db, ctx, org, otherKey); got != first {
+		t.Errorf("the lease under another key = %s, want %s", got, first)
+	}
+}
+
+// No number of status calls brings the first lease value back, so no refusal is recorded after one.
+func TestAMarkActsOnce(t *testing.T) {
+	db, ctx := journalDB(t)
+	j := New(db, fullRing(t))
+	const first = 30 * time.Second
+	for _, tc := range []struct {
+		name         string
+		lease, after time.Duration
+	}{
+		{"first lease", first, first - time.Microsecond},
+		{"lease above the first value", first + time.Microsecond, first + time.Microsecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			org, key := uuid.New(), "mark-once"
+			f := fact(org)
+			f.Type, f.Amount = "payment.invalid_instrument", 5600
+			t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM payment_operations WHERE organizer_id=$1`, org) })
+			bindRefusal(t, j, ctx, org, key, f)
+			if _, err := db.ExecContext(ctx, `UPDATE payment_operations SET lease_until=occurred_at+$2*interval '1 microsecond' WHERE organizer_id=$1`, org, tc.lease.Microseconds()); err != nil {
+				t.Fatal(err)
+			}
+			for call := 1; call <= 2; call++ {
+				if marked, err := j.MarkStatusAttempt(ctx, org, key); !marked || err != nil {
+					t.Errorf("mark %d = %v, %v, want true", call, marked, err)
+				}
+				if got := leaseLength(t, db, ctx, org, key); got != tc.after {
+					t.Errorf("lease after mark %d = %s, want %s", call, got, tc.after)
+				}
+				if refused, err := j.RefuseOperation(ctx, org, key, f); refused || err != nil {
+					t.Errorf("RefuseOperation after mark %d = %v, %v, want false", call, refused, err)
+				}
+			}
+		})
+	}
+}
+
+// leaseLength is the exact distance from occurred_at to lease_until, which RefuseOperation reads.
+func leaseLength(t *testing.T, db *sql.DB, ctx context.Context, org uuid.UUID, key string) time.Duration {
+	t.Helper()
+	var occurredAt, leaseUntil time.Time
+	if err := db.QueryRowContext(ctx, `SELECT occurred_at,lease_until FROM payment_operations WHERE organizer_id=$1 AND idempotency_key=$2`, org, key).Scan(&occurredAt, &leaseUntil); err != nil {
+		t.Fatal(err)
+	}
+	return leaseUntil.Sub(occurredAt)
 }
 
 func bindRefusal(t *testing.T, j *Journal, ctx context.Context, org uuid.UUID, key string, f Fact) {

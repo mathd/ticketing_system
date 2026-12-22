@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -100,6 +101,15 @@ func newStripeStub(t *testing.T, routes map[string]stubResp) *stripeStub {
 	return s
 }
 
+// assertOnlyRequest also proves that the answer came from route: the stub answers another route with
+// an error that these tests cannot tell from a refusal that is not mapped.
+func assertOnlyRequest(t *testing.T, stub *stripeStub, route string) {
+	t.Helper()
+	if len(stub.requests) != 1 || stub.requests[0].method+" "+stub.requests[0].path != route {
+		t.Errorf("requests = %+v, want %s alone", stub.requests, route)
+	}
+}
+
 func newStripeForStub(stub *stripeStub) *Stripe {
 	return NewStripe("sk_test_dummy", stub.srv.URL, stub.srv.Client())
 }
@@ -183,6 +193,138 @@ func TestStripeAuthorizeDeclineIsTerminal(t *testing.T) {
 	// A decline must NOT have attempted a capture.
 	if len(stub.requests) != 1 {
 		t.Fatalf("decline must not capture; got %d calls", len(stub.requests))
+	}
+}
+
+// missingPaymentMethodBody is a hand-written answer of Stripe for a payment method that does not
+// exist. Its message names the method, as the real one does.
+const missingPaymentMethodBody = `{
+  "error": {
+    "code": "resource_missing",
+    "doc_url": "https://stripe.com/docs/error-codes/resource-missing",
+    "message": "No such PaymentMethod: 'pm_gone'",
+    "param": "payment_method",
+    "type": "invalid_request_error"
+  }
+}`
+
+// Authorize reports a missing payment method only for the exact answer of ADR-032. Each near miss
+// satisfies the other predicates, so only its own can refuse it.
+func TestStripeAuthorizeMapsAMissingPaymentMethod(t *testing.T) {
+	replace := func(old, new string) string {
+		if strings.Count(missingPaymentMethodBody, old) != 1 {
+			t.Fatalf("the fixture does not hold %s once", old)
+		}
+		return strings.Replace(missingPaymentMethodBody, old, new, 1)
+	}
+	const param = `"param": "payment_method"`
+	for _, tc := range []struct {
+		name   string
+		answer stubResp
+		mapped bool
+	}{
+		{"payment_intent absent", stubResp{400, missingPaymentMethodBody}, true},
+		{"payment_intent null", stubResp{400, replace(param, param+`, "payment_intent": null`)}, true},
+		{"another status", stubResp{404, missingPaymentMethodBody}, false},
+		{"another type", stubResp{400, replace("invalid_request_error", "idempotency_error")}, false},
+		{"another code", stubResp{400, replace(`"code": "resource_missing"`, `"code": "parameter_invalid_empty"`)}, false},
+		{"another param", stubResp{400, replace(param, `"param": "customer"`)}, false},
+		{"payment_intent present", stubResp{400, replace(param, param+`, "payment_intent": {"id": "pi_made", "status": "requires_payment_method"}`)}, false},
+		// The decoder fills the other members before it refuses this one.
+		{"message is an object", stubResp{400, replace(`"No such PaymentMethod: 'pm_gone'"`, `{"text": "No such PaymentMethod: 'pm_gone'"}`)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := newStripeStub(t, map[string]stubResp{"POST /v1/payment_intents": tc.answer})
+			got, err := newStripeForStub(stub).Authorize(context.Background(), AuthorizeRequest{
+				Amount: 1250, Currency: "EUR", PaymentToken: "pm_gone", IdempotencyKey: "idem-gone",
+			})
+			if err == nil {
+				t.Fatal("error = nil, want one")
+			}
+			if mapped := errors.Is(err, ErrInvalidToken); mapped != tc.mapped {
+				t.Errorf("errors.Is(ErrInvalidToken) = %v, want %v: %v", mapped, tc.mapped, err)
+			}
+			if tc.mapped && err.Error() != "stripe: no such payment method: psp: invalid payment token" {
+				t.Errorf("error = %q, want the fixed text with neither the token nor the message", err)
+			}
+			if got != (Result{Outcome: Unknown}) {
+				t.Errorf("result = %+v, want unknown alone", got)
+			}
+			assertOnlyRequest(t, stub, "POST /v1/payment_intents")
+		})
+	}
+}
+
+// The transport sends a create again when a reused connection closes before the answer starts. The
+// refusal then answers the second create only, and the first one can have made an intent.
+func TestStripeMissingPaymentMethodAfterAResendStaysUnknown(t *testing.T) {
+	var creates []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			t.Errorf("read the request: %v", err)
+		}
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(piRequiresCapture)) // leaves an idle connection to reuse
+			return
+		}
+		creates = append(creates, r.Method+" "+r.URL.Path+" "+r.Header.Get("Idempotency-Key"))
+		if len(creates) == 1 {
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+				return
+			}
+			_ = conn.Close()
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(missingPaymentMethodBody))
+	}))
+	t.Cleanup(srv.Close)
+	s := NewStripe("sk_test_dummy", srv.URL, srv.Client())
+	if _, err := s.Status(context.Background(), StatusRequest{ProviderRef: "pi_test_authonly"}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.Authorize(context.Background(), AuthorizeRequest{
+		Amount: 1250, Currency: "EUR", PaymentToken: "pm_gone", IdempotencyKey: "idem-resent",
+	})
+	if want := "POST /v1/payment_intents idem-resent"; !slices.Equal(creates, []string{want, want}) {
+		t.Fatalf("creates = %v, want two of %s", creates, want)
+	}
+	if err == nil || errors.Is(err, ErrInvalidToken) {
+		t.Errorf("errors.Is(ErrInvalidToken) = %v, want false with an error: %v", errors.Is(err, ErrInvalidToken), err)
+	}
+	if got != (Result{Outcome: Unknown}) {
+		t.Errorf("result = %+v, want unknown alone", got)
+	}
+}
+
+// The same answer to another request says nothing about a charge: a status replay can follow a create
+// that worked, and the other calls name no payment method.
+func TestStripeMissingPaymentMethodIsNotEvidenceOutsideAuthorize(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, route string
+		call        func(*Stripe) (Result, error)
+	}{
+		{"status replay", "POST /v1/payment_intents", func(s *Stripe) (Result, error) {
+			return s.Status(ctx, StatusRequest{Amount: 1250, Currency: "EUR", PaymentToken: "pm_gone", IdempotencyKey: "idem-gone"})
+		}},
+		{"void", "POST /v1/payment_intents/pi_x/cancel", func(s *Stripe) (Result, error) { return s.Void(ctx, "pi_x", "k") }},
+		{"refund listing", "GET /v1/refunds", func(s *Stripe) (Result, error) { return s.Refund(ctx, "pi_x", "k", 1250, "EUR") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := newStripeStub(t, map[string]stubResp{tc.route: {400, missingPaymentMethodBody}})
+			got, err := tc.call(newStripeForStub(stub))
+			if err == nil || errors.Is(err, ErrInvalidToken) {
+				t.Errorf("ErrInvalidToken = %v, want false with an error: %v", errors.Is(err, ErrInvalidToken), err)
+			}
+			if got != (Result{Outcome: Unknown}) {
+				t.Errorf("result = %+v, want unknown alone", got)
+			}
+			assertOnlyRequest(t, stub, tc.route)
+		})
 	}
 }
 
@@ -488,6 +630,18 @@ func TestNewStripeDefaultClientIsBounded(t *testing.T) {
 	if s.client.Timeout >= 2*time.Minute {
 		t.Fatalf("default timeout %s does not bound below the recovery grace period", s.client.Timeout)
 	}
+
+	// The redirect rule belongs to the adapter. A caller can pass http.DefaultClient.
+	t.Run("a caller's client", func(t *testing.T) {
+		caller := &http.Client{Timeout: 7 * time.Second}
+		s := NewStripe("sk_test_dummy", "https://api.stripe.com", caller)
+		if caller.CheckRedirect != nil {
+			t.Error("the caller's CheckRedirect changed")
+		}
+		if s.client.Timeout != caller.Timeout {
+			t.Errorf("timeout = %s, want %s", s.client.Timeout, caller.Timeout)
+		}
+	})
 }
 
 // The secret key rides on every request as Basic auth, so a plaintext base URL is a

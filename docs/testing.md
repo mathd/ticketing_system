@@ -172,7 +172,9 @@ Gate timings measured on TKT-42 (before → after):
 ## The smoke seam
 
 `smoke/smoke_test.go` (build tag `smoke`) is black-box against the composed stack through
-the gateway, plus named infra assertions:
+the gateway, plus named infra assertions. `scripts/stack-env.sh` pins `STRIPE_SECRET_KEY=fake` and
+`PAYMENTS_STATUS_REPLAY_RETENTION=24h` for the smoke and browser stacks, whatever the shell or `.env`
+says:
 
 - `/healthz/all` — all five services up
 - storefront and scanner served through the gateway

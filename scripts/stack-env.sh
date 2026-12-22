@@ -57,6 +57,9 @@ export GATEWAY_PORT=$((18080 + SLOT)) POSTGRES_PORT=$((15432 + SLOT)) NATS_PORT=
        ACCESS_EVENT_RETRY_BACKOFF=100ms,200ms,400ms,800ms,1s,1s \
        NATS_ACCESS_TICKET_ISSUER_CONFIG=access-ticket-issuer.smoke.json \
        ACCESS_LIFECYCLE_CHECKPOINT_INTERVAL=1s
+# The isolated stacks never call Stripe (ADR-032), and their status fixtures need the 24h
+# retention. An export wins over a developer's shell and .env.
+export STRIPE_SECRET_KEY=fake PAYMENTS_STATUS_REPLAY_RETENTION=24h
 # TKT-327: ACCESS_EVENT_RETRY_BACKOFF and NATS_ACCESS_TICKET_ISSUER_CONFIG above are ONE setting.
 # nats-init pre-provisions access-ticket-issuer from
 # deploy/nats/consumers/$NATS_ACCESS_TICKET_ISSUER_CONFIG, and access refuses to start when the

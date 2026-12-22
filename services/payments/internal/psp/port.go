@@ -52,9 +52,9 @@ const (
 
 // ErrInvalidToken reports a payment token/method the provider cannot accept. It is a
 // port-level sentinel so the handler checks a PSP concept, not a fake-specific one: the
-// fake wraps fakepsp.ErrUnknownToken with it. Only the fake returns it until TKT-687: the
-// Stripe adapter reports its "no such payment method" as Unknown. The charge handler answers
-// 400 on this.
+// fake wraps fakepsp.ErrUnknownToken with it, and the Stripe adapter returns it only for the
+// create-intent answer that ADR-032 defines. It proves something about one request, not about
+// the operation: the charge handler answers 400 only when it can record the refusal (ADR-069).
 var ErrInvalidToken = errors.New("psp: invalid payment token")
 
 // AuthorizeRequest is the provider-neutral charge input. Money is integer minor units +

@@ -56,6 +56,9 @@ const maxStripeResponseBytes int64 = 4 << 20
 // downgrading. Loopback is exempt because that is where httptest serves from, and
 // nowhere else. A panic rather than an error: it is a boot-time misconfiguration
 // with no recovery, and the alternative is a running payments service.
+//
+// The adapter follows no redirect (ADR-032): the answer of another request is not the answer to
+// this one. The rule is set on a copy, because the caller can share its client.
 func NewStripe(secretKey, baseURL string, client *http.Client) *Stripe {
 	if !secureBaseURL(baseURL) {
 		panic("psp: Stripe base URL must be https:// (loopback http is allowed for tests); got " + baseURL)
@@ -63,7 +66,9 @@ func NewStripe(secretKey, baseURL string, client *http.Client) *Stripe {
 	if client == nil {
 		client = &http.Client{Timeout: stripeCallTimeout}
 	}
-	return &Stripe{secretKey: secretKey, baseURL: strings.TrimRight(baseURL, "/"), client: client}
+	direct := *client
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Stripe{secretKey: secretKey, baseURL: strings.TrimRight(baseURL, "/"), client: &direct}
 }
 
 // secureBaseURL reports whether baseURL may carry the secret key. Parsed rather
@@ -174,7 +179,30 @@ type stripeError struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 		Type    string `json:"type"`
+		Param   string `json:"param"`
+		// PaymentIntent is nil when the member is absent or null. Any other value says that an intent
+		// exists, whatever its shape.
+		PaymentIntent *json.RawMessage `json:"payment_intent"`
 	} `json:"error"`
+	// undecoded: the envelope did not decode without an error. The decoder keeps the members it read
+	// before the error, so their values alone do not prove a readable envelope.
+	undecoded bool
+	// resent: the transport rewound the request body, so this can be the answer to a second send.
+	resent bool
+}
+
+// errNoSuchPaymentMethod has a fixed text: Stripe's message names the token.
+var errNoSuchPaymentMethod = fmt.Errorf("stripe: no such payment method: %w", ErrInvalidToken)
+
+// missingPaymentMethod reports the one answer to a create-intent request that proves a token refusal
+// (ADR-032 gives the reason for each predicate). It fails closed: every other answer keeps the
+// result of classifyError.
+func missingPaymentMethod(status int, se *stripeError) bool {
+	return status == http.StatusBadRequest && !se.undecoded && !se.resent &&
+		se.Err.Type == "invalid_request_error" &&
+		se.Err.Code == "resource_missing" &&
+		se.Err.Param == "payment_method" &&
+		se.Err.PaymentIntent == nil
 }
 
 // unknown is a transport/ambiguity failure: no proof of side effect. NEVER terminal —
@@ -191,6 +219,10 @@ func unknown(err error) (Result, error) { return Result{Outcome: Unknown}, err }
 // branch on first — a 200 here is a request Stripe answered and this adapter refused
 // to read, which is Unknown, not success.
 //
+// A 3xx is the fourth mode, with or without a Location: its status, and a non-nil error that does
+// not name the target. Its body is never read, so no caller can classify it. A Location that the Go
+// client cannot parse is a transport failure instead, and that error quotes it.
+//
 // So: check err BEFORE status or the *stripeError, on every path. Every current call
 // site does, which is what keeps an unread body ambiguous rather than terminal, and
 // inventing a terminal outcome from one is how a captured payment gets recorded as
@@ -204,6 +236,14 @@ func (s *Stripe) do(ctx context.Context, method, path, idempotencyKey string, fo
 	if err != nil {
 		return 0, nil, nil, err
 	}
+	// The transport can send a request again on a new connection, and it rewinds the body to do that.
+	resent := false
+	if rewind := req.GetBody; rewind != nil {
+		req.GetBody = func() (io.ReadCloser, error) {
+			resent = true
+			return rewind()
+		}
+	}
 	req.SetBasicAuth(s.secretKey, "")
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -216,13 +256,16 @@ func (s *Stripe) do(ctx context.Context, method, path, idempotencyKey string, fo
 		return 0, nil, nil, err // transport failure -> Unknown at the call site
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return resp.StatusCode, nil, nil, fmt.Errorf("stripe status %d: redirect refused", resp.StatusCode)
+	}
 	raw, err := httpx.ReadResponseBody(resp.Body, maxStripeResponseBytes)
 	if err != nil {
 		return resp.StatusCode, nil, nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var se stripeError
-		_ = json.Unmarshal(raw, &se) // best effort; may be empty
+		se := stripeError{resent: resent}
+		se.undecoded = json.Unmarshal(raw, &se) != nil // best effort; may be empty
 		return resp.StatusCode, raw, &se, nil
 	}
 	return resp.StatusCode, raw, nil, nil
@@ -298,13 +341,17 @@ func (s *Stripe) createIntent(ctx context.Context, req AuthorizeRequest) (stripe
 // Authorize creates a manual-capture PaymentIntent and, on the immediate-capture charge
 // path, captures it internally — returning Captured, exactly like the fake, so the charge
 // handler is unchanged and never leaves a hold stranded (plan-final F2). A decline on create
-// is Declined (terminal); a transport failure is Unknown.
+// is Declined (terminal); a transport failure is Unknown. A missing payment method is
+// ErrInvalidToken, here only: the same answer to a status replay can follow a create that worked.
 func (s *Stripe) Authorize(ctx context.Context, req AuthorizeRequest) (Result, error) {
 	pi, se, status, err := s.createIntent(ctx, req)
 	if err != nil {
 		return unknown(err)
 	}
 	if se != nil {
+		if missingPaymentMethod(status, se) {
+			return unknown(errNoSuchPaymentMethod)
+		}
 		return classifyError(status, se)
 	}
 	switch pi.Status {

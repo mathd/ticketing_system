@@ -351,8 +351,9 @@ func TestARefusalWithoutACodeKeepsTheOrder(t *testing.T) {
 
 // The first charge gives no usable answer, so the order is payment_unknown and its reservation is
 // unknown. The same key then gets the refusal. A recorded refusal is lost and repeats with its code.
-// A refusal without a code follows an attempt that Payments left with no result. The outcome write must accept that order state, and
-// the final write must accept that reservation state (TKT-661).
+// The outcome write must accept that order state, and the final write must accept that reservation
+// state (TKT-661). A refusal that Payments could not record is a 500, which releases nothing
+// (TKT-687). A Payments build from before TKT-687 sends it as a 400 without a code.
 func TestAResumedCheckoutRecordsTheRefusal(t *testing.T) {
 	releaseFails := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }
 	lostRefusal := func(w http.ResponseWriter, _ *http.Request) { cutAnswer(w, http.StatusBadRequest, codedRefusalBody) }
@@ -364,12 +365,14 @@ func TestAResumedCheckoutRecordsTheRefusal(t *testing.T) {
 		first   http.HandlerFunc
 		refuse  http.HandlerFunc
 		release http.HandlerFunc // nil is a good release
+		pending string           // the status of the 202, or empty for the coded refusal
 		state   string
 		calls   int
 	}{
-		{"good release", lostRefusal, refuseWithACode, nil, "invalid_instrument invalid_instrument failed", 5},
-		{"failed release", lostRefusal, refuseWithACode, releaseFails, "release_pending invalid_instrument unknown", 4},
-		{"refusal without a code", providerError, refuseWithoutACode, nil, "payment_unknown none unknown", 4},
+		{"good release", lostRefusal, refuseWithACode, nil, "", "invalid_instrument invalid_instrument failed", 5},
+		{"failed release", lostRefusal, refuseWithACode, releaseFails, "release_pending", "release_pending invalid_instrument unknown", 4},
+		{"refusal without a code", providerError, refuseWithoutACode, nil, "", "payment_unknown none unknown", 4},
+		{"refusal that is not recorded", lostRefusal, providerError, nil, "payment_unknown", "payment_unknown none unknown", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, ctx := exchangeAPIDB(t)
@@ -396,10 +399,10 @@ func TestAResumedCheckoutRecordsTheRefusal(t *testing.T) {
 			first.Store(false)
 
 			rec := call.post(handler, key)
-			if tc.release == nil {
+			if tc.pending == "" {
 				assertCodedRefusal(t, "resumed checkout", rec)
 			} else {
-				assertPendingCheckout(t, db, ctx, rec, call.reservation, "release_pending")
+				assertPendingCheckout(t, db, ctx, rec, call.reservation, tc.pending)
 			}
 			if got := refusalState(t, db, ctx, call.reservation); got != tc.state {
 				t.Errorf("order = %s, want %s", got, tc.state)
@@ -702,7 +705,7 @@ func refuseWithACode(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte(codedRefusalBody))
 }
 
-// refuseWithoutACode is a refusal that Payments did not record as final.
+// refuseWithoutACode is a refusal that a Payments build from before TKT-687 did not record as final.
 func refuseWithoutACode(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusBadRequest)
 	_, _ = w.Write([]byte(`{"error":"invalid payment token"}`))

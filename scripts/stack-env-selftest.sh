@@ -43,4 +43,20 @@ $collision_found || {
   exit 1
 }
 
-echo "stack-env self-test: stable identity and collision isolation verified"
+# A developer's Stripe key or retention must not reach an isolated stack.
+(
+  export STRIPE_SECRET_KEY=probe-value PAYMENTS_STATUS_REPLAY_RETENTION=1h
+  . "$identity" selftest
+  failed=0
+  [ "$STRIPE_SECRET_KEY" = fake ] || {
+    echo "stack-env self-test: STRIPE_SECRET_KEY = $STRIPE_SECRET_KEY, want fake" >&2
+    failed=1
+  }
+  [ "$PAYMENTS_STATUS_REPLAY_RETENTION" = 24h ] || {
+    echo "stack-env self-test: PAYMENTS_STATUS_REPLAY_RETENTION = $PAYMENTS_STATUS_REPLAY_RETENTION, want 24h" >&2
+    failed=1
+  }
+  exit "$failed"
+)
+
+echo "stack-env self-test: stable identity, collision isolation and pinned payment settings verified"

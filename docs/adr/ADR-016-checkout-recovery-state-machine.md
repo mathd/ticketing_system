@@ -1110,7 +1110,8 @@ ten attempts and parked the order for an operator.
 Payments resolved with that status. Commerce accepts it in two forms: the exact coded refusal of a charge
 ([ADR-069](./ADR-069-opaque-payment-tokens-and-exchange-upgrade-instruments.md)), and the operation read of
 ADR-090 rule 7. A refusal without that code proves only that this attempt was refused. It changes neither the order
-nor the reservation.
+nor the reservation. Only a Payments build from before TKT-687 sends it: a newer one answers 500, which leaves the
+order `payment_unknown` and keeps the hold.
 
 **Checkout follows §Decision 2 for this outcome.** Each step starts only after the one before it succeeded:
 
@@ -1142,7 +1143,7 @@ first row that matches decides:
 | `invalid_instrument` | The coded 400, with no peer call |
 | `release_pending`, not parked. The release, the fact or the terminal write did not finish. | 202 `release_pending`, with no peer call. Recovery owns the order. |
 | `release_pending` and parked, or `reconciliation_required` | 409 "order awaiting payment reconciliation" |
-| `created` or `payment_unknown`: the refusal had no code, or step 1 wrote nothing | The rules for these states as before this ticket. Parked: 409. Not parked: checkout resumes and calls its peers, and a finalize of a released claim gives 409 "hold expired". |
+| `created` or `payment_unknown`: the refusal had no code (a Payments build from before TKT-687), or step 1 wrote nothing | The rules for these states as before this ticket. Parked: 409. Not parked: checkout resumes and calls its peers, and a finalize of a released claim gives 409 "hold expired". |
 
 **The answer after a lost write.** The refusal shows that no charge is in flight. So when step 1 or 4 changes no
 row and the order is parked, the buyer gets 409 "order awaiting payment reconciliation" in every status that
