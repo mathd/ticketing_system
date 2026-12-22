@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	commerceevents "ticketing/services/commerce/internal/events"
+	"ticketing/services/commerce/internal/peercred"
 	commercestore "ticketing/services/commerce/internal/store"
 	"ticketing/shared/organizerassertion"
 )
@@ -31,7 +32,7 @@ func newTestServer(db *sql.DB, client *http.Client, catalog, inventory, payments
 }
 
 func (s *Server) WithPaymentsToken(token string) *Server {
-	s.paymentsToken = token
+	s.tokens = peercred.NewTokens(s.token, token)
 	return s
 }
 

@@ -1,13 +1,11 @@
 package recovery
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,6 +13,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"ticketing/services/commerce/internal/exactcall"
+	"ticketing/services/commerce/internal/peercred"
 	"ticketing/services/commerce/internal/store"
 )
 
@@ -28,78 +28,50 @@ import (
 type HTTPClients struct {
 	Client                    *http.Client
 	InventoryURL, PaymentsURL string
-	// Token opens inventory's internal surface; PaymentsToken opens payments'.
-	// Two values since ai-review S8 split the money surface off the shared
-	// credential. Chosen by DESTINATION in tokenFor rather than at the six call
-	// sites — a per-call-site choice is a per-call-site chance to send the wrong
-	// one, and sending the shared token to payments is a silent 401 in a
-	// background runner nobody is watching.
+	// Token opens inventory's internal surface; PaymentsToken opens payments' (ai-review S8).
+	// Each method names the credential kind that it sends (ADR-090). An empty PaymentsToken
+	// takes Token, as in the API server; main.go never leaves it empty.
 	Token         string
 	PaymentsToken string
 }
 
-// tokenFor picks the credential a destination accepts. Prefix match on the
-// configured payments base URL: it is the same string the callers build their
-// URLs from, so the two cannot disagree.
-// An empty PaymentsToken falls back to Token, which keeps every construction
-// that predates the split working. main.go never leaves it empty; the fallback is
-// so a caller that has not been updated behaves as it did rather than sending an
-// empty credential, which payments fails closed on and would read as an outage
-// rather than a misconfiguration.
-func (c HTTPClients) tokenFor(url string) string {
-	if c.PaymentsToken != "" && c.PaymentsURL != "" && strings.HasPrefix(url, c.PaymentsURL) {
-		return c.PaymentsToken
+// maxPeerAnswerBytes bounds one answer. Each peer writes a small object of fixed fields. The one
+// exception is the reference in a refund 422, which has no maximum length: above this limit the
+// refusal is unresolved, and the pass retries (ADR-090).
+const maxPeerAnswerBytes = 64 << 10
+
+// do sends one request, with `in` as the JSON body when it is not nil. It returns the status and
+// the complete body. A redirect, a cut body and an oversize body are errors, never an answer of
+// the peer. For a 200 or a 422 it decodes the body into `out` when `out` is not nil.
+func (c HTTPClients) do(ctx context.Context, kind peercred.Kind, method, url string, in, out any) (int, []byte, error) {
+	peer := "inventory"
+	if kind == peercred.Payments {
+		peer = "payments"
 	}
-	return c.Token
-}
-
-func (c HTTPClients) do(ctx context.Context, method, url string, out any) (int, error) {
-	return c.doBody(ctx, method, url, nil, out)
-}
-
-// doBody is do with an optional JSON request body — the compensation POSTs carry the
-// operation identity in the body, everything else stays body-less.
-func (c HTTPClients) doBody(ctx context.Context, method, url string, body, out any) (int, error) {
-	var reader io.Reader
-	if body != nil {
-		raw, err := json.Marshal(body)
+	req := exactcall.Request{Peer: peer, Method: method, URL: url, MaxBody: maxPeerAnswerBytes}
+	if in != nil {
+		body, err := json.Marshal(in)
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
-		reader = bytes.NewReader(raw)
+		req.JSONBody = body
 	}
-	req, err := http.NewRequestWithContext(ctx, method, url, reader)
+	if err := peercred.NewTokens(c.Token, c.PaymentsToken).Authorize(&req, kind); err != nil {
+		return 0, nil, err
+	}
+	status, raw, err := exactcall.Send(ctx, c.Client, req)
 	if err != nil {
-		return 0, err
+		return status, nil, err
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	req.Header.Set("X-Internal-Token", c.tokenFor(url))
-	resp, err := c.Client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if out != nil && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusUnprocessableEntity) {
-		// Decode stops at the first complete JSON value, so `{"status":"refunded"}garbage`
-		// and two concatenated bodies both "succeed" — and the callers treat a decoded 200
-		// as proof enough to release seats and mark orders refunded. A body we cannot read
-		// in full is not proof: require exactly one value (ai-review pass 2, F1).
-		dec := json.NewDecoder(resp.Body)
-		if err := dec.Decode(out); err != nil {
-			return resp.StatusCode, fmt.Errorf("decode response: %w", err)
-		}
-		// Not dec.More(): it reports whether another element follows in the CURRENT array
-		// or object, so it answers false on a `}` or `]` trailer — `{"status":"refunded"}}`
-		// and even `{"status":"refunded"}} {"status":"voided"}` slipped through and were
-		// accepted as proof (ai-review pass 3, P3-3). Only a Token() that reports EOF
-		// proves the body held exactly one value; trailing whitespace still reads as EOF.
-		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-			return resp.StatusCode, fmt.Errorf("decode response: trailing content after JSON value")
+	if out != nil && (status == http.StatusOK || status == http.StatusUnprocessableEntity) {
+		// Unmarshal also refuses content after the first JSON value. The callers treat a decoded
+		// 200 as proof enough to release seats and mark orders refunded, so
+		// `{"status":"refunded"}garbage` must not decode (ai-review pass 2, F1).
+		if err := json.Unmarshal(raw, out); err != nil {
+			return status, nil, fmt.Errorf("decode response: %w", err)
 		}
 	}
-	return resp.StatusCode, nil
+	return status, raw, nil
 }
 
 // Sentinels for the PSP recovery surface (TKT-115). Each carries a distinct decision:
@@ -123,7 +95,7 @@ func (c HTTPClients) Status(ctx context.Context, org uuid.UUID, key string) (PSP
 	u := fmt.Sprintf("%s/internal/psp/status?organizer_id=%s&idempotency_key=%s",
 		c.PaymentsURL, org, url.QueryEscape(key))
 	var body PSPStatus
-	code, err := c.do(ctx, http.MethodGet, u, &body)
+	code, _, err := c.do(ctx, peercred.Payments, http.MethodGet, u, nil, &body)
 	if err != nil {
 		return PSPStatus{}, err
 	}
@@ -185,7 +157,7 @@ func (c HTTPClients) Refund(ctx context.Context, org uuid.UUID, key string) (Com
 
 func (c HTTPClients) compensate(ctx context.Context, kind string, org uuid.UUID, key string) (CompensationResult, error) {
 	var body CompensationResult
-	code, err := c.doBody(ctx, http.MethodPost, c.PaymentsURL+"/internal/psp/"+kind,
+	code, _, err := c.do(ctx, peercred.Payments, http.MethodPost, c.PaymentsURL+"/internal/psp/"+kind,
 		map[string]any{"organizer_id": org, "idempotency_key": key}, &body)
 	if err != nil {
 		if code == http.StatusUnprocessableEntity {
@@ -244,7 +216,7 @@ func (c HTTPClients) LookupOperation(ctx context.Context, org uuid.UUID, key str
 		OccurredAt             time.Time  `json:"occurred_at"`
 		StatusReplayDeadlineAt *time.Time `json:"status_replay_deadline_at"`
 	}
-	code, err := c.do(ctx, http.MethodGet, u, &body)
+	code, _, err := c.do(ctx, peercred.Payments, http.MethodGet, u, nil, &body)
 	if err != nil {
 		return Operation{}, false, err
 	}
@@ -260,16 +232,43 @@ func (c HTTPClients) LookupOperation(ctx context.Context, org uuid.UUID, key str
 	}
 }
 
+// ErrClaimAbsenceUnproven reports a 404 that is not Inventory's own answer for a missing claim. A
+// router, a proxy or a wrong base URL also answers 404. The runner has no branch for this error:
+// it retries, and then parks the order through the attempt budget.
+var ErrClaimAbsenceUnproven = errors.New("inventory did not prove that the claim is absent")
+
+// provenAbsence returns nil only for the exact body that Inventory writes for a missing claim,
+// {"error":"not found"}. raw and err are what `do` returned beside the 404. A missing or null
+// member leaves the message empty, which is not that body.
+func provenAbsence(raw []byte, err error) error {
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrClaimAbsenceUnproven, err)
+	}
+	var answer struct {
+		Error string `json:"error"`
+	}
+	if exactcall.Decode(raw, &answer) != nil || answer.Error != "not found" {
+		return ErrClaimAbsenceUnproven
+	}
+	return nil
+}
+
 func (c HTTPClients) Confirm(ctx context.Context, org, hold uuid.UUID) error {
 	u := fmt.Sprintf("%s/internal/holds/%s/confirm?organizer_id=%s", c.InventoryURL, hold, org)
-	code, err := c.do(ctx, http.MethodPost, u, nil)
+	code, raw, err := c.do(ctx, peercred.Internal, http.MethodPost, u, nil, nil)
+	if code == http.StatusNotFound {
+		if err := provenAbsence(raw, err); err != nil {
+			return err
+		}
+		return ErrClaimGone
+	}
 	if err != nil {
 		return err
 	}
 	switch code {
 	case http.StatusOK:
 		return nil
-	case http.StatusConflict, http.StatusNotFound:
+	case http.StatusConflict:
 		// The claim is terminally unconfirmable — released, expired, or gone. Distinct
 		// from a transport failure: this one never succeeds on retry, and the caller
 		// must treat captured money against it as needing compensation, not another go.
@@ -286,7 +285,12 @@ var ErrClaimNotReleasable = errors.New("inventory claim cannot be released")
 
 func (c HTTPClients) Release(ctx context.Context, org, hold uuid.UUID) error {
 	u := fmt.Sprintf("%s/internal/holds/%s/release?organizer_id=%s", c.InventoryURL, hold, org)
-	code, err := c.do(ctx, http.MethodPost, u, nil)
+	code, raw, err := c.do(ctx, peercred.Internal, http.MethodPost, u, nil, nil)
+	if code == http.StatusNotFound {
+		// No such claim for this organizer. Nothing is holding the seat, so there is no
+		// obligation left to discharge and the release is vacuously satisfied.
+		return provenAbsence(raw, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -304,10 +308,6 @@ func (c HTTPClients) Release(ctx context.Context, org, hold uuid.UUID) error {
 		// counts as confirmed, and permanently strand the seat as sold against a failed
 		// order. Surface it: the runner parks it for a human.
 		return ErrClaimNotReleasable
-	case http.StatusNotFound:
-		// No such claim for this organizer. Nothing is holding the seat, so there is no
-		// obligation left to discharge and the release is vacuously satisfied.
-		return nil
 	default:
 		return fmt.Errorf("release claim: status %d", code)
 	}
@@ -393,19 +393,15 @@ func (j JournalFact) submit(ctx context.Context, s store.StuckOrder, factType st
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, j.PaymentsURL+"/internal/facts", bytes.NewReader(body))
+	status, _, err := exactcall.Send(ctx, j.Client, exactcall.Request{
+		Peer: "payments", Method: http.MethodPost, URL: j.PaymentsURL + "/internal/facts",
+		Credential: j.Token, JSONBody: body, MaxBody: maxPeerAnswerBytes,
+	})
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Internal-Token", j.Token)
-	resp, err := j.Client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("journal %s: status %d", factType, resp.StatusCode)
+	if status != http.StatusOK {
+		return fmt.Errorf("journal %s: status %d", factType, status)
 	}
 	return nil
 }

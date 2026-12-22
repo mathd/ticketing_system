@@ -285,7 +285,7 @@ func TestAPaymentsTokenRefusalIsAnswered400NotParkedForRecovery(t *testing.T) {
 	for _, route := range tokenRefusalRoutes() {
 		t.Run(route.name, func(t *testing.T) {
 			db, ctx := exchangeAPIDB(t)
-			payments, inventory := tokenRefusalStubs(t, nil)
+			payments, inventory := tokenRefusalStubs(t, checkoutAnswers{})
 			srv := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok")
 			handler := srv.Router(nil, true)
 			call := route.prepare(t, db, ctx)
@@ -373,6 +373,8 @@ func TestAPaymentsTokenRefusalIsAnswered400NotParkedForRecovery(t *testing.T) {
 //     (200, err). This row is the one that isolates `releaseErr != nil` (D9).
 //   - "release 409" and "release 500" return a clean body with a non-200 status: they isolate
 //     `releaseCode != 200`.
+//   - "redirected release" answers 302 to a target that answers 200 (TKT-589). The target gets no
+//     request, so its 200 cannot stand in for Inventory's release.
 //
 // The partner row proves that POST /partners/orders shares the arm (R1-5).
 func TestATokenRefusalWhoseReleaseFailsIsNotAnswered400(t *testing.T) {
@@ -381,7 +383,10 @@ func TestATokenRefusalWhoseReleaseFailsIsNotAnswered400(t *testing.T) {
 		name    string
 		route   tokenRefusalRoute
 		release func(t *testing.T, w http.ResponseWriter)
+		// redirect answers the release with a 302 to a server that answers 200.
+		redirect bool
 	}{
+		{name: "redirected release", route: public, redirect: true},
 		{name: "transport error", route: public, release: func(t *testing.T, w http.ResponseWriter) {
 			conn, _, err := w.(http.Hijacker).Hijack()
 			if err != nil {
@@ -421,12 +426,22 @@ func TestATokenRefusalWhoseReleaseFailsIsNotAnswered400(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, ctx := exchangeAPIDB(t)
-			payments, inventory := tokenRefusalStubs(t, func(w http.ResponseWriter) { tc.release(t, w) })
+			target := newRecordingServer(t, `{"status":"released"}`)
+			payments, inventory := tokenRefusalStubs(t, checkoutAnswers{release: func(w http.ResponseWriter, r *http.Request) {
+				if tc.redirect {
+					http.Redirect(w, r, target.URL+r.URL.RequestURI(), http.StatusFound)
+					return
+				}
+				tc.release(t, w)
+			}})
 			srv := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok")
 			handler := srv.Router(nil, true)
 			call := tc.route.prepare(t, db, ctx)
 
 			rec := call.post(handler, "release-fails-"+uuid.NewString())
+			if got := target.received(); len(got) != 0 {
+				t.Errorf("the redirect target received %d request(s), want 0", len(got))
+			}
 			if rec.Code != http.StatusAccepted {
 				t.Fatalf("status = %d, want 202 release_pending: the release did not answer 200, so "+
 					"a live claim can still exist and the coded 400 would retire the reserve key "+
@@ -461,20 +476,162 @@ func TestATokenRefusalWhoseReleaseFailsIsNotAnswered400(t *testing.T) {
 	}
 }
 
+// The 402 arm has the same release rule (TKT-589): without a direct, complete 200 from Inventory
+// the answer is 202 `release_pending`, no terminal status is written and no order.failed fact is
+// sent. The redirect target answers 200, so a followed redirect would finish the decline while
+// Inventory still holds the claim.
+func TestADeclineWithoutADirectReleaseAnswerStaysReleasePending(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		release func(target string) http.HandlerFunc
+	}{
+		{"redirected release", func(target string) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, target+r.URL.RequestURI(), http.StatusFound)
+			}
+		}},
+		{"cut 200 body", func(string) http.HandlerFunc {
+			return func(w http.ResponseWriter, _ *http.Request) {
+				cutAnswer(w, http.StatusOK, `{"status":"released"}`)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, ctx := exchangeAPIDB(t)
+			target := newRecordingServer(t, `{"status":"released"}`)
+			payments, inventory := tokenRefusalStubs(t, checkoutAnswers{
+				charge: func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusPaymentRequired)
+					_, _ = w.Write([]byte(`{"error":"payment declined","status":"declined"}`))
+				},
+				release: tc.release(target.URL),
+			})
+			srv := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok")
+			call := tokenRefusalRoutes()[0].prepare(t, db, ctx)
+
+			rec := call.post(srv.Router(nil, true), "decline-release-"+uuid.NewString())
+			assertPendingCheckout(t, db, ctx, rec, call.reservation, "release_pending")
+			if got := target.received(); len(got) != 0 {
+				t.Errorf("the redirect target received %d request(s), want 0", len(got))
+			}
+			if got := inventory.count("release"); got != 1 {
+				t.Errorf("inventory releases = %d, want 1", got)
+			}
+			if got := payments.count("fact:order.failed"); got != 0 {
+				t.Errorf("payments received %d order.failed fact(s), want 0 before a proven release", got)
+			}
+			if order, res := tokenRefusalState(t, db, ctx, call.reservation); order != "created" || res != "finalizing" {
+				t.Errorf("order/reservation status = %q/%q, want created/finalizing", order, res)
+			}
+		})
+	}
+}
+
+// A charge without a direct, complete answer has an unknown outcome (TKT-589). The redirect target
+// answers the coded token refusal: if Commerce followed the redirect, it would release the hold
+// and answer 400 for a charge that Payments never judged. The cut 200 says `captured`, and
+// Commerce must not confirm on it either.
+func TestAChargeWithoutADirectAnswerIsPaymentUnknown(t *testing.T) {
+	redirect := func(status int) func(string) http.HandlerFunc {
+		return func(target string) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, target+r.URL.RequestURI(), status)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		charge func(target string) http.HandlerFunc
+	}{
+		{"redirect 307", redirect(http.StatusTemporaryRedirect)},
+		{"redirect 302", redirect(http.StatusFound)},
+		{"cut 200 body", func(string) http.HandlerFunc {
+			return func(w http.ResponseWriter, _ *http.Request) {
+				cutAnswer(w, http.StatusOK, `{"status":"captured"}`)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, ctx := exchangeAPIDB(t)
+			target := newRecordingServerAnswering(t, http.StatusBadRequest,
+				`{"error":"invalid payment token","code":"invalid_payment_token"}`)
+			payments, inventory := tokenRefusalStubs(t, checkoutAnswers{charge: tc.charge(target.URL)})
+			srv := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok").
+				WithPaymentsToken(wiringPaymentsTok)
+			call := tokenRefusalRoutes()[0].prepare(t, db, ctx)
+
+			key := "charge-unknown-" + uuid.NewString()
+			rec := call.post(srv.Router(nil, true), key)
+			assertPendingCheckout(t, db, ctx, rec, call.reservation, "payment_unknown")
+			if got := target.received(); len(got) != 0 {
+				t.Errorf("the redirect target received %d request(s) with tokens %q, want 0", len(got), got)
+			}
+			if order, _ := tokenRefusalState(t, db, ctx, call.reservation); order != "payment_unknown" {
+				t.Errorf("order status = %q, want payment_unknown", order)
+			}
+			if rel, conf := inventory.count("release"), inventory.count("confirm"); rel != 0 || conf != 0 {
+				t.Errorf("inventory releases/confirms = %d/%d, want 0/0 on an unknown charge", rel, conf)
+			}
+			if got := payments.count("fact:order.failed"); got != 0 {
+				t.Errorf("payments received %d order.failed fact(s), want 0", got)
+			}
+			charges := payments.headersOf("charges")
+			if len(charges) != 1 {
+				t.Fatalf("payments received %d charges, want 1", len(charges))
+			}
+			if got := charges[0].Get("Idempotency-Key"); got != key {
+				t.Errorf("charge Idempotency-Key = %q, want the checkout key %q", got, key)
+			}
+			if got := charges[0].Get("X-Internal-Token"); got != wiringPaymentsTok {
+				t.Errorf("charge X-Internal-Token = %q, want the payments credential", got)
+			}
+		})
+	}
+}
+
+// assertPendingCheckout checks a 202 that names the order and `status`, and carries no code.
+func assertPendingCheckout(t *testing.T, db *sql.DB, ctx context.Context, rec *httptest.ResponseRecorder, reservation uuid.UUID, status string) {
+	t.Helper()
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode checkout answer %d %s: %v", rec.Code, rec.Body.String(), err)
+	}
+	var orderID string
+	if err := db.QueryRowContext(ctx, `SELECT id::text FROM orders WHERE reservation_id=$1`, reservation).Scan(&orderID); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasCode := body["code"]; rec.Code != http.StatusAccepted || body["status"] != status || body["order_id"] != orderID || hasCode {
+		t.Errorf("checkout = %d %s, want 202 status=%s order_id=%s and no code", rec.Code, rec.Body.String(), status, orderID)
+	}
+}
+
+// checkoutAnswers replaces the default answers of tokenRefusalStubs. A nil field keeps the default.
+type checkoutAnswers struct {
+	charge, release http.HandlerFunc
+}
+
 // tokenRefusalStubs builds the payments stub that refuses every token and the inventory stub
 // that honours a release. After a 200 release, a finalize answers 409 "hold expired", as the
-// real Inventory refuses a released claim (D12). release, when not nil, answers the release
-// instead, and that answer does not count as a release that happened.
-func tokenRefusalStubs(t *testing.T, release func(http.ResponseWriter)) (payments, inventory *countingStub) {
+// real Inventory refuses a released claim (D12). An answer in `with` replaces the default one,
+// and a replaced release does not count as a release that happened.
+func tokenRefusalStubs(t *testing.T, with checkoutAnswers) (payments, inventory *countingStub) {
 	t.Helper()
 	payments = newCountingStub(t, func(c *countingStub, w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if strings.HasSuffix(r.URL.Path, "/internal/charges") {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/internal/charges"):
 			c.hit("charges")
+			c.keepHeaders("charges", r)
+			if with.charge != nil {
+				with.charge(w, r)
+				return
+			}
 			// Payments' own provider-neutral refusal, verbatim.
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":"invalid payment token"}`))
 			return
+		case strings.HasSuffix(r.URL.Path, "/internal/facts"):
+			c.hit("fact:" + bodyField(r, "fact_type"))
 		}
 		_, _ = w.Write([]byte(`{}`))
 	})
@@ -483,11 +640,13 @@ func tokenRefusalStubs(t *testing.T, release func(http.ResponseWriter)) (payment
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/release"):
 			c.hit("release")
-			if release != nil {
-				release(w)
+			if with.release != nil {
+				with.release(w, r)
 				return
 			}
 			c.hit("released")
+		case strings.HasSuffix(r.URL.Path, "/confirm"):
+			c.hit("confirm")
 		case strings.HasSuffix(r.URL.Path, "/finalize") && c.count("released") > 0:
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusConflict)

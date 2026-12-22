@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -18,7 +19,7 @@ import (
 const wiringPaymentsTok = "payments-credential-for-wiring-0123456789"
 
 // recordingServer counts the requests it receives and the X-Internal-Token each carried, and
-// answers every request with `body`.
+// gives every request the same answer.
 type recordingServer struct {
 	*httptest.Server
 	mu     sync.Mutex
@@ -27,16 +28,31 @@ type recordingServer struct {
 
 func newRecordingServer(t *testing.T, body string) *recordingServer {
 	t.Helper()
+	return newRecordingServerAnswering(t, http.StatusOK, body)
+}
+
+func newRecordingServerAnswering(t *testing.T, status int, body string) *recordingServer {
+	t.Helper()
 	rs := &recordingServer{}
 	rs.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rs.mu.Lock()
 		rs.tokens = append(rs.tokens, r.Header.Get("X-Internal-Token"))
 		rs.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(rs.Close)
 	return rs
+}
+
+// cutAnswer declares a longer body than it writes, so net/http closes the connection inside
+// the body. `written` can be a complete JSON value: only the transport can see the cut.
+func cutAnswer(w http.ResponseWriter, status int, written string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(written)+10))
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(written))
 }
 
 func (rs *recordingServer) received() []string {

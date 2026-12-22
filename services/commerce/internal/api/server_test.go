@@ -301,6 +301,35 @@ func TestConvertOperationalForwardsSlotPreconditionToInventory(t *testing.T) {
 	}
 }
 
+// A redirect from Inventory is not an answer (TKT-589): the conversion takes the arm of a
+// transport error, and the redirect target gets no request. The target answers a refusal that
+// the handler would otherwise pass on.
+func TestConvertOperationalRefusesAnInventoryRedirect(t *testing.T) {
+	const org = "00000000-0000-0000-0000-000000000001"
+	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"00000000-0000-0000-0000-000000000002","organizer_id":"` + org + `","performance_id":"00000000-0000-0000-0000-000000000009","price":{"amount":2500,"currency":"EUR"}}`))
+	}))
+	defer catalog.Close()
+	target := newRecordingServerAnswering(t, http.StatusNotFound, `{"error":"not found"}`)
+	inventory := redirectingAccess(t, http.StatusFound, target.URL)
+
+	s := newTestServer(nil, http.DefaultClient, catalog.URL, inventory.URL, "", "secret")
+	body := `{"organizer_id":"` + org + `","ticket_type_id":"00000000-0000-0000-0000-000000000002","quantity":1,"actor":"staff:amy","reason":"walk-up"}`
+	req := httptest.NewRequest(http.MethodPost, "/internal/operational-holds/00000000-0000-0000-0000-000000000003/convert", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", "k")
+	req.Header.Set("X-Internal-Token", "secret")
+	res := httptest.NewRecorder()
+	s.Router(nil, true).ServeHTTP(res, req)
+	if got := strings.TrimSpace(res.Body.String()); res.Code != http.StatusConflict || got != `{"error":"inventory unavailable"}` {
+		t.Errorf("conversion after a redirect = %d %s, want 409 inventory unavailable", res.Code, got)
+	}
+	if got := target.received(); len(got) != 0 {
+		t.Errorf("the redirect target received %d request(s) with tokens %q, want 0", len(got), got)
+	}
+}
+
 func TestConvertOperationalReplayJudgedByChildLifecycle(t *testing.T) {
 	// The guard must key on the child's status, not its timestamp: a confirmed claim
 	// keeps its elapsed expires_at forever (409 would instruct a double carve), and a

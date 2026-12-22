@@ -29,7 +29,8 @@ import (
 
 // RedirectError is a 3xx answer. The request was not repeated anywhere else.
 type RedirectError struct {
-	// Peer names the service in the refusal, for example "payments".
+	// Peer names the service in the refusal, for example "payments". It can also hold a
+	// credential kind, for example "internal service", when the caller knows only that.
 	Peer   string
 	Status int
 }
@@ -43,7 +44,13 @@ func (e *RedirectError) Error() string {
 type Request struct {
 	Peer        string
 	Method, URL string
-	Credential  string
+	// Credential is sent even when it is empty: the peer then refuses the call, and a missing
+	// secret does not look like a public call.
+	Credential string
+	// NoCredential sends no internal-token header. Send refuses it beside a Credential.
+	NoCredential bool
+	// IdempotencyKey is sent as Idempotency-Key when it is not empty.
+	IdempotencyKey string
 	// JSONBody is sent with Content-Type application/json. Nil sends no body.
 	JSONBody []byte
 	// MaxBody bounds the response body in bytes.
@@ -54,6 +61,9 @@ type Request struct {
 // the body of every answer that is not a 3xx. A 3xx is a *RedirectError, and its body is not read.
 // A body longer than r.MaxBody is httpx.ErrResponseTooLarge.
 func Send(ctx context.Context, client *http.Client, r Request) (int, []byte, error) {
+	if r.NoCredential && r.Credential != "" {
+		return 0, nil, fmt.Errorf("%s call names both a credential and no credential", r.Peer)
+	}
 	var body io.Reader
 	if r.JSONBody != nil {
 		body = bytes.NewReader(r.JSONBody)
@@ -65,7 +75,12 @@ func Send(ctx context.Context, client *http.Client, r Request) (int, []byte, err
 	if r.JSONBody != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set(httpx.InternalToken, r.Credential)
+	if r.IdempotencyKey != "" {
+		req.Header.Set("Idempotency-Key", r.IdempotencyKey)
+	}
+	if !r.NoCredential {
+		req.Header.Set(httpx.InternalToken, r.Credential)
+	}
 	once := *client
 	once.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := once.Do(req)

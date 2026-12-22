@@ -26,15 +26,16 @@ import (
 
 	"github.com/google/uuid"
 
+	"ticketing/services/commerce/internal/peercred"
 	commercestore "ticketing/services/commerce/internal/store"
 )
 
 // Caller performs a service-to-service HTTP call. A function rather than an interface so
 // the API server can pass its existing `call` method unchanged — the transport, its
-// timeouts and its internal-token handling stay in one place. Identical to refunds.Caller
+// timeouts and its token values stay in one place. Identical to refunds.Caller
 // by construction: the sweep's lease is sized from that transport's timeout, so the two
 // must not drift.
-type Caller func(ctx context.Context, method, url, key string, in any, internal bool) (int, []byte, error)
+type Caller func(ctx context.Context, method, url, key string, in any, kind peercred.Kind) (int, []byte, error)
 
 // Service discharges exchange capacity obligations.
 type Service struct {
@@ -72,7 +73,7 @@ func (s *Service) DriveExchange(ctx context.Context, ex commercestore.ExchangeSw
 	}
 	code, _, err := s.call(ctx, http.MethodPost,
 		fmt.Sprintf("%s/internal/holds/%s/refund-capacity", s.inventoryURL, ex.SourceHoldID), "",
-		map[string]any{"organizer_id": ex.OrganizerID, "refund_id": ex.ID, "quantity": ex.Quantity}, true)
+		map[string]any{"organizer_id": ex.OrganizerID, "refund_id": ex.ID, "quantity": ex.Quantity}, peercred.Internal)
 	if err != nil || code != http.StatusOK {
 		slog.Default().WarnContext(ctx, "exchange capacity not returned; left outstanding",
 			"exchange_id", ex.ID, "hold_id", ex.SourceHoldID, "status", code, "err", err)

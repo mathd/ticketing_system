@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -24,8 +23,10 @@ import (
 	apispec "ticketing/services/commerce/api"
 	"ticketing/services/commerce/internal/accessadmission"
 	commerceevents "ticketing/services/commerce/internal/events"
+	"ticketing/services/commerce/internal/exactcall"
 	"ticketing/services/commerce/internal/exchanges"
 	"ticketing/services/commerce/internal/exchangeunwind"
+	"ticketing/services/commerce/internal/peercred"
 	"ticketing/services/commerce/internal/refunds"
 	commercestore "ticketing/services/commerce/internal/store"
 	"ticketing/shared/contract"
@@ -50,14 +51,11 @@ type Server struct {
 	// PUBLIC keys (TKT-287). It can check an assertion and cannot mint one. Nil
 	// refuses every staff operation.
 	organizerAssertions *organizerassertion.Verifier
-	// paymentsToken opens payments' internal surface, and ONLY payments'
-	// (ai-review S8). `token` above still opens catalog's and inventory's; the
-	// money surface was split off it because one value shared by five services
-	// meant a compromise anywhere reached charge, void and refund.
-	//
-	// Empty falls back to `token`. main.go always supplies the dedicated value;
-	// tests may omit it when the destination does not matter.
-	paymentsToken string
+	// tokens holds the credentials that `call` sends. Each call site names its kind (ADR-090).
+	// Payments has its own credential because one value shared by five services meant a
+	// compromise anywhere reached charge, void and refund (ai-review S8). `token` above is the
+	// shared internal value that the inbound checks read.
+	tokens peercred.Tokens
 	// The HMAC key for customer checkout assertions (TKT-221); see assertion.go.
 	// Commerce-only, and main.go refuses to start when it equals either other
 	// credential.
@@ -147,7 +145,7 @@ func New(config ServerConfig) *Server {
 		accessURL:       strings.TrimSuffix(config.AccessURL, "/"),
 		publicURL:       strings.TrimSuffix(config.PublicURL, "/"),
 		token:           config.InternalToken,
-		paymentsToken:   config.PaymentsToken,
+		tokens:          peercred.NewTokens(config.InternalToken, config.PaymentsToken),
 		staffWriteToken: config.StaffWriteToken,
 		assertionKey:    customerAssertionKey(config.CustomerAssertionKey),
 		publisher:       config.Publisher,
@@ -156,31 +154,12 @@ func New(config ServerConfig) *Server {
 	s.organizerAssertions = config.OrganizerAssertions
 	// Both Access admission reads (the exchange's pre-money check and the replacement refund
 	// guard) use one caller that names the internal token and never follows a redirect
-	// (TKT-498, R2-2, RA2-1). `call` would pick the token from the URL prefix and follow 3xx.
+	// (TKT-498, R2-2, RA2-1).
 	s.accessAdmission = accessadmission.NewCaller(config.Client, config.InternalToken)
 	s.refunds = refunds.New(config.DB, s.call, s.accessAdmission, s.paymentsURL, s.accessURL, s.inventoryURL)
 	s.exchanges = exchanges.New(config.DB, exchanges.Caller(s.call), s.inventoryURL)
 	s.limiters = newCustomerLimiters(nil)
 	return s
-}
-
-// internalTokenFor picks the credential the destination accepts.
-//
-// Decided from the URL rather than at the call site, and that is deliberate:
-// `call` has seventeen callers across four files, several of which reach two
-// different services from adjacent lines. A per-call-site choice would be
-// seventeen chances to send the wrong credential, and the failure — the shared
-// token presented to payments — is a 401 on the money path, discovered in
-// production. One rule, applied once, cannot drift.
-//
-// Prefix match against the CONFIGURED payments base URL, which is the same
-// trimmed string every payments call is built from (s.paymentsURL + "/internal/…"),
-// so the match and the request cannot disagree.
-func (s *Server) internalTokenFor(url string) string {
-	if s.paymentsToken != "" && s.paymentsURL != "" && strings.HasPrefix(url, s.paymentsURL) {
-		return s.paymentsToken
-	}
-	return s.token
 }
 
 // lim returns the rate limiters, building the real ones on first use if the
@@ -370,33 +349,23 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	}
 	return true
 }
-func (s *Server) call(ctx context.Context, method, url, key string, in any, internal bool) (int, []byte, error) {
-	var body io.Reader
+
+// call sends one request to another service. kind names the credential, and an unset kind sends
+// nothing. A redirect, a cut body and an oversize body are errors, never an answer of the peer
+// (ADR-090), so each caller must check the error before the status.
+func (s *Server) call(ctx context.Context, method, url, key string, in any, kind peercred.Kind) (int, []byte, error) {
+	req := exactcall.Request{Peer: kind.String(), Method: method, URL: url, IdempotencyKey: key, MaxBody: maxUpstreamResponseBytes}
 	if in != nil {
-		b, e := json.Marshal(in)
-		if e != nil {
-			return 0, nil, e
+		body, err := json.Marshal(in)
+		if err != nil {
+			return 0, nil, err
 		}
-		body = bytes.NewReader(b)
+		req.JSONBody = body
 	}
-	req, e := http.NewRequestWithContext(ctx, method, url, body)
-	if e != nil {
-		return 0, nil, e
+	if err := s.tokens.Authorize(&req, kind); err != nil {
+		return 0, nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if key != "" {
-		req.Header.Set("Idempotency-Key", key)
-	}
-	if internal {
-		req.Header.Set("X-Internal-Token", s.internalTokenFor(url))
-	}
-	resp, e := s.client.Do(req)
-	if e != nil {
-		return 0, nil, e
-	}
-	defer func() { _ = resp.Body.Close() }()
-	out, e := httpx.ReadResponseBody(resp.Body, maxUpstreamResponseBytes)
-	return resp.StatusCode, out, e
+	return exactcall.Send(ctx, s.client, req)
 }
 
 // maxUpstreamResponseBytes bounds a sibling service's response body. The client's
@@ -635,8 +604,8 @@ func addSellerScope(body map[string]any, scope *partnerScope) {
 	body["reseller_id"] = scope.ResellerID
 }
 
-// holdEndpoint picks WHICH inventory hold route a request goes to, and returns whether
-// it must be called as an internal service (TKT-246, ai-review pass 3).
+// holdEndpoint picks WHICH inventory hold route a request goes to, and returns the credential
+// kind of that route (TKT-246, ai-review pass 3).
 //
 // A hold naming a reseller goes to `/internal/holds`, with the service credential. The
 // public `POST /holds` does not accept `reseller_id` at all — its contract refuses the
@@ -647,11 +616,11 @@ func addSellerScope(body map[string]any, scope *partnerScope) {
 // Returned as a pair rather than set at each call site: there are three GA hold paths
 // (first attempt, persisted replay, exchange target), and the previous two rounds of
 // this ticket were both defects of one path being updated and the others not.
-func holdEndpoint(base string, body map[string]any) (string, bool) {
+func holdEndpoint(base string, body map[string]any) (string, peercred.Kind) {
 	if _, named := body["reseller_id"]; named {
-		return base + "/internal/holds", true
+		return base + "/internal/holds", peercred.Internal
 	}
-	return base + "/holds", false
+	return base + "/holds", peercred.None
 }
 
 // publicGASoldOut reports whether inventory refused a PUBLIC GA hold as a sellout
@@ -898,11 +867,11 @@ func (s *Server) reserveWithScope(w http.ResponseWriter, r *http.Request, scope 
 					"ticket_type_id": pin.ticket, "seat_identities": pinnedSeats,
 					"unit_amount": pin.unit, "currency": pin.currency}
 			}
-			replayURL, replayInternal := holdEndpoint(s.inventoryURL, replayBody)
+			replayURL, replayKind := holdEndpoint(s.inventoryURL, replayBody)
 			if len(pinnedSeats) > 0 {
-				replayURL, replayInternal = seatedReplayURL, false
+				replayURL, replayKind = seatedReplayURL, peercred.None
 			}
-			code, body, err := s.call(r.Context(), http.MethodPost, replayURL, key, replayBody, replayInternal)
+			code, body, err := s.call(r.Context(), http.MethodPost, replayURL, key, replayBody, replayKind)
 			if err != nil || (code != 200 && code != 201) {
 				if len(pinnedSeats) > 0 {
 					seatedInventoryRefusal(w, err, code, body, pinnedSeats)
@@ -1021,11 +990,11 @@ func (s *Server) reserveWithScope(w http.ResponseWriter, r *http.Request, scope 
 			"unit_amount": o.Price.Amount, "currency": o.Price.Currency}
 	}
 	// A reseller-bearing hold goes to the INTERNAL route, with the service credential.
-	holdURL, holdInternal := holdEndpoint(s.inventoryURL, holdBody)
+	holdURL, holdKind := holdEndpoint(s.inventoryURL, holdBody)
 	if in.seated() {
-		holdURL, holdInternal = seatedHoldURL, false
+		holdURL, holdKind = seatedHoldURL, peercred.None
 	}
-	code, body, err := s.call(r.Context(), http.MethodPost, holdURL, key, holdBody, holdInternal)
+	code, body, err := s.call(r.Context(), http.MethodPost, holdURL, key, holdBody, holdKind)
 	if err != nil || (code != 200 && code != 201) {
 		if in.seated() {
 			seatedInventoryRefusal(w, err, code, body, in.canonicalSeatSet())
@@ -1447,7 +1416,7 @@ func (s *Server) fact(ctx context.Context, x reservation, order uuid.UUID, typ s
 	if e := s.db.QueryRowContext(ctx, `SELECT occurred_at FROM order_facts WHERE fact_id=$1`, fid).Scan(&occurred); e != nil {
 		return e
 	}
-	code, _, e := s.call(ctx, http.MethodPost, s.paymentsURL+"/internal/facts", "", map[string]any{"fact_id": fid, "organizer_id": x.OrganizerID, "fact_type": typ, "buyer_id": x.BuyerID, "amount": x.Amount, "currency": x.Currency, "occurred_at": occurred, "payload": map[string]string{"order_id": order.String()}}, true)
+	code, _, e := s.call(ctx, http.MethodPost, s.paymentsURL+"/internal/facts", "", map[string]any{"fact_id": fid, "organizer_id": x.OrganizerID, "fact_type": typ, "buyer_id": x.BuyerID, "amount": x.Amount, "currency": x.Currency, "occurred_at": occurred, "payload": map[string]string{"order_id": order.String()}}, peercred.Payments)
 	if e != nil || code != 200 {
 		return errors.New("journal unavailable")
 	}
@@ -1959,7 +1928,7 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 		write(w, 503, map[string]string{"error": "journal unavailable"})
 		return
 	}
-	code, _, err := s.call(r.Context(), http.MethodPost, fmt.Sprintf("%s/internal/holds/%s/finalize?organizer_id=%s", s.inventoryURL, x.HoldID, x.OrganizerID), "", nil, true)
+	code, _, err := s.call(r.Context(), http.MethodPost, fmt.Sprintf("%s/internal/holds/%s/finalize?organizer_id=%s", s.inventoryURL, x.HoldID, x.OrganizerID), "", nil, peercred.Internal)
 	if err != nil || code != 200 {
 		write(w, 409, map[string]string{"error": "hold expired"})
 		return
@@ -1990,7 +1959,7 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 		return
 	}
 	charge := map[string]any{"order_id": order, "organizer_id": x.OrganizerID, "buyer_id": x.BuyerID, "amount": x.Amount, "currency": x.Currency, "payment_token": in.PaymentToken, "settlement": plan}
-	code, body, err := s.call(r.Context(), http.MethodPost, s.paymentsURL+"/internal/charges", key, charge, true)
+	code, body, err := s.call(r.Context(), http.MethodPost, s.paymentsURL+"/internal/charges", key, charge, peercred.Payments)
 	if err != nil {
 		if !s.markUnknown(r.Context(), x.ID, order) && s.answerRecovered(r.Context(), w, x, order) {
 			return
@@ -2036,7 +2005,7 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 	// The 400 body carries no order_id: the checkout Error schema is `additionalProperties:
 	// false`, so an extra field is rewritten to a 500 by ADR-028's response validator.
 	if code == http.StatusBadRequest {
-		releaseCode, _, releaseErr := s.call(r.Context(), http.MethodPost, fmt.Sprintf("%s/internal/holds/%s/release?organizer_id=%s", s.inventoryURL, x.HoldID, x.OrganizerID), "", nil, true)
+		releaseCode, _, releaseErr := s.call(r.Context(), http.MethodPost, fmt.Sprintf("%s/internal/holds/%s/release?organizer_id=%s", s.inventoryURL, x.HoldID, x.OrganizerID), "", nil, peercred.Internal)
 		if releaseErr != nil || releaseCode != 200 {
 			slog.Default().WarnContext(r.Context(), "release after invalid payment token",
 				"order_id", order, "status", releaseCode, "err", releaseErr)
@@ -2047,7 +2016,7 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 		return
 	}
 	if code == 402 || code == 408 {
-		releaseCode, _, releaseErr := s.call(r.Context(), http.MethodPost, fmt.Sprintf("%s/internal/holds/%s/release?organizer_id=%s", s.inventoryURL, x.HoldID, x.OrganizerID), "", nil, true)
+		releaseCode, _, releaseErr := s.call(r.Context(), http.MethodPost, fmt.Sprintf("%s/internal/holds/%s/release?organizer_id=%s", s.inventoryURL, x.HoldID, x.OrganizerID), "", nil, peercred.Internal)
 		if releaseErr != nil || releaseCode != 200 {
 			write(w, 202, map[string]any{"order_id": order, "status": "release_pending"})
 			return
@@ -2092,7 +2061,7 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 // It writes the response itself, like the rest of executeCheckout, and returns nothing: every
 // exit is a terminal answer to the buyer.
 func (s *Server) completeCheckout(w http.ResponseWriter, r *http.Request, x reservation, order uuid.UUID) {
-	code, _, err := s.call(r.Context(), http.MethodPost, fmt.Sprintf("%s/internal/holds/%s/confirm?organizer_id=%s", s.inventoryURL, x.HoldID, x.OrganizerID), "", nil, true)
+	code, _, err := s.call(r.Context(), http.MethodPost, fmt.Sprintf("%s/internal/holds/%s/confirm?organizer_id=%s", s.inventoryURL, x.HoldID, x.OrganizerID), "", nil, peercred.Internal)
 	if err != nil || code != 200 {
 		res, execErr := s.db.ExecContext(r.Context(), `UPDATE orders SET status='confirmation_pending',updated_at=now() WHERE id=$1 AND status IN ('created','payment_unknown','confirmation_pending')`, order)
 		if execErr == nil {
@@ -2179,7 +2148,7 @@ func (s *Server) staffSale(w http.ResponseWriter, r *http.Request, invPrefix, in
 		write(w, 400, map[string]string{"error": "invalid conversion request"})
 		return
 	}
-	code, body, err := s.call(r.Context(), http.MethodGet, s.catalogURL+"/internal/ticket-types/"+in.TicketTypeID.String(), "", nil, true)
+	code, body, err := s.call(r.Context(), http.MethodGet, s.catalogURL+"/internal/ticket-types/"+in.TicketTypeID.String(), "", nil, peercred.Internal)
 	if err != nil || code != 200 {
 		write(w, 409, map[string]string{"error": "unknown ticket type"})
 		return
@@ -2193,7 +2162,7 @@ func (s *Server) staffSale(w http.ResponseWriter, r *http.Request, invPrefix, in
 	// transaction: a mismatch rejects with the operational hold untouched, instead of
 	// discovering it after the carve has committed.
 	convBody := map[string]any{"organizer_id": in.OrganizerID, "slot_id": o.PerformanceID, "quantity": in.Quantity, "ticket_type_id": in.TicketTypeID, "unit_amount": o.Price.Amount, "currency": o.Price.Currency, "actor": in.Actor, "reason": in.Reason}
-	code, body, err = s.call(r.Context(), http.MethodPost, s.inventoryURL+invPrefix+sourceID.String()+invAction, key, convBody, true)
+	code, body, err = s.call(r.Context(), http.MethodPost, s.inventoryURL+invPrefix+sourceID.String()+invAction, key, convBody, peercred.Internal)
 	if err != nil {
 		write(w, 409, map[string]string{"error": "inventory unavailable"})
 		return

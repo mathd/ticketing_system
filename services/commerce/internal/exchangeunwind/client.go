@@ -5,9 +5,9 @@ package exchangeunwind
 // Deliberately its own type rather than a method set bolted onto `recovery.HTTPClients`:
 // that type carries Void, Refund and the inventory surface, and the whole point of this
 // package's port is that the unwind holds nothing capable of moving money. The HTTP
-// mechanics below are the same shape as `recovery/clients.go`'s — one decode, no trailing
-// content, credential chosen by destination — because those were learned from three review
-// passes there and re-deriving them would be how they get lost.
+// mechanics below have the same shape as `recovery/clients.go`'s — one decode, no trailing
+// content — because those were learned from three review passes there and re-deriving them
+// would be how they get lost. The constructor names the credential.
 
 import (
 	"context"

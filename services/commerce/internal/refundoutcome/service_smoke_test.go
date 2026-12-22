@@ -20,6 +20,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"ticketing/services/commerce/internal/bulkrefund"
+	"ticketing/services/commerce/internal/peercred"
 	"ticketing/services/commerce/internal/refunds"
 	"ticketing/services/commerce/internal/reversal"
 	"ticketing/services/commerce/internal/store"
@@ -321,7 +322,7 @@ type recordingCaller struct {
 	accessFailures int
 }
 
-func (c *recordingCaller) call(_ context.Context, method, u, _ string, in any, _ bool) (int, []byte, error) {
+func (c *recordingCaller) call(_ context.Context, method, u, _ string, in any, _ peercred.Kind) (int, []byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	body, _ := json.Marshal(in)
@@ -341,6 +342,11 @@ func (c *recordingCaller) call(_ context.Context, method, u, _ string, in any, _
 		return 200, []byte(`{}`), nil
 	}
 	return 500, nil, nil
+}
+
+// admission is the same transport as an accessadmission.Caller, which has its own signature.
+func (c *recordingCaller) admission(ctx context.Context, method, u, key string, in any, _ bool) (int, []byte, error) {
+	return c.call(ctx, method, u, key, in, peercred.Internal)
 }
 
 func (c *recordingCaller) matching(substrings ...string) []string {
@@ -392,7 +398,7 @@ func TestOutsideCompletionIsReversedAndABulkRerunReportsAlreadyRefunded(t *testi
 	pending := bindStaffRefund(t, ctx, db, other, "ordinary-pending", 1)
 
 	caller := &recordingCaller{watchOrder: s.order}
-	svcRefunds := refunds.New(db, caller.call, caller.call, "http://payments.test", "http://access.test", "http://inventory.test")
+	svcRefunds := refunds.New(db, caller.call, caller.admission, "http://payments.test", "http://access.test", "http://inventory.test")
 	bulkKeyRefund := store.RefundID(org, store.CancellationRefundKey(slot, s.order))
 
 	// The first bulk run: the provider fails the refund terminally.

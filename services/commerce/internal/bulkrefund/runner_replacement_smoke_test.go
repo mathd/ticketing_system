@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"ticketing/services/commerce/internal/peercred"
 	"ticketing/services/commerce/internal/refunds"
 	"ticketing/services/commerce/internal/store"
 )
@@ -32,7 +33,7 @@ type replacementTransport struct {
 	calls  []string
 }
 
-func (c *replacementTransport) call(_ context.Context, method, u, _ string, in any, _ bool) (int, []byte, error) {
+func (c *replacementTransport) call(_ context.Context, method, u, _ string, in any, _ peercred.Kind) (int, []byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	body, _ := json.Marshal(in)
@@ -44,6 +45,11 @@ func (c *replacementTransport) call(_ context.Context, method, u, _ string, in a
 		return 200, []byte(`{"status":"refunded","fact_id":"` + uuid.NewString() + `","amount":3000,"currency":"EUR","replay":false}`), nil
 	}
 	return 200, []byte(`{}`), nil
+}
+
+// admission is the same transport as an accessadmission.Caller, which has its own signature.
+func (c *replacementTransport) admission(ctx context.Context, method, u, key string, in any, _ bool) (int, []byte, error) {
+	return c.call(ctx, method, u, key, in, peercred.Internal)
 }
 
 func (c *replacementTransport) matching(prefix string) []string {
@@ -136,7 +142,7 @@ func TestBulkRefundOfAnUnissuedReplacementNeverReachesPayments(t *testing.T) {
 	f := seedSettledReplacement(t, ctx, db)
 	cancelTargetSlot(t, ctx, db, f)
 	transport := &replacementTransport{issued: 0}
-	refunder := refunds.New(db, transport.call, transport.call, "http://payments.test", "http://access.test", "http://inventory.test")
+	refunder := refunds.New(db, transport.call, transport.admission, "http://payments.test", "http://access.test", "http://inventory.test")
 	New(DBStore{DB: db}, refunder, time.Minute, 10, time.Minute).RunOnce(ctx)
 
 	if calls := transport.matching("POST http://payments.test"); len(calls) != 0 {
@@ -182,7 +188,7 @@ func TestTheLongestBulkRefundPathFitsTheCallBudget(t *testing.T) {
 	f := seedSettledReplacement(t, ctx, db)
 	cancelTargetSlot(t, ctx, db, f)
 	transport := &replacementTransport{issued: 2}
-	refunder := refunds.New(db, transport.call, transport.call, "http://payments.test", "http://access.test", "http://inventory.test")
+	refunder := refunds.New(db, transport.call, transport.admission, "http://payments.test", "http://access.test", "http://inventory.test")
 	New(DBStore{DB: db}, refunder, time.Minute, 10, time.Minute).RunOnce(ctx)
 
 	var got []string
@@ -233,7 +239,7 @@ func TestBulkRefundOfAReplacementAfterTheAbandonmentReservationIsNotRefundable(t
 	}
 	cancelTargetSlot(t, ctx, db, f)
 	transport := &replacementTransport{issued: 2}
-	refunder := refunds.New(db, transport.call, transport.call, "http://payments.test", "http://access.test", "http://inventory.test")
+	refunder := refunds.New(db, transport.call, transport.admission, "http://payments.test", "http://access.test", "http://inventory.test")
 	New(DBStore{DB: db}, refunder, time.Minute, 10, time.Minute).RunOnce(ctx)
 
 	if calls := transport.matching(""); len(calls) != 0 {
@@ -287,7 +293,7 @@ func TestBulkVoidOfACompedReplacementAfterTheAbandonmentReservationIsRefused(t *
 			}
 			cancelTargetSlot(t, ctx, db, f)
 			transport := &replacementTransport{issued: 0}
-			refunder := refunds.New(db, transport.call, transport.call, "http://payments.test", "http://access.test", "http://inventory.test")
+			refunder := refunds.New(db, transport.call, transport.admission, "http://payments.test", "http://access.test", "http://inventory.test")
 			New(DBStore{DB: db}, refunder, time.Minute, 10, time.Minute).RunOnce(ctx)
 
 			if calls := transport.matching(""); len(calls) != 0 {

@@ -92,6 +92,8 @@ type countingStub struct {
 
 	mu     sync.Mutex
 	counts map[string]int
+	// headers keeps the headers of each request noted with keepHeaders, by name.
+	headers map[string][]http.Header
 	// chargeToken is the payment token of the most recent charge submission (TKT-301).
 	chargeToken string
 	// onCharge runs INSIDE the charge handler, before it answers. It is how a test observes
@@ -105,6 +107,18 @@ func (c *countingStub) hit(name string) int {
 	defer c.mu.Unlock()
 	c.counts[name]++
 	return c.counts[name]
+}
+
+func (c *countingStub) keepHeaders(name string, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.headers[name] = append(c.headers[name], r.Header.Clone())
+}
+
+func (c *countingStub) headersOf(name string) []http.Header {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]http.Header(nil), c.headers[name]...)
 }
 
 // noteChargeToken records the payment token of the most recent charge, so a test can assert
@@ -141,7 +155,7 @@ func (c *countingStub) count(name string) int {
 
 func newCountingStub(t *testing.T, h func(*countingStub, http.ResponseWriter, *http.Request)) *countingStub {
 	t.Helper()
-	c := &countingStub{counts: map[string]int{}}
+	c := &countingStub{counts: map[string]int{}, headers: map[string][]http.Header{}}
 	c.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h(c, w, r)
 	}))

@@ -29,8 +29,8 @@ import (
 	"ticketing/services/commerce/internal/exactcall"
 )
 
-// Caller performs one service-to-service HTTP call. It is the shape of the Commerce server's
-// `call` method and of refunds.Caller, so each caller passes its own transport and token.
+// Caller performs one service-to-service HTTP call with the internal token. NewCaller builds the
+// production one. It is not refunds.Caller, whose last parameter names a credential kind.
 type Caller func(ctx context.Context, method, url, key string, in any, internal bool) (int, []byte, error)
 
 // maxAnswerBytes bounds one admission answer, which is two short fields.

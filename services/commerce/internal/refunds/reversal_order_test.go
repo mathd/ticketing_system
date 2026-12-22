@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"ticketing/services/commerce/internal/peercred"
 	commercestore "ticketing/services/commerce/internal/store"
 )
 
@@ -42,7 +43,7 @@ type legRecorder struct {
 	fail              map[string]int // url substring -> status to answer with
 }
 
-func (l *legRecorder) call(_ context.Context, _, url, _ string, _ any, _ bool) (int, []byte, error) {
+func (l *legRecorder) call(_ context.Context, _, url, _ string, _ any, _ peercred.Kind) (int, []byte, error) {
 	leg := "tickets"
 	if strings.Contains(url, "refund-capacity") {
 		leg = "capacity"
@@ -55,9 +56,14 @@ func (l *legRecorder) call(_ context.Context, _, url, _ string, _ any, _ bool) (
 	return http.StatusOK, []byte(`{}`), nil
 }
 
+// admission is the same transport as an accessadmission.Caller, which has its own signature.
+func (l *legRecorder) admission(ctx context.Context, method, u, key string, in any, _ bool) (int, []byte, error) {
+	return l.call(ctx, method, u, key, in, peercred.Internal)
+}
+
 func newVoidUnderTest(t *testing.T, rec *legRecorder) (*Service, commercestore.OrderVoid) {
 	t.Helper()
-	s := New(nil, rec.call, rec.call, "http://payments", "http://access", "http://inventory")
+	s := New(nil, rec.call, rec.admission, "http://payments", "http://access", "http://inventory")
 	v := commercestore.OrderVoid{
 		ID: uuid.New(), OrderID: uuid.New(), OrganizerID: uuid.New(),
 		HoldID: uuid.New(), Quantity: 2,
@@ -161,15 +167,18 @@ func TestVoidWaitsForTheRecordedMarkerNotTheCall(t *testing.T) {
 func TestBothLegsCarryTheVoidsOwnIdentity(t *testing.T) {
 	var seen []uuid.UUID
 	rec := &legRecorder{}
-	capture := func(ctx context.Context, method, url, key string, in any, internal bool) (int, []byte, error) {
+	capture := func(ctx context.Context, method, url, key string, in any, kind peercred.Kind) (int, []byte, error) {
 		if body, ok := in.(map[string]any); ok {
 			if id, ok := body["refund_id"].(uuid.UUID); ok {
 				seen = append(seen, id)
 			}
 		}
-		return rec.call(ctx, method, url, key, in, internal)
+		return rec.call(ctx, method, url, key, in, kind)
 	}
-	s := New(nil, capture, capture, "http://payments", "http://access", "http://inventory")
+	admission := func(ctx context.Context, method, url, key string, in any, _ bool) (int, []byte, error) {
+		return capture(ctx, method, url, key, in, peercred.Internal)
+	}
+	s := New(nil, capture, admission, "http://payments", "http://access", "http://inventory")
 	v := commercestore.OrderVoid{
 		ID: uuid.New(), OrderID: uuid.New(), OrganizerID: uuid.New(),
 		HoldID: uuid.New(), Quantity: 1,
