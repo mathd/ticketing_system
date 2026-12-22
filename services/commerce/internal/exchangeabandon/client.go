@@ -90,8 +90,9 @@ func (t traceTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // send performs one request through exactcall.Send, with the peer and the credential that its
 // caller names and h's client (its Timeout and Transport included).
 //
-// It never follows a redirect: a 3xx is an error that names the peer and the status, its body is
-// not read, and every method reads it as an unresolved answer. The redirect target receives no
+// It never follows a redirect: a 3xx answer is an error that names the peer and the status, and
+// its body is not read. A 3xx whose Location cannot be parsed is a transport error from Client.Do
+// instead. Every method reads both as an unresolved answer. The redirect target receives no
 // request and no credential. The request body is encoded with encoding/json v1, so the wire bytes
 // do not change.
 func (h HTTP) send(ctx context.Context, peer, method, u, credential string, in any) (int, []byte, error) {

@@ -37,8 +37,9 @@ type Caller func(ctx context.Context, method, url, key string, in any, internal 
 const maxAnswerBytes = 64 << 10
 
 // NewCaller returns the Access caller for admission reads. It always sends internalToken as
-// X-Internal-Token, whatever the URL. A 3xx is an *exactcall.RedirectError whose body is not
-// read, so Read reports it as ErrUnavailable and the redirect target receives no request.
+// X-Internal-Token, whatever the URL. A 3xx answer is an *exactcall.RedirectError whose body is
+// not read; a 3xx whose Location cannot be parsed is a transport error from Client.Do instead.
+// Read reports both as ErrUnavailable, and the redirect target receives no request.
 // exactcall applies the rule to a copy of client on each call, so the client's other users keep
 // their own redirect policy. A nil client makes every read unavailable, and a request body is
 // refused.
