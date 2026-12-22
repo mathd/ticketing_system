@@ -14,6 +14,9 @@ Amended by **TKT-661** (2026-12-22, §Amendment below) — Payments records the 
 result of the operation, Commerce records it as the outcome of the order, and only a full charge result that
 says `captured` completes a charge.
 
+Amended by **TKT-687** (2026-12-22, §Amendment below) — a refused token gets a 400 only when Payments recorded the
+refusal. Each other refusal is a 500, and Commerce keeps the hold. The Stripe adapter refuses a token too.
+
 Enforces [ADR-032](./ADR-032-stripe-behind-the-psp-port.md) rather than amending it: ADR-032 already
 put provider semantics behind payments' port, and this records that a *different service* had
 foreclosed it. Touches the exchange lifecycle governed by
@@ -28,7 +31,8 @@ fake PSP it is one of the fakepsp tokens; for Stripe it is a PaymentMethod/Payme
 the fake wraps an unrecognised token in the **port-level** `psp.ErrInvalidToken`, and the charge
 handler answers a provider-neutral `400 {"error": "invalid payment token"}` — with a comment saying
 the wording is deliberate so a Stripe adapter can map "no such payment method" onto it. Payments
-builds a real Stripe adapter when a test key is configured.
+builds a real Stripe adapter when a test key is configured. (This paragraph describes the behaviour of
+2026-08-30. The amendments of TKT-661 and TKT-687 below give the current answers.)
 
 Two things in **commerce** made that unreachable.
 
@@ -128,7 +132,8 @@ its idempotency key and needs no new instrument, and an equal exchange moves no 
       anything, and against a real provider it could never have held. The gateway smoke suite
       asserted the old behaviour and now asserts the new one.
     - **The order carries no terminal outcome for this case, deliberately.** (Since TKT-661 this is true
-      only for a refusal without the code: see the amendment below.) Every value
+      only for a refusal without the code, and only a Payments build from before TKT-687 sends that one: see the
+      amendments below.) Every value
       `terminal_outcome` admits would be false: `declined` and `timeout` are provider answers and no
       provider saw the token, while `not_attempted` means payments bound no charge — payments binds
       the operation *before* it validates. Recording `declined` would also make the idempotent replay
@@ -138,10 +143,11 @@ its idempotency key and needs no new instrument, and an equal exchange moves no 
       `409 "hold expired"` (TKT-651). **This is a gap, not a resolution:** an invalid instrument has no
       status of its own, so an operator reading the order sees `created` with a released hold. Giving
       it one is a migration plus a contract change and belongs to its own ticket. (TKT-661 is that
-      ticket. An order whose refusal Payments did not record still shows `created`, or
-      `payment_unknown` if it was resumed.)
+      ticket. An order whose refusal Payments did not record shows `payment_unknown` and keeps its hold. With
+      a Payments build from before TKT-687 it can show `created` with a released hold.)
     - **The coded 400 is gated on a 200 Inventory release (TKT-651).** (Since TKT-661 this describes a
-      refusal without the code. For a recorded refusal, see the amendment below.) `POST /orders` and
+      refusal without the code, which only a Payments build from before TKT-687 sends. For a recorded refusal,
+      see the amendments below.) `POST /orders` and
       `POST /partners/orders` share this arm. Commerce writes
       `400 {"error":"invalid payment token","code":"invalid_payment_token"}` only after the
       Inventory release returns HTTP 200 with no error. If the release fails with a transport error,
@@ -153,15 +159,16 @@ its idempotency key and needs no new instrument, and an equal exchange moves no 
       Payments again, gets the token refusal, and Commerce re-drives the release. Without a replay,
       the `finalizing` claim stays until recovery parks the order and an operator acts.
     - **Pre-existing residuals (not closed by TKT-651).** TKT-661 closed the first one for the refusal of
-      a first attempt. The second one is TKT-687.
+      a first attempt. TKT-687 closed the second one for the exact answer that ADR-032 defines.
       - *Unresolved payments operation and recovery parking:* Payments binds an operation before
         it validates the token. When it does not record the refusal, the operation has no result, and
         the fake PSP answers `Unknown` on `Status`. Commerce does not finish the order, so the
         recovery runner claims the order, retries `Unknown` until it exhausts its attempt budget, and
         parks the row.
-      - *Stripe adapter mapping gap:* `services/payments/internal/psp/stripe.go` maps
-        `invalid_request` to `Unknown` rather than `ErrInvalidToken`, so Payments answers 500 and
-        Commerce answers `202 payment_unknown` instead of the coded 400.
+      - *Stripe adapter mapping gap (closed by TKT-687):* the Stripe adapter maps "no such payment method" to
+        `ErrInvalidToken`. Each other token problem stays `Unknown`: a method that was used before, is
+        detached, belongs to another customer or has the wrong mode. Payments then answers 500, and Commerce
+        answers `202 payment_unknown`.
 
 ## What this does NOT decide
 
@@ -176,7 +183,8 @@ Stated explicitly, because a reader could otherwise take "upgrades are handled" 
   operator handling and this ADR adds nothing.
 - **Payments' behaviour on an invalid token.** It already answers 400 and binds an operation; that
   operation's terminal state is payments' question, not commerce's, and is out of scope here. TKT-661
-  answered the question: see the amendment below.
+  answered the question, and since TKT-687 a refused token gets a 400 only when it is recorded: see the
+  amendments below.
 
 Per [ADR-021](./ADR-021-ticket-lifecycle-trail-integrity.md)'s discipline: nothing here is a
 tamper-evidence claim. This is a boundary and a refusal, both enforced by ordinary code that a writer
@@ -198,22 +206,25 @@ free order.
 **Payments records a refusal only when it proves the result of the operation.** A refusal proves that its own
 attempt had no side effect. It says nothing about an earlier attempt. So Payments resolves the operation as
 `invalid_instrument` only when the operation has no result, no provider state and no second attempt. The lease shows
-the last one: at the bind it ends exactly 30 seconds after `occurred_at`, and each later attempt moves it. The status
+the last one: at the bind it ends exactly 30 seconds after `occurred_at`. Each later charge attempt moves it later, and
+a status call moves this first value one microsecond earlier (TKT-687, [ADR-032](./ADR-032-stripe-behind-the-psp-port.md)). The status
 and one `payment.invalid_instrument` fact, with the attempted amount, are one transaction. Then:
 
 - The first answer and each replay are the same coded 400, and a replay does not call the provider.
 - `GET /internal/operations` and `GET /internal/psp/status` answer `invalid_instrument` from the record.
-- When the three conditions do not hold, Payments writes nothing and answers the 400 without a code.
+- When the three conditions do not hold, Payments writes nothing and answers 500 (TKT-687). Before TKT-687 it
+  answered a 400 without a code.
 - When the write fails, Payments answers 500. That is an ambiguous answer, not a refusal.
 
-**A refusal has two forms, and Commerce reads the body to tell them apart.**
+**A 400 has two forms, and Commerce reads the body to tell them apart.** Since TKT-687, Payments sends only the first
+one for a refused token. The second one comes from a Payments build from before TKT-687, or is another invalid request.
 
 | Body of the 400 | What it proves | What Commerce does |
 |---|---|---|
 | Exactly `{"error":"invalid payment token","code":"invalid_payment_token"}` | Payments resolved the operation as refused. No attempt under this key had a side effect. | Records `invalid_instrument`, releases, journals `order.failed` and finishes the order ([ADR-016](./ADR-016-checkout-recovery-state-machine.md), TKT-661 amendment). |
 | Any other body | This attempt was refused. An earlier attempt can have an unknown result. | Releases the hold. The order and the reservation keep their state, and recovery treats the operation as before. |
 
-The buyer gets 202 `release_pending` after a failed release in both cases. After a 200 release, a refusal without the
+The buyer gets 202 `release_pending` after a failed release in both cases. After a 200 release, a 400 without the
 code gives the coded 400 at once. A recorded refusal gives it after Payments acknowledged `order.failed` and the
 terminal write committed. If one of these two fails, the answer is 503 or the durable state of the order. A replay
 always answers from that state: the table is in ADR-016. So a buyer can also get the coded 400 when recovery finished
@@ -221,7 +232,7 @@ the order, and recovery can prove the claim absent without a 200.
 
 **The gap is closed for the refusal of a first attempt.** The order ends without an operator, unless recovery has to
 park it. An operation with no result still ends in a parked order, so the residual above stays for each refusal that
-Payments does not record. Only the fake PSP refuses a token in this form until TKT-687.
+Payments does not record. Since TKT-687, the fake PSP and the Stripe adapter both refuse a token in this form.
 
 **Only a full charge result that says `captured` completes a charge.** A Payments build that does not know a
 recorded status answers 200 with that status in the body. So a 200 is not proof of a payment. Checkout and the exchange
@@ -236,6 +247,46 @@ The Payments runbook has [the table of the build pairs and the rollback rule](..
 
 These checks constrain an honest Payments that is older or has a defect. They prove nothing against a writer who holds the
 Payments credential or the database (ADR-021).
+
+## Amendment (2026-12-22, TKT-687) — a 400 for a refused token means a recorded refusal
+
+**Payments answers a refused token with a 400 only when the refusal is the recorded result of the operation.** In every
+other case it answers 500, writes one warning with the organizer and the order, and leaves the operation as it is.
+The rule is the same for the fake PSP and for Stripe. ADR-032 gives the one answer of Stripe that is a refused token.
+
+This replaces the TKT-661 rule "write nothing and answer the 400 without a code". Commerce releases the hold on each
+400. But an earlier attempt can have moved money: its answer was lost, its key expired at Stripe, or the Stripe account
+changed. No clock and no retention value can prove that it did not, so the hold must stay.
+
+| Case | Payments | Commerce and the hold |
+|---|---|---|
+| The first charge attempt is refused | Records it, coded 400 | Releases the hold and ends the order |
+| A later attempt is refused, at any age | 500, no record | 202 `payment_unknown`, hold kept |
+| A status call reached the provider step before the refusal | 500, no record | 202 `payment_unknown`, hold kept |
+| Another attempt completed the operation during the call | 500; the next replay answers that result | 202 `payment_unknown`, hold kept |
+| The transport sent the create again | 500, no record | 202 `payment_unknown`, hold kept |
+| The write of the refusal fails | 500, one warning, and the result can be unknown | 202 `payment_unknown`, hold kept |
+
+The cost: when nothing was charged, a hold can stay until an operator reconciles the parked order.
+
+**An exchange upgrade ends in the same way as after a decline.** A recorded refusal ends its charge key, so the
+exchange stays unsettled on each repeat, and `unwind-exchange` answers `indeterminate`. TKT-704 is the resolution.
+
+**Only one Payments process runs at a time, in a deployment and in a rollback.** An older process sends a status replay
+without the mark of ADR-032, so its create could follow a recorded refusal. `compose up -d --wait payments` stops the old
+container before it starts the new one. Do not scale Payments, and do not start a second copy by hand. A deployment with
+an overlap would need the mark in every process before the mapping.
+
+**With Stripe, a rollback of Payments alone has two more rules.**
+
+- Stop Payments first, and start the target only when the Payments database has no session of a service. The refusal of
+  a process that just stopped can still commit, and a target without the mark could read the operation before that and
+  send the create after it.
+- Do not start a build from before TKT-661 while a refused operation exists. It does not know `invalid_instrument`, so
+  its status call sends the create again, after Commerce released the seats. A refused operation is a permanent record,
+  so after the first one this rollback is not possible.
+
+The [Payments runbook](../runbooks/payments.md#stripe-refusals-tkt-687) has the procedure.
 
 ## References
 

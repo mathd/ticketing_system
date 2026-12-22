@@ -42,7 +42,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-013 | [Concurrent-occupancy capping is out of the reservation claim core](ADR-013-occupancy-capping-scoped-exception.md) | Accepted scoped exception to ADR-005 |
 | ADR-014 | [Typed dated-slot implementation choices](ADR-014-typed-dated-slot-implementation.md) | Accepted |
 | ADR-015 | [Series and season grouping with slot-derived lifecycle](ADR-015-series-season-grouping-and-lifecycle.md) | Accepted |
-| ADR-016 | [Checkout recovery state machine and journal tamper-detection boundary](ADR-016-checkout-recovery-state-machine.md) | Accepted; amended by TKT-586, TKT-661 |
+| ADR-016 | [Checkout recovery state machine and journal tamper-detection boundary](ADR-016-checkout-recovery-state-machine.md) | Accepted; amended by TKT-586, TKT-661, TKT-687 |
 | ADR-017 | [Domain-event schema evolution — when additive stops being safe](ADR-017-domain-event-schema-evolution.md) | Accepted |
 | ADR-018 | [Catalog slot transition concurrency and grouped-member lifecycle ownership](ADR-018-catalog-slot-transition-concurrency.md) | Accepted |
 | ADR-019 | [Catalog read-path scoping and the evidence a scoping fix owes](ADR-019-catalog-read-path-scoping.md) | Accepted |
@@ -50,7 +50,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-021 | [The ticket lifecycle trail is chained per ticket and checkpointed per organizer](ADR-021-ticket-lifecycle-trail-integrity.md) | Accepted; implemented by TKT-67; rollback residual remains |
 | ADR-022 | [Service migrations run out-of-band, as one-shot jobs](ADR-022-out-of-band-service-migrations.md) | Accepted |
 | ADR-023 | [Operational holds are claims; conversion swaps under the pool lock](ADR-023-operational-holds-and-conversion.md) | Accepted |
-| ADR-024 | [Channel Allocations as Derived-Usage Rows Inside the Pool Lock](ADR-024-channel-allocations.md) | Accepted; amended by TKT-148, TKT-238, TKT-246, TKT-250, TKT-273, TKT-288, TKT-289, TKT-643, TKT-644, TKT-645, TKT-651, TKT-654, TKT-661, TKT-662, TKT-666 |
+| ADR-024 | [Channel Allocations as Derived-Usage Rows Inside the Pool Lock](ADR-024-channel-allocations.md) | Accepted; amended by TKT-148, TKT-238, TKT-246, TKT-250, TKT-273, TKT-288, TKT-289, TKT-643, TKT-644, TKT-645, TKT-651, TKT-654, TKT-661, TKT-662, TKT-666, TKT-687 |
 | ADR-025 | [Admission lifecycle events and offline reconciliation](ADR-025-admission-events-and-offline-reconciliation.md) | Accepted; amended by ADR-085 |
 | ADR-026 | [Inventory Capacity Adjustment — Derived Clamp with a Pending Target](ADR-026-inventory-capacity-adjustment-clamp.md) | Accepted; amended by TKT-674 |
 | ADR-027 | [Group Reservations as Expiring Claims; Draw-Down Reuses the Conversion Carve](ADR-027-group-agency-reservations.md) | Accepted; amended by TKT-636 |
@@ -58,7 +58,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-029 | [Seat-identity pinning contract for safe published-seat-map edits](ADR-029-seat-identity-pinning-contract.md) | Accepted; amended by TKT-318 |
 | ADR-030 | [Catalog stays out of the smoke happy-path coverage gate](ADR-030-catalog-coverage-gate-scope.md) | Accepted |
 | ADR-031 | [Seat-claim ↔ catalog pin coordination (hold-then-pin)](ADR-031-seat-claim-pin-coordination.md) | Accepted; amended by TKT-112, TKT-143, TKT-652, TKT-662 |
-| ADR-032 | [Stripe behind a provider-agnostic PSP port](ADR-032-stripe-behind-the-psp-port.md) | Accepted; post-purchase operator route amended by ADR-087; evidence reads amended by TKT-586; normalized outcomes amended by TKT-661 |
+| ADR-032 | [Stripe behind a provider-agnostic PSP port](ADR-032-stripe-behind-the-psp-port.md) | Accepted; post-purchase operator route amended by ADR-087; evidence reads amended by TKT-586; normalized outcomes amended by TKT-661; Stripe refusals, redirects and status calls amended by TKT-687 |
 | ADR-033 | [One domain-event envelope in the shared kernel](ADR-033-shared-domain-event-envelope.md) | Accepted |
 | ADR-034 | [A shared durable-consumer lifecycle primitive — and where it stops](ADR-034-shared-durable-consumer-lifecycle.md) | Accepted |
 | ADR-035 | [Eight Go modules stay; a gate enforces one version per shared dependency](ADR-035-go-module-dependency-declarations.md) | Accepted |
@@ -95,7 +95,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-066 | [Scanners pull a voided-ticket feed, and the staleness ceiling is the scanner's to enforce](ADR-066-scanner-voided-ticket-feed.md) | Accepted; amended by ADR-085 |
 | ADR-067 | [A wedged exchange is unwound by an operator, and the refusal is decided by payments](ADR-067-wedged-exchange-operator-unwind.md) | Accepted; amended by TKT-595, TKT-602, TKT-607 and TKT-694 |
 | ADR-068 | [Staff re-delivery of a completed order's tickets](ADR-068-staff-ticket-redelivery.md) | Accepted; amended by TKT-526 |
-| ADR-069 | [The payment token is opaque to commerce, and an exchange upgrade needs a real one](ADR-069-opaque-payment-tokens-and-exchange-upgrade-instruments.md) | Accepted; amended by TKT-285, TKT-651, TKT-661 |
+| ADR-069 | [The payment token is opaque to commerce, and an exchange upgrade needs a real one](ADR-069-opaque-payment-tokens-and-exchange-upgrade-instruments.md) | Accepted; amended by TKT-285, TKT-651, TKT-661, TKT-687 |
 | ADR-070 | [The reversal claims' organizer check is a column comparison, not a correlated subquery](ADR-070-indexable-reversal-claim-scoping.md) | Accepted |
 | ADR-071 | [Cross-service ordering is an honest-caller guarantee, enforced in the caller and declared at the boundary](ADR-071-internal-mutation-ordering-honest-caller.md) | Accepted |
 | ADR-072 | [NATS JetStream publisher access control lists](ADR-072-nats-publisher-acls.md) | Accepted |

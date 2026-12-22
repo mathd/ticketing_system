@@ -145,10 +145,12 @@ WHERE organizer_id = '<organizer-id>' AND idempotency_key = '<idempotency-key>';
 
 Three examples of the last row:
 
-- The operation has no result (`status` is NULL). Payments refused the token but did not record it: its build is
-  older than TKT-661, there was an earlier attempt under the same key, or the write failed. Recovery asks for
-  the provider status, which normally proves nothing after a refused token, so the order would park again. Its
-  `last_error` normally says `provider status "unknown" proves nothing; retrying`.
+- The operation has no result (`status` is NULL). Payments refused the token but did not record it, for one of these
+  reasons: its build is older than TKT-661 (with Stripe, older than TKT-687); there was an earlier attempt under the
+  same key; a status call reached the provider step first; the connection to Stripe sent the charge again; or the
+  write failed. Recovery asks for the provider status, which normally proves nothing after a refused token, so the
+  order would park again. Its `last_error` normally says `provider status "unknown" proves nothing; retrying` with the
+  fake provider, and `psp status: provider state unresolved; compensation stays bound` with Stripe.
 - The order is `release_pending` with another outcome or none. Recovery finishes with the outcome of the order and does
   not correct it from the operation.
 - The order is `reconciliation_required`. Recovery asks for the provider status in this state and does not act on
@@ -496,8 +498,11 @@ is what keeps a settlement that failed outright from stranding the order forever
 genuinely moved money is still refused, ageing or not.
 
 A marker much older than the window is not "now safe" — it is a settlement that crashed after
-finalize. A retry of the buyer's request may still complete it. Read the timestamp and check payments
-before unwinding.
+finalize, or one whose charge was refused or declined. Read the timestamp and check payments before
+unwinding. If the operation has no result, a retry of the buyer's request may still complete it. If the
+operation is resolved without a capture (`invalid_instrument`, `declined` or `timeout`), no retry helps:
+stop the retries, keep the binding and the target, and read
+[Stripe refusals](payments.md#stripe-refusals-tkt-687).
 
 **What `money=` in the listing means.** `impossible` means no provider call can have been made — the
 basis is persisted *before* the provider is called, so an exchange with no basis never reached
@@ -509,8 +514,8 @@ payments, and an even exchange calls nobody. `possible` means only that a call c
 | Refusal | Meaning | What to do |
 |---|---|---|
 | `money moved` | payments records a provider movement for this exchange | **Stop.** The buyer paid. Compensating them is a product decision, not an unwind — see below. |
-| `settlement in flight` | the exchange passed inventory's finalize within the last five minutes and may be at the provider right now | **Wait and re-run.** Past the window the marker stops vetoing and payments decides; a marker much older than that means a settlement crashed after finalize, so check payments before acting. |
-| `indeterminate` | payments could not be asked, or gave no clean answer | Fix why payments could not answer, then re-run. **Do not** treat an unanswered question as a no. |
+| `settlement in flight` | the exchange passed inventory's finalize within the last five minutes and may be at the provider right now | **Wait and re-run.** Past the window the marker stops vetoing and payments decides; a marker much older than that means a settlement crashed after finalize, so check payments before acting. It can also be a refused or declined charge: see the row `indeterminate`. |
+| `indeterminate` | payments could not be asked, or gave no clean answer | Fix why payments could not answer, then re-run. **Do not** treat an unanswered question as a no. If payments answers with a resolved operation without a capture, a re-run does not help: stop the retries, keep the binding and the target, and read [Stripe refusals](payments.md#stripe-refusals-tkt-687). |
 | `settled` | the exchange settled; it is not wedged | A settled exchange's remaining obligations belong to the sweep above. If Access refused its switch because a source ticket was already admitted, use [Settled exchange without a ticket switch](#settled-exchange-without-a-ticket-switch-tkt-498). |
 | `not found` | no such organizer/exchange pair | Check the ids against the listing. |
 
