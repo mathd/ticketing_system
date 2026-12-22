@@ -118,6 +118,29 @@ by application behaviour, not tamper-evident: anyone holding commerce's database
 insert, alter or delete these rows and nothing here detects it. The migration's `Down` refuses while
 evidence exists, which protects against an accidental rollback — not against a writer.
 
+### Refused payment token (TKT-661)
+
+`terminal_outcome=invalid_instrument` means that Payments refused the payment token and recorded the refusal.
+No money moved. Recovery finishes such an order: it reads the operation again, releases the hold, journals
+`order.failed` and sets the status `invalid_instrument`. That status is terminal and needs no action.
+
+**Orders that parked before Commerce had this state.** Read the owner and the result of the operation before you
+unpark one. Query 1 of [the next section](#payment-operation-of-another-order-tkt-586) gives the organizer and
+the key. In the Payments database:
+
+```sql
+SELECT order_id, status FROM payment_operations
+WHERE organizer_id = '<organizer-id>' AND idempotency_key = '<idempotency-key>';
+```
+
+| Order | Operation | After `unpark-order` |
+|---|---|---|
+| `created`, `payment_unknown` or `release_pending` | Owned by this order, `status` is `invalid_instrument` | Recovery finishes the order. |
+| `created` or `payment_unknown` | Owned by this order, `status` is NULL | Recovery asks for the provider status. When the provider status proves nothing, which is normal after a refused token, the order uses its ten attempts and parks again. Reconcile it by hand. |
+| `reconciliation_required` | Owned by this order, `status` is `invalid_instrument` | Recovery asks for the provider status and does not act on `invalid_instrument`. The order uses its attempts and parks again. Reconcile it by hand. |
+| `reconciliation_required` | Owned by this order, `status` is NULL | The provider evidence decides, as in the section above. |
+| Any | Another owner, or no owner | Do not unpark. Use the next section. |
+
 ### Payment operation of another order (TKT-586)
 
 **`payment operation belongs to another order; manual reconciliation required`** means that the key of
@@ -201,6 +224,10 @@ answer. The order kept its status and parked after ten attempts. One procedure c
 
 #### Deployment and rollback order
 
+This order is only for the step from a build before TKT-586 to a build with it. "New" and "older" in this
+section mean with and without TKT-586. A later release has its own order: see
+[the next section](#deploy-commerce-with-the-refused-token-state-tkt-661) for TKT-661.
+
 **Deploy Payments first, then Commerce. Roll back Commerce first, then Payments.** With the new Commerce
 and an older Payments, every operation that Commerce finds has no owner. Recovery then retries and parks
 the orders that need the read, and for an upgrade `unwind-exchange` and `abandon-exchange` do not finish.
@@ -213,6 +240,48 @@ with the new Payments: an older runner acts on the operation of another order fo
 claim. The same is true while old and new Commerce processes run together. Before a rollback, run
 `list-parked`, and do not unpark an order that has the text `payment operation belongs to another order`
 until all runners are new again.
+
+#### Deploy Commerce with the refused-token state (TKT-661)
+
+Do this before you deploy a Payments build that records refused tokens. During an overlap of two Payments builds, or
+after a Payments rollback, an older Payments process answers 200 for an operation that a newer one refused. An older
+Commerce process takes that 200 as a payment, so it must end first.
+
+1. Use the checkout and the `.env` of the running stack. The checkout must contain the commit that adds migration
+   0029, and must have no local change. The first command below prints that commit, the second must succeed, and the
+   third must print nothing:
+
+   ```bash
+   added=$(git log --diff-filter=A --format=%H origin/main -- \
+     services/commerce/internal/store/migrations/0029_invalid_instrument_outcome.sql); echo "$added"
+   git merge-base --is-ancestor "$added" HEAD && echo contained
+   git status --porcelain
+   ```
+
+2. Build both images, then replace the container. Without the build, `up` can start the old image and still
+   succeed:
+
+   ```bash
+   docker compose build commerce-migrate commerce
+   docker compose up -d --wait commerce
+   ```
+
+3. Check the result. The query must print `t`, and the two image ids must be equal:
+
+   ```bash
+   docker compose exec -T postgres psql -U postgres -d commerce -Atc \
+     "SELECT is_applied FROM goose_db_version WHERE version_id=29 ORDER BY id DESC LIMIT 1"
+   container=$(docker compose ps -q commerce)
+   docker inspect --format '{{.Image}}' "$container"
+   docker image inspect --format '{{.Id}}' "$(docker inspect --format '{{.Config.Image}}' "$container")"
+   ```
+
+4. After the old container exits, wait **at least 60 seconds**. The longest outbound HTTP timeout of the Commerce
+   server is 30 seconds, and `abandon-exchange` waits at most 35 seconds for one answer.
+
+The Down of migration 0029 refuses while an order carries `invalid_instrument`. The migration can stay when only the
+Commerce image goes back: the older build does not write the value. That build does not know the value either. It parks a
+`release_pending` order that carries it, and `unpark-order` after the upgrade lets recovery finish the order.
 
 ### Knowing a parked order exists (TKT-263)
 

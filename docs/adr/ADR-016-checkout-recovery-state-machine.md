@@ -30,6 +30,10 @@ Amended by **TKT-586** (2026-12-22, §Amendment below) — a payment operation i
 that owns it. Recovery parks an order whose key names another order's operation, and checkout refuses the
 keys that Commerce mints for itself.
 
+Amended by **TKT-661** (2026-12-22, §Amendment below) — a payment token that Payments refused, and recorded as
+refused, is a releasable outcome and a terminal order status, both named `invalid_instrument`. Checkout writes
+that outcome before it releases the hold.
+
 Amends [ADR-011](./ADR-011-checkout-journal-protocol.md) — its recovery story only; the protocol is
 unchanged. Also **scopes [ADR-003](./ADR-003-append-only-audit-trail.md)'s "inalterable history"**
 wording (§Decision 7): that phrase describes *application-level append-only behaviour*, not a
@@ -467,8 +471,8 @@ rejected; the refutation is below so it is not re-proposed.
 `terminal_outcome` is written by `RecordTerminalOutcome` in the **same statement** as
 `status='release_pending'`, gated on `terminal_outcome IS NULL` and fenced on the recovery claim
 (`services/commerce/internal/store/recovery.go:197-205`), and `releasableOutcome` (:167) admits only
-outcomes that **prove no side effect**: `declined`, `timeout`, `not_attempted`, `no_side_effect`. So
-at this point the system does know, durably, that **no money was captured**.
+outcomes that **prove no side effect**: `declined`, `timeout`, `not_attempted`, `no_side_effect`, and
+`invalid_instrument` since TKT-661. So at this point the system does know, durably, that **no money was captured**.
 
 **Corrected by TKT-586.** An outcome that an older runner took from a payment operation did not carry
 the owner of that operation. It proves that this operation captured nothing. It does not prove that the
@@ -499,7 +503,7 @@ content of this amendment, because the non-terminal ones **park differently**:
 
 | Exit | Mechanism | Row afterwards | Buyer sees |
 |---|---|---|---|
-| Release succeeds | `MarkReleased` | terminal failure status | 402 / 408, the ordinary ending |
+| Release succeeds | `MarkReleased` | terminal failure status | 402 / 408, the ordinary ending; the coded 400 for `invalid_instrument` (TKT-661) |
 | Release refused — the claim is **confirmed** while payment did not capture | `releaseAndFail` → **`ParkForReconciliation`** (`recovery/runner.go:556-565`) | **`status='reconciliation_required'`**, `recovery_parked_at` set | 409, through the `reconciliation_required` branch |
 | Attempt budget exhausted | `fail` → **`ReleaseStuckOrder`** (`store/recovery.go:123-133`) | **still `release_pending`**, `recovery_parked_at` set | 409, through the parked check |
 | The operation under the key belongs to another order | `resumeRelease` → **`ParkForReconciliation`**, before any release | **`status='reconciliation_required'`**, `recovery_parked_at` set | 409, through the `reconciliation_required` branch |
@@ -1048,7 +1052,7 @@ state that decides on an operation:
 |---|---|---|---|
 | `created`, `payment_unknown`, and a zero-total `confirmation_pending` | Park | Retry | As before |
 | `reconciliation_required` | Park, before any status or refund call | Retry | Park on this one read, with the same reason as before |
-| `release_pending` with `declined`, `timeout` or `no_side_effect` | Park, before any release | Retry | Release: the absence proves that no charge exists under the key |
+| `release_pending` with `declined`, `timeout`, `no_side_effect` or `invalid_instrument` (TKT-661) | Park, before any release | Retry | Release: the absence proves that no charge exists under the key |
 
 - **Park** is `ParkForReconciliation` in one pass, with the reason
   `payment operation belongs to another order; manual reconciliation required`. The owner of an operation never
@@ -1091,6 +1095,66 @@ its own key and keeps the replay rules of the TKT-145 and TKT-319 amendments.
   `TestAReleaseResumesOnOwnOrAbsentEvidenceOnly`.
 - `services/commerce/internal/api/payment_ownership_smoke_test.go`: `TestRecoveryNeverActsOnAnotherOrdersPayment`, with
   the real checkout, runner, PostgreSQL and Payments, and `TestCheckoutRefusesKeysThatCommerceMints`.
+
+## Amendment (2026-12-22, TKT-661) — a recorded token refusal is a releasable outcome, and checkout records it before the release
+
+### The gap
+
+A payment token can be refused before any provider effect. No value of `terminal_outcome` described that, so
+checkout released the hold and left the order `created`. Recovery then found an operation with no result, used its
+ten attempts and parked the order for an operator.
+
+### Decision
+
+**`invalid_instrument` is a releasable outcome and a terminal status.** Its evidence is a payment operation that
+Payments resolved with that status. Commerce accepts it in two forms: the exact coded refusal of a charge
+([ADR-069](./ADR-069-opaque-payment-tokens-and-exchange-upgrade-instruments.md)), and the operation read of
+ADR-090 rule 7. A refusal without that code proves only that this attempt was refused. It changes neither the order
+nor the reservation.
+
+**Checkout follows §Decision 2 for this outcome.** Each step starts only after the one before it succeeded:
+
+| Step | Guard | If it fails or changes no row |
+|---|---|---|
+| 1. Order → `release_pending` with the outcome | `created` or `payment_unknown`, not parked | No release. The durable state of the order decides the answer. |
+| 2. Inventory release | A direct, complete 200 | 202 `release_pending` |
+| 3. `order.failed` in the journal | Payments acknowledged it | 503 |
+| 4. In one transaction: order → `invalid_instrument`, reservation → `failed` | Order `release_pending` and not parked, reservation `finalizing` or `unknown`. Exactly one row each. | Both rows roll back. The durable state of the order decides the answer. |
+
+After step 1, recovery can finish the order from each of these states. Step 4 clears a recovery claim, so the writes
+of a pass that is in progress match no row.
+
+**Invariant: the fact comes before the terminal status.** The two writers of the status are step 4 and
+`MarkReleased`, and both run after Payments acknowledged `order.failed`. So a replay of an `invalid_instrument`
+order answers the coded 400 and calls no peer. A new writer of this status must keep that order.
+
+**Recovery treats the outcome like `declined`.** From `created` or `payment_unknown` it records the outcome, then
+releases, journals and finishes. From `release_pending` it first reads the operation again (TKT-586). An operation
+of this order permits the release. The exact answer that no operation exists permits it too, because no charge exists
+under the key. That second answer is not an owner check: it names no owner.
+
+**The answer after a lost write.** The refusal shows that no charge is in flight. So when step 1 or 4 changes no
+row and the order is parked, the buyer gets 409 "order awaiting payment reconciliation" in every status that
+recovery resumes. The callers of `answerRecovered` after an ambiguous charge keep the 202 for a parked `created`,
+`payment_unknown` or `confirmation_pending` order.
+
+### Consequences
+
+- An order whose refusal Payments recorded needs no operator, except when a rule above parks it.
+- An order whose operation has no result is recovered as before: recovery retries it and then parks it.
+- When recovery finishes the order, Inventory can answer that the claim is absent instead of a 200. The coded 400
+  then says that no claim is left, not that a release answered 200.
+- The race of the TKT-319 amendment stays open: a stalled checkout can still act after recovery takes the order. The
+  guards of steps 1 and 4 stop its writes to the order. They do not stop its calls to the peers.
+- The guards constrain honest writers. A writer with database access can set the outcome, and nothing here detects
+  it (ADR-021).
+
+### Evidence
+
+- `services/commerce/internal/api/opaque_payment_token_smoke_test.go`: the order of the four steps, the replay, a
+  failed release, a resumed checkout, and a refusal without a code.
+- `services/commerce/internal/api/recovery_parked_answer_smoke_test.go`: `TestCheckoutAfterALostInvalidInstrumentWrite`.
+- `services/commerce/internal/store/recovery_runner_smoke_test.go`: `TestRecoveryFinishesAnInvalidInstrumentOrder`.
 
 ## References
 
