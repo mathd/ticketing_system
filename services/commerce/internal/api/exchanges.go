@@ -186,7 +186,7 @@ func (s *Server) exchangeOrder(w http.ResponseWriter, r *http.Request) {
 		// re-read could never run for a downgrade.
 		if !existing.Settling && s.moneyEvidence != nil {
 			evidence, evidenceErr := s.moneyEvidence.MoneyEvidence(r.Context(), ex.OrganizerID,
-				ex.ID, ex.DeltaAmount, ex.PaymentSourceKey)
+				ex.SourceOrderID, ex.ID, ex.DeltaAmount, ex.PaymentSourceKey)
 			if evidenceErr == nil && evidence == exchangeunwind.Absent &&
 				!s.checkSourceAdmission(w, r, ex.SourceOrderID, ex.OrganizerID, ex.Quantity) {
 				return

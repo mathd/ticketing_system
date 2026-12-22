@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -27,13 +28,14 @@ const terminalRefundReason = "provider_refund_failed: provider refused the refun
 type connectedPayments struct {
 	t           *testing.T
 	organizerID uuid.UUID
+	orderID     uuid.UUID
 	key         string
 	refundCalls int
 }
 
-func (p *connectedPayments) LookupOperation(_ context.Context, organizerID uuid.UUID, key string) (recovery.Operation, bool, error) {
-	if organizerID != p.organizerID || key != p.key {
-		p.t.Errorf("unexpected LookupOperation organizer=%s key=%q", organizerID, key)
+func (p *connectedPayments) LookupOperation(_ context.Context, organizerID, orderID uuid.UUID, key string) (recovery.Operation, bool, error) {
+	if organizerID != p.organizerID || orderID != p.orderID || key != p.key {
+		p.t.Errorf("unexpected LookupOperation organizer=%s order=%s key=%q", organizerID, orderID, key)
 		return recovery.Operation{}, false, recovery.ErrProviderUnresolved
 	}
 	return recovery.Operation{Resolved: true, Status: "captured"}, true, nil
@@ -143,7 +145,7 @@ type unreachablePayments struct {
 	t *testing.T
 }
 
-func (p *unreachablePayments) LookupOperation(context.Context, uuid.UUID, string) (recovery.Operation, bool, error) {
+func (p *unreachablePayments) LookupOperation(context.Context, uuid.UUID, uuid.UUID, string) (recovery.Operation, bool, error) {
 	return recovery.Operation{}, false, errors.New("psp unreachable")
 }
 
@@ -344,7 +346,7 @@ func TestRunnerReparksAnUnparkedTerminalRefundInOnePass(t *testing.T) {
 	// The smoke database is shared, so isolate the claim batch before the runner can drive other orders.
 	// Abandoning other claims releases their leases without charging attempts; all later store calls use the real DBStore.
 	dbStore := recovery.DBStore{DB: db}
-	payments := &connectedPayments{t: t, organizerID: seeded.OrganizerID, key: seeded.IdempotencyKey}
+	payments := &connectedPayments{t: t, organizerID: seeded.OrganizerID, orderID: seeded.OrderID, key: seeded.IdempotencyKey}
 	inventory := &connectedInventory{t: t}
 	journal := &connectedJournal{t: t}
 	completer := &connectedCompleter{t: t}
@@ -422,14 +424,15 @@ func TestRunnerReparksAnUnparkedTerminalRefundInOnePass(t *testing.T) {
 type zeroPayments struct {
 	t           *testing.T
 	organizerID uuid.UUID
+	orderID     uuid.UUID
 	key         string
 	lookups     int
 }
 
-func (p *zeroPayments) LookupOperation(_ context.Context, organizerID uuid.UUID, key string) (recovery.Operation, bool, error) {
+func (p *zeroPayments) LookupOperation(_ context.Context, organizerID, orderID uuid.UUID, key string) (recovery.Operation, bool, error) {
 	p.lookups++
-	if organizerID != p.organizerID || key != p.key {
-		p.t.Errorf("unexpected LookupOperation organizer=%s key=%q", organizerID, key)
+	if organizerID != p.organizerID || orderID != p.orderID || key != p.key {
+		p.t.Errorf("unexpected LookupOperation organizer=%s order=%s key=%q", organizerID, orderID, key)
 	}
 	return recovery.Operation{}, false, nil
 }
@@ -497,7 +500,7 @@ func zeroRecoveryRun(t *testing.T, status string, withIntent bool) (seeded store
 	}
 
 	var mu sync.Mutex
-	payments = &zeroPayments{t: t, organizerID: seeded.OrganizerID, key: seeded.IdempotencyKey}
+	payments = &zeroPayments{t: t, organizerID: seeded.OrganizerID, orderID: seeded.OrderID, key: seeded.IdempotencyKey}
 	inventory = &confirmingInventory{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var f submittedFact
@@ -644,7 +647,7 @@ func TestRecoveryReleasesADeclinedOrderOnDirectAnswersOnly(t *testing.T) {
 
 	var mu sync.Mutex
 	var releaseRedirected, journalRedirected bool
-	var releases, targetRequests int
+	var lookups, releases, targetRequests int
 	var facts []submittedFact
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		mu.Lock()
@@ -658,6 +661,12 @@ func TestRecoveryReleasesADeclinedOrderOnDirectAnswersOnly(t *testing.T) {
 		defer mu.Unlock()
 		redirected := journalRedirected
 		switch r.URL.Path {
+		case "/internal/operations":
+			// The outcome came from this order's own decline, so each pass may go on.
+			lookups++
+			_, _ = fmt.Fprintf(w, `{"resolved":true,"occurred_at":"2026-11-21T10:00:00Z","order_id":%q,"status":"declined","fact_id":%q}`,
+				seeded.OrderID, uuid.New())
+			return
 		case "/internal/holds/" + seeded.HoldID.String() + "/release":
 			releases++
 			redirected = releaseRedirected
@@ -691,11 +700,11 @@ func TestRecoveryReleasesADeclinedOrderOnDirectAnswersOnly(t *testing.T) {
 		name                       string
 		redirectRelease, redirectJ bool
 		order, reservation         string
-		releases, facts            int
+		lookups, releases, facts   int
 	}{
-		{"redirected release", true, false, "release_pending", "finalizing", 1, 0},
-		{"redirected journal", false, true, "release_pending", "finalizing", 2, 1},
-		{"direct answers", false, false, "declined", "failed", 3, 2},
+		{"redirected release", true, false, "release_pending", "finalizing", 1, 1, 0},
+		{"redirected journal", false, true, "release_pending", "finalizing", 2, 2, 1},
+		{"direct answers", false, false, "declined", "failed", 3, 3, 2},
 	} {
 		// Make the row due again: the failed pass backed it off and refreshed its age.
 		if _, err := db.ExecContext(ctx, `UPDATE orders SET recovery_next_attempt_at=now(), updated_at=now()-interval '10 minutes' WHERE id=$1`, seeded.OrderID); err != nil {
@@ -715,8 +724,8 @@ func TestRecoveryReleasesADeclinedOrderOnDirectAnswersOnly(t *testing.T) {
 		if order != pass.order || reservation != pass.reservation {
 			t.Errorf("%s: order/reservation = %s/%s, want %s/%s", pass.name, order, reservation, pass.order, pass.reservation)
 		}
-		if releases != pass.releases || len(facts) != pass.facts || targetRequests != 0 {
-			t.Errorf("%s: releases=%d facts=%d redirect target requests=%d, want %d/%d/0", pass.name, releases, len(facts), targetRequests, pass.releases, pass.facts)
+		if lookups != pass.lookups || releases != pass.releases || len(facts) != pass.facts || targetRequests != 0 {
+			t.Errorf("%s: lookups=%d releases=%d facts=%d redirect target requests=%d, want %d/%d/%d/0", pass.name, lookups, releases, len(facts), targetRequests, pass.lookups, pass.releases, pass.facts)
 		}
 		mu.Unlock()
 		if t.Failed() {
@@ -770,7 +779,7 @@ func TestRecoveryKeepsAnOrderWhoseOperationLookupIsInconclusive(t *testing.T) {
 				switch r.URL.Path {
 				case "/internal/operations":
 					q := r.URL.Query()
-					lookups = append(lookups, q.Get("organizer_id")+" "+q.Get("idempotency_key"))
+					lookups = append(lookups, q.Get("organizer_id")+" "+q.Get("idempotency_key")+" "+q.Get("include_order_id"))
 					w.WriteHeader(http.StatusNotFound)
 					_, _ = w.Write([]byte(tc.body))
 					return
@@ -805,7 +814,7 @@ func TestRecoveryKeepsAnOrderWhoseOperationLookupIsInconclusive(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if want := seeded.OrganizerID.String() + " " + key; len(lookups) != 1 || lookups[0] != want {
+			if want := seeded.OrganizerID.String() + " " + key + " true"; len(lookups) != 1 || lookups[0] != want {
 				t.Errorf("lookups = %q, want only %q", lookups, want)
 			}
 			if order != tc.order || outcome != tc.outcome || releases != tc.releases {

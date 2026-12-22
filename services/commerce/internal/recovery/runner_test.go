@@ -7,12 +7,14 @@ import (
 	"io"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"ticketing/services/commerce/internal/peerevidence"
 	"ticketing/services/commerce/internal/store"
 )
 
@@ -168,6 +170,7 @@ type fakePayments struct {
 	found bool
 	err   error
 	calls int
+	asked []operationQuery // LookupOperation arguments, in call order
 
 	status       PSPStatus
 	statusErr    error
@@ -180,9 +183,16 @@ type fakePayments struct {
 	refundCalls  int
 }
 
-func (f *fakePayments) LookupOperation(context.Context, uuid.UUID, string) (Operation, bool, error) {
+// operationQuery is one LookupOperation call as the fake received it.
+type operationQuery struct {
+	organizerID, orderID uuid.UUID
+	key                  string
+}
+
+func (f *fakePayments) LookupOperation(_ context.Context, organizerID, orderID uuid.UUID, key string) (Operation, bool, error) {
 	f.tr.add("payments.LookupOperation")
 	f.calls++
+	f.asked = append(f.asked, operationQuery{organizerID, orderID, key})
 	return f.op, f.found, f.err
 }
 
@@ -826,6 +836,7 @@ func TestCapturedOrderWithGoneClaimIsRefundedSamePass(t *testing.T) {
 // never terminal, never parked, and above all never marked refunded (COS2).
 func TestRefundProviderUnresolvedRetriesLater(t *testing.T) {
 	p, resolved := run(t, []store.StuckOrder{stuck("reconciliation_required")}, func(p *ports) {
+		p.payments.found = true
 		p.payments.status = PSPStatus{Outcome: "captured", Captured: true, Authorized: true,
 			AuthorizedAmount: 5000, CapturedAmount: 5000, Currency: "CAD"}
 		p.payments.refundErr = ErrProviderUnresolved
@@ -852,6 +863,7 @@ func TestTerminalRefundParksOnFirstAnswer(t *testing.T) {
 	order := stuck("reconciliation_required")
 	refusal := &ProviderRefundFailedError{ProviderRef: "re_terminal"}
 	p, resolved := run(t, []store.StuckOrder{order}, func(p *ports) {
+		p.payments.found = true
 		p.payments.status = PSPStatus{Outcome: "captured", Captured: true, Authorized: true,
 			AuthorizedAmount: 5000, CapturedAmount: 5000, Currency: "CAD"}
 		p.payments.refundErr = refusal
@@ -889,6 +901,7 @@ func TestTerminalRefundParksRegardlessOfAttemptHistory(t *testing.T) {
 			order := stuck("reconciliation_required")
 			order.Attempts = tt.attempts
 			p, resolved := run(t, []store.StuckOrder{order}, func(p *ports) {
+				p.payments.found = true
 				p.payments.status = PSPStatus{Outcome: "captured", Captured: true, Authorized: true,
 					AuthorizedAmount: 5000, CapturedAmount: 5000, Currency: "CAD"}
 				p.payments.refundErr = &ProviderRefundFailedError{ProviderRef: "re_terminal"}
@@ -915,6 +928,7 @@ func TestTerminalRefundParksRegardlessOfAttemptHistory(t *testing.T) {
 // evidence moved between status and refund), never success, never a terminal park.
 func TestRefundWrongCompensationReDerivesNextPass(t *testing.T) {
 	p, resolved := run(t, []store.StuckOrder{stuck("reconciliation_required")}, func(p *ports) {
+		p.payments.found = true
 		p.payments.status = PSPStatus{Outcome: "captured", Captured: true, Authorized: true,
 			AuthorizedAmount: 5000, CapturedAmount: 5000, Currency: "CAD"}
 		p.payments.refundErr = ErrWrongCompensation
@@ -931,11 +945,13 @@ func TestRefundWrongCompensationReDerivesNextPass(t *testing.T) {
 	}
 }
 
-// F1 (plan-final): an operation that predates durable provider evidence reports
-// captured with a ZERO captured amount — a refund against it 409s forever on a zero
-// basis. Recognize the shape and park in ONE pass, without burning the retry budget.
-func TestPreDurableEvidenceOperationParksInOnePass(t *testing.T) {
+// F1 (plan-final): a captured operation with a ZERO captured amount has no refund basis, so a
+// refund against it 409s forever. Recognize the shape and park in ONE pass, without burning the
+// retry budget. A real row from before payments migration 0002 also has no owner, and the entry
+// lookup refuses it before this guard (TKT-586).
+func TestAnOwnedOperationWithoutACaptureAmountParksInOnePass(t *testing.T) {
 	p, resolved := run(t, []store.StuckOrder{stuck("reconciliation_required")}, func(p *ports) {
+		p.payments.found = true
 		p.payments.status = PSPStatus{Outcome: "captured", Captured: true, Authorized: true,
 			AuthorizedAmount: 0, CapturedAmount: 0, Currency: "EUR"}
 	})
@@ -955,6 +971,7 @@ func TestPreDurableEvidenceOperationParksInOnePass(t *testing.T) {
 func TestReconciliationRequiredRefundsCapturedMoney(t *testing.T) {
 	order := stuck("reconciliation_required")
 	p, resolved := run(t, []store.StuckOrder{order}, func(p *ports) {
+		p.payments.found = true
 		p.payments.status = PSPStatus{Outcome: "captured", Captured: true, Authorized: true,
 			AuthorizedAmount: 5000, CapturedAmount: 5000, Currency: "CAD"}
 		p.payments.refundResult = CompensationResult{Status: "refunded"}
@@ -968,6 +985,11 @@ func TestReconciliationRequiredRefundsCapturedMoney(t *testing.T) {
 			p.payments.refundCalls, p.store.refunded)
 	}
 	p.trace.mustPrecede(t, "payments.Refund", "store.MarkRefunded")
+	// Lookup, status, refund, release, fact. A second lookup would not fit MaxCallsPerOrder on
+	// the longest chain.
+	if calls := p.trace.externalCalls(); calls != 5 {
+		t.Errorf("external calls = %d, want 5; trace=%v", calls, p.trace.steps)
+	}
 }
 
 // The negative twin of the test above, and the intersection ADR-016's TKT-262 amendment
@@ -979,13 +1001,14 @@ func TestReconciliationRequiredRefundsCapturedMoney(t *testing.T) {
 // parked for a human, and never in a second one that contradicts it.
 //
 // The exact reason string is load-bearing, not decoration. resolveReconciliation parks
-// this population twice for different causes — a pre-0002 operation parks with
+// this population twice for different causes — a capture without an amount parks with
 // "predates durable provider evidence" BEFORE any refund is attempted — so a fixture
 // that never reaches finishRefunded would still produce len(parked) == 1 and pass a
 // count-only assertion while proving nothing about this branch.
 func TestReconciliationRequiredRefundAgainstConfirmedClaimIsParkedOnly(t *testing.T) {
 	order := stuck("reconciliation_required")
 	p, resolved := run(t, []store.StuckOrder{order}, func(p *ports) {
+		p.payments.found = true
 		p.payments.status = PSPStatus{Outcome: "captured", Captured: true, Authorized: true,
 			AuthorizedAmount: 5000, CapturedAmount: 5000, Currency: "CAD"}
 		p.payments.refundResult = CompensationResult{Status: "refunded"}
@@ -1335,17 +1358,21 @@ func TestWithinWindowUnresolvedOperationCallsStatus(t *testing.T) {
 }
 
 // release_pending is the restart case: the outcome was recorded before the release was
-// attempted, so the re-drive must reuse it rather than resolve anything again.
+// attempted, so the re-drive must reuse it rather than resolve anything again. The lookup proves
+// only the owner: the status that it returns replaces nothing.
 func TestReleasePendingReusesTheRecordedOutcome(t *testing.T) {
 	order := stuck("release_pending")
 	order.TerminalOutcome = "declined"
-	p, resolved := run(t, []store.StuckOrder{order}, nil)
+	p, resolved := run(t, []store.StuckOrder{order}, func(p *ports) {
+		p.payments.found = true
+		p.payments.op = Operation{Resolved: true, Status: "captured"}
+	})
 
 	if resolved != 1 {
 		t.Fatalf("resolved = %d, want 1", resolved)
 	}
-	if p.payments.calls != 0 {
-		t.Errorf("payments lookup called %d times; the answer is already recorded", p.payments.calls)
+	if p.payments.calls != 1 || p.payments.statusCalls != 0 {
+		t.Errorf("payments lookups = %d, status calls = %d, want 1 and 0", p.payments.calls, p.payments.statusCalls)
 	}
 	if len(p.store.outcomes) != 0 {
 		t.Errorf("re-recorded outcome %v; it was already durable", p.store.outcomes)
@@ -1353,8 +1380,8 @@ func TestReleasePendingReusesTheRecordedOutcome(t *testing.T) {
 	if p.inventory.releases != 1 {
 		t.Errorf("releases = %d, want 1", p.inventory.releases)
 	}
-	if len(p.store.released) != 1 {
-		t.Errorf("marked released %d times, want 1", len(p.store.released))
+	if len(p.store.released) != 1 || p.store.released[0].TerminalOutcome != "declined" {
+		t.Errorf("released = %+v, want one release with the recorded outcome declined", p.store.released)
 	}
 }
 
@@ -1445,6 +1472,7 @@ func TestFailedOrderWithConfirmedClaimIsParkedNotJournalled(t *testing.T) {
 	order := stuck("release_pending")
 	order.TerminalOutcome = "declined"
 	p, resolved := run(t, []store.StuckOrder{order}, func(p *ports) {
+		p.payments.found = true
 		p.inventory.releaseErr = ErrClaimNotReleasable
 	})
 
@@ -1471,6 +1499,7 @@ func TestJournalFailureLeavesTheOrderUnreleased(t *testing.T) {
 	order := stuck("release_pending")
 	order.TerminalOutcome = "declined"
 	p, resolved := run(t, []store.StuckOrder{order}, func(p *ports) {
+		p.payments.found = true
 		p.journal.err = errors.New("journal unavailable")
 	})
 
@@ -1516,5 +1545,140 @@ func TestBatchContinuesPastAFailedOrder(t *testing.T) {
 	}
 	if len(p.store.failed) != 1 {
 		t.Errorf("recorded %d failures, want 1", len(p.store.failed))
+	}
+}
+
+// releasing is a release_pending order with its recorded outcome.
+func releasing(outcome string) store.StuckOrder {
+	s := stuck("release_pending")
+	s.TerminalOutcome = outcome
+	return s
+}
+
+// refundable makes every later payments call succeed on captured money, so a path that wrongly
+// goes on leaves its calls in the trace.
+func refundable(p *ports) {
+	p.payments.status = PSPStatus{Outcome: "captured", Captured: true, Authorized: true,
+		AuthorizedAmount: 5000, CapturedAmount: 5000, Currency: "CAD"}
+	p.payments.refundResult = CompensationResult{Status: "refunded"}
+}
+
+func assertTrace(t *testing.T, p *ports, want ...string) {
+	t.Helper()
+	if !slices.Equal(p.trace.steps, want) {
+		t.Errorf("trace = %v, want %v", p.trace.steps, want)
+	}
+}
+
+// The key of an order can name the payment operation of another order (TKT-586). No state may act
+// on that operation: the order parks in one pass, with no money call and no claim call.
+func TestAnotherOrdersOperationIsParkedAndNeverActedOn(t *testing.T) {
+	const reason = "payment operation belongs to another order; manual reconciliation required"
+	for _, tc := range []struct {
+		name  string
+		order store.StuckOrder
+	}{
+		{"created", stuck("created")},
+		{"payment_unknown", stuck("payment_unknown")},
+		{"zero-total created", zeroStuck("created")},
+		{"zero-total confirmation_pending", zeroStuck("confirmation_pending")},
+		{"reconciliation_required", stuck("reconciliation_required")},
+		{"release_pending, declined", releasing("declined")},
+		{"release_pending, timeout", releasing("timeout")},
+		{"release_pending, no_side_effect", releasing("no_side_effect")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, resolved := run(t, []store.StuckOrder{tc.order}, func(p *ports) {
+				refundable(p)
+				p.payments.err = fmt.Errorf("payments operation read: %w", peerevidence.ErrOtherOrder)
+			})
+			assertTrace(t, p, "payments.LookupOperation", "store.ParkForReconciliation")
+			if resolved != 1 || !slices.Equal(p.store.parked, []string{reason}) {
+				t.Errorf("resolved = %d, parked = %q, want 1 and [%q]", resolved, p.store.parked, reason)
+			}
+			want := []operationQuery{{tc.order.OrganizerID, tc.order.OrderID, tc.order.IdempotencyKey}}
+			if !slices.Equal(p.payments.asked, want) {
+				t.Errorf("lookups = %v, want %v", p.payments.asked, want)
+			}
+		})
+	}
+}
+
+// An answer without an owner can come from an older Payments build, and a later pass can then
+// succeed. So it is a failed read, not a proof that the operation belongs to another order.
+func TestAMissingOwnerIsRetried(t *testing.T) {
+	missing := errors.New("payments operation read: the operation has no valid order id")
+	for _, order := range []store.StuckOrder{stuck("created"), stuck("reconciliation_required"), releasing("declined")} {
+		t.Run(order.Status, func(t *testing.T) {
+			p, resolved := run(t, []store.StuckOrder{order}, func(p *ports) {
+				refundable(p)
+				p.payments.err = missing
+			})
+			assertTrace(t, p, "payments.LookupOperation", "store.ReleaseStuckOrder")
+			assertFailedRead(t, p, resolved, missing)
+		})
+	}
+}
+
+func assertFailedRead(t *testing.T, p *ports, resolved int, cause error) {
+	t.Helper()
+	want := "lookup payment operation: " + cause.Error()
+	if resolved != 0 || len(p.store.failed) != 1 || p.store.failed[0].Error() != want {
+		t.Errorf("resolved = %d, stored errors = %v, want 0 and [%s]", resolved, p.store.failed, want)
+	}
+}
+
+// Status and Refund act by key alone, so the entry lookup of a queued compensation must decide
+// before them.
+func TestTheReconciliationEntryLookupDecidesBeforeStatus(t *testing.T) {
+	t.Run("failed read", func(t *testing.T) {
+		unreachable := errors.New("payments unreachable")
+		p, resolved := run(t, []store.StuckOrder{stuck("reconciliation_required")}, func(p *ports) {
+			refundable(p)
+			p.payments.err = unreachable
+		})
+		assertTrace(t, p, "payments.LookupOperation", "store.ReleaseStuckOrder")
+		assertFailedRead(t, p, resolved, unreachable)
+	})
+	t.Run("no operation", func(t *testing.T) {
+		p, resolved := run(t, []store.StuckOrder{stuck("reconciliation_required")}, refundable)
+		assertTrace(t, p, "payments.LookupOperation", "store.ParkForReconciliation")
+		const want = "reconciliation_required order has no payment operation; manual reconciliation required"
+		if resolved != 1 || !slices.Equal(p.store.parked, []string{want}) {
+			t.Errorf("resolved = %d, parked = %q, want 1 and [%q]", resolved, p.store.parked, want)
+		}
+	})
+}
+
+// A recorded outcome releases the claim only when the operation is the order's own or does not
+// exist. not_attempted was recorded on that absence, so it needs no lookup.
+func TestAReleaseResumesOnOwnOrAbsentEvidenceOnly(t *testing.T) {
+	release := []string{"inventory.Release", "journal.OrderFailed", "store.MarkReleased"}
+	unreachable := errors.New("payments unreachable")
+	for _, tc := range []struct {
+		name    string
+		outcome string
+		found   bool
+		err     error
+		lookups int
+		then    []string
+	}{
+		{"own operation", "declined", true, nil, 1, release},
+		{"no operation", "declined", false, nil, 1, release},
+		{"failed read", "declined", false, unreachable, 1, []string{"store.ReleaseStuckOrder"}},
+		{"not_attempted", "not_attempted", false, unreachable, 0, release},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, resolved := run(t, []store.StuckOrder{releasing(tc.outcome)}, func(p *ports) {
+				p.payments.found, p.payments.err = tc.found, tc.err
+			})
+			if p.payments.calls != tc.lookups {
+				t.Errorf("payments lookups = %d, want %d", p.payments.calls, tc.lookups)
+			}
+			assertTrace(t, p, append(slices.Repeat([]string{"payments.LookupOperation"}, tc.lookups), tc.then...)...)
+			if tc.err != nil && tc.lookups == 1 {
+				assertFailedRead(t, p, resolved, tc.err)
+			}
+		})
 	}
 }

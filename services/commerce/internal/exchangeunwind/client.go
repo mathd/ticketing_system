@@ -55,8 +55,10 @@ func (p HTTPPayments) reader() peerevidence.Reader {
 //     status alone is not capture evidence.
 //   - bound but UNRESOLVED, without capture evidence → payments does not know either.
 //     Indeterminate.
-func (p HTTPPayments) LookupChargeOperation(ctx context.Context, org uuid.UUID, key string) (MoneyEvidence, error) {
-	op, err := p.reader().Operation(ctx, org, key)
+//   - owned by an order that is not the source order → no evidence about this exchange.
+//     Indeterminate.
+func (p HTTPPayments) LookupChargeOperation(ctx context.Context, org, sourceOrder uuid.UUID, key string) (MoneyEvidence, error) {
+	op, err := p.reader().Operation(ctx, org, sourceOrder, key)
 	switch {
 	case err != nil:
 		return Indeterminate, err

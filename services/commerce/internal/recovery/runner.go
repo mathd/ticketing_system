@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"ticketing/services/commerce/internal/peerevidence"
 	"ticketing/services/commerce/internal/store"
 	"ticketing/services/commerce/internal/worklease"
 )
@@ -32,8 +33,8 @@ import (
 type Payments interface {
 	// LookupOperation returns the recorded outcome. found=false with a nil error proves
 	// that no operation exists, so the charge was never submitted. Beside an error it
-	// proves nothing.
-	LookupOperation(ctx context.Context, organizerID uuid.UUID, key string) (op Operation, found bool, err error)
+	// proves nothing. An operation of another order is the error peerevidence.ErrOtherOrder.
+	LookupOperation(ctx context.Context, organizerID, orderID uuid.UUID, key string) (op Operation, found bool, err error)
 	// Status resolves provider state (GET /internal/psp/status). Sentinels:
 	// ErrReplayWindowExpired (park), ErrProviderUnresolved (retry), ErrOperationNotFound.
 	Status(ctx context.Context, organizerID uuid.UUID, key string) (PSPStatus, error)
@@ -324,7 +325,9 @@ func (r *Runner) drive(ctx context.Context, s store.StuckOrder) error {
 			// does, the row is not self-describing and a human must look.
 			return fmt.Errorf("release_pending order has no recorded terminal outcome")
 		}
-		return r.releaseAndFail(ctx, s)
+		// The outcome alone is not enough: an older runner could take it from another order's
+		// operation and stop before the release (TKT-586).
+		return r.resumeRelease(ctx, s)
 
 	case "created", "payment_unknown":
 		// Ambiguous: payment never attempted, or attempted and its result lost. The row
@@ -338,16 +341,63 @@ func (r *Runner) drive(ctx context.Context, s store.StuckOrder) error {
 
 	case "reconciliation_required":
 		// A queued compensation (unparked rows only reach here — parked ones are never
-		// claimed). Re-derive the compensation kind from current durable evidence.
-		return r.resolveReconciliation(ctx, s)
+		// claimed). Prove the owner of the operation, then re-derive the compensation kind from
+		// current durable evidence.
+		return r.resolveQueuedCompensation(ctx, s)
 
 	default:
 		return fmt.Errorf("order status %q is not recoverable here", s.Status)
 	}
 }
 
+// noOperationReason parks a reconciliation_required order whose key has no payment operation.
+const noOperationReason = "reconciliation_required order has no payment operation; manual reconciliation required"
+
+// parkOtherOrder parks an order whose key names another order's payment operation (TKT-586). The
+// owner of an operation never changes, so a retry cannot help, and no money or claim action on
+// this evidence is safe.
+func (r *Runner) parkOtherOrder(ctx context.Context, s store.StuckOrder) error {
+	return r.store.ParkForReconciliation(ctx, s.OrderID, s.ClaimID,
+		"payment operation belongs to another order; manual reconciliation required")
+}
+
+// resolveQueuedCompensation proves the owner of the operation before resolveReconciliation, whose
+// calls act by key alone. An absent operation parks on this one read: a second read could find an
+// operation that another order bound in between.
+func (r *Runner) resolveQueuedCompensation(ctx context.Context, s store.StuckOrder) error {
+	_, found, err := r.payments.LookupOperation(ctx, s.OrganizerID, s.OrderID, s.IdempotencyKey)
+	switch {
+	case errors.Is(err, peerevidence.ErrOtherOrder):
+		return r.parkOtherOrder(ctx, s)
+	case err != nil:
+		return fmt.Errorf("lookup payment operation: %w", err)
+	case !found:
+		return r.store.ParkForReconciliation(ctx, s.OrderID, s.ClaimID, noOperationReason)
+	}
+	return r.resolveReconciliation(ctx, s)
+}
+
+// resumeRelease finishes a release whose outcome is already recorded. An outcome that came from an
+// operation proves nothing for this order until the operation is its own. An absent operation
+// proves that no charge exists under the key. not_attempted was recorded on that absence.
+func (r *Runner) resumeRelease(ctx context.Context, s store.StuckOrder) error {
+	if s.TerminalOutcome != "not_attempted" {
+		_, _, err := r.payments.LookupOperation(ctx, s.OrganizerID, s.OrderID, s.IdempotencyKey)
+		if errors.Is(err, peerevidence.ErrOtherOrder) {
+			return r.parkOtherOrder(ctx, s)
+		}
+		if err != nil {
+			return fmt.Errorf("lookup payment operation: %w", err)
+		}
+	}
+	return r.releaseAndFail(ctx, s)
+}
+
 func (r *Runner) resolveCreated(ctx context.Context, s store.StuckOrder) error {
-	op, found, err := r.payments.LookupOperation(ctx, s.OrganizerID, s.IdempotencyKey)
+	op, found, err := r.payments.LookupOperation(ctx, s.OrganizerID, s.OrderID, s.IdempotencyKey)
+	if errors.Is(err, peerevidence.ErrOtherOrder) {
+		return r.parkOtherOrder(ctx, s)
+	}
 	if err != nil {
 		return fmt.Errorf("lookup payment operation: %w", err)
 	}
@@ -577,7 +627,8 @@ func (r *Runner) actOnProviderStatus(ctx context.Context, s store.StuckOrder, st
 
 // resolveReconciliation drives a queued compensation: status first — the kind is derived
 // from CURRENT durable evidence, never from the order's history (three populations wear
-// reconciliation_required; only proven-captured money is refunded).
+// reconciliation_required; only proven-captured money is refunded). Its calls act by key alone, so
+// a caller must have proven first that the operation belongs to this order.
 func (r *Runner) resolveReconciliation(ctx context.Context, s store.StuckOrder) error {
 	st, err := r.payments.Status(ctx, s.OrganizerID, s.IdempotencyKey)
 	switch {
@@ -585,15 +636,15 @@ func (r *Runner) resolveReconciliation(ctx context.Context, s store.StuckOrder) 
 		return r.store.ParkForReconciliation(ctx, s.OrderID, s.ClaimID,
 			"status replay window expired; manual reconciliation required")
 	case errors.Is(err, ErrOperationNotFound):
-		return r.store.ParkForReconciliation(ctx, s.OrderID, s.ClaimID,
-			"reconciliation_required order has no payment operation; manual reconciliation required")
+		return r.store.ParkForReconciliation(ctx, s.OrderID, s.ClaimID, noOperationReason)
 	case err != nil:
 		return fmt.Errorf("psp status: %w", err)
 	}
 	if st.Outcome == "captured" {
 		if st.CapturedAmount <= 0 {
-			// The operation predates the durable-evidence schema (payments migration
-			// 0002): a refund would be refused forever — and rightly, its basis is 0.
+			// A capture without durable amount evidence: a refund would be refused forever,
+			// and rightly, because its basis is 0. A row from before payments migration 0002
+			// has no owner either, so the lookup refuses it before this point.
 			// Park in ONE pass instead of burning the retry budget (plan-final F1).
 			return r.store.ParkForReconciliation(ctx, s.OrderID, s.ClaimID,
 				"operation predates durable provider evidence; manual reconciliation required")

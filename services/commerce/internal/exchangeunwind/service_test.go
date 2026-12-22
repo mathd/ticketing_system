@@ -25,14 +25,16 @@ import (
 // was consulted — a test asserting only the verdict passes when both methods return the
 // same thing, which is exactly the arrangement the sign bug produces.
 type recordingPayments struct {
-	chargeCalls []string
-	refundCalls [][2]string
+	chargeCalls  []string
+	chargeOwners []uuid.UUID
+	refundCalls  [][2]string
 
 	chargeEvidence, refundEvidence MoneyEvidence
 	chargeErr, refundErr           error
 }
 
-func (p *recordingPayments) LookupChargeOperation(_ context.Context, _ uuid.UUID, key string) (MoneyEvidence, error) {
+func (p *recordingPayments) LookupChargeOperation(_ context.Context, _, sourceOrder uuid.UUID, key string) (MoneyEvidence, error) {
+	p.chargeOwners = append(p.chargeOwners, sourceOrder)
 	p.chargeCalls = append(p.chargeCalls, key)
 	return p.chargeEvidence, p.chargeErr
 }
@@ -47,6 +49,7 @@ func wedged(delta int64, basis bool) store.WedgedExchange {
 	return store.WedgedExchange{
 		OrganizerID:      org,
 		ID:               uuid.MustParse("22222222-2222-2222-2222-222222222222"),
+		SourceOrderID:    uuid.MustParse(testOrder),
 		BasisRecorded:    basis,
 		DeltaAmount:      delta,
 		PaymentSourceKey: "source-checkout-key",
@@ -75,6 +78,11 @@ func TestAnUpgradeIsAskedAboutAtTheOperationsEndpoint(t *testing.T) {
 	want := "exchange-charge:22222222-2222-2222-2222-222222222222"
 	if len(p.chargeCalls) != 1 || p.chargeCalls[0] != want {
 		t.Errorf("charge lookups = %v, want exactly [%s]", p.chargeCalls, want)
+	}
+	for _, owner := range p.chargeOwners {
+		if owner.String() != testOrder {
+			t.Errorf("charge owner = %s, want the source order %s", owner, testOrder)
+		}
 	}
 	if len(p.refundCalls) != 0 {
 		t.Errorf("the refund-leg endpoint was consulted %d time(s) for an UPGRADE: %v. An "+

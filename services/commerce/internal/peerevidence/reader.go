@@ -168,6 +168,7 @@ func wireUUID(s string) bool {
 }
 
 type operationBody struct {
+	OrderID                member[string]    `json:"order_id"`
 	Resolved               member[bool]      `json:"resolved"`
 	OccurredAt             member[time.Time] `json:"occurred_at"`
 	Status                 member[string]    `json:"status"`
@@ -205,17 +206,25 @@ func (b operationBody) refusal() string {
 	case (b.ConfirmedAmount.Set || b.ConfirmedCurrency.Set) &&
 		(b.ConfirmedAmount != b.CapturedAmount || b.ConfirmedCurrency != b.Currency):
 		return "the confirmation differs from the capture"
+	case !wireUUID(b.OrderID.Value):
+		return "the operation has no valid order id"
 	}
 	return ""
 }
 
-// Operation reads the charge that org recorded under key. A nil error means that the kind is not
-// Inconclusive. An error comes with the zero Operation.
-func (r Reader) Operation(ctx context.Context, org uuid.UUID, key string) (Operation, error) {
+// ErrOtherOrder reports a valid operation that another order owns. It is not evidence for the caller.
+var ErrOtherOrder = errors.New("the operation belongs to another order")
+
+// Operation reads the charge that org recorded under key for order. A nil error means that the
+// kind is not Inconclusive. An error comes with the zero Operation. Two orders can have one key, so
+// the operation is evidence only when Payments names order as its owner. A missing owner is a
+// different error from ErrOtherOrder: a row from before Payments stored the owner has none, and an
+// older Payments does not answer it, so nothing is known about the order.
+func (r Reader) Operation(ctx context.Context, org, order uuid.UUID, key string) (Operation, error) {
 	const what = "payments operation read"
 	var b operationBody
 	found, err := r.read(ctx, what, "/internal/operations",
-		url.Values{"organizer_id": {org.String()}, "idempotency_key": {key}}, "operation not found", &b)
+		url.Values{"organizer_id": {org.String()}, "idempotency_key": {key}, "include_order_id": {"true"}}, "operation not found", &b)
 	if err != nil {
 		return Operation{}, err
 	}
@@ -224,6 +233,9 @@ func (r Reader) Operation(ctx context.Context, org uuid.UUID, key string) (Opera
 	}
 	if rule := b.refusal(); rule != "" {
 		return Operation{}, &readError{text: what + ": " + rule}
+	}
+	if b.OrderID.Value != order.String() {
+		return Operation{}, &readError{text: what + ": " + ErrOtherOrder.Error(), cause: ErrOtherOrder}
 	}
 	op := Operation{
 		Kind: Unresolved, Status: b.Status.Value, OccurredAt: b.OccurredAt.Value,

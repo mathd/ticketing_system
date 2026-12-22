@@ -89,6 +89,7 @@ type countingDependency struct {
 	mu    sync.Mutex
 	calls []string
 	delta int64
+	owner uuid.UUID
 }
 
 func (c *countingDependency) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -98,8 +99,8 @@ func (c *countingDependency) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	switch {
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/internal/operations"):
-		_, _ = fmt.Fprintf(w, `{"resolved":true,"occurred_at":"2026-11-21T10:00:00Z","status":"captured","fact_id":"%s","captured_amount":%d,"currency":"EUR"}`,
-			uuid.New(), c.delta)
+		_, _ = fmt.Fprintf(w, `{"resolved":true,"occurred_at":"2026-11-21T10:00:00Z","order_id":"%s","status":"captured","fact_id":"%s","captured_amount":%d,"currency":"EUR"}`,
+			c.owner, uuid.New(), c.delta)
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/internal/refund-legs"):
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"error":"refund leg not found"}`))
@@ -292,7 +293,7 @@ func newAbandonStack(t *testing.T, ctx context.Context, bin string) *abandonStac
 
 	c := abandonCase{org: uuid.New(), exchange: uuid.New(), source: uuid.New(), replacement: uuid.New(),
 		slot: uuid.New(), targetSlot: uuid.New(), delta: 1000}
-	deps := &countingDependency{delta: c.delta}
+	deps := &countingDependency{delta: c.delta, owner: c.source}
 	depServer := httptest.NewServer(deps)
 	t.Cleanup(depServer.Close)
 

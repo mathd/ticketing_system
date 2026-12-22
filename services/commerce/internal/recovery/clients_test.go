@@ -191,7 +191,7 @@ func peerCalls() []peerCall {
 			func(c HTTPClients) error { _, err := c.Refund(ctx, uuid.New(), "k"); return err }},
 		{"LookupOperation", "GET /payments/internal/operations", capturedOperation, paymentsTok,
 			func(c HTTPClients) error {
-				_, found, err := c.LookupOperation(ctx, uuid.New(), "k")
+				_, found, err := c.LookupOperation(ctx, uuid.New(), uuid.MustParse(operationOrder), "k")
 				if err != nil && found {
 					return errors.New("an operation was reported beside an error")
 				}
@@ -406,7 +406,8 @@ func TestUnexpectedInventoryStatusIsAnError(t *testing.T) {
 
 // Producer-valid operation answers (services/payments/internal/api/server.go, operation).
 const (
-	resolvedFact      = `"resolved":true,"occurred_at":"2026-07-22T12:00:00Z","fact_id":"7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11"`
+	operationOrder    = "0f2b6b52-6a52-4b57-9a1e-2f9d8f0c1d3a"
+	resolvedFact      = `"resolved":true,"occurred_at":"2026-07-22T12:00:00Z","order_id":"` + operationOrder + `","fact_id":"7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11"`
 	capturedOperation = `{` + resolvedFact + `,"status":"captured","captured_amount":1250,"currency":"EUR"}`
 )
 
@@ -414,20 +415,22 @@ const (
 // a router, a proxy or a wrong base URL also answers 404. An answer that Payments cannot write
 // is an error too, never a recorded outcome.
 func TestLookupOperationDistinguishesAbsenceFromFailure(t *testing.T) {
+	const absenceRule = "HTTP 404 is not the endpoint's own absence answer"
 	for _, tc := range []struct {
 		name   string
 		status int
 		body   string
 		found  bool
-		ok     bool
+		err    string // "" means no error
 	}{
-		{"the endpoint's own 404 is absence", http.StatusNotFound, `{"error":"operation not found"}` + "\n", false, true},
-		{"a captured operation is found", http.StatusOK, capturedOperation, true, true},
-		{"generic 404", http.StatusNotFound, "404 page not found\n", false, false},
-		{"404 without a body", http.StatusNotFound, "", false, false},
-		{"404 of another endpoint", http.StatusNotFound, `{"error":"refund leg not found"}`, false, false},
-		{"500", http.StatusInternalServerError, "", false, false},
-		{"declined with a capture", http.StatusOK, `{` + resolvedFact + `,"status":"declined","captured_amount":1250,"currency":"EUR"}`, false, false},
+		{"the endpoint's own 404 is absence", http.StatusNotFound, `{"error":"operation not found"}` + "\n", false, ""},
+		{"a captured operation is found", http.StatusOK, capturedOperation, true, ""},
+		{"generic 404", http.StatusNotFound, "404 page not found\n", false, absenceRule},
+		{"404 without a body", http.StatusNotFound, "", false, absenceRule},
+		{"404 of another endpoint", http.StatusNotFound, `{"error":"refund leg not found"}`, false, absenceRule},
+		{"500", http.StatusInternalServerError, "", false, "unexpected HTTP status 500"},
+		{"declined with a capture", http.StatusOK, `{` + resolvedFact + `,"status":"declined","captured_amount":1250,"currency":"EUR"}`, false, "an operation that did not capture has capture evidence"},
+		{"a body without order_id", http.StatusOK, `{"resolved":false,"occurred_at":"2026-07-22T12:00:00Z"}`, false, "the operation has no valid order id"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -437,9 +440,17 @@ func TestLookupOperationDistinguishesAbsenceFromFailure(t *testing.T) {
 			defer srv.Close()
 
 			c := HTTPClients{Client: srv.Client(), PaymentsURL: srv.URL, Token: "t"}
-			op, found, err := c.LookupOperation(context.Background(), uuid.New(), "k")
-			if found != tc.found || (err == nil) != tc.ok {
-				t.Fatalf("operation = %+v, found=%t, err=%v; want found=%t, no error=%t", op, found, err, tc.found, tc.ok)
+			op, found, err := c.LookupOperation(context.Background(), uuid.New(), uuid.MustParse(operationOrder), "k")
+			var text string
+			if err != nil {
+				text = err.Error()
+			}
+			wantErr := tc.err
+			if wantErr != "" {
+				wantErr = "payments operation read: " + wantErr
+			}
+			if found != tc.found || text != wantErr {
+				t.Fatalf("operation = %+v, found=%t, err=%q; want found=%t, err=%q", op, found, text, tc.found, wantErr)
 			}
 			want := Operation{}
 			if tc.found {
@@ -600,11 +611,11 @@ func TestLookupOperationParsesDeadline(t *testing.T) {
 	deadline := occurred.Add(24 * time.Hour)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"resolved":false,"occurred_at":"2026-07-22T12:00:00Z","status_replay_deadline_at":"2026-07-23T12:00:00Z"}`))
+		_, _ = w.Write([]byte(`{"resolved":false,"occurred_at":"2026-07-22T12:00:00Z","order_id":"` + operationOrder + `","status_replay_deadline_at":"2026-07-23T12:00:00Z"}`))
 	}))
 	defer srv.Close()
 	c := HTTPClients{Client: srv.Client(), PaymentsURL: srv.URL, Token: "t"}
-	op, found, err := c.LookupOperation(context.Background(), uuid.New(), "k1")
+	op, found, err := c.LookupOperation(context.Background(), uuid.New(), uuid.MustParse(operationOrder), "k1")
 	if err != nil || !found {
 		t.Fatalf("lookup: found=%v err=%v", found, err)
 	}

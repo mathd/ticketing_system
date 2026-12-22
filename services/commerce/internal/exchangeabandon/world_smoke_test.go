@@ -293,9 +293,12 @@ func (w *world) Admission(_ context.Context, org, order uuid.UUID) (accessadmiss
 	return answer, err
 }
 
-func (w *world) ChargeOperation(_ context.Context, org uuid.UUID, key string) (ChargeEvidence, error) {
+func (w *world) ChargeOperation(_ context.Context, org, sourceOrder uuid.UUID, key string) (ChargeEvidence, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if sourceOrder != w.f.SourceOrder {
+		w.t.Errorf("operation read for order %s, want the source order %s", sourceOrder, w.f.SourceOrder)
+	}
 	if org != w.f.Org || key != w.f.chargeKey() {
 		w.t.Errorf("operation read for (%s, %q), want (%s, %q)", org, key, w.f.Org, w.f.chargeKey())
 	}

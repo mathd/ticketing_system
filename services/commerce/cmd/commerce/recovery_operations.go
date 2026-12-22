@@ -64,9 +64,13 @@ func listParked(args []string) error {
 	fmt.Fprintf(os.Stderr, "\n%d parked order(s). Each one is excluded from recovery until an operator "+
 		"unparks it. Read last_error first, and establish what the order actually needs: a "+
 		"`reconciliation_required` order may hold CAPTURED money, and unparking it asks the runner to "+
-		"re-decide on PSP evidence alone. A capture with positive durable evidence is submitted for "+
-		"REFUND, and only then does the release discover whether the claim was already confirmed; a "+
-		"capture with no such evidence re-parks without refunding. See docs/development.md.\n",
+		"decide again. When the runner decides on a payment operation, it first requires that the "+
+		"operation belongs to the order: an operation of another order parks the order again. Then "+
+		"PSP evidence decides. A capture with positive durable evidence is submitted for REFUND, and "+
+		"only then does the release discover whether the claim was already confirmed; a capture with "+
+		"no such evidence re-parks without refunding. A paid `confirmation_pending` order, and a "+
+		"`release_pending` order with terminal_outcome=not_attempted, have no owner check. See "+
+		"docs/runbooks/order-recovery.md.\n",
 		len(parked))
 	return nil
 }
@@ -94,7 +98,10 @@ func nullableField(v sql.NullString) string {
 // failing. For a `reconciliation_required` order holding captured money the operator's real
 // work — establishing whether the claim is confirmed, and whether a refund is the right
 // answer — happens BEFORE this command, not after it: unparking hands that decision back to
-// the runner, which decides on PSP evidence alone. See docs/development.md.
+// the runner. When the runner decides on a payment operation, it first requires that the operation
+// belongs to the order, and then decides on PSP evidence. A paid `confirmation_pending` order and
+// a `release_pending` order with `not_attempted` have no such check. See
+// docs/runbooks/order-recovery.md.
 func unparkOrder(args []string) error {
 	if len(args) != 2 {
 		return errors.New("usage: commerce unpark-order <order-id> <reason>")

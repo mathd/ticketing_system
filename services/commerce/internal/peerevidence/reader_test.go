@@ -25,9 +25,12 @@ import (
 // The literal answers of services/payments/internal/api/server.go, operation. The brace is left
 // open, so a row can add one member. The refund-leg rules are tested in exchangeunwind.
 const (
+	owner    = "0f2b6b52-6a52-4b57-9a1e-2f9d8f0c1d3a"
 	absence  = `{"error":"operation not found"}`
-	bound    = `{"resolved":false,"occurred_at":"2026-11-21T10:00:00Z"`
-	resolved = `{"resolved":true,"occurred_at":"2026-11-21T10:00:00Z"`
+	unowned  = `{"resolved":false,"occurred_at":"2026-11-21T10:00:00Z"`
+	owned    = `,"order_id":"` + owner + `"`
+	bound    = unowned + owned
+	resolved = `{"resolved":true,"occurred_at":"2026-11-21T10:00:00Z"` + owned
 	fact     = `,"fact_id":"7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11"`
 	declined = resolved + fact + `,"status":"declined"`
 	noAmount = resolved + fact + `,"status":"captured"`
@@ -79,7 +82,7 @@ func TestOperationReadsOnlyProducerAnswers(t *testing.T) {
 		{"absent", 404, absence + "\n", Operation{Kind: Absent}},
 		{"captured and confirmed", 200, captured + `}`, Operation{Kind: Resolved, Status: "captured", OccurredAt: at, Captured: eur(1000), Confirmed: eur(1000)}},
 		{"captured before confirmations", 200, legacy + `}`, Operation{Kind: Resolved, Status: "captured", OccurredAt: at, Captured: eur(1000)}},
-		{"captured before amounts", 200, noAmount + `}`, Operation{Kind: Resolved, Status: "captured", OccurredAt: at}},
+		{"captured without amounts, with an owner", 200, noAmount + `}`, Operation{Kind: Resolved, Status: "captured", OccurredAt: at}},
 		{"captured amount 0", 200, noAmount + `,"captured_amount":0,"currency":"EUR"}`, Operation{Kind: Resolved, Status: "captured", OccurredAt: at, Captured: eur(0)}},
 		{"declined", 200, declined + `}`, Operation{Kind: Resolved, Status: "declined", OccurredAt: at}},
 		{"timeout", 200, resolved + fact + `,"status":"timeout"}`, Operation{Kind: Resolved, Status: "timeout", OccurredAt: at}},
@@ -88,7 +91,7 @@ func TestOperationReadsOnlyProducerAnswers(t *testing.T) {
 		{"unresolved with a capture", 200, bound + pair + `}`, Operation{Kind: Unresolved, OccurredAt: at, Captured: eur(1000)}},
 	} {
 		r, _ := payments(t, "payments-token", answer(tc.status, tc.body))
-		if got, err := r.Operation(t.Context(), uuid.New(), "k"); err != nil || !reflect.DeepEqual(got, tc.want) {
+		if got, err := r.Operation(t.Context(), uuid.New(), uuid.MustParse(owner), "k"); err != nil || !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: operation = %+v, err = %v, want %+v", tc.name, got, err, tc.want)
 		}
 	}
@@ -103,61 +106,70 @@ func TestOperationReadsOnlyProducerAnswers(t *testing.T) {
 		deadlineRule     = "the status-replay deadline is not after the bind time"
 		pairRule         = "the capture evidence is not a valid money pair"
 		confirmationRule = "the confirmation differs from the capture"
+		ownerRule        = "the operation has no valid order id"
 	)
+	ownerIs := func(id string) string { return unowned + `,"order_id":"` + id + `"}` }
 	for _, tc := range []struct {
 		name   string
 		status int
 		body   string
 		rule   string
+		cause  error
 	}{
-		{"generic 404", 404, "404 page not found\n", absenceRule},
-		{"404 without a body", 404, ``, absenceRule},
-		{"404 with one more member", 404, `{"error":"operation not found","code":"x"}`, absenceRule},
-		{"404 with two errors", 404, `{"error":"not found","error":"operation not found"}`, absenceRule},
-		{"404 of the refund-leg endpoint", 404, `{"error":"refund leg not found"}`, absenceRule},
-		{"500 with the absence body", 500, absence, "unexpected HTTP status 500"},
-		{"500 with a capture", 500, captured + `}`, "unexpected HTTP status 500"},
-		{"unknown member", 200, captured + `,"extra":1}`, shapeRule},
-		{"duplicate member, escaped", 200, captured + `,"res\u006flved":true}`, shapeRule},
-		{"case variant of a member", 200, strings.Replace(captured, `"status"`, `"Status"`, 1) + `}`, shapeRule},
-		{"a second value", 200, captured + `}{}`, shapeRule},
-		{"null confirmation", 200, legacy + `,"confirmed_captured_amount":null,"confirmed_currency":null}`, shapeRule},
-		{"no resolved", 200, `{"occurred_at":"2026-11-21T10:00:00Z"}`, "no resolved member"},
-		{"no bind time", 200, `{"resolved":false}`, bindRule},
-		{"zero bind time", 200, `{"resolved":false,"occurred_at":"0001-01-01T00:00:00Z"}`, bindRule},
-		{"declined without a fact id", 200, resolved + `,"status":"declined"}`, factRule},
-		{"declined with the nil fact id", 200, resolved + `,"status":"declined","fact_id":"00000000-0000-0000-0000-000000000000"}`, factRule},
-		{"declined with a character around the fact id", 200, resolved + `,"status":"declined","fact_id":"X7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11Y"}`, factRule},
-		{"declined with an uppercase fact id", 200, resolved + `,"status":"declined","fact_id":"7F1C1F3E-8F53-4B0C-9A51-0F8F0B2F5E11"}`, factRule},
-		{"unknown status", 200, resolved + fact + `,"status":"succeeded"}`, statusRule},
-		{"resolved without a status", 200, resolved + fact + `}`, statusRule},
-		{"unresolved with a status", 200, bound + `,"status":"captured"}`, unresolvedRule},
-		{"unresolved with a fact id", 200, bound + fact + `}`, unresolvedRule},
-		{"resolved with a deadline", 200, declined + deadline + `}`, "a resolved operation has a status-replay deadline"},
-		{"deadline at the bind time", 200, bound + `,"status_replay_deadline_at":"2026-11-21T10:00:00Z"}`, deadlineRule},
-		{"deadline before the bind time", 200, bound + `,"status_replay_deadline_at":"2026-11-20T10:00:00Z"}`, deadlineRule},
-		{"currency without an amount", 200, bound + `,"currency":"EUR"}`, pairRule},
-		{"negative amount", 200, bound + `,"captured_amount":-1,"currency":"EUR"}`, pairRule},
-		{"amount without a currency", 200, bound + `,"captured_amount":1000}`, pairRule},
-		{"lowercase currency", 200, bound + `,"captured_amount":1000,"currency":"eur"}`, pairRule},
-		{"empty currency", 200, bound + `,"captured_amount":1000,"currency":""}`, pairRule},
-		{"declined with a capture", 200, declined + pair + `}`, "an operation that did not capture has capture evidence"},
-		{"another confirmed amount", 200, legacy + `,"confirmed_captured_amount":999,"confirmed_currency":"EUR"}`, confirmationRule},
-		{"another confirmed currency", 200, legacy + `,"confirmed_captured_amount":1000,"confirmed_currency":"USD"}`, confirmationRule},
-		{"only the confirmed amount", 200, legacy + `,"confirmed_captured_amount":1000}`, confirmationRule},
-		{"only the confirmed currency", 200, legacy + `,"confirmed_currency":"EUR"}`, confirmationRule},
-		{"amount 0 with only the confirmed currency", 200, noAmount + `,"captured_amount":0,"currency":"EUR","confirmed_currency":"EUR"}`, confirmationRule},
-		{"confirmation without a capture", 200, bound + `,"confirmed_captured_amount":1000,"confirmed_currency":"EUR"}`, confirmationRule},
+		{"generic 404", 404, "404 page not found\n", absenceRule, nil},
+		{"404 without a body", 404, ``, absenceRule, nil},
+		{"404 with one more member", 404, `{"error":"operation not found","code":"x"}`, absenceRule, nil},
+		{"404 with two errors", 404, `{"error":"not found","error":"operation not found"}`, absenceRule, nil},
+		{"404 of the refund-leg endpoint", 404, `{"error":"refund leg not found"}`, absenceRule, nil},
+		{"500 with the absence body", 500, absence, "unexpected HTTP status 500", nil},
+		{"500 with a capture", 500, captured + `}`, "unexpected HTTP status 500", nil},
+		{"unknown member", 200, captured + `,"extra":1}`, shapeRule, nil},
+		{"duplicate member, escaped", 200, captured + `,"res\u006flved":true}`, shapeRule, nil},
+		{"case variant of a member", 200, strings.Replace(captured, `"status"`, `"Status"`, 1) + `}`, shapeRule, nil},
+		{"a second value", 200, captured + `}{}`, shapeRule, nil},
+		{"null confirmation", 200, legacy + `,"confirmed_captured_amount":null,"confirmed_currency":null}`, shapeRule, nil},
+		{"no resolved", 200, `{"occurred_at":"2026-11-21T10:00:00Z"}`, "no resolved member", nil},
+		{"no bind time", 200, `{"resolved":false}`, bindRule, nil},
+		{"zero bind time", 200, `{"resolved":false,"occurred_at":"0001-01-01T00:00:00Z"}`, bindRule, nil},
+		{"declined without a fact id", 200, resolved + `,"status":"declined"}`, factRule, nil},
+		{"declined with the nil fact id", 200, resolved + `,"status":"declined","fact_id":"00000000-0000-0000-0000-000000000000"}`, factRule, nil},
+		{"declined with a character around the fact id", 200, resolved + `,"status":"declined","fact_id":"X7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11Y"}`, factRule, nil},
+		{"declined with an uppercase fact id", 200, resolved + `,"status":"declined","fact_id":"7F1C1F3E-8F53-4B0C-9A51-0F8F0B2F5E11"}`, factRule, nil},
+		{"unknown status", 200, resolved + fact + `,"status":"succeeded"}`, statusRule, nil},
+		{"resolved without a status", 200, resolved + fact + `}`, statusRule, nil},
+		{"unresolved with a status", 200, bound + `,"status":"captured"}`, unresolvedRule, nil},
+		{"unresolved with a fact id", 200, bound + fact + `}`, unresolvedRule, nil},
+		{"resolved with a deadline", 200, declined + deadline + `}`, "a resolved operation has a status-replay deadline", nil},
+		{"deadline at the bind time", 200, bound + `,"status_replay_deadline_at":"2026-11-21T10:00:00Z"}`, deadlineRule, nil},
+		{"deadline before the bind time", 200, bound + `,"status_replay_deadline_at":"2026-11-20T10:00:00Z"}`, deadlineRule, nil},
+		{"currency without an amount", 200, bound + `,"currency":"EUR"}`, pairRule, nil},
+		{"negative amount", 200, bound + `,"captured_amount":-1,"currency":"EUR"}`, pairRule, nil},
+		{"amount without a currency", 200, bound + `,"captured_amount":1000}`, pairRule, nil},
+		{"lowercase currency", 200, bound + `,"captured_amount":1000,"currency":"eur"}`, pairRule, nil},
+		{"empty currency", 200, bound + `,"captured_amount":1000,"currency":""}`, pairRule, nil},
+		{"declined with a capture", 200, declined + pair + `}`, "an operation that did not capture has capture evidence", nil},
+		{"another confirmed amount", 200, legacy + `,"confirmed_captured_amount":999,"confirmed_currency":"EUR"}`, confirmationRule, nil},
+		{"another confirmed currency", 200, legacy + `,"confirmed_captured_amount":1000,"confirmed_currency":"USD"}`, confirmationRule, nil},
+		{"only the confirmed amount", 200, legacy + `,"confirmed_captured_amount":1000}`, confirmationRule, nil},
+		{"only the confirmed currency", 200, legacy + `,"confirmed_currency":"EUR"}`, confirmationRule, nil},
+		{"amount 0 with only the confirmed currency", 200, noAmount + `,"captured_amount":0,"currency":"EUR","confirmed_currency":"EUR"}`, confirmationRule, nil},
+		{"confirmation without a capture", 200, bound + `,"confirmed_captured_amount":1000,"confirmed_currency":"EUR"}`, confirmationRule, nil},
+		{"no owner", 200, unowned + `}`, ownerRule, nil},
+		{"null owner", 200, unowned + `,"order_id":null}`, shapeRule, nil},
+		{"nil owner", 200, ownerIs(uuid.Nil.String()), ownerRule, nil},
+		{"uppercase owner", 200, ownerIs(strings.ToUpper(owner)), ownerRule, nil},
+		{"a character around the owner", 200, ownerIs("X" + owner + "Y"), ownerRule, nil},
+		{"another order", 200, ownerIs("7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11"), "the operation belongs to another order", ErrOtherOrder},
 	} {
 		r, _ := payments(t, "payments-token", answer(tc.status, tc.body))
-		got, err := r.Operation(t.Context(), uuid.New(), "k")
+		got, err := r.Operation(t.Context(), uuid.New(), uuid.MustParse(owner), "k")
 		want := "payments operation read: " + tc.rule
 		if err == nil || err.Error() != want || got != (Operation{}) {
 			t.Errorf("%s: operation = %+v, err = %v, want the zero value and %q", tc.name, got, err, want)
 			continue
 		}
-		if cause := errors.Unwrap(err); cause != nil {
-			t.Errorf("%s: cause = %v, want none", tc.name, cause)
+		if cause := errors.Unwrap(err); cause != tc.cause { //nolint:errorlint // the cause itself, not a chain
+			t.Errorf("%s: cause = %v, want %v", tc.name, cause, tc.cause)
 		}
 	}
 }
@@ -184,6 +196,7 @@ func chain(err error) []string {
 func TestARefusalNeverQuotesTheAnswer(t *testing.T) {
 	const sentinel = "s3ntinel"
 	const incomplete = "no complete answer"
+	const other = "7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11"
 	noCause := func(err error) bool { return errors.Unwrap(err) == nil }
 	redirectTo := func(location string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
@@ -214,6 +227,9 @@ func TestARefusalNeverQuotesTheAnswer(t *testing.T) {
 		{"oversize answer", answer(200, sentinel+strings.Repeat(" ", 64<<10)), "upstream response body too large", func(err error) bool {
 			return errors.Is(err, httpx.ErrResponseTooLarge)
 		}},
+		{"another order", answer(200, unowned+`,"order_id":"`+other+`"}`), "the operation belongs to another order", func(err error) bool {
+			return errors.Is(err, ErrOtherOrder)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, _ := payments(t, "token-"+sentinel, tc.answer)
@@ -222,13 +238,13 @@ func TestARefusalNeverQuotesTheAnswer(t *testing.T) {
 				r.PaymentsURL = closed.URL
 				closed.Close()
 			}
-			got, err := r.Operation(t.Context(), uuid.New(), "key-"+sentinel)
+			got, err := r.Operation(t.Context(), uuid.New(), uuid.MustParse(owner), "key-"+sentinel)
 			if err == nil || got != (Operation{}) {
 				t.Fatalf("operation = %+v, err = %v, want the zero value and an error", got, err)
 			}
 			for _, text := range chain(err) {
-				if strings.Contains(text, sentinel) {
-					t.Errorf("the error quotes the answer: %q", text)
+				if strings.Contains(text, sentinel) || strings.Contains(text, other) || strings.Contains(text, owner) {
+					t.Errorf("the error quotes the answer or an order id: %q", text)
 				}
 			}
 			if want := "payments operation read: " + tc.text; err.Error() != want || !tc.cause(err) {
@@ -239,16 +255,16 @@ func TestARefusalNeverQuotesTheAnswer(t *testing.T) {
 }
 
 func TestOperationRequest(t *testing.T) {
-	org, key := uuid.New(), "exchange-charge:a b&c=d"
+	org, order, key := uuid.New(), uuid.New(), "exchange-charge:a b&c=d"
 	r, seen := payments(t, "payments-token", answer(404, absence))
-	if got, err := r.Operation(t.Context(), org, key); err != nil || got.Kind != Absent {
+	if got, err := r.Operation(t.Context(), org, order, key); err != nil || got.Kind != Absent {
 		t.Fatalf("operation = %+v, err = %v, want absent", got, err)
 	}
 	requests := seen()
 	if len(requests) != 1 {
 		t.Fatalf("payments received %d request(s), want 1", len(requests))
 	}
-	got, query := requests[0], url.Values{"organizer_id": {org.String()}, "idempotency_key": {key}}
+	got, query := requests[0], url.Values{"organizer_id": {org.String()}, "idempotency_key": {key}, "include_order_id": {"true"}}
 	if got.Method != http.MethodGet || got.URL.Path != "/base/internal/operations" || !reflect.DeepEqual(got.URL.Query(), query) {
 		t.Errorf("request = %s %s, want GET /base/internal/operations with %v", got.Method, got.URL, query)
 	}
@@ -262,7 +278,7 @@ func TestOperationRequest(t *testing.T) {
 		origin, _ := payments(t, "payments-token", func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, target.PaymentsURL+r.URL.RequestURI(), status)
 		})
-		if got, err := origin.Operation(t.Context(), org, key); err == nil || got != (Operation{}) {
+		if got, err := origin.Operation(t.Context(), org, order, key); err == nil || got != (Operation{}) {
 			t.Errorf("%d: operation = %+v, err = %v, want the zero value and an error", status, got, err)
 		}
 		if n := len(reached()); n != 0 {

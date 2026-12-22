@@ -937,11 +937,11 @@ func (p wireOver) Admission(ctx context.Context, org, order uuid.UUID) (accessad
 	return p.world.Admission(ctx, org, order)
 }
 
-func (p wireOver) ChargeOperation(ctx context.Context, org uuid.UUID, key string) (ChargeEvidence, error) {
+func (p wireOver) ChargeOperation(ctx context.Context, org, sourceOrder uuid.UUID, key string) (ChargeEvidence, error) {
 	if *p.route == "charge" {
-		return p.client.ChargeOperation(ctx, org, key)
+		return p.client.ChargeOperation(ctx, org, sourceOrder, key)
 	}
-	return p.world.ChargeOperation(ctx, org, key)
+	return p.world.ChargeOperation(ctx, org, sourceOrder, key)
 }
 
 func (p wireOver) RefundLeg(ctx context.Context, org uuid.UUID, source, refund string) (LegEvidence, error) {
@@ -1012,8 +1012,9 @@ func TestOnlyPaymentsLegAbsenceAnswerAdmitsAPendingReplacementRefund(t *testing.
 // or capacity call. Each refusal has a control that differs only in the refused property.
 func TestContradictoryEvidenceStopsBeforeTheReservation(t *testing.T) {
 	delta := strconv.FormatInt(int64(quantity)*(upgradeUnit-sourceUnit), 10)
-	// A producer-valid resolved capture (payments server.go operation).
-	capture := `{"resolved":true,"occurred_at":"2026-11-21T10:00:00Z","status":"captured",` +
+	// A producer-valid resolved capture (payments server.go operation). The source order exists only
+	// after seed, so each subtest replaces <owner>.
+	capture := `{"resolved":true,"occurred_at":"2026-11-21T10:00:00Z","order_id":"<owner>","status":"captured",` +
 		`"fact_id":"7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11","captured_amount":` + delta + `,"currency":"EUR"}`
 	for _, tc := range []struct {
 		name, route string
@@ -1039,8 +1040,8 @@ func TestContradictoryEvidenceStopsBeforeTheReservation(t *testing.T) {
 				bindReplacementRefund(t, db, ctx, f, "pending")
 			}
 			w := newWorld(t, f)
-			route := tc.route
-			_, err := wireService(t, db, w, &route, tc.status, tc.body).Abandon(ctx, f.Org, f.Exchange, f.attribution())
+			route, body := tc.route, strings.Replace(tc.body, "<owner>", f.SourceOrder.String(), 1)
+			_, err := wireService(t, db, w, &route, tc.status, body).Abandon(ctx, f.Org, f.Exchange, f.attribution())
 			if tc.reserves {
 				if err != nil {
 					t.Fatalf("abandon: %v", err)

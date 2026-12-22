@@ -570,12 +570,16 @@ func ListParkedOrders(ctx context.Context, db OutboxDB) ([]ParkedOrder, error) {
 //
 // But it is NOT true that an unpark "decides nothing about money" (ai-review F2). A parked
 // `reconciliation_required` order can hold captured funds, and clearing its marker is exactly
-// what re-admits it to `resolveReconciliation`. There, a `captured` PSP status carrying positive
-// durable captured-amount evidence is submitted for refund, and only AFTERWARDS does
+// what re-admits it to `resolveQueuedCompensation`. That step first requires that the payment
+// operation belongs to the order; an operation of another order parks it again (TKT-586). Then a
+// `captured` PSP status carrying positive durable captured-amount evidence is submitted for
+// refund, and only AFTERWARDS does
 // `inventory.Release` discover whether the claim was already confirmed — re-parking as "refunded
-// money against a confirmed claim" when it was. (A `captured` status with no such evidence —
-// an operation predating payments migration 0002 — re-parks in one pass instead, without
-// refunding; ai-review F5 corrected an earlier version of this comment that omitted it.) That
+// money against a confirmed claim" when it was. (A `captured` status with no such evidence
+// re-parks in one pass instead, without refunding. An operation from before payments migration
+// 0002 has no owner either, so the order retries and parks after ten attempts. A paid
+// `confirmation_pending` order and a `release_pending` order with `not_attempted` have no owner
+// check.) That
 // ordering is the runner's, is reachable on `main` for any UNPARKED `reconciliation_required`
 // row (migration 0005's backfill created a population of them), and is not this function's to
 // change. What is this function's is to not pretend otherwise: an unpark is a decision to let

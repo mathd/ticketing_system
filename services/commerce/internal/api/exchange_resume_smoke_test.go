@@ -25,6 +25,7 @@ import (
 
 	"ticketing/services/commerce/internal/accessadmission"
 	"ticketing/services/commerce/internal/exchangeunwind"
+	"ticketing/services/commerce/internal/peerevidence"
 	commercestore "ticketing/services/commerce/internal/store"
 )
 
@@ -74,13 +75,14 @@ type stubMoneyEvidence struct {
 	calls    int
 	// The last arguments, so a test can prove the lookup was asked about the right leg:
 	// a downgrade asked with an empty source key reads as Indeterminate in production.
-	lastDelta     int64
-	lastSourceKey string
+	lastDelta       int64
+	lastSourceKey   string
+	lastSourceOrder uuid.UUID
 }
 
-func (s *stubMoneyEvidence) MoneyEvidence(_ context.Context, _ uuid.UUID, _ uuid.UUID, delta int64, sourceKey string) (exchangeunwind.MoneyEvidence, error) {
+func (s *stubMoneyEvidence) MoneyEvidence(_ context.Context, _, sourceOrder, _ uuid.UUID, delta int64, sourceKey string) (exchangeunwind.MoneyEvidence, error) {
 	s.calls++
-	s.lastDelta, s.lastSourceKey = delta, sourceKey
+	s.lastDelta, s.lastSourceKey, s.lastSourceOrder = delta, sourceKey, sourceOrder
 	return s.evidence, s.err
 }
 
@@ -96,6 +98,8 @@ type countingStub struct {
 	headers map[string][]http.Header
 	// chargeToken is the payment token of the most recent charge submission (TKT-301).
 	chargeToken string
+	// chargeOwners is the order id of the first charge under each key, as payments stores it.
+	chargeOwners map[string]string
 	// onCharge runs INSIDE the charge handler, before it answers. It is how a test observes
 	// durable state at the instant the provider is being called rather than afterwards —
 	// "the marker was set by the end" is also true of a handler that marks too late.
@@ -129,6 +133,24 @@ func (c *countingStub) noteChargeToken(token string) {
 	c.chargeToken = token
 }
 
+// bindCharge records one charge under key and returns how many it has now. The first charge names
+// the owner for good.
+func (c *countingStub) bindCharge(key, order string) int {
+	n := c.hit("charge-key:" + key)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if n == 1 {
+		c.chargeOwners[key] = order
+	}
+	return n
+}
+
+func (c *countingStub) chargeOwner(key string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.chargeOwners[key]
+}
+
 func (c *countingStub) lastChargeToken() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -143,7 +165,7 @@ func (c *countingStub) lastChargeToken() string {
 func (c *countingStub) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.counts = map[string]int{}
+	c.counts, c.chargeOwners = map[string]int{}, map[string]string{}
 	c.chargeToken = ""
 }
 
@@ -155,7 +177,7 @@ func (c *countingStub) count(name string) int {
 
 func newCountingStub(t *testing.T, h func(*countingStub, http.ResponseWriter, *http.Request)) *countingStub {
 	t.Helper()
-	c := &countingStub{counts: map[string]int{}, headers: map[string][]http.Header{}}
+	c := &countingStub{counts: map[string]int{}, headers: map[string][]http.Header{}, chargeOwners: map[string]string{}}
 	c.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h(c, w, r)
 	}))
@@ -530,7 +552,7 @@ func exchangeStackFor(t *testing.T, db *sql.DB, f exchangeFixture, policy *stubP
 			// under one key is answered from the record and never reaches the PSP.
 			c.hit("charge-submissions")
 			c.noteChargeToken(bodyField(r, "payment_token"))
-			if c.hit("charge-key:"+r.Header.Get("Idempotency-Key")) == 1 {
+			if c.bindCharge(r.Header.Get("Idempotency-Key"), bodyField(r, "order_id")) == 1 {
 				c.hit("charge-movements")
 			}
 			if c.onCharge != nil {
@@ -561,14 +583,19 @@ func exchangeStackFor(t *testing.T, db *sql.DB, f exchangeFixture, policy *stubP
 		// falsifiable. The one exception is policy.unroutedRefundKey, a deliberate routing fault.
 		case strings.HasSuffix(r.URL.Path, "/internal/operations"):
 			c.hit("operations-reads")
-			if c.count("charge-key:"+r.URL.Query().Get("idempotency_key")) == 0 {
+			key := r.URL.Query().Get("idempotency_key")
+			if c.count("charge-key:"+key) == 0 {
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = w.Write([]byte(`{"error":"operation not found"}`))
 				return
 			}
 			// `captured_amount` is published only for a captured operation, which is what
-			// this stub's charge branch always produces.
-			_, _ = w.Write([]byte(`{"resolved":true,"status":"captured","fact_id":"7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11","captured_amount":1000,"currency":"EUR","occurred_at":"2026-08-23T10:00:00Z"}`))
+			// this stub's charge branch always produces. The owner is published on request only.
+			owner := ""
+			if r.URL.Query().Get("include_order_id") == "true" {
+				owner = fmt.Sprintf(`"order_id":%q,`, c.chargeOwner(key))
+			}
+			_, _ = w.Write([]byte(`{"resolved":true,` + owner + `"status":"captured","fact_id":"7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11","captured_amount":1000,"currency":"EUR","occurred_at":"2026-08-23T10:00:00Z"}`))
 		case strings.HasSuffix(r.URL.Path, "/internal/refund-legs"):
 			if key, _ := policy.unroutedRefundKey.Load().(string); key != "" && key == r.URL.Query().Get("refund_idempotency_key") {
 				c.hit("unrouted-refund-leg-reads")
@@ -800,6 +827,9 @@ func TestPreProviderBasisResumeRechecksAdmission(t *testing.T) {
 	if s.moneyEvidence.calls != 1 {
 		t.Fatalf("pre-provider resume made %d payments evidence reads, want 1", s.moneyEvidence.calls)
 	}
+	if got := s.moneyEvidence.lastSourceOrder; got != f.order {
+		t.Errorf("evidence asked for order %s, want the source order %s", got, f.order)
+	}
 	for _, call := range []struct {
 		stub *countingStub
 		name string
@@ -844,6 +874,9 @@ func TestPreProviderDowngradeResumeAsksEvidenceWithTheSourceKey(t *testing.T) {
 	if s.moneyEvidence.lastDelta >= 0 {
 		t.Fatalf("evidence asked about delta %d, want a downgrade (negative)", s.moneyEvidence.lastDelta)
 	}
+	if got := s.moneyEvidence.lastSourceOrder; got != f.order {
+		t.Errorf("evidence asked for order %s, want the source order %s", got, f.order)
+	}
 	var sourceKey string
 	if err := db.QueryRowContext(ctx, `SELECT idempotency_key FROM orders WHERE id=$1`, f.order).Scan(&sourceKey); err != nil {
 		t.Fatal(err)
@@ -859,31 +892,54 @@ func TestPreProviderDowngradeResumeAsksEvidenceWithTheSourceKey(t *testing.T) {
 // The source is admitted in every case, so an admission read would refuse the resume.
 func TestBasisResumeSkipsAdmissionUnlessPaymentsProvesNoMovement(t *testing.T) {
 	const key = "resume-evidence-case"
-	stubbed := func(evidence exchangeunwind.MoneyEvidence) func(*exchangeStack, *stubPolicy, uuid.UUID) func() int {
-		return func(s *exchangeStack, _ *stubPolicy, _ uuid.UUID) func() int {
+	stubbed := func(evidence exchangeunwind.MoneyEvidence) func(*testing.T, *exchangeStack, *stubPolicy, exchangeFixture) func() int {
+		return func(_ *testing.T, s *exchangeStack, _ *stubPolicy, _ exchangeFixture) func() int {
 			s.moneyEvidence.evidence = evidence
 			return func() int { return s.moneyEvidence.calls }
 		}
 	}
 	for _, tc := range []struct {
 		name string
+		// unit is the price of the target, and leg the money call that the resume then makes.
+		unit int64
+		leg  string
 		// use installs the evidence for the resume and returns the number of lookups made.
-		use func(s *exchangeStack, policy *stubPolicy, organizer uuid.UUID) (lookups func() int)
+		use func(t *testing.T, s *exchangeStack, policy *stubPolicy, f exchangeFixture) (lookups func() int)
 	}{
-		{"present", stubbed(exchangeunwind.Present)},
-		{"indeterminate", stubbed(exchangeunwind.Indeterminate)},
+		{"present", 500, "refund-submissions", stubbed(exchangeunwind.Present)},
+		{"indeterminate", 500, "refund-submissions", stubbed(exchangeunwind.Indeterminate)},
 		// TKT-694. The production evidence client, asked through a route that does not exist.
-		{"generic 404", func(s *exchangeStack, policy *stubPolicy, organizer uuid.UUID) func() int {
-			policy.unroutedRefundKey.Store(exchangeunwind.RefundKey(commercestore.ExchangeID(organizer, key)))
+		{"generic 404", 500, "refund-submissions", func(_ *testing.T, s *exchangeStack, policy *stubPolicy, f exchangeFixture) func() int {
+			policy.unroutedRefundKey.Store(exchangeunwind.RefundKey(commercestore.ExchangeID(f.organizer, key)))
 			s.server.moneyEvidence = NewMoneyEvidence(exchangeunwind.NewHTTPPayments(s.payments.server.URL, s.token, 5*time.Second))
 			return func() int { return s.payments.count("unrouted-refund-leg-reads") }
+		}},
+		// TKT-586. Payments holds a capture under this exchange's charge key that belongs to
+		// another order. It does not prove a movement here, and it does not prove none.
+		{"another order's capture", 1500, "charge-submissions", func(t *testing.T, s *exchangeStack, _ *stubPolicy, f exchangeFixture) func() int {
+			evidence := NewMoneyEvidence(exchangeunwind.NewHTTPPayments(s.payments.server.URL, s.token, 5*time.Second))
+			exchange := commercestore.ExchangeID(f.organizer, key)
+			chargeKey := exchangeunwind.ChargeKey(exchange)
+			ask := func(owner uuid.UUID) (exchangeunwind.MoneyEvidence, error) {
+				s.payments.reset()
+				s.payments.bindCharge(chargeKey, owner.String())
+				return evidence.MoneyEvidence(t.Context(), f.organizer, f.order, exchange, 1000, "")
+			}
+			if got, err := ask(f.order); got != exchangeunwind.Present || err != nil {
+				t.Errorf("evidence for the source order = %v, want %v; err = %v", got, exchangeunwind.Present, err)
+			}
+			if got, err := ask(uuid.New()); got != exchangeunwind.Indeterminate || !errors.Is(err, peerevidence.ErrOtherOrder) {
+				t.Errorf("evidence for another order's capture = %v, want %v; err = %v", got, exchangeunwind.Indeterminate, err)
+			}
+			s.server.moneyEvidence = evidence
+			return func() int { return s.payments.count("operations-reads") - 1 } // less the last ask
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, ctx := exchangeAPIDB(t)
 			f := seedExchangeSource(t, db, ctx, "resume-evidence-"+tc.name, 2, 1000)
 			policy := &stubPolicy{}
-			policy.catalogUnit.Store(500)
+			policy.catalogUnit.Store(tc.unit)
 			policy.finalizeFails.Store(true)
 			s := exchangeStackFor(t, db, f, policy)
 			if code, _ := s.exchange(t, f, key); code != http.StatusConflict {
@@ -892,7 +948,7 @@ func TestBasisResumeSkipsAdmissionUnlessPaymentsProvesNoMovement(t *testing.T) {
 			s.inventory.reset()
 			s.payments.reset()
 			s.access.reset()
-			lookups := tc.use(s, policy, f.organizer)
+			lookups := tc.use(t, s, policy, f)
 			policy.finalizeFails.Store(false)
 			policy.admissionBody.Store(`{"admitted":true,"issued_count":2}`)
 
@@ -905,8 +961,8 @@ func TestBasisResumeSkipsAdmissionUnlessPaymentsProvesNoMovement(t *testing.T) {
 			if got := s.access.count("admission"); got != 0 {
 				t.Fatalf("resume with %s evidence made %d admission reads, want 0", tc.name, got)
 			}
-			if s.inventory.count("finalize") != 1 || s.payments.count("refund-submissions") != 1 {
-				t.Fatalf("resume did not proceed: finalize=%d refunds=%d", s.inventory.count("finalize"), s.payments.count("refund-submissions"))
+			if s.inventory.count("finalize") != 1 || s.payments.count(tc.leg) != 1 {
+				t.Fatalf("resume did not proceed: finalize=%d %s=%d", s.inventory.count("finalize"), tc.leg, s.payments.count(tc.leg))
 			}
 		})
 	}

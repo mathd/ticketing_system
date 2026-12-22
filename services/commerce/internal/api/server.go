@@ -117,14 +117,14 @@ type ServerConfig struct {
 // MoneyEvidence is the read-only payments check used before a basis resume re-reads
 // admission. Present and Indeterminate answers both preserve the existing resume path.
 type MoneyEvidence interface {
-	MoneyEvidence(ctx context.Context, organizer, exchangeID uuid.UUID, delta int64, paymentSourceKey string) (exchangeunwind.MoneyEvidence, error)
+	MoneyEvidence(ctx context.Context, organizer, sourceOrder, exchangeID uuid.UUID, delta int64, paymentSourceKey string) (exchangeunwind.MoneyEvidence, error)
 }
 
 type unwindMoneyEvidence struct{ payments exchangeunwind.Payments }
 
-func (e unwindMoneyEvidence) MoneyEvidence(ctx context.Context, organizer, exchangeID uuid.UUID, delta int64, paymentSourceKey string) (exchangeunwind.MoneyEvidence, error) {
+func (e unwindMoneyEvidence) MoneyEvidence(ctx context.Context, organizer, sourceOrder, exchangeID uuid.UUID, delta int64, paymentSourceKey string) (exchangeunwind.MoneyEvidence, error) {
 	return exchangeunwind.New(nil, e.payments).Evidence(ctx, commercestore.WedgedExchange{
-		OrganizerID: organizer, ID: exchangeID, BasisRecorded: true,
+		OrganizerID: organizer, SourceOrderID: sourceOrder, ID: exchangeID, BasisRecorded: true,
 		DeltaAmount: delta, PaymentSourceKey: paymentSourceKey,
 	})
 }

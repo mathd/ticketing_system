@@ -186,12 +186,12 @@ func TestAbandonExchangeWithValidArgumentsReachesTheDatabase(t *testing.T) {
 // stops the command's read.
 func TestTheCommandRefundOutlastsTheEvidenceReadTimeout(t *testing.T) {
 	delay := paymentsEvidenceTimeout + time.Second
-	fact := uuid.New()
+	fact, order := uuid.New(), uuid.New()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(delay)
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodGet && r.URL.Path == "/internal/operations" {
-			_, _ = w.Write([]byte(`{"resolved":true,"occurred_at":"2026-11-21T10:00:00Z","status":"captured","fact_id":"` +
+			_, _ = w.Write([]byte(`{"resolved":true,"occurred_at":"2026-11-21T10:00:00Z","order_id":"` + order.String() + `","status":"captured","fact_id":"` +
 				fact.String() + `","captured_amount":1000,"currency":"EUR"}`))
 			return
 		}
@@ -204,7 +204,7 @@ func TestTheCommandRefundOutlastsTheEvidenceReadTimeout(t *testing.T) {
 	ctx := context.Background()
 	readErr := make(chan error, 1)
 	go func() {
-		_, err := client.ChargeOperation(ctx, uuid.New(), "exchange-charge:x")
+		_, err := client.ChargeOperation(ctx, uuid.New(), order, "exchange-charge:x")
 		readErr <- err
 	}()
 	type evidence struct {
@@ -213,7 +213,7 @@ func TestTheCommandRefundOutlastsTheEvidenceReadTimeout(t *testing.T) {
 	}
 	patientRead := make(chan evidence, 1)
 	go func() {
-		op, err := patient.ChargeOperation(ctx, uuid.New(), "exchange-charge:x")
+		op, err := patient.ChargeOperation(ctx, uuid.New(), order, "exchange-charge:x")
 		patientRead <- evidence{op, err}
 	}()
 	start := time.Now()

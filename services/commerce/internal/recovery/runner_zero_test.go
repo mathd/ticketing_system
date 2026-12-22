@@ -390,6 +390,7 @@ func TestZeroTotalOrdersInOtherStatusesKeepTheirExistingPaths(t *testing.T) {
 	})
 	t.Run("reconciliation_required asks payments for status", func(t *testing.T) {
 		p, resolved := run(t, []store.StuckOrder{zeroStuck("reconciliation_required")}, func(p *ports) {
+			p.payments.found = true
 			p.payments.statusErr = ErrOperationNotFound
 			intentRecorded(p)
 		})
