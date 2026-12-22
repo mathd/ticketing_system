@@ -612,8 +612,8 @@ func TestADeclineWithoutADirectReleaseAnswerStaysReleasePending(t *testing.T) {
 			if got := payments.count("fact:order.failed"); got != 0 {
 				t.Errorf("payments received %d order.failed fact(s), want 0 before a proven release", got)
 			}
-			if order, res := tokenRefusalState(t, db, ctx, call.reservation); order != "created" || res != "finalizing" {
-				t.Errorf("order/reservation status = %q/%q, want created/finalizing", order, res)
+			if got := refusalState(t, db, ctx, call.reservation); got != "created none finalizing" {
+				t.Errorf("order = %s, want created none finalizing", got)
 			}
 		})
 	}
@@ -645,8 +645,7 @@ func TestAChargeWithoutADirectAnswerIsPaymentUnknown(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, ctx := exchangeAPIDB(t)
-			target := newRecordingServerAnswering(t, http.StatusBadRequest,
-				`{"error":"invalid payment token","code":"invalid_payment_token"}`)
+			target := newRecordingServerAnswering(t, http.StatusBadRequest, codedRefusalBody)
 			payments, inventory := tokenRefusalStubs(t, checkoutAnswers{charge: tc.charge(target.URL)})
 			srv := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok").
 				WithPaymentsToken(wiringPaymentsTok)
@@ -658,8 +657,8 @@ func TestAChargeWithoutADirectAnswerIsPaymentUnknown(t *testing.T) {
 			if got := target.received(); len(got) != 0 {
 				t.Errorf("the redirect target received %d request(s) with tokens %q, want 0", len(got), got)
 			}
-			if order, _ := tokenRefusalState(t, db, ctx, call.reservation); order != "payment_unknown" {
-				t.Errorf("order status = %q, want payment_unknown", order)
+			if got := refusalState(t, db, ctx, call.reservation); got != "payment_unknown none unknown" {
+				t.Errorf("order = %s, want payment_unknown none unknown", got)
 			}
 			if rel, conf := inventory.count("release"), inventory.count("confirm"); rel != 0 || conf != 0 {
 				t.Errorf("inventory releases/confirms = %d/%d, want 0/0 on an unknown charge", rel, conf)
@@ -688,10 +687,7 @@ func assertPendingCheckout(t *testing.T, db *sql.DB, ctx context.Context, rec *h
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode checkout answer %d %s: %v", rec.Code, rec.Body.String(), err)
 	}
-	var orderID string
-	if err := db.QueryRowContext(ctx, `SELECT id::text FROM orders WHERE reservation_id=$1`, reservation).Scan(&orderID); err != nil {
-		t.Fatal(err)
-	}
+	orderID := orderIDFor(t, db, ctx, reservation).String()
 	if _, hasCode := body["code"]; rec.Code != http.StatusAccepted || body["status"] != status || body["order_id"] != orderID || hasCode {
 		t.Errorf("checkout = %d %s, want 202 status=%s order_id=%s and no code", rec.Code, rec.Body.String(), status, orderID)
 	}
@@ -895,18 +891,6 @@ func refusalState(t *testing.T, db *sql.DB, ctx context.Context, reservation uui
 		t.Errorf("read the order of reservation %s: %v", reservation, err)
 	}
 	return state
-}
-
-// tokenRefusalState reads the order and reservation status of one checkout.
-func tokenRefusalState(t *testing.T, db *sql.DB, ctx context.Context, reservation uuid.UUID) (order, res string) {
-	t.Helper()
-	if err := db.QueryRowContext(ctx, `SELECT status FROM orders WHERE reservation_id=$1`, reservation).Scan(&order); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.QueryRowContext(ctx, `SELECT status FROM reservations WHERE id=$1`, reservation).Scan(&res); err != nil {
-		t.Fatal(err)
-	}
-	return order, res
 }
 
 // tokenRefusalRoute is one route that reaches executeCheckout: the public POST /orders and

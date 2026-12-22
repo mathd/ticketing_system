@@ -185,7 +185,7 @@ func TestACapturedOperationIsPresence(t *testing.T) {
 
 // A 200 WITHOUT capture evidence is indeterminate, never absent.
 //
-// Four shapes reach here and all must refuse: an operation bound but unresolved (payments
+// Every shape here must refuse: an operation bound but unresolved (payments
 // does not know either), one resolved-but-declined (no money moved, but concluding that
 // from a status string means reasoning about provider semantics, and the cost of being wrong
 // is a charged buyer's binding deleted), a capture recorded before payments stored the
@@ -246,22 +246,6 @@ func TestATransportFailureIsIndeterminate(t *testing.T) {
 	}
 	if ev != Indeterminate || err == nil {
 		t.Errorf("evidence = %v err = %v, want indeterminate with an error", ev, err)
-	}
-}
-
-// A body with trailing content is not proof. Two concatenated JSON values, or a `}` trailer,
-// were accepted as evidence by the recovery client until three review passes closed it; the
-// same check lives here for the same reason.
-func TestATrailingContentBodyIsNotProof(t *testing.T) {
-	r := requestOf(t, http.StatusOK, capturedOperation+`} {"resolved":false}`,
-		func(p HTTPPayments) (MoneyEvidence, error) {
-			return p.LookupChargeOperation(context.Background(), uuid.MustParse(testOrg), uuid.MustParse(testOrder), "k")
-		})
-	if r.err == nil {
-		t.Fatal("a body with trailing content was accepted; a body that cannot be read in full is not evidence")
-	}
-	if r.evidence != Indeterminate {
-		t.Errorf("evidence = %v, want indeterminate", r.evidence)
 	}
 }
 

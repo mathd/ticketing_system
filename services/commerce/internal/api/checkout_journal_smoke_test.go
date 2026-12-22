@@ -86,10 +86,7 @@ func TestCheckoutTakesAJournalAcknowledgmentFromPaymentsOnly(t *testing.T) {
 			}
 			first, replay := <-sent, <-sent
 
-			var order uuid.UUID
-			if err := db.QueryRowContext(ctx, `SELECT id FROM orders WHERE reservation_id=$1`, call.reservation).Scan(&order); err != nil {
-				t.Fatal(err)
-			}
+			order := orderIDFor(t, db, ctx, call.reservation)
 			factID := uuid.NewSHA1(uuid.NameSpaceOID, []byte(order.String()+":"+tc.factType))
 			if first.FactID != factID.String() || replay != first {
 				t.Errorf("facts = %+v then %+v, want both under %s with one occurred_at", first, replay, factID)
