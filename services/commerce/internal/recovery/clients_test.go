@@ -189,7 +189,7 @@ func peerCalls() []peerCall {
 			func(c HTTPClients) error { _, err := c.Void(ctx, uuid.New(), "k"); return err }},
 		{"Refund", "POST /payments/internal/psp/refund", `{"status":"refunded"}`, paymentsTok,
 			func(c HTTPClients) error { _, err := c.Refund(ctx, uuid.New(), "k"); return err }},
-		{"LookupOperation", "GET /payments/internal/operations", `{"resolved":true,"status":"captured"}`, paymentsTok,
+		{"LookupOperation", "GET /payments/internal/operations", capturedOperation, paymentsTok,
 			func(c HTTPClients) error {
 				_, found, err := c.LookupOperation(ctx, uuid.New(), "k")
 				if err != nil && found {
@@ -404,36 +404,52 @@ func TestUnexpectedInventoryStatusIsAnError(t *testing.T) {
 	}
 }
 
-// LookupOperation's 404 is load-bearing evidence: it is what the runner reads as
-// "payments never bound a charge". It must be distinguishable from a transport failure.
+// Producer-valid operation answers (services/payments/internal/api/server.go, operation).
+const (
+	resolvedFact      = `"resolved":true,"occurred_at":"2026-07-22T12:00:00Z","fact_id":"7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11"`
+	capturedOperation = `{` + resolvedFact + `,"status":"captured","captured_amount":1250,"currency":"EUR"}`
+)
+
+// The runner releases seats when no operation exists. Only the endpoint's own 404 proves that:
+// a router, a proxy or a wrong base URL also answers 404. An answer that Payments cannot write
+// is an error too, never a recorded outcome.
 func TestLookupOperationDistinguishesAbsenceFromFailure(t *testing.T) {
-	t.Run("404 is absence, not an error", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-		}))
-		defer srv.Close()
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		found  bool
+		ok     bool
+	}{
+		{"the endpoint's own 404 is absence", http.StatusNotFound, `{"error":"operation not found"}` + "\n", false, true},
+		{"a captured operation is found", http.StatusOK, capturedOperation, true, true},
+		{"generic 404", http.StatusNotFound, "404 page not found\n", false, false},
+		{"404 without a body", http.StatusNotFound, "", false, false},
+		{"404 of another endpoint", http.StatusNotFound, `{"error":"refund leg not found"}`, false, false},
+		{"500", http.StatusInternalServerError, "", false, false},
+		{"declined with a capture", http.StatusOK, `{` + resolvedFact + `,"status":"declined","captured_amount":1250,"currency":"EUR"}`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
 
-		c := HTTPClients{Client: srv.Client(), PaymentsURL: srv.URL, Token: "t"}
-		_, found, err := c.LookupOperation(context.Background(), uuid.New(), "k")
-		if err != nil {
-			t.Fatalf("err = %v, want nil", err)
-		}
-		if found {
-			t.Fatal("found = true for a 404")
-		}
-	})
-
-	t.Run("500 is a failure, never absence", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusInternalServerError)
-		}))
-		defer srv.Close()
-
-		c := HTTPClients{Client: srv.Client(), PaymentsURL: srv.URL, Token: "t"}
-		if _, _, err := c.LookupOperation(context.Background(), uuid.New(), "k"); err == nil {
-			t.Fatal("a 500 must not be reported as 'no operation exists' — that would release a seat whose money may have captured")
-		}
-	})
+			c := HTTPClients{Client: srv.Client(), PaymentsURL: srv.URL, Token: "t"}
+			op, found, err := c.LookupOperation(context.Background(), uuid.New(), "k")
+			if found != tc.found || (err == nil) != tc.ok {
+				t.Fatalf("operation = %+v, found=%t, err=%v; want found=%t, no error=%t", op, found, err, tc.found, tc.ok)
+			}
+			want := Operation{}
+			if tc.found {
+				want = Operation{Resolved: true, Status: "captured", OccurredAt: time.Date(2026, time.July, 22, 12, 0, 0, 0, time.UTC)}
+			}
+			if op != want {
+				t.Fatalf("operation = %+v, want %+v", op, want)
+			}
+		})
+	}
 }
 
 // The PSP status mapping is the recovery decision table's front door (TKT-115): each

@@ -328,6 +328,9 @@ type stubPolicy struct {
 	terminalRefund      atomic.Bool
 	admissionStatus     atomic.Int64
 	admissionBody       atomic.Value
+	// unroutedRefundKey makes the refund-leg read of this one refund key answer the 404 of a
+	// route that does not exist.
+	unroutedRefundKey atomic.Value
 	// claims is the target claim's real state machine (TKT-255), and it exists because
 	// `finalizeFails` cannot express what TKT-255 has to prove.
 	//
@@ -555,7 +558,7 @@ func exchangeStackFor(t *testing.T, db *sql.DB, f exchangeFixture, policy *stubP
 		// wrong reason and could never detect an implementation that consults the wrong
 		// endpoint; a stub that 200'd everything would refuse every unwind and pass COS 1
 		// for the wrong reason too. Answering from the record is what makes both directions
-		// falsifiable.
+		// falsifiable. The one exception is policy.unroutedRefundKey, a deliberate routing fault.
 		case strings.HasSuffix(r.URL.Path, "/internal/operations"):
 			c.hit("operations-reads")
 			if c.count("charge-key:"+r.URL.Query().Get("idempotency_key")) == 0 {
@@ -565,8 +568,13 @@ func exchangeStackFor(t *testing.T, db *sql.DB, f exchangeFixture, policy *stubP
 			}
 			// `captured_amount` is published only for a captured operation, which is what
 			// this stub's charge branch always produces.
-			_, _ = w.Write([]byte(`{"resolved":true,"status":"succeeded","captured_amount":1000,"currency":"EUR","occurred_at":"2026-08-23T10:00:00Z"}`))
+			_, _ = w.Write([]byte(`{"resolved":true,"status":"captured","fact_id":"7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11","captured_amount":1000,"currency":"EUR","occurred_at":"2026-08-23T10:00:00Z"}`))
 		case strings.HasSuffix(r.URL.Path, "/internal/refund-legs"):
+			if key, _ := policy.unroutedRefundKey.Load().(string); key != "" && key == r.URL.Query().Get("refund_idempotency_key") {
+				c.hit("unrouted-refund-leg-reads")
+				http.NotFound(w, r)
+				return
+			}
 			c.hit("refund-leg-reads")
 			if c.count("refund-key:"+r.URL.Query().Get("refund_idempotency_key")) == 0 {
 				w.WriteHeader(http.StatusNotFound)
@@ -848,33 +856,54 @@ func TestPreProviderDowngradeResumeAsksEvidenceWithTheSourceKey(t *testing.T) {
 	}
 }
 
+// The source is admitted in every case, so an admission read would refuse the resume.
 func TestBasisResumeSkipsAdmissionUnlessPaymentsProvesNoMovement(t *testing.T) {
-	for _, evidence := range []exchangeunwind.MoneyEvidence{exchangeunwind.Present, exchangeunwind.Indeterminate} {
-		t.Run(evidence.String(), func(t *testing.T) {
+	const key = "resume-evidence-case"
+	stubbed := func(evidence exchangeunwind.MoneyEvidence) func(*exchangeStack, *stubPolicy, uuid.UUID) func() int {
+		return func(s *exchangeStack, _ *stubPolicy, _ uuid.UUID) func() int {
+			s.moneyEvidence.evidence = evidence
+			return func() int { return s.moneyEvidence.calls }
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		// use installs the evidence for the resume and returns the number of lookups made.
+		use func(s *exchangeStack, policy *stubPolicy, organizer uuid.UUID) (lookups func() int)
+	}{
+		{"present", stubbed(exchangeunwind.Present)},
+		{"indeterminate", stubbed(exchangeunwind.Indeterminate)},
+		// TKT-694. The production evidence client, asked through a route that does not exist.
+		{"generic 404", func(s *exchangeStack, policy *stubPolicy, organizer uuid.UUID) func() int {
+			policy.unroutedRefundKey.Store(exchangeunwind.RefundKey(commercestore.ExchangeID(organizer, key)))
+			s.server.moneyEvidence = NewMoneyEvidence(exchangeunwind.NewHTTPPayments(s.payments.server.URL, s.token, 5*time.Second))
+			return func() int { return s.payments.count("unrouted-refund-leg-reads") }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			db, ctx := exchangeAPIDB(t)
-			f := seedExchangeSource(t, db, ctx, "resume-evidence-"+evidence.String(), 2, 1000)
+			f := seedExchangeSource(t, db, ctx, "resume-evidence-"+tc.name, 2, 1000)
 			policy := &stubPolicy{}
 			policy.catalogUnit.Store(500)
 			policy.finalizeFails.Store(true)
 			s := exchangeStackFor(t, db, f, policy)
-			const key = "resume-evidence-" + "case"
 			if code, _ := s.exchange(t, f, key); code != http.StatusConflict {
 				t.Fatalf("initial exchange = %d, want target-finalize refusal", code)
 			}
 			s.inventory.reset()
 			s.payments.reset()
 			s.access.reset()
-			s.moneyEvidence.evidence = evidence
+			lookups := tc.use(s, policy, f.organizer)
 			policy.finalizeFails.Store(false)
+			policy.admissionBody.Store(`{"admitted":true,"issued_count":2}`)
 
 			if code, out := s.exchange(t, f, key); code != http.StatusOK {
-				t.Fatalf("resume with %s evidence = %d %v, want 200", evidence, code, out)
+				t.Fatalf("resume with %s evidence = %d %v, want 200", tc.name, code, out)
 			}
-			if got := s.moneyEvidence.calls; got != 1 {
+			if got := lookups(); got != 1 {
 				t.Fatalf("evidence calls = %d, want 1 for the resume", got)
 			}
 			if got := s.access.count("admission"); got != 0 {
-				t.Fatalf("resume with %s evidence made %d admission reads, want 0", evidence, got)
+				t.Fatalf("resume with %s evidence made %d admission reads, want 0", tc.name, got)
 			}
 			if s.inventory.count("finalize") != 1 || s.payments.count("refund-submissions") != 1 {
 				t.Fatalf("resume did not proceed: finalize=%d refunds=%d", s.inventory.count("finalize"), s.payments.count("refund-submissions"))

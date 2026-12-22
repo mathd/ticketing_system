@@ -15,6 +15,7 @@ import (
 
 	"ticketing/services/commerce/internal/exactcall"
 	"ticketing/services/commerce/internal/peercred"
+	"ticketing/services/commerce/internal/peerevidence"
 	"ticketing/services/commerce/internal/store"
 )
 
@@ -206,30 +207,15 @@ func usableRefundRef(ref string) bool { return strings.HasPrefix(ref, "re_") && 
 
 // LookupOperation reads payments' recorded outcome for an idempotency key. Read-only:
 // it never binds an operation, so a recovery pass cannot fabricate one for an order
-// that never charged.
+// that never charged. An answer that is not evidence is an error (peerevidence).
 func (c HTTPClients) LookupOperation(ctx context.Context, org uuid.UUID, key string) (Operation, bool, error) {
-	u := fmt.Sprintf("%s/internal/operations?organizer_id=%s&idempotency_key=%s",
-		c.PaymentsURL, org, url.QueryEscape(key))
-	var body struct {
-		Resolved               bool       `json:"resolved"`
-		Status                 string     `json:"status"`
-		OccurredAt             time.Time  `json:"occurred_at"`
-		StatusReplayDeadlineAt *time.Time `json:"status_replay_deadline_at"`
-	}
-	code, _, err := c.do(ctx, peercred.Payments, http.MethodGet, u, nil, &body)
-	if err != nil {
+	reader := peerevidence.Reader{Client: c.Client, PaymentsURL: c.PaymentsURL, Tokens: peercred.NewTokens(c.Token, c.PaymentsToken)}
+	op, err := reader.Operation(ctx, org, key)
+	if err != nil || op.Kind == peerevidence.Absent {
 		return Operation{}, false, err
 	}
-	switch code {
-	case http.StatusOK:
-		return Operation{Resolved: body.Resolved, Status: body.Status,
-			OccurredAt: body.OccurredAt, StatusReplayDeadlineAt: body.StatusReplayDeadlineAt}, true, nil
-	case http.StatusNotFound:
-		// No operation: payments never bound a charge for this key.
-		return Operation{}, false, nil
-	default:
-		return Operation{}, false, fmt.Errorf("lookup operation: unexpected status %d", code)
-	}
+	return Operation{Resolved: op.Kind == peerevidence.Resolved, Status: op.Status,
+		OccurredAt: op.OccurredAt, StatusReplayDeadlineAt: op.StatusReplayDeadlineAt}, true, nil
 }
 
 // ErrClaimAbsenceUnproven reports a 404 that is not Inventory's own answer for a missing claim. A

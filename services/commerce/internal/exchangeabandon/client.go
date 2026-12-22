@@ -5,10 +5,8 @@ package exchangeabandon
 //
 // The client decodes; the service judges. Every answer is decoded exactly: one JSON object of
 // the declared shape, member names matched exactly, no unknown or duplicate member, no trailing
-// content, and no null member. The client also refuses an answer that its producer cannot write
-// (the endpoint contract in services/payments/api/openapi.yaml and its handlers). An answer that
-// fails either rule is ErrUnavailable, never a verdict. A 404 is absence only when it is the
-// endpoint's own "not found" object, and a redirect is never followed. The HTTP mechanics are
+// content, and no null member. An answer that its producer cannot write is ErrUnavailable, never
+// a verdict. The two evidence reads and their rules are peerevidence's. The HTTP mechanics are
 // exactcall's (TKT-600): one credentialed request, a 3xx refused before its body is read, a
 // 64 KiB body ceiling, and the exact decode.
 
@@ -16,12 +14,8 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
-	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -29,6 +23,8 @@ import (
 
 	"ticketing/services/commerce/internal/accessadmission"
 	"ticketing/services/commerce/internal/exactcall"
+	"ticketing/services/commerce/internal/peercred"
+	"ticketing/services/commerce/internal/peerevidence"
 	"ticketing/services/commerce/internal/store"
 )
 
@@ -120,16 +116,6 @@ func (h HTTP) inventory(ctx context.Context, method, u string, in any) (int, []b
 	return h.send(ctx, "inventory", method, u, h.InternalToken, in)
 }
 
-// absent reports payments' own 404 for a missing record: exactly the JSON object
-// {"error": message} that the endpoint writes. A 404 from a missing route, a proxy, or an
-// answer of any other shape is not evidence that the record is absent.
-func absent(raw []byte, message string) bool {
-	var body struct {
-		Error *string `json:"error"`
-	}
-	return decodeExact(raw, &body) == nil && body.Error != nil && *body.Error == message
-}
-
 // decodeExact decodes through exactcall.Decode: exactly one object of out's shape, member names
 // matched exactly, no unknown or duplicate member (escaped spellings included) and no trailing
 // content. It decodes every evidence object here (R2-3, RA2-4, R3-1). The v1 decoder matched
@@ -137,37 +123,11 @@ func absent(raw []byte, message string) bool {
 // the last one won.
 //
 // A required field is a pointer, so an absent or null member is nil and the caller refuses it.
-// A member the producer may omit is an optional, which refuses an explicit null.
 func decodeExact(raw []byte, out any) error {
 	if err := exactcall.Decode(raw, out); err != nil {
 		return fmt.Errorf("%w: decode: %v", ErrUnavailable, err)
 	}
 	return nil
-}
-
-// optional is a member that the producer omits when it has no value. Set reports that the answer
-// carries it. Payments omits these keys and never writes null, so a null is refused: it must not
-// read as the legacy absence (RA3-1).
-type optional[T any] struct {
-	Set   bool
-	Value T
-}
-
-func (o *optional[T]) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	if dec.PeekKind() == 'n' {
-		return errors.New("an optional member is null; the producer omits it instead")
-	}
-	o.Set = true
-	return jsonv2.UnmarshalDecode(dec, &o.Value)
-}
-
-// pointer returns the value of a present member, or nil for an omitted one.
-func (o optional[T]) pointer() *T {
-	if !o.Set {
-		return nil
-	}
-	v := o.Value
-	return &v
 }
 
 // errorText returns a dependency's short error message, or nothing. An undecodable or long
@@ -188,98 +148,49 @@ func (h HTTP) Admission(ctx context.Context, org, order uuid.UUID) (accessadmiss
 	return accessadmission.Read(ctx, accessadmission.NewCaller(h.Client, h.InternalToken), h.AccessURL, order, org)
 }
 
-// ChargeOperation reads `GET /internal/operations` for one charge key. Payments' own
-// `operation not found` 404 is the only absence.
-func (h HTTP) ChargeOperation(ctx context.Context, org uuid.UUID, key string) (ChargeEvidence, error) {
-	q := url.Values{}
-	q.Set("organizer_id", org.String())
-	q.Set("idempotency_key", key)
-	code, raw, err := h.payments(ctx, http.MethodGet, h.PaymentsURL+"/internal/operations?"+q.Encode(), nil)
-	if err != nil {
-		return ChargeEvidence{}, fmt.Errorf("%w: payments operation read: %v", ErrUnavailable, err)
-	}
-	switch {
-	case code == http.StatusNotFound && absent(raw, "operation not found"):
-		return ChargeEvidence{}, nil
-	case code == http.StatusOK:
-	default:
-		return ChargeEvidence{}, fmt.Errorf("%w: payments operation read answered %d", ErrUnavailable, code)
-	}
-	// Payments writes resolved and occurred_at for every found operation; status and fact_id for a
-	// resolved one; the amounts for a captured one; the confirmation pair when the provider
-	// confirmed; and the status-replay deadline only for an unresolved one (server.go operation,
-	// psp.go statusReplayDeadline).
-	var body struct {
-		Resolved                *bool               `json:"resolved"`
-		OccurredAt              *time.Time          `json:"occurred_at"`
-		Status                  optional[string]    `json:"status"`
-		FactID                  optional[uuid.UUID] `json:"fact_id"`
-		CapturedAmount          optional[int64]     `json:"captured_amount"`
-		Currency                optional[string]    `json:"currency"`
-		ConfirmedCapturedAmount optional[int64]     `json:"confirmed_captured_amount"`
-		ConfirmedCurrency       optional[string]    `json:"confirmed_currency"`
-		StatusReplayDeadlineAt  optional[time.Time] `json:"status_replay_deadline_at"`
-	}
-	if err := decodeExact(raw, &body); err != nil {
-		return ChargeEvidence{}, err
-	}
-	switch {
-	case body.Resolved == nil:
-		return ChargeEvidence{}, fmt.Errorf("%w: payments operation read has no resolved field", ErrUnavailable)
-	case body.OccurredAt == nil || body.OccurredAt.IsZero():
-		return ChargeEvidence{}, fmt.Errorf("%w: payments operation read has no bind time", ErrUnavailable)
-	case *body.Resolved && (!body.FactID.Set || body.FactID.Value == uuid.Nil):
-		return ChargeEvidence{}, fmt.Errorf("%w: payments resolved operation has no fact id", ErrUnavailable)
-	case *body.Resolved && body.StatusReplayDeadlineAt.Set:
-		return ChargeEvidence{}, fmt.Errorf("%w: payments resolved operation carries a status-replay deadline", ErrUnavailable)
-	}
-	return ChargeEvidence{
-		Found: true, Resolved: *body.Resolved, Status: body.Status.Value,
-		CapturedAmount: body.CapturedAmount.pointer(), Currency: body.Currency.pointer(),
-		ConfirmedAmount: body.ConfirmedCapturedAmount.pointer(), ConfirmedCurrency: body.ConfirmedCurrency.pointer(),
-	}, nil
+// evidence reads payments with h's client, so WithTrace applies to both reads. It never falls back
+// to the internal token.
+func (h HTTP) evidence() peerevidence.Reader {
+	return peerevidence.Reader{Client: h.Client, PaymentsURL: h.PaymentsURL, Tokens: peercred.NewTokens("", h.PaymentsToken)}
 }
 
-// RefundLeg reads `GET /internal/refund-legs` for one (source key, refund key) leg. Payments'
-// own `refund leg not found` 404 is the only absence.
-func (h HTTP) RefundLeg(ctx context.Context, org uuid.UUID, sourceKey, refundKey string) (LegEvidence, error) {
-	q := url.Values{}
-	q.Set("organizer_id", org.String())
-	q.Set("source_idempotency_key", sourceKey)
-	q.Set("refund_idempotency_key", refundKey)
-	code, raw, err := h.payments(ctx, http.MethodGet, h.PaymentsURL+"/internal/refund-legs?"+q.Encode(), nil)
+// split returns the two halves of a money pair, or nil for a pair that payments does not have.
+func split(m *peerevidence.Money) (*int64, *string) {
+	if m == nil {
+		return nil, nil
+	}
+	return &m.Amount, &m.Currency
+}
+
+// ChargeOperation reads the operation of one charge key. Found is false only for payments' own
+// absence answer.
+func (h HTTP) ChargeOperation(ctx context.Context, org uuid.UUID, key string) (ChargeEvidence, error) {
+	op, err := h.evidence().Operation(ctx, org, key)
 	if err != nil {
-		return LegEvidence{}, fmt.Errorf("%w: payments refund-leg read: %v", ErrUnavailable, err)
+		return ChargeEvidence{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
-	switch {
-	case code == http.StatusNotFound && absent(raw, "refund leg not found"):
+	if op.Kind == peerevidence.Absent {
+		return ChargeEvidence{}, nil
+	}
+	found := ChargeEvidence{Found: true, Resolved: op.Kind == peerevidence.Resolved, Status: op.Status}
+	found.CapturedAmount, found.Currency = split(op.Captured)
+	found.ConfirmedAmount, found.ConfirmedCurrency = split(op.Confirmed)
+	return found, nil
+}
+
+// RefundLeg reads one (source key, refund key) leg. Found is false only for payments' own absence
+// answer.
+func (h HTTP) RefundLeg(ctx context.Context, org uuid.UUID, sourceKey, refundKey string) (LegEvidence, error) {
+	leg, err := h.evidence().RefundLeg(ctx, org, sourceKey, refundKey)
+	if err != nil {
+		return LegEvidence{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	if leg.Kind == peerevidence.Absent {
 		return LegEvidence{}, nil
-	case code == http.StatusOK:
-	default:
-		return LegEvidence{}, fmt.Errorf("%w: payments refund-leg read answered %d", ErrUnavailable, code)
 	}
-	// Payments sets the confirmation pair when the leg completes, and omits it on a bound leg and
-	// on a leg completed before its migration 0006 (refund_leg.go).
-	var body struct {
-		Completed         *bool            `json:"completed"`
-		Amount            *int64           `json:"amount"`
-		Currency          *string          `json:"currency"`
-		ConfirmedAmount   optional[int64]  `json:"confirmed_amount"`
-		ConfirmedCurrency optional[string] `json:"confirmed_currency"`
-	}
-	if err := decodeExact(raw, &body); err != nil {
-		return LegEvidence{}, err
-	}
-	if body.Completed == nil || body.Amount == nil || body.Currency == nil {
-		return LegEvidence{}, fmt.Errorf("%w: payments refund-leg read is missing a declared field", ErrUnavailable)
-	}
-	if !*body.Completed && (body.ConfirmedAmount.Set || body.ConfirmedCurrency.Set) {
-		return LegEvidence{}, fmt.Errorf("%w: payments refund leg carries a confirmation but is not completed", ErrUnavailable)
-	}
-	return LegEvidence{
-		Found: true, Completed: *body.Completed, Amount: *body.Amount, Currency: *body.Currency,
-		ConfirmedAmount: body.ConfirmedAmount.pointer(), ConfirmedCurrency: body.ConfirmedCurrency.pointer(),
-	}, nil
+	found := LegEvidence{Found: true, Completed: leg.Kind == peerevidence.Resolved, Amount: leg.Amount.Amount, Currency: leg.Amount.Currency}
+	found.ConfirmedAmount, found.ConfirmedCurrency = split(leg.Confirmed)
+	return found, nil
 }
 
 // PartialRefund posts the delta refund. 200 with a well-formed `refunded` answer is the only

@@ -735,3 +735,88 @@ func TestRecoveryReleasesADeclinedOrderOnDirectAnswersOnly(t *testing.T) {
 		}
 	}
 }
+
+// --- TKT-694: the absence of a payment operation, through the real HTTP client and the real SQL.
+
+// Only the exact 404 of the operation endpoint lets recovery release a seat. A 404 of a router or
+// a proxy says nothing about the charge, so the order must stay as it is and the pass retries.
+// The peers accept a release and a fact, so a wrong conclusion can go to its end.
+func TestRecoveryKeepsAnOrderWhoseOperationLookupIsInconclusive(t *testing.T) {
+	const genericBody = "404 page not found"
+	for _, tc := range []struct {
+		name, body                  string
+		order, outcome, reservation string
+		releases, facts, attempts   int
+		lastError                   string
+	}{
+		{"generic 404", genericBody, "created", "none", "finalizing", 0, 0, 1,
+			"lookup payment operation: payments operation read: HTTP 404 is not the endpoint's own absence answer"},
+		{"exact 404", `{"error":"operation not found"}`, "timeout", "not_attempted", "failed", 1, 1, 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, ctx := store.OutboxDBForTest(t)
+			seeded := store.SeedStuckForTest(t, "created")
+			var key string
+			if err := db.QueryRowContext(ctx, `SELECT idempotency_key FROM orders WHERE id=$1`, seeded.OrderID).Scan(&key); err != nil {
+				t.Fatal(err)
+			}
+
+			var mu sync.Mutex
+			var lookups []string
+			var releases, facts int
+			peers := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch r.URL.Path {
+				case "/internal/operations":
+					q := r.URL.Query()
+					lookups = append(lookups, q.Get("organizer_id")+" "+q.Get("idempotency_key"))
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(tc.body))
+					return
+				case "/internal/holds/" + seeded.HoldID.String() + "/release":
+					releases++
+				case "/internal/facts":
+					facts++
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer peers.Close()
+
+			client := &http.Client{Timeout: 5 * time.Second}
+			clients := recovery.HTTPClients{Client: client, InventoryURL: peers.URL, PaymentsURL: peers.URL, Token: "t", PaymentsToken: "p"}
+			journal := recovery.JournalFact{Client: client, PaymentsURL: peers.URL, Token: "p", DB: recovery.StoreFactDB{DB: db}}
+			runner, err := recovery.New(isolatedStore{DBStore: recovery.DBStore{DB: db}, t: t, orderID: seeded.OrderID},
+				clients, clients, journal, &connectedCompleter{t: t}, time.Minute, 16, time.Minute, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner.RunOnce(ctx)
+
+			var order, outcome, reservation, lastError string
+			var attempts int
+			if err := db.QueryRowContext(ctx, `
+				SELECT o.status, coalesce(o.terminal_outcome,'none'), r.status, o.recovery_attempts, coalesce(o.recovery_last_error,'')
+				FROM orders o JOIN reservations r ON r.id=o.reservation_id WHERE o.id=$1`, seeded.OrderID).
+				Scan(&order, &outcome, &reservation, &attempts, &lastError); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if want := seeded.OrganizerID.String() + " " + key; len(lookups) != 1 || lookups[0] != want {
+				t.Errorf("lookups = %q, want only %q", lookups, want)
+			}
+			if order != tc.order || outcome != tc.outcome || releases != tc.releases {
+				t.Errorf("order %s terminal_outcome=%s releases=%d, want %s, %s and %d", order, outcome, releases, tc.order, tc.outcome, tc.releases)
+			}
+			if reservation != tc.reservation || facts != tc.facts || attempts != tc.attempts {
+				t.Errorf("reservation=%s facts=%d attempts=%d, want %s, %d and %d", reservation, facts, attempts, tc.reservation, tc.facts, tc.attempts)
+			}
+			if lastError != tc.lastError || strings.Contains(lastError, genericBody) {
+				t.Errorf("recovery_last_error = %q, want %q", lastError, tc.lastError)
+			}
+		})
+	}
+}

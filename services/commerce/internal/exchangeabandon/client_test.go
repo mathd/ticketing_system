@@ -195,6 +195,32 @@ func TestRefundLegReadsTheScopedLeg(t *testing.T) {
 	}
 }
 
+// TKT-694. Payments cannot write either answer: a declined operation carries no capture, and a
+// refund leg has a positive amount. An impossible answer is not evidence, so the command stops for
+// a retry instead of reporting contradictory money.
+func TestAbandonmentReadsRefuseImpossibleEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		read       func(HTTP) error
+	}{
+		{"declined with a capture", strings.Replace(opLegacy, `"status":"captured"`, `"status":"declined"`, 1), func(h HTTP) error {
+			_, err := h.ChargeOperation(context.Background(), uuid.New(), "k")
+			return err
+		}},
+		{"refund leg of amount 0", strings.Replace(legWire, `"amount":700`, `"amount":0`, 1) + `}`, func(h HTTP) error {
+			_, err := h.RefundLeg(context.Background(), uuid.New(), "a", "b")
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := wire(t, 200, tc.body)
+			if err := tc.read(h); !errors.Is(err, ErrUnavailable) {
+				t.Fatalf("err = %v, want ErrUnavailable", err)
+			}
+		})
+	}
+}
+
 func TestPartialRefundClassifiesEveryAnswer(t *testing.T) {
 	org := uuid.New()
 	fact := uuid.New()

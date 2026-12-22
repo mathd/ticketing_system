@@ -142,22 +142,26 @@ func unwindExchange(args []string) error {
 	if strings.TrimSpace(args[2]) == "" {
 		return errors.New("a reason is required: it is the only part of the record a later reader cannot reconstruct")
 	}
-	paymentsURL := strings.TrimSuffix(os.Getenv("PAYMENTS_URL"), "/")
-	if paymentsURL == "" {
-		return errors.New("PAYMENTS_URL is required: the unwind refuses unless payments' own records " +
-			"say no money moved, and it cannot ask without one")
+	// Every setting is checked before the database is opened, because the no-basis and zero-delta
+	// branches change Commerce without a payments request. The order is the one
+	// record-refund-outcome uses: URL, token, DSN.
+	paymentsURL, err := serviceBaseURL("PAYMENTS_URL")
+	if err != nil {
+		return err
 	}
 	// The dedicated credential, never the shared one (TKT-595): payments refuses the shared token.
-	// The check comes before the database, because the no-basis and zero-delta branches change
-	// Commerce without a payments request.
 	token, err := runtimecfg.PaymentsTokenFromEnv()
+	if err != nil {
+		return err
+	}
+	dsn, err := requiredDatabaseURL()
 	if err != nil {
 		return err
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), operatorDBTimeout)
 	defer cancel()
-	db, err := openOperatorDB(os.Getenv("DATABASE_URL"))
+	db, err := openOperatorDB(dsn)
 	if err != nil {
 		return fmt.Errorf("open db: %w", err)
 	}

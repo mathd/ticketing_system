@@ -30,8 +30,9 @@ import (
 // provider-neutral status, and the void/refund compensations whose amounts and journal
 // facts payments owns (ADR-011 sole-writer; commerce only drives the calls).
 type Payments interface {
-	// LookupOperation returns the recorded outcome. found=false means no operation
-	// exists — evidence the charge was never submitted.
+	// LookupOperation returns the recorded outcome. found=false with a nil error proves
+	// that no operation exists, so the charge was never submitted. Beside an error it
+	// proves nothing.
 	LookupOperation(ctx context.Context, organizerID uuid.UUID, key string) (op Operation, found bool, err error)
 	// Status resolves provider state (GET /internal/psp/status). Sentinels:
 	// ErrReplayWindowExpired (park), ErrProviderUnresolved (retry), ErrOperationNotFound.

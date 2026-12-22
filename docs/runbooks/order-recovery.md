@@ -61,7 +61,29 @@ underlying condition has not been fixed, the order burns a fresh budget of ten a
 again. If it is a `reconciliation_required` row whose claim may have been confirmed or manually
 repaired, resolve that first — unparking it asks the runner to re-decide on PSP evidence alone.
 
-**It refuses three ways, distinguishably**, because during an incident the three call for different
+**A `last_error` that starts with `lookup payment operation: payments operation read`** means that
+Payments gave no usable answer about the charge. The order keeps its status and its seats, and no
+money moved in that pass. The rest of the text names the cause:
+
+- `HTTP 404 is not the endpoint's own absence answer`, `payments redirect refused`,
+  `the body is not one object of the declared shape` or `upstream response body too large`: a router,
+  a proxy or a wrong `PAYMENTS_URL` probably answered. Correct the route.
+- `unexpected HTTP status`: a 5xx is a Payments or a proxy fault, and a 401 is a credential fault.
+- `no complete answer`: the request or its answer failed. Payments was not reachable, the request
+  timed out or was cancelled, or a redirect had a malformed `Location`, which is a routing fault.
+- `the answer is cut`: the connection closed before the end of the answer.
+- Any other text names a rule that the Payments record breaks. Read the record before you unpark.
+  `the capture evidence is not a valid money pair` can be an operation that has the provider state
+  `captured` and no stored currency. On a retained Payments database, this optional read-only query
+  counts those operations:
+
+  ```sql
+  SELECT count(*) FROM payment_operations WHERE provider_state='captured' AND request_currency IS NULL;
+  ```
+
+After you correct the cause, run `unpark-order` for each order.
+
+**`unpark-order` refuses three ways, distinguishably**, because during an incident the three call for different
 next actions: the order does not exist (wrong id); the order is not parked (someone already did
 this, or it was never parked); the order's status is not one the runner can claim. The third is
 reachable only by a direct database write — no code path in the service produces a parked row with
@@ -227,8 +249,9 @@ commerce unwind-exchange <organizer-id> <exchange-id> "<reason>"
 `unwind-exchange` needs `DATABASE_URL` set to the intended Commerce database, `PAYMENTS_URL`, and
 the dedicated `PAYMENTS_INTERNAL_TOKEN`. The token must have at least 32 bytes and must differ from
 `INTERNAL_SERVICE_TOKEN`. There is no fallback to the shared token. At startup, before it opens the
-database, the command checks these Payments settings: the Payments URL is present and the token is
-valid. It refuses immediately if they are missing or not valid. It calls Payments only for an
+database, the command checks three settings: `PAYMENTS_URL` is an absolute `http` or `https` base URL
+with a host name, no query and no `#`; the token is valid; and `DATABASE_URL` is not empty. It refuses
+immediately if one of them is missing or not valid. It calls Payments only for an
 exchange with a recorded nonzero delta. For an exchange with no recorded basis, or with a zero
 delta, it uses local evidence and makes no Payments request
 ([service](../../services/commerce/internal/exchangeunwind/service.go)). A Payments outage
@@ -242,8 +265,9 @@ with `organizer_id` and the `idempotency_key` of a charge you know exists. For a
 client that stops at the first response. Require HTTP 200 and a Payments response for the known
 record. Run the check from the throwaway curl container on the stack network shown under [Prove
 the provider failure](#prove-the-provider-failure), against the address that `PAYMENTS_URL`
-names. Stop if the check fails. The unwind client accepts the final 404 by status after redirects
-(TKT-589).
+names. Stop if the check fails. The unwind client refuses a redirect and a 404 that is not the
+endpoint's own answer. The check is still necessary: the exact 404 body does not prove which service
+answered.
 
 **The listing reports CANDIDATES, not confirmed wedges.** Commerce holds no copy of inventory's
 claim state, so it cannot tell a genuinely terminal target claim from an exchange that is in flight
@@ -276,12 +300,14 @@ payments, and an even exchange calls nobody. `possible` means only that a call c
 | `settled` | the exchange settled; it is not wedged | A settled exchange's remaining obligations belong to the sweep above. If Access refused its switch because a source ticket was already admitted, use [Settled exchange without a ticket switch](#settled-exchange-without-a-ticket-switch-tkt-498). |
 | `not found` | no such organizer/exchange pair | Check the ids against the listing. |
 
-**If the exchange has a recorded nonzero delta, the Payments lookup must return 404 before Commerce
-can unwind.** Commerce refuses an unresolved operation, a declined operation, an uncompleted refund
-leg, and an unavailable or inconclusive answer. This is a deliberate under-approximation. A wedge
-remains visible and reversible, while deleting a charged buyer's binding removes evidence needed for
-recovery. If the exchange has no recorded basis or its delta is zero, Commerce uses local evidence.
-The command still checks the Payments URL and dedicated credential before it opens the database.
+**If the exchange has a recorded nonzero delta, the Payments lookup must return the endpoint's exact
+404 before Commerce can unwind:** `{"error":"operation not found"}` for an upgrade, or
+`{"error":"refund leg not found"}` for a downgrade. Commerce refuses an unresolved operation, a
+declined operation, an uncompleted refund leg, and an unavailable or inconclusive answer. This is a
+deliberate under-approximation. A wedge remains visible and reversible, while deleting a charged
+buyer's binding removes evidence needed for recovery. If the exchange has no recorded basis or its
+delta is zero, Commerce uses local evidence. The command still checks its three settings before it
+opens the database.
 
 **A charged buyer of an UNSETTLED exchange is NOT compensated by this command, by design.** It
 refuses and leaves everything intact. Choosing between refunding them and re-selling them a target
@@ -445,7 +471,8 @@ organizer=… exchange=… source_order=… replacement_order=… target_hold=�
   the operator; the reason is in `order_exchanges.abandonment_reason`.
 - **Run the same command again** after any `INCOMPLETE` answer. Each step keeps its recorded
   progress, and the refund and the capacity return use one stable key, so a retry does not refund or
-  return twice.
+  return twice. If the same `payments operation read` or `payments refund-leg read` refusal repeats,
+  examine the Payments record before the next retry: a contradictory record does not correct itself.
 - **An identical command after success** prints the original record with `replay=true` and its
   original times. It reads Commerce only and calls no other service.
 - **An identical command that overlaps a successful one** also prints the original record with

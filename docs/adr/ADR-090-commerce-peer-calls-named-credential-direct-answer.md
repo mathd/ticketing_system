@@ -6,6 +6,9 @@ Date: 2026-12-21
 
 Accepted
 
+**Amended by TKT-694 (2026-12-22)** — *rule 7 and the text that depends on it: rule 3, Delivery,
+Consequences and Limits.*
+
 ## Context
 
 Commerce calls Catalog, Inventory, Payments and Access over HTTP. Payments has its own credential,
@@ -59,8 +62,8 @@ We adopt option 1.
 2. **A redirect is never followed.** The target gets no request, no credential and no body. The rule
    is on a copy of the client for each request.
 3. **An answer is complete and bounded.** The body is read to its end before the caller sees the
-   status as an answer. `Server.call` accepts at most 8 MiB. Recovery, the journal submission and
-   the Access callback accept at most 64 KiB.
+   status as an answer. `Server.call` accepts at most 8 MiB. Recovery, the journal submission,
+   the Access callback and the Payments evidence reads (rule 7) accept at most 64 KiB.
 4. **A refused answer takes the transport-error class of its call site.** There is no new status or
    code for a client. For example, an unusable charge answer is `payment_unknown`, and an unusable
    release answer is `release_pending`.
@@ -71,13 +74,20 @@ We adopt option 1.
 6. **Access keeps a copy of rules 2 and 3** in its switch callback, because the services share no
    internal package. Only Commerce's own complete 200 acknowledges the switch. A refused callback
    stays unacknowledged ([ADR-063](./ADR-063-exchange-reversal-reconciliation.md) §2, §5).
+7. **Absence comes only from the endpoint's exact 404, and each Payments evidence endpoint has one
+   reader in Commerce.** The package `services/commerce/internal/peerevidence` reads
+   `GET /internal/operations` and `GET /internal/refund-legs` for recovery, the exchange unwind, the
+   exchange abandonment and the exchange resume. The body of the 404 must be exactly
+   `{"error":"operation not found"}` or `{"error":"refund leg not found"}`. An answer that Payments
+   cannot write is an error, not evidence. The error text is fixed: it names the refused rule and
+   quotes nothing from the answer, the URL or the key. Each caller decides what the evidence means
+   for its operation.
 
 ### Delivery
 
-TKT-589 delivers these rules for `Server.call` and its call sites, the recovery clients, the recovery
-journal submission and the Access switch callback. TKT-694 owns two remaining parts: the strict reader
-of Payments operations, and the `exchangeunwind` client. Until TKT-694 is delivered, that client
-follows redirects.
+TKT-589 delivers rules 1 to 6 for `Server.call` and its call sites, the recovery clients, the recovery
+journal submission and the Access switch callback. TKT-694 delivers rule 7, and rules 1 to 3 for the
+`exchangeunwind` client.
 
 ## Consequences
 
@@ -87,9 +97,27 @@ follows redirects.
     - A redirect or a cut body cannot confirm a charge, release capacity or acknowledge a journal
       fact.
     - A generic 404, or a 404 with another body, cannot make recovery report that a claim is gone.
+    - A generic 404 cannot make recovery release the seats of a charge, and it cannot make the unwind
+      delete the binding of a charged buyer.
 - **Negative:**
     - A peer that must move behind a redirect needs a new configured URL first.
     - The rules exist in two copies, one in Commerce and one in Access.
+    - A 404 without the exact absence body on the operation read parks a stuck paid order and keeps its
+      seats. Before, recovery released them.
+    - A generic 404 no longer starts the second admission read of an exchange resume.
+      [ADR-039](./ADR-039-exchange-settles-the-difference.md) requires a resume for an inconclusive
+      answer, so a charge or a refund can settle before Access refuses the switch of an admitted
+      source. The refusal does not undo the settlement. The
+      [abandonment](../runbooks/order-recovery.md#settled-exchange-without-a-ticket-switch-tkt-498)
+      refunds the delta of an upgrade when the provider accepts the refund. If the provider refuses it
+      permanently, the buyer stays charged and the target claim stays held, and
+      [no command resolves that state](../runbooks/order-recovery.md#the-provider-refused-the-delta-refund-tkt-588)
+      until TKT-588 ships. For a downgrade, the buyer keeps the refund and the platform writes off the
+      delta.
+    - Payments answers an empty currency for an operation that has `provider_state='captured'` and no
+      `request_currency`. The reader refuses that answer, and the order parks. An older resolved
+      capture has no provider state either. Payments then omits the money pair, and the reader accepts
+      the answer.
 
 ### Limits
 
@@ -98,10 +126,12 @@ follows redirects.
   secret does not look like a public call.
 - Without a Payments credential, `peercred.NewTokens` uses the internal one. Only the startup check in
   `cmd/commerce` (`credentialsAreDistinct`) makes the production credentials distinct.
-- The exact 404 body does not prove which service answered.
+- The exact 404 body does not prove which service answered. When `PAYMENTS_URL` names another
+  Payments instance, that instance gives a valid absence, and recovery still releases the seats.
 - When Go cannot parse the `Location` of a 3xx, the caller gets Go's own transport error, not an
   `exactcall.RedirectError`. No request goes to a target, but the error text quotes the `Location`
-  value, and recovery can store that text in `recovery_last_error`.
+  value, and recovery can store that text in `recovery_last_error`. The evidence reads of rule 7 are
+  the exception: they give a fixed text and no raw cause.
 - **A refund 422 above 64 KiB is a narrow exception to the first-answer parking rule of
   [ADR-032](./ADR-032-stripe-behind-the-psp-port.md) (§Refund rule 3).** Its
   `provider_ref` has no maximum length. Recovery treats the oversize refusal as unresolved, so it
