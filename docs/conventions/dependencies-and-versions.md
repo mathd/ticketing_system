@@ -61,7 +61,8 @@ existing volumes, an ADR-007 amendment, and a new check of the PostgreSQL ADR cl
   for S-12. A newer release existed on that date.
     - `astro` 7.5.2 and `@astrojs/node` 11.2.1, not 7.5.3 and 11.2.2. The newer releases were about
       two hours old when the update was planned. They change client CSS chunking, the middleware CSP
-      and the server bundles. The selected pair passed `check` on #644 and #643.
+      and the server bundles. Astro 7.5.2 passed `check` on #644 and the adapter 11.2.1 on #643, each
+      without the other. The two versions together passed `check` on #670.
     - `oxlint` 1.98.0, not 1.99.0. 1.99.0 is a new minor release, and the ticket allows only a newer
       patch. 1.98.0 needs seven line suppressions in `web/scanner/src/App.tsx`, each with its reason.
       TKT-693 removes them.
