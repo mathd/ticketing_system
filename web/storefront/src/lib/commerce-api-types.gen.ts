@@ -1098,7 +1098,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Declined */
+            /** @description The payment was declined, or recovery refunded the order. `status` says which: `declined` or `refunded`. */
             402: {
                 headers: {
                     [name: string]: unknown;
@@ -1476,7 +1476,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Unauthorized"];
-            /** @description Declined */
+            /** @description The payment was declined, or recovery refunded the order. `status` says which: `declined` or `refunded`. */
             402: {
                 headers: {
                     [name: string]: unknown;

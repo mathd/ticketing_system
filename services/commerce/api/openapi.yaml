@@ -43,7 +43,7 @@ paths:
         # against an unknown reservation_id returned exactly that 500. The buyer was told
         # "we broke" for a request that was simply about something that is not there.
         '404': {$ref: '#/components/responses/Error'}
-        '402': {description: Declined, content: {application/json: {schema: {$ref: '#/components/schemas/OrderFailure'}}}}
+        '402': {description: 'The payment was declined, or recovery refunded the order. `status` says which: `declined` or `refunded`.', content: {application/json: {schema: {$ref: '#/components/schemas/OrderFailure'}}}}
         '408': {description: No-side-effect timeout, content: {application/json: {schema: {$ref: '#/components/schemas/OrderFailure'}}}}
         '409': {description: Checkout conflict or payment in progress, content: {application/json: {schema: {$ref: '#/components/schemas/OrderConflict'}}}}
         '429': {$ref: '#/components/responses/TooManyRequests'}
@@ -387,7 +387,7 @@ paths:
         '202': {description: Recovery pending, content: {application/json: {schema: {$ref: '#/components/schemas/OrderPending'}}}}
         '400': {$ref: '#/components/responses/Error'}
         '401': {$ref: '#/components/responses/Unauthorized'}
-        '402': {description: Declined, content: {application/json: {schema: {$ref: '#/components/schemas/OrderFailure'}}}}
+        '402': {description: 'The payment was declined, or recovery refunded the order. `status` says which: `declined` or `refunded`.', content: {application/json: {schema: {$ref: '#/components/schemas/OrderFailure'}}}}
         '404': {$ref: '#/components/responses/Error'}
         '408': {description: No-side-effect timeout, content: {application/json: {schema: {$ref: '#/components/schemas/OrderFailure'}}}}
         '409':
