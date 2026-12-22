@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"errors"
 	"net"
 	"strings"
 	"sync"
@@ -31,8 +32,8 @@ import (
 // TestUnwindExchangeRefusesInvalidConfiguration counts TCP connections to a listener the test
 // owns, and TestUnwindExchangeValidCommandReachesTheDatabase shows that the listener sees a valid
 // command. For the configuration checks of unwind-exchange and record-refund-outcome, the tests
-// also count calls to openOperatorDB (countOpens). That counter does see a check placed after
-// the open, which the connection counter cannot (TKT-595).
+// also observe calls to openOperatorDB (countOpens, refuseOpens). That does see a check placed
+// after the open, which the connection counter cannot (TKT-595).
 
 func TestListWedgedExchangesRefusesArguments(t *testing.T) {
 	err := listWedgedExchanges([]string{"unexpected"})
@@ -118,8 +119,9 @@ func TestUnwindExchangeRefusesABlankReasonBeforeConnecting(t *testing.T) {
 // the database at all) rather than what it returned. Each row changes one setting of an
 // otherwise valid configuration.
 func TestUnwindExchangeRefusesInvalidConfiguration(t *testing.T) {
+	const unusablePaymentsURLError = "PAYMENTS_URL must be an absolute http or https base URL with a host name, " +
+		"a port in 1-65535 if any, and no query or fragment"
 	dials := listenForDials(t)
-	opens := countOpens(t)
 	payments, calls := recordingDependency(t)
 	args := []string{uuid.New().String(), uuid.New().String(), "a reason"}
 	for _, tc := range []struct {
@@ -128,19 +130,20 @@ func TestUnwindExchangeRefusesInvalidConfiguration(t *testing.T) {
 		{"PAYMENTS_INTERNAL_TOKEN unset with a valid shared token", "PAYMENTS_INTERNAL_TOKEN", "", missingPaymentsTokenError},
 		{"PAYMENTS_INTERNAL_TOKEN of 31 bytes", "PAYMENTS_INTERNAL_TOKEN", strings.Repeat("p", 31), shortPaymentsTokenError},
 		{"PAYMENTS_INTERNAL_TOKEN equal to the shared token", "PAYMENTS_INTERNAL_TOKEN", abandonInternalToken, equalPaymentsTokenError},
-		{"PAYMENTS_URL empty", "PAYMENTS_URL", "", "PAYMENTS_URL is required: the unwind refuses unless payments' own " +
-			"records say no money moved, and it cannot ask without one"},
+		{"PAYMENTS_URL empty", "PAYMENTS_URL", "", "PAYMENTS_URL is required"},
+		{"PAYMENTS_URL with a query", "PAYMENTS_URL", "http://payments:8080?x=1", unusablePaymentsURLError},
+		{"PAYMENTS_URL with a bare fragment delimiter", "PAYMENTS_URL", "http://payments:8080#", unusablePaymentsURLError},
+		{"PAYMENTS_URL without a host name", "PAYMENTS_URL", "http://:8080", unusablePaymentsURLError},
+		{"DATABASE_URL empty", "DATABASE_URL", "", "DATABASE_URL is required: an empty value would select the shell's PostgreSQL defaults"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			validOperatorSettings(t, payments)
 			t.Setenv(tc.env, tc.value)
-			before, beforeCalls, beforeOpens := settled(dials), calls(), opens()
+			refuseOpens(t)
+			before, beforeCalls := settled(dials), calls()
 			err := unwindExchange(args)
 			if err == nil || err.Error() != tc.want {
 				t.Errorf("with %s=%q: err = %v, want %q", tc.env, tc.value, err, tc.want)
-			}
-			if n := opens() - beforeOpens; n != 0 {
-				t.Errorf("with %s=%q the command opened the database %d time(s) before it refused", tc.env, tc.value, n)
 			}
 			if n := settled(dials) - before; n != 0 {
 				t.Errorf("with %s=%q the command reached the database %d time(s): the configuration check ran "+
@@ -172,6 +175,18 @@ func TestUnwindExchangeValidCommandReachesTheDatabase(t *testing.T) {
 	}
 	if n := calls(); n != 0 {
 		t.Fatalf("the command called payments before it could read the exchange (%d requests)", n)
+	}
+}
+
+// refuseOpens fails the test when the command opens the database. It opens nothing itself: with an
+// empty DATABASE_URL the real opener would use the PostgreSQL defaults of the shell.
+func refuseOpens(t *testing.T) {
+	t.Helper()
+	original := openOperatorDB
+	t.Cleanup(func() { openOperatorDB = original })
+	openOperatorDB = func(string) (*sql.DB, error) {
+		t.Error("openOperatorDB was called before the configuration was refused")
+		return nil, errors.New("this test opens no database")
 	}
 }
 

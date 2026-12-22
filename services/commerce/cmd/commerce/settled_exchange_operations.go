@@ -233,7 +233,7 @@ func newCommandTrace() (traceID, spanID string, err error) {
 	return hex.EncodeToString(raw[:16]), hex.EncodeToString(raw[16:]), nil
 }
 
-// requiredDatabaseURL reads DATABASE_URL for both settled-exchange commands. pgx reads an empty
+// requiredDatabaseURL reads DATABASE_URL for the operator commands that call it. pgx reads an empty
 // connection string as "use the PG* environment defaults", which can select another database
 // (RA2-3, R3-4).
 func requiredDatabaseURL() (string, error) {
