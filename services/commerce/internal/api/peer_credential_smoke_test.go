@@ -174,7 +174,8 @@ func TestEachPeerCallSendsTheCredentialOfItsCallSite(t *testing.T) {
 			{"POST /payments-access/internal/orders/{id}/refunds", internalTok},
 			{inventory + "internal/holds/{id}/refund-capacity", internalTok},
 		}},
-		// No exchange row exists, so only the local marker write fails, after the call under test.
+		// The fixture has no exchange row, so the marker update after the call changes no row. This
+		// case covers only the outbound capacity request.
 		{"exchange capacity return", func(*testing.T) {
 			s.Exchanges().DriveExchange(ctx, commercestore.ExchangeSwitch{
 				ID: uuid.New(), OrganizerID: uuid.New(), SourceHoldID: uuid.New(), Quantity: 1, TicketsExchanged: true})

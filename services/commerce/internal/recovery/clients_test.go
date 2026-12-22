@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -54,7 +55,7 @@ func TestRefund422RequiresValidTerminalBody(t *testing.T) {
 	}
 	// A cut 422 is unresolved too, also when the part that arrives is a valid terminal refusal.
 	cut := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		cutAnswer(w, http.StatusUnprocessableEntity, `{"code":"provider_refund_failed","provider_ref":"re_terminal"}`)
+		cutAnswer(w, http.StatusUnprocessableEntity, `{"error":"provider refund failed","code":"provider_refund_failed","provider_ref":"re_terminal"}`)
 	}))
 	defer cut.Close()
 	if _, err := (HTTPClients{Client: cut.Client(), PaymentsURL: cut.URL, Token: "t"}).Refund(context.Background(), uuid.New(), "key"); !errors.Is(err, ErrProviderUnresolved) || errors.Is(err, ErrProviderRefundFailed) {
@@ -225,7 +226,8 @@ func sharedPrefixClients(base string) HTTPClients {
 		Token: sharedTok, PaymentsToken: paymentsTok}
 }
 
-// verdicts are the errors that the runner turns into a terminal decision or a park.
+// verdicts are the classifications that need an answer of the peer. A transport failure must give
+// none of them.
 var verdicts = []error{ErrClaimGone, ErrClaimNotReleasable, ErrOperationNotFound, ErrReplayWindowExpired,
 	ErrWrongCompensation, ErrProviderRefundFailed}
 
@@ -236,7 +238,7 @@ func assertNoVerdict(t *testing.T, err error) {
 	}
 	for _, verdict := range verdicts {
 		if errors.Is(err, verdict) {
-			t.Errorf("err = %v is the verdict %q, want an error that the runner retries", err, verdict)
+			t.Errorf("err = %v is the verdict %q, which a transport failure must not give", err, verdict)
 		}
 	}
 }
@@ -246,18 +248,25 @@ func assertNoVerdict(t *testing.T, err error) {
 func TestRecoveryCallsSendTheCredentialOfTheirCallSite(t *testing.T) {
 	for _, call := range peerCalls() {
 		t.Run(call.name, func(t *testing.T) {
-			var route string
-			var credential []string
+			var mu sync.Mutex
+			var routes []string
+			var credentials [][]string
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				route, credential = r.Method+" "+r.URL.Path, r.Header["X-Internal-Token"]
+				mu.Lock()
+				routes = append(routes, r.Method+" "+r.URL.Path)
+				credentials = append(credentials, r.Header["X-Internal-Token"])
+				mu.Unlock()
 				_, _ = w.Write([]byte(call.ok))
 			}))
 			defer srv.Close()
 			if err := call.send(sharedPrefixClients(srv.URL)); err != nil {
 				t.Fatal(err)
 			}
-			if route != call.route || !slices.Equal(credential, []string{call.credential}) {
-				t.Errorf("sent %s with credentials %q, want %s with %q", route, credential, call.route, call.credential)
+			mu.Lock()
+			defer mu.Unlock()
+			// An extra request can leak a credential too, so the last request alone proves nothing.
+			if len(routes) != 1 || routes[0] != call.route || !slices.Equal(credentials[0], []string{call.credential}) {
+				t.Errorf("sent %q with credentials %q, want only %s with %q", routes, credentials, call.route, call.credential)
 			}
 		})
 	}
@@ -347,7 +356,7 @@ const answerLimit = 64 << 10
 // the terminal refusal keeps its whole reference. Above it the refusal is unresolved: the pass
 // retries, and the reference is not used.
 func TestRefund422AtTheAnswerLimit(t *testing.T) {
-	const prefix, suffix = `{"code":"provider_refund_failed","provider_ref":"`, `"}`
+	const prefix, suffix = `{"error":"provider refund failed","code":"provider_refund_failed","provider_ref":"`, `"}`
 	for _, tc := range []struct {
 		name string
 		size int

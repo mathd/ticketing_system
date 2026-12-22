@@ -59,8 +59,8 @@ We adopt option 1.
 2. **A redirect is never followed.** The target gets no request, no credential and no body. The rule
    is on a copy of the client for each request.
 3. **An answer is complete and bounded.** The body is read to its end before the caller sees the
-   status as an answer. `Server.call` reads at most 8 MiB. Recovery, the journal submission and the
-   Access callback read at most 64 KiB.
+   status as an answer. `Server.call` accepts at most 8 MiB. Recovery, the journal submission and
+   the Access callback accept at most 64 KiB.
 4. **A refused answer takes the transport-error class of its call site.** There is no new status or
    code for a client. For example, an unusable charge answer is `payment_unknown`, and an unusable
    release answer is `release_pending`.
@@ -86,7 +86,7 @@ follows redirects.
       another service.
     - A redirect or a cut body cannot confirm a charge, release capacity or acknowledge a journal
       fact.
-    - A 404 from a router or a proxy cannot make recovery report that a claim is gone.
+    - A generic 404, or a 404 with another body, cannot make recovery report that a claim is gone.
 - **Negative:**
     - A peer that must move behind a redirect needs a new configured URL first.
     - The rules exist in two copies, one in Commerce and one in Access.

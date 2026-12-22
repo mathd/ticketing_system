@@ -12,8 +12,9 @@ import (
 	"ticketing/services/commerce/internal/peercred"
 )
 
-// TKT-589. Every peer call of the Server goes through `call`, so these rules hold for all of its
-// call sites. The class that each caller gives to the error is tested at the caller.
+// TKT-589. These rules hold for every caller of `Server.call`. The Access admission call has its own
+// transport, tested in access_admission_wiring_test.go. The class that a caller gives to the error
+// is tested at some callers and was checked by inspection at the others.
 
 func TestCallNeverFollowsARedirect(t *testing.T) {
 	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
