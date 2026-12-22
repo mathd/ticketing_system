@@ -282,7 +282,10 @@ Operator runbook: `docs/development.md` §Journal signing key rotation.
      money did not come back, so re-submitting is a fresh money movement chosen by a heuristic.
      Payments reports this terminal refusal as `psp.ErrRefundFailed` and a declared 422 with its
      usable `re_` reference. On the recovery path, commerce parks the order on the first answer
-     and keeps the reference in `recovery_last_error` for reconciliation. *Amended (TKT-347):*
+     and keeps the reference in `recovery_last_error` for reconciliation. *Amended (TKT-589,
+     2026-12-21):* a 422 above 64 KiB is the one exception
+     ([ADR-090](./ADR-090-commerce-peer-calls-named-credential-direct-answer.md) §Limits).
+     *Amended (TKT-347):*
      the platform **never** re-submits such a refund, automatically or by an operator command, on
      any of the three refund paths. An operator resolves it outside the platform. §Amendment — a
      provider-failed refund is never re-submitted (TKT-347) records the reason, what each path
