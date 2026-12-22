@@ -5,8 +5,8 @@ Local Docker Compose testbed. Run commands from the repo root.
 ## Toolchain
 
 Use the versions selected in [go.work](../go.work), [package.json](../package.json), and
-[CI](../.github/workflows/check.yaml). At this revision, Go requires 1.27.5; CI and the web
-images select Node 26.13.1, and the package manager is pnpm 12.22.0. The gate requires the active Go minor version to match the declared
+[CI](../.github/workflows/check.yaml). At this revision, Go requires 1.27.5. CI and
+`.nvmrc` select Node 26.13.1, the web images use Node 26.15.0, and the package manager is pnpm 12.22.0. The gate requires the active Go minor version to match the declared
 1.27 line and the pinned linter to read its export data. Patch compatibility still needs the lint
 stage. See [toolchain check](../scripts/check-go-toolchain.sh). See [dependency policy](conventions/dependencies-and-versions.md)
 for holds and tool upgrades. Node 26 has no Corepack. Install the pinned pnpm with

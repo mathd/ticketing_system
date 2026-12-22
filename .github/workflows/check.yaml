@@ -49,7 +49,7 @@ jobs:
       # runner's preinstalled Node. Node 25+ has no corepack; the pnpm shim
       # still runs under the Node 26 that setup-node puts first on PATH.
       - run: corepack enable pnpm && corepack install
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.13.1"
           cache: pnpm
@@ -73,7 +73,7 @@ jobs:
           cache-dependency-path: "**/go.sum"
       # pnpm via corepack: see gate-static.
       - run: corepack enable pnpm && corepack install
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.13.1"
           cache: pnpm
@@ -89,7 +89,7 @@ jobs:
           cache-dependency-path: "**/go.sum"
       # pnpm via corepack: see gate-static.
       - run: corepack enable pnpm && corepack install
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.13.1"
           cache: pnpm
@@ -105,7 +105,7 @@ jobs:
           cache-dependency-path: "**/go.sum"
       # pnpm via corepack: see gate-static.
       - run: corepack enable pnpm && corepack install
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.13.1"
           cache: pnpm
@@ -121,7 +121,7 @@ jobs:
           cache-dependency-path: "**/go.sum"
       # pnpm via corepack: see gate-static.
       - run: corepack enable pnpm && corepack install
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.13.1"
           cache: pnpm
@@ -149,7 +149,7 @@ jobs:
       # runner's preinstalled Node. Node 25+ has no corepack; the pnpm shim
       # still runs under the Node 26 that setup-node puts first on PATH.
       - run: corepack enable pnpm && corepack install
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.13.1"
           cache: pnpm
