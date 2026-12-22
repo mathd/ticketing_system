@@ -4,8 +4,10 @@
 package api
 
 import (
+	"encoding/json"
 	"time"
 
+	"github.com/oapi-codegen/runtime"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
@@ -18,6 +20,36 @@ const (
 func (e ChargeCurrency) Valid() bool {
 	switch e {
 	case EUR:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ChargeRefusalCode.
+const (
+	ChargeRefusalCodeInvalidPaymentToken ChargeRefusalCode = "invalid_payment_token"
+)
+
+// Valid indicates whether the value is a known member of the ChargeRefusalCode enum.
+func (e ChargeRefusalCode) Valid() bool {
+	switch e {
+	case ChargeRefusalCodeInvalidPaymentToken:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ChargeRefusalError.
+const (
+	ChargeRefusalErrorInvalidPaymentToken ChargeRefusalError = "invalid payment token"
+)
+
+// Valid indicates whether the value is a known member of the ChargeRefusalError enum.
+func (e ChargeRefusalError) Valid() bool {
+	switch e {
+	case ChargeRefusalErrorInvalidPaymentToken:
 		return true
 	default:
 		return false
@@ -59,13 +91,14 @@ func (e PSPPartialRefundResultStatus) Valid() bool {
 
 // Defines values for PSPStatusOutcome.
 const (
-	PSPStatusOutcomeAuthorized PSPStatusOutcome = "authorized"
-	PSPStatusOutcomeCaptured   PSPStatusOutcome = "captured"
-	PSPStatusOutcomeDeclined   PSPStatusOutcome = "declined"
-	PSPStatusOutcomeRefunded   PSPStatusOutcome = "refunded"
-	PSPStatusOutcomeTimeout    PSPStatusOutcome = "timeout"
-	PSPStatusOutcomeUnknown    PSPStatusOutcome = "unknown"
-	PSPStatusOutcomeVoided     PSPStatusOutcome = "voided"
+	PSPStatusOutcomeAuthorized        PSPStatusOutcome = "authorized"
+	PSPStatusOutcomeCaptured          PSPStatusOutcome = "captured"
+	PSPStatusOutcomeDeclined          PSPStatusOutcome = "declined"
+	PSPStatusOutcomeInvalidInstrument PSPStatusOutcome = "invalid_instrument"
+	PSPStatusOutcomeRefunded          PSPStatusOutcome = "refunded"
+	PSPStatusOutcomeTimeout           PSPStatusOutcome = "timeout"
+	PSPStatusOutcomeUnknown           PSPStatusOutcome = "unknown"
+	PSPStatusOutcomeVoided            PSPStatusOutcome = "voided"
 )
 
 // Valid indicates whether the value is a known member of the PSPStatusOutcome enum.
@@ -76,6 +109,8 @@ func (e PSPStatusOutcome) Valid() bool {
 	case PSPStatusOutcomeCaptured:
 		return true
 	case PSPStatusOutcomeDeclined:
+		return true
+	case PSPStatusOutcomeInvalidInstrument:
 		return true
 	case PSPStatusOutcomeRefunded:
 		return true
@@ -194,6 +229,18 @@ type Charge struct {
 
 // ChargeCurrency defines model for Charge.Currency.
 type ChargeCurrency string
+
+// ChargeRefusal defines model for ChargeRefusal.
+type ChargeRefusal struct {
+	Code  ChargeRefusalCode  `json:"code"`
+	Error ChargeRefusalError `json:"error"`
+}
+
+// ChargeRefusalCode defines model for ChargeRefusal.Code.
+type ChargeRefusalCode string
+
+// ChargeRefusalError defines model for ChargeRefusal.Error.
+type ChargeRefusalError string
 
 // ChargeResult defines model for ChargeResult.
 type ChargeResult struct {
@@ -405,6 +452,11 @@ type ChargeParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// Charge400JSONResponseBody defines the 400 response body for Charge for application/json ContentType.
+type Charge400JSONResponseBody struct {
+	union json.RawMessage
+}
+
 // GetOperationParams defines parameters for GetOperation.
 type GetOperationParams struct {
 	OrganizerId    openapi_types.UUID `form:"organizer_id" json:"organizer_id"`
@@ -454,3 +506,65 @@ type PspRefundJSONRequestBody = PSPCompensation
 
 // PspVoidJSONRequestBody defines body for PspVoid for application/json ContentType.
 type PspVoidJSONRequestBody = PSPCompensation
+
+// AsChargeRefusal returns the union data inside the Charge400JSONResponseBody as a ChargeRefusal
+func (t Charge400JSONResponseBody) AsChargeRefusal() (ChargeRefusal, error) {
+	var body ChargeRefusal
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromChargeRefusal overwrites any union data inside the Charge400JSONResponseBody as the provided ChargeRefusal
+func (t *Charge400JSONResponseBody) FromChargeRefusal(v ChargeRefusal) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeChargeRefusal performs a merge with any union data inside the Charge400JSONResponseBody, using the provided ChargeRefusal
+func (t *Charge400JSONResponseBody) MergeChargeRefusal(v ChargeRefusal) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsError returns the union data inside the Charge400JSONResponseBody as a Error
+func (t Charge400JSONResponseBody) AsError() (Error, error) {
+	var body Error
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromError overwrites any union data inside the Charge400JSONResponseBody as the provided Error
+func (t *Charge400JSONResponseBody) FromError(v Error) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeError performs a merge with any union data inside the Charge400JSONResponseBody, using the provided Error
+func (t *Charge400JSONResponseBody) MergeError(v Error) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t Charge400JSONResponseBody) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *Charge400JSONResponseBody) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}

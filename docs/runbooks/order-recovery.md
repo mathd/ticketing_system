@@ -145,7 +145,8 @@ WHERE organizer_id = '<organizer-id>' AND idempotency_key = '<idempotency-key>';
 
 Three examples of the last row:
 
-- The operation has no result (`status` is NULL). Payments refused the token but did not record it. Recovery asks for
+- The operation has no result (`status` is NULL). Payments refused the token but did not record it: its build is
+  older than TKT-661, there was an earlier attempt under the same key, or the write failed. Recovery asks for
   the provider status, which normally proves nothing after a refused token, so the order would park again. Its
   `last_error` normally says `provider status "unknown" proves nothing; retrying`.
 - The order is `release_pending` with another outcome or none. Recovery finishes with the outcome of the order and does
@@ -241,7 +242,9 @@ answer. The order kept its status and parked after ten attempts. One procedure c
 
 This order is only for the step from a build before TKT-586 to a build with it. "New" and "older" in this
 section mean with and without TKT-586. A later release has its own order: see
-[the next section](#deploy-commerce-with-the-refused-token-state-tkt-661) for TKT-661.
+[the next section](#deploy-commerce-with-the-refused-token-state-tkt-661) for TKT-661, and
+[the table of the build pairs](payments.md#deployment-and-rollback-with-refused-payment-tokens-tkt-661) for the
+result of each pair.
 
 **Deploy Payments first, then Commerce. Roll back Commerce first, then Payments.** With the new Commerce
 and an older Payments, every operation that Commerce finds has no owner. Recovery then retries and parks
@@ -306,9 +309,10 @@ Commerce process takes that 200 as a payment, so it must end first.
 **Rollback of Commerce.** The target must contain TKT-586. The Down of migration 0029 refuses while an order carries
 `invalid_instrument`, and the migration can stay: the older build does not write the value. That says nothing about the
 Payments build. After a Payments build recorded refused tokens, an older Commerce can take the 200 of an older Payments
-as a payment, so never run these two together. The older Commerce does not know the value either, and it parks a
-`release_pending` order that carries it. After the upgrade, use
-[the table for a refused token](#refused-payment-token-tkt-661) before you unpark it.
+as a payment, so never run these two together:
+[the rollback rule](payments.md#deployment-and-rollback-with-refused-payment-tokens-tkt-661) has the check. The older
+Commerce does not know the value either, and it parks a `release_pending` order that carries it. After the upgrade,
+use [the table for a refused token](#refused-payment-token-tkt-661) before you unpark it.
 
 ### Knowing a parked order exists (TKT-263)
 

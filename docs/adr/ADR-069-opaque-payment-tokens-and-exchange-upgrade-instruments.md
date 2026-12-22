@@ -10,8 +10,9 @@ Amended by **TKT-651** (2026-12-06, §Consequences) — the token refusal carrie
 `code: "invalid_payment_token"` and is sent only after a 200 Inventory release; a failed release
 answers `202 release_pending`.
 
-Amended by **TKT-661** (2026-12-22, §Amendment below) — Commerce records the coded refusal as the outcome of
-the order, and only a full charge result that says `captured` completes a charge.
+Amended by **TKT-661** (2026-12-22, §Amendment below) — Payments records the refusal of a first attempt as the
+result of the operation, Commerce records it as the outcome of the order, and only a full charge result that
+says `captured` completes a charge.
 
 Enforces [ADR-032](./ADR-032-stripe-behind-the-psp-port.md) rather than amending it: ADR-032 already
 put provider semantics behind payments' port, and this records that a *different service* had
@@ -136,7 +137,9 @@ its idempotency key and needs no new instrument, and an equal exchange moves no 
       release answered 200, a same-key replay fails the Inventory `finalize` and answers
       `409 "hold expired"` (TKT-651). **This is a gap, not a resolution:** an invalid instrument has no
       status of its own, so an operator reading the order sees `created` with a released hold. Giving
-      it one is a migration plus a contract change and belongs to its own ticket.
+      it one is a migration plus a contract change and belongs to its own ticket. (TKT-661 is that
+      ticket. An order whose refusal Payments did not record still shows `created`, or
+      `payment_unknown` if it was resumed.)
     - **The coded 400 is gated on a 200 Inventory release (TKT-651).** (Since TKT-661 this describes a
       refusal without the code. For a recorded refusal, see the amendment below.) `POST /orders` and
       `POST /partners/orders` share this arm. Commerce writes
@@ -149,13 +152,13 @@ its idempotency key and needs no new instrument, and an equal exchange moves no 
       `409 payment_in_progress` and does not release. After the lease lapses, a replay reaches
       Payments again, gets the token refusal, and Commerce re-drives the release. Without a replay,
       the `finalizing` claim stays until recovery parks the order and an operator acts.
-    - **Pre-existing residuals tracked in TKT-661 (not closed by TKT-651).** The Commerce part of the
-      first one is closed: see the TKT-661 amendment.
+    - **Pre-existing residuals (not closed by TKT-651).** TKT-661 closed the first one for the refusal of
+      a first attempt. The second one is TKT-687.
       - *Unresolved payments operation and recovery parking:* Payments binds an operation before
-        it validates the token and leaves it unresolved on `ErrInvalidToken`
-        (`services/payments/internal/api/server.go`), and the fake PSP answers `Unknown` on
-        `Status`. Because Commerce leaves the order row `created`, the recovery runner claims every
-        post-400 order, retries `Unknown` until it exhausts its attempt budget, and parks the row.
+        it validates the token. When it does not record the refusal, the operation has no result, and
+        the fake PSP answers `Unknown` on `Status`. Commerce does not finish the order, so the
+        recovery runner claims the order, retries `Unknown` until it exhausts its attempt budget, and
+        parks the row.
       - *Stripe adapter mapping gap:* `services/payments/internal/psp/stripe.go` maps
         `invalid_request` to `Unknown` rather than `ErrInvalidToken`, so Payments answers 500 and
         Commerce answers `202 payment_unknown` instead of the coded 400.
@@ -172,9 +175,8 @@ Stated explicitly, because a reader could otherwise take "upgrades are handled" 
   moved real money in the fake's terms only; if a deployment carries such rows, ADR-067 governs
   operator handling and this ADR adds nothing.
 - **Payments' behaviour on an invalid token.** It already answers 400 and binds an operation; that
-  operation's terminal state is payments' question, not commerce's, and is out of scope here. Note
-  the consequence: commerce fails its order and releases the capacity, while payments keeps an
-  unresolved operation for a charge that never reached a provider.
+  operation's terminal state is payments' question, not commerce's, and is out of scope here. TKT-661
+  answered the question: see the amendment below.
 
 Per [ADR-021](./ADR-021-ticket-lifecycle-trail-integrity.md)'s discipline: nothing here is a
 tamper-evidence claim. This is a boundary and a refusal, both enforced by ordinary code that a writer
@@ -191,7 +193,18 @@ idempotent. Making it optional for a free order is a public and partner contract
 ticket does not need, so it is left for a separate change. The storefront keeps sending a token for a
 free order.
 
-## Amendment (2026-12-22, TKT-661) — Commerce records a coded refusal, and only a capture completes a charge
+## Amendment (2026-12-22, TKT-661) — a refused first attempt is a recorded result, and only a capture completes a charge
+
+**Payments records a refusal only when it proves the result of the operation.** A refusal proves that its own
+attempt had no side effect. It says nothing about an earlier attempt. So Payments resolves the operation as
+`invalid_instrument` only when the operation has no result, no provider state and no second attempt. The lease shows
+the last one: at the bind it ends exactly 30 seconds after `occurred_at`, and each later attempt moves it. The status
+and one `payment.invalid_instrument` fact, with the attempted amount, are one transaction. Then:
+
+- The first answer and each replay are the same coded 400, and a replay does not call the provider.
+- `GET /internal/operations` and `GET /internal/psp/status` answer `invalid_instrument` from the record.
+- When the three conditions do not hold, Payments writes nothing and answers the 400 without a code.
+- When the write fails, Payments answers 500. That is an ambiguous answer, not a refusal.
 
 **A refusal has two forms, and Commerce reads the body to tell them apart.**
 
@@ -206,9 +219,9 @@ terminal write committed. If one of these two fails, the answer is 503 or the du
 always answers from that state: the table is in ADR-016. So a buyer can also get the coded 400 when recovery finished
 the order, and recovery can prove the claim absent without a 200.
 
-**The gap is closed on the Commerce side only.** When Payments resolves the operation, the
-order ends without an operator, unless recovery has to park it. An operation with no result still ends in a parked order, so the residual above stays for each refusal
-that Payments does not record. The Stripe residual is TKT-687.
+**The gap is closed for the refusal of a first attempt.** The order ends without an operator, unless recovery has to
+park it. An operation with no result still ends in a parked order, so the residual above stays for each refusal that
+Payments does not record. Only the fake PSP refuses a token in this form until TKT-687.
 
 **Only a full charge result that says `captured` completes a charge.** A Payments build that does not know a
 recorded status answers 200 with that status in the body. So a 200 is not proof of a payment. Checkout and the exchange
@@ -219,7 +232,7 @@ there is no other member than the optional `sequence`. Any other 200 is an ambig
 **Deployment order.** Deploy the Commerce build of this amendment, and let the old Commerce process end, before a
 Payments build that records refused tokens. During an overlap of two Payments builds, or after a Payments rollback,
 an older Payments answers 200 for a refusal that a newer one recorded. An older Commerce takes that 200 as a payment.
-The [runbook](../runbooks/order-recovery.md#deploy-commerce-with-the-refused-token-state-tkt-661) has the procedure.
+The Payments runbook has [the table of the build pairs and the rollback rule](../runbooks/payments.md#deployment-and-rollback-with-refused-payment-tokens-tkt-661).
 
 These checks constrain an honest Payments that is older or has a defect. They prove nothing against a writer who holds the
 Payments credential or the database (ADR-021).

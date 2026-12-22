@@ -22,7 +22,17 @@ paths:
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Charge'}}}}
       responses:
         '200': {description: Captured, content: {application/json: {schema: {$ref: '#/components/schemas/ChargeResult'}}}}
-        '400': {$ref: '#/components/responses/Error'}
+        # ChargeRefusal is the recorded result of the operation: the token was refused on the first
+        # attempt, and each replay gets the same body (TKT-661). An Error says nothing about an
+        # earlier attempt, also when its text is the same.
+        '400':
+          description: Invalid request, or a refused payment token
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: '#/components/schemas/ChargeRefusal'}
+                  - {$ref: '#/components/schemas/Error'}
         '401': {$ref: '#/components/responses/Error'}
         '402': {description: Declined, content: {application/json: {schema: {$ref: '#/components/schemas/ChargeResult'}}}}
         '408': {description: Timeout, content: {application/json: {schema: {$ref: '#/components/schemas/ChargeResult'}}}}
@@ -468,6 +478,15 @@ components:
         payment_id: {type: string, format: uuid}
         sequence: {type: integer, format: int64}
         replay: {type: boolean}
+    ChargeRefusal:
+      # Commerce compares both values exactly and ends the order on them. Any other text makes it
+      # treat the refusal as one that proves nothing.
+      type: object
+      additionalProperties: false
+      required: [error, code]
+      properties:
+        error: {type: string, enum: [invalid payment token]}
+        code: {type: string, enum: [invalid_payment_token]}
     PSPCompensation:
       # Provider-neutral compensation identity: the organizer-scoped source operation
       # only. No Stripe references, no amounts (the stored row is the basis).
@@ -529,7 +548,7 @@ components:
       additionalProperties: false
       required: [outcome, terminal_no_side_effect, captured, authorized, authorized_amount, captured_amount, currency]
       properties:
-        outcome: {type: string, enum: [authorized, captured, declined, timeout, unknown, voided, refunded]}
+        outcome: {type: string, enum: [authorized, captured, declined, timeout, unknown, voided, refunded, invalid_instrument]}
         terminal_no_side_effect: {type: boolean}
         captured: {type: boolean}
         authorized: {type: boolean}

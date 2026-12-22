@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -350,6 +351,134 @@ func TestALeaseRetryCannotSwapTheSettlementPlan(t *testing.T) {
 	}
 }
 
+// refusedCharge is one charge whose token the fake provider refuses, with the ids of its fact.
+type refusedCharge struct {
+	org, order, buyer, fact uuid.UUID
+	key, body               string
+}
+
+func newRefusedCharge() refusedCharge {
+	c := refusedCharge{org: uuid.New(), order: uuid.New(), buyer: uuid.New()}
+	c.key = "refused-" + c.org.String()
+	c.fact = uuid.NewSHA1(uuid.NameSpaceOID, []byte("payment:"+c.org.String()+":"+c.key+":payment.invalid_instrument"))
+	c.body = `{"organizer_id":"` + c.org.String() + `","order_id":"` + c.order.String() + `","buyer_id":"` + c.buyer.String() +
+		`","amount":5600,"currency":"EUR","payment_token":"not-a-token",` + feeFreePlan(5600) + `}`
+	return c
+}
+
+// assertRecord requires the status and the fact of the operation, and the number of refusal facts.
+func (c refusedCharge) assertRecord(t *testing.T, db *sql.DB, ctx context.Context, status string, fact uuid.UUID, facts int) {
+	t.Helper()
+	var gotStatus string
+	var gotFact uuid.NullUUID
+	var gotFacts int
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(status,'NULL'),fact_id,
+		(SELECT count(*) FROM journal_entries WHERE organizer_id=$1 AND fact_type='payment.invalid_instrument')
+		FROM payment_operations WHERE organizer_id=$1 AND idempotency_key=$2`, c.org, c.key).Scan(&gotStatus, &gotFact, &gotFacts); err != nil {
+		t.Fatal(err)
+	}
+	if gotFacts != facts {
+		t.Errorf("facts = %d, want %d", gotFacts, facts)
+	}
+	if gotStatus != status || gotFact.UUID != fact {
+		t.Errorf("operation status = %s with fact %s, want %s with fact %s", gotStatus, gotFact.UUID, status, fact)
+	}
+}
+
+// The first refusal of a token is the final result of the operation (TKT-661): one fact with the
+// attempted amount, the resolved operation, and the coded 400.
+func TestAnInvalidTokenChargeResolvesTheOperation(t *testing.T) {
+	h, provider := chargeServer(t)
+	db, ctx := refundDB(t)
+	c := newRefusedCharge()
+
+	assertTokenRefusal(t, "first charge", postCharge(t, h, c.key, c.body), true)
+	if n := provider.authorizeCount(); n != 1 {
+		t.Errorf("provider called %d time(s), want 1", n)
+	}
+	c.assertRecord(t, db, ctx, "invalid_instrument", c.fact, 1)
+	var amount int64
+	var currency, order string
+	var buyer uuid.UUID
+	var sameTime bool
+	if err := db.QueryRowContext(ctx, `SELECT e.amount,e.currency,e.buyer_id,e.payload->>'order_id',e.occurred_at=o.occurred_at
+		FROM journal_entries e JOIN payment_operations o ON o.fact_id=e.fact_id AND o.organizer_id=e.organizer_id
+		WHERE e.fact_id=$1`, c.fact).Scan(&amount, &currency, &buyer, &order, &sameTime); err != nil {
+		t.Fatalf("read the fact of the operation: %v", err)
+	}
+	if amount != 5600 || currency != "EUR" || buyer != c.buyer || order != c.order.String() || !sameTime {
+		t.Errorf("fact = %d %s buyer %s order %s, at the time of the operation: %v; want 5600 EUR buyer %s order %s, true",
+			amount, currency, buyer, order, sameTime, c.buyer, c.order)
+	}
+}
+
+// A refusal that Payments could not record is an error, never an answer about the token. The
+// different fact under the id of the refusal makes the append fail after the operation row changed.
+func TestAFailedRefusalWriteIsNotAnAnswer(t *testing.T) {
+	h, _ := chargeServer(t)
+	db, ctx := refundDB(t)
+	c := newRefusedCharge()
+	ring, err := store.NewKeyring("refund-key", []byte("payments-refund-leg-key-0123456"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.New(db, ring).Append(ctx, store.Fact{ID: c.fact, OrganizerID: c.org, Type: "payment.declined", BuyerID: c.buyer,
+		Amount: 5600, Currency: "EUR", Payload: map[string]string{"order_id": c.order.String()}}); err != nil {
+		t.Fatal(err)
+	}
+
+	res := postCharge(t, h, c.key, c.body)
+	if res.Code != http.StatusInternalServerError || strings.TrimSpace(res.Body.String()) != `{"error":"persist payment result"}` {
+		t.Errorf("status = %d %s, want 500 persist payment result", res.Code, res.Body.String())
+	}
+	c.assertRecord(t, db, ctx, "NULL", uuid.Nil, 0)
+}
+
+// failingOncePSP loses its first answer. The next attempt reaches the wrapped provider.
+type failingOncePSP struct {
+	psp.PSP
+	calls int
+}
+
+func (p *failingOncePSP) Authorize(ctx context.Context, req psp.AuthorizeRequest) (psp.Result, error) {
+	p.calls++
+	if p.calls == 1 {
+		return psp.Result{}, errors.New("no answer")
+	}
+	return p.PSP.Authorize(ctx, req)
+}
+
+// A refusal on a second attempt says nothing about the first one, which can have moved money. The
+// answer has no code, the operation stays unresolved, and one warning names it for an operator.
+func TestASecondAttemptRefusalStaysUnresolved(t *testing.T) {
+	db, ctx := refundDB(t)
+	provider := &failingOncePSP{PSP: psp.NewFake()}
+	h := refundServerWithPSP(t, db, provider)
+	c := newRefusedCharge()
+
+	if res := postCharge(t, h, c.key, c.body); res.Code != http.StatusInternalServerError {
+		t.Fatalf("first attempt: status=%d body=%s, want 500", res.Code, res.Body.String())
+	}
+	// Both columns move, so only the re-lease of the second attempt breaks their distance.
+	if _, err := db.ExecContext(ctx, `UPDATE payment_operations SET occurred_at=occurred_at-interval '1 hour',lease_until=lease_until-interval '1 hour'
+		WHERE organizer_id=$1 AND idempotency_key=$2`, c.org, c.key); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureLog(t)
+	assertTokenRefusal(t, "second attempt", postCharge(t, h, c.key, c.body), false)
+	if provider.calls != 2 {
+		t.Errorf("provider called %d time(s), want 2", provider.calls)
+	}
+	c.assertRecord(t, db, ctx, "NULL", uuid.Nil, 0)
+	line := logs.String()
+	if strings.Count(line, "level=WARN") != 1 || !strings.Contains(line, c.org.String()) || !strings.Contains(line, c.order.String()) {
+		t.Errorf("log = %q, want one warning with the organizer and the order", line)
+	}
+	if strings.Contains(line, "not-a-token") || strings.Contains(line, c.key) {
+		t.Errorf("log = %q, want neither the token nor the key", line)
+	}
+}
+
 // TKT-618. A resolved charge is answered from its record at TWO replay points, and both
 // must give the same answer for every recorded outcome:
 //
@@ -364,7 +493,9 @@ func TestALeaseRetryCannotSwapTheSettlementPlan(t *testing.T) {
 //     so one outcome (captured) is enough to show that the error falls through to the bind.
 //
 // Each replay must answer the stored outcome's status code with exactly `status`,
-// `payment_id` (the stored fact id) and `replay: true`. It has no `sequence`. The fresh
+// `payment_id` (the stored fact id) and `replay: true`. It has no `sequence`. A refused token
+// replays the coded 400 of its first answer, because a 200 would complete an unpaid order at a
+// Commerce build that does not read the body (TKT-661). The fresh
 // charge calls the provider exactly once, and no replay calls it again.
 func TestAResolvedChargeReplaysTheSameAnswerAtTheLookupAndAtTheBind(t *testing.T) {
 	db, ctx := refundDB(t)
@@ -385,6 +516,7 @@ func TestAResolvedChargeReplaysTheSameAnswerAtTheLookupAndAtTheBind(t *testing.T
 		{"fake-ok", "captured", http.StatusOK, []lookupFake{lookupMiss, lookupError}},
 		{"fake-decline", "declined", http.StatusPaymentRequired, []lookupFake{lookupMiss}},
 		{"fake-timeout", "timeout", http.StatusRequestTimeout, []lookupFake{lookupMiss}},
+		{"not-a-token", "invalid_instrument", http.StatusBadRequest, []lookupFake{lookupMiss}},
 	} {
 		t.Run(tc.status, func(t *testing.T) {
 			org := uuid.New()
@@ -406,8 +538,8 @@ func TestAResolvedChargeReplaysTheSameAnswerAtTheLookupAndAtTheBind(t *testing.T
 				factID uuid.UUID
 			}
 			if err := db.QueryRowContext(ctx,
-				`SELECT status, fact_id FROM payment_operations WHERE organizer_id=$1 AND idempotency_key=$2`,
-				org, key).Scan(&stored.status, &stored.factID); err != nil {
+				`SELECT COALESCE(status,'NULL'), COALESCE(fact_id,$3) FROM payment_operations WHERE organizer_id=$1 AND idempotency_key=$2`,
+				org, key, uuid.Nil).Scan(&stored.status, &stored.factID); err != nil {
 				t.Fatal(err)
 			}
 			if stored.status != tc.status || stored.factID == uuid.Nil {
@@ -419,13 +551,21 @@ func TestAResolvedChargeReplaysTheSameAnswerAtTheLookupAndAtTheBind(t *testing.T
 				`"total_amount":5600,"currency":"EUR","fees":[{"fee_code":"booking",` +
 				`"incidence":"passed_on","amount":600,"currency":"EUR","parts":[{"payee_id":"` +
 				uuid.New().String() + `","kind":"venue","display_name":"The venue","share_bps":4000}]}]}}`
-			assertResolvedReplay(t, "lookup replay", postCharge(t, plain, key, unusable), tc.code, tc.status, stored.factID)
+			assertReplay := func(name string, res *httptest.ResponseRecorder) {
+				t.Helper()
+				if tc.status == "invalid_instrument" {
+					assertTokenRefusal(t, name, res, true)
+					return
+				}
+				assertResolvedReplay(t, name, res, tc.code, tc.status, stored.factID)
+			}
+			assertReplay("lookup replay", postCharge(t, plain, key, unusable))
 
 			for _, mode := range tc.bindModes {
 				faked.arm(mode)
 				res := postCharge(t, viaBind, key, base+feeFreePlan(5600)+`}`)
 				lookups, binds, args := faked.disarm()
-				assertResolvedReplay(t, mode.String()+" replay", res, tc.code, tc.status, stored.factID)
+				assertReplay(mode.String()+" replay", res)
 				if lookups != 1 || binds != 1 {
 					t.Fatalf("%s replay: faked lookups=%d bind reads=%d, want exactly one of each: "+
 						"the answer must come from the bind replay point", mode, lookups, binds)
@@ -438,6 +578,28 @@ func TestAResolvedChargeReplaysTheSameAnswerAtTheLookupAndAtTheBind(t *testing.T
 				t.Fatalf("the replays called the provider %d more time(s), want 0", n-calls)
 			}
 		})
+	}
+}
+
+// assertTokenRefusal requires the exact body of a refused token. The code says that Payments
+// recorded the refusal as the result of the operation.
+func assertTokenRefusal(t *testing.T, name string, res *httptest.ResponseRecorder, coded bool) {
+	t.Helper()
+	if res.Code != http.StatusBadRequest {
+		t.Fatalf("%s: status=%d body=%s, want 400", name, res.Code, res.Body.String())
+	}
+	var body map[string]string
+	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+		t.Fatalf("%s: body %s: %v", name, res.Body.String(), err)
+	}
+	want := map[string]string{"error": "invalid payment token"}
+	if coded {
+		want["code"] = "invalid_payment_token"
+	} else if _, has := body["code"]; has {
+		t.Errorf("%s: body has a code, want none: %s", name, res.Body.String())
+	}
+	if !maps.Equal(body, want) {
+		t.Errorf("%s: body = %s, want %v", name, res.Body.String(), want)
 	}
 }
 

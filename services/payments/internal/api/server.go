@@ -251,11 +251,23 @@ func (p *settlementPlanRequest) toStorePlan() store.SettlementPlan {
 	return out
 }
 
+// writeInvalidPaymentToken answers a token refusal that Payments recorded as the result of the
+// operation. Commerce compares both texts exactly (peerevidence.IsChargeRefusal), and the
+// ChargeRefusal schema fixes them. A refusal that is not recorded has no code.
+func writeInvalidPaymentToken(w http.ResponseWriter) {
+	write(w, 400, map[string]string{"error": "invalid payment token", "code": "invalid_payment_token"})
+}
+
 // writeResolvedCharge answers a charge from its recorded outcome (TKT-618). Both replay
-// points use it: the lookup before plan validation, and the bind after it. The body is
-// the stored status and fact id with `replay: true` and no `sequence`. The status code is
-// 402 for a decline, 408 for a timeout and 200 for every other status.
+// points use it: the lookup before plan validation, and the bind after it. A refused token
+// replays the coded 400 of its first answer. For every other outcome the body is the stored
+// status and fact id with `replay: true` and no `sequence`, and the status code is 402 for a
+// decline, 408 for a timeout and 200 for the rest.
 func writeResolvedCharge(w http.ResponseWriter, status string, paymentID uuid.UUID) {
+	if status == "invalid_instrument" {
+		writeInvalidPaymentToken(w)
+		return
+	}
 	code := 200
 	if status == "declined" {
 		code = 402
@@ -367,9 +379,22 @@ func (s *Server) charge(w http.ResponseWriter, r *http.Request) {
 		IdempotencyKey: key,
 	})
 	if errors.Is(err, psp.ErrInvalidToken) {
-		// Port-level message, not fake-specific: a Stripe adapter (S2) maps its own
-		// "no such payment method" to ErrInvalidToken, and the caller must not see "fake".
-		write(w, 400, map[string]string{"error": "invalid payment token"})
+		// Only a refusal that is the recorded result of the operation gets the code (TKT-661).
+		// The caller releases the hold on it for good, so it must not go out while an earlier
+		// attempt can have moved money, or when the record was not written.
+		factID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("payment:"+in.OrganizerID.String()+":"+key+":payment.invalid_instrument"))
+		recorded, err := s.journal.RefuseOperation(r.Context(), in.OrganizerID, key, store.Fact{ID: factID, OrganizerID: in.OrganizerID, Type: "payment.invalid_instrument", OccurredAt: occurredAt, BuyerID: in.BuyerID, Amount: in.Amount, Currency: in.Currency, Payload: map[string]string{"order_id": in.OrderID.String()}})
+		if err != nil {
+			write(w, 500, map[string]string{"error": "persist payment result"})
+			return
+		}
+		if !recorded {
+			slog.WarnContext(r.Context(), "payments: refused token not recorded: the operation has a result, provider evidence or another attempt",
+				"organizer_id", in.OrganizerID, "order_id", in.OrderID)
+			write(w, 400, map[string]string{"error": "invalid payment token"})
+			return
+		}
+		writeInvalidPaymentToken(w)
 		return
 	}
 	if err != nil {

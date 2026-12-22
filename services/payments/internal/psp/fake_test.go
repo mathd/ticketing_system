@@ -136,6 +136,7 @@ func TestResultValidateRejectsContradictions(t *testing.T) {
 		{Outcome: Captured, Captured: true, Authorized: true},
 		{Outcome: Declined, TerminalNoSideEffect: true},
 		{Outcome: Timeout, TerminalNoSideEffect: true},
+		{Outcome: InvalidInstrument, TerminalNoSideEffect: true},
 		{Outcome: Authorized, Authorized: true, TerminalNoSideEffect: false}, // auth-only: authorized, not captured, not terminal
 		{Outcome: Unknown}, // undetermined: not captured/authorized/terminal
 		// Compensation outcomes (TKT-114/S2). Voided: the hold is released, nothing moved
@@ -162,6 +163,10 @@ func TestResultValidateRejectsContradictions(t *testing.T) {
 		{"declined but not terminal-no-side-effect", Result{Outcome: Declined, TerminalNoSideEffect: false}},
 		{"timeout but claims authorization", Result{Outcome: Timeout, Authorized: true, TerminalNoSideEffect: true}},
 		{"timeout but not terminal-no-side-effect", Result{Outcome: Timeout, TerminalNoSideEffect: false}},
+		{"invalid instrument but claims capture", Result{Outcome: InvalidInstrument, Captured: true, TerminalNoSideEffect: true}},
+		{"invalid instrument but claims authorization", Result{Outcome: InvalidInstrument, Authorized: true, TerminalNoSideEffect: true}},
+		{"invalid instrument but not terminal-no-side-effect", Result{Outcome: InvalidInstrument, TerminalNoSideEffect: false}},
+		{"invalid instrument but confirms money", Result{Outcome: InvalidInstrument, TerminalNoSideEffect: true, Confirmed: &ConfirmedMoney{Amount: 5600, Currency: "EUR"}}},
 		{"unknown but terminal-no-side-effect", Result{Outcome: Unknown, TerminalNoSideEffect: true}},
 		{"authorized-only but also captured", Result{Outcome: Authorized, Authorized: true, Captured: true}},
 		{"voided but claims capture", Result{Outcome: Voided, Captured: true, TerminalNoSideEffect: true}},

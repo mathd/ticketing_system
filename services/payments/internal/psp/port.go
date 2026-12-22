@@ -31,6 +31,10 @@ const (
 	// Timeout: the provider answer proves no side effect (ADR-016 §Dec3's fake-PSP
 	// timeout whose status proves no capture). NOT a transport timeout — that is Unknown.
 	Timeout Outcome = "timeout"
+	// InvalidInstrument: the provider does not accept the payment token, and no attempt under the
+	// operation had a side effect. No adapter returns it: Authorize reports ErrInvalidToken, and
+	// Payments decides from its own record whether that proves the outcome of the operation.
+	InvalidInstrument Outcome = "invalid_instrument"
 	// Unknown: the side effect is genuinely undetermined (transport failure before a
 	// provider answer). Reserved for the Stripe status path (later slice); the fake never
 	// returns it. Present in the contract so recovery is written against the full set.
@@ -48,8 +52,9 @@ const (
 
 // ErrInvalidToken reports a payment token/method the provider cannot accept. It is a
 // port-level sentinel so the handler checks a PSP concept, not a fake-specific one: the
-// fake wraps fakepsp.ErrUnknownToken with it, and a future Stripe adapter maps its own
-// "no such payment method" error to it. The charge handler answers 400 on this.
+// fake wraps fakepsp.ErrUnknownToken with it. Only the fake returns it until TKT-687: the
+// Stripe adapter reports its "no such payment method" as Unknown. The charge handler answers
+// 400 on this.
 var ErrInvalidToken = errors.New("psp: invalid payment token")
 
 // AuthorizeRequest is the provider-neutral charge input. Money is integer minor units +
@@ -83,8 +88,8 @@ type Result struct {
 	// then payment.captured); a hypothetical auth-only flow would set it without Captured.
 	Authorized bool
 	// TerminalNoSideEffect is true when the outcome proves no money moved and never will
-	// for this attempt (Declined or a status-proven Timeout) — ADR-016 §Dec3. Recovery may
-	// release the claim on this; it must NOT release on Unknown.
+	// for this attempt (Declined, InvalidInstrument or a status-proven Timeout) — ADR-016 §Dec3.
+	// Recovery may release the claim on this; it must NOT release on Unknown.
 	TerminalNoSideEffect bool
 	// ProviderRef is the provider's durable identity for the operation (Stripe
 	// PaymentIntent pi_… on the payment path, refund re_… on the refund path). Empty for
@@ -181,7 +186,7 @@ func (r Result) Validate() error {
 		if !r.Authorized || r.Captured || r.TerminalNoSideEffect {
 			return fmt.Errorf("psp: authorized-only outcome must be authorized, not captured, not terminal-no-side-effect: %+v", r)
 		}
-	case Declined, Timeout:
+	case Declined, Timeout, InvalidInstrument:
 		if r.Captured || r.Authorized || !r.TerminalNoSideEffect {
 			return fmt.Errorf("psp: %s must prove no side effect (not captured, not authorized, terminal-no-side-effect): %+v", r.Outcome, r)
 		}
@@ -213,8 +218,8 @@ func (r Result) Validate() error {
 //
 // Presence is admissible on exactly the two outcomes that assert money moved. Everything
 // else carrying a figure is a contradiction:
-//   - Declined and Timeout are terminal-no-side-effect: no money moved, ever, for this
-//     attempt.
+//   - Declined, Timeout and InvalidInstrument are terminal-no-side-effect: no money moved,
+//     ever, for this attempt.
 //   - Voided released a hold that never captured, so nothing moved on the ledger.
 //   - Authorized established a hold; the money has not moved yet.
 //   - Unknown is genuinely undetermined — and it is what a PENDING refund returns

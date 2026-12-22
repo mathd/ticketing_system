@@ -341,18 +341,21 @@ We adopt allocation rows with derived usage. Specifics:
       calls Payments only after a successful finalize.)
 
       A same-key replay answers from the durable state of the order. ADR-016 (TKT-661 amendment) has the
-      table. A refusal that Payments did not record changes neither the order nor the reservation. They stay
-      `created` and `finalizing` on a first checkout, and `payment_unknown` and `unknown` on a resumed one.
-      The usual replay after such a refusal and a 200 release is 409 `"hold expired"`.
+      table. Payments records the refusal of a first attempt, so after a completed refusal the replay is the
+      same coded 400. One exception comes before the other rows: while a recovery lease on the order is live,
+      a replay gets 409. Payments does not record the refusal of a later attempt. That refusal changes neither
+      the order nor the reservation. They stay `created` and `finalizing`, or `payment_unknown` and `unknown`
+      after a charge with an unknown result. The usual replay after such a refusal and a 200 release is 409
+      `"hold expired"`.
 
       Every other 400 (code-less, another case, a body that is not
       JSON) and `invalid_payment_token` on any other status keep the hold and the reserve key. The
       next Reserve after retirement mints a fresh key for the same GA quantity or seat selection.
       Pinned by `HoldPicker.test.tsx` (the 402 and 400 `invalid_payment_token` GA and seated rows,
       and the negative rows of the TKT-643 key-retention table), by `smoke/checkout_test.go` (after a
-      first checkout that Payments refused without a code, a same-key, same-body replay answers 409
-      `"hold expired"`), by `opaque_payment_token_smoke_test.go` in Commerce (the replay after a coded
-      refusal; no gateway test covers it), and by the
+      refused first checkout, the capacity is back, and a same-key, same-body replay answers the same coded
+      400), by `opaque_payment_token_smoke_test.go` in Commerce (the replay after a coded refusal, and the 409
+      `"hold expired"` after a refusal without a code), and by the
       `test/browser/checkout.mjs` scenarios "same-quantity Reserve after a decline" and
       "same-quantity Reserve after an invalid token", each of which checks a fresh key and
       `held: 1` in Inventory.
