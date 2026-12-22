@@ -137,7 +137,8 @@ its idempotency key and needs no new instrument, and an equal exchange moves no 
       `409 "hold expired"` (TKT-651). **This is a gap, not a resolution:** an invalid instrument has no
       status of its own, so an operator reading the order sees `created` with a released hold. Giving
       it one is a migration plus a contract change and belongs to its own ticket.
-    - **The coded 400 is gated on a 200 Inventory release (TKT-651).** `POST /orders` and
+    - **The coded 400 is gated on a 200 Inventory release (TKT-651).** (Since TKT-661 this describes a
+      refusal without the code. For a recorded refusal, see the amendment below.) `POST /orders` and
       `POST /partners/orders` share this arm. Commerce writes
       `400 {"error":"invalid payment token","code":"invalid_payment_token"}` only after the
       Inventory release returns HTTP 200 with no error. If the release fails with a transport error,
@@ -147,8 +148,7 @@ its idempotency key and needs no new instrument, and an equal exchange moves no 
       remains. A same-key replay inside the Payments operation lease (30 s) answers
       `409 payment_in_progress` and does not release. After the lease lapses, a replay reaches
       Payments again, gets the token refusal, and Commerce re-drives the release. Without a replay,
-      the `finalizing` claim stays until recovery parks the order and an operator acts. After a coded
-      refusal, recovery drives the release (TKT-661).
+      the `finalizing` claim stays until recovery parks the order and an operator acts.
     - **Pre-existing residuals tracked in TKT-661 (not closed by TKT-651).** The Commerce part of the
       first one is closed: see the TKT-661 amendment.
       - *Unresolved payments operation and recovery parking:* Payments binds an operation before
@@ -197,16 +197,17 @@ free order.
 
 | Body of the 400 | What it proves | What Commerce does |
 |---|---|---|
-| Exactly `{"error":"invalid payment token","code":"invalid_payment_token"}` | Payments resolved the operation as refused. No attempt under this key had a side effect. | Records `invalid_instrument`, releases, journals `order.failed` and finishes the order ([ADR-016](./ADR-016-checkout-recovery-state-machine.md), TKT-661 amendment). A replay gets the coded 400 with no peer call. |
+| Exactly `{"error":"invalid payment token","code":"invalid_payment_token"}` | Payments resolved the operation as refused. No attempt under this key had a side effect. | Records `invalid_instrument`, releases, journals `order.failed` and finishes the order ([ADR-016](./ADR-016-checkout-recovery-state-machine.md), TKT-661 amendment). |
 | Any other body | This attempt was refused. An earlier attempt can have an unknown result. | Releases the hold. The order and the reservation keep their state, and recovery treats the operation as before. |
 
 The buyer gets 202 `release_pending` after a failed release in both cases. After a 200 release, a refusal without the
 code gives the coded 400 at once. A recorded refusal gives it after Payments acknowledged `order.failed` and the
 terminal write committed. If one of these two fails, the answer is 503 or the durable state of the order. A replay
-also gets the coded 400 when recovery finished the order, and recovery can prove the claim absent without a 200.
+always answers from that state: the table is in ADR-016. So a buyer can also get the coded 400 when recovery finished
+the order, and recovery can prove the claim absent without a 200.
 
-**The gap is closed on the Commerce side only.** The order ends without an operator when Payments resolves the
-operation. An operation with no result still ends in a parked order, so the residual above stays for each refusal
+**The gap is closed on the Commerce side only.** When Payments resolves the operation, the
+order ends without an operator, unless recovery has to park it. An operation with no result still ends in a parked order, so the residual above stays for each refusal
 that Payments does not record. The Stripe residual is TKT-687.
 
 **Only a full charge result that says `captured` completes a charge.** A Payments build that does not know a

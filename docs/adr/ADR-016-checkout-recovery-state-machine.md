@@ -1133,6 +1133,17 @@ releases, journals and finishes. From `release_pending` it first reads the opera
 of this order permits the release. The exact answer that no operation exists permits it too, because no charge exists
 under the key. That second answer is not an owner check: it names no owner.
 
+**A same-key replay answers from the durable state of the order,** and not from the earlier answer of Payments. The
+first row that matches decides:
+
+| Order | Replay |
+|---|---|
+| A recovery lease is live | 409, retry later |
+| `invalid_instrument` | The coded 400, with no peer call |
+| `release_pending`, not parked. The release, the fact or the terminal write did not finish. | 202 `release_pending`, with no peer call. Recovery owns the order. |
+| `release_pending` and parked, or `reconciliation_required` | 409 "order awaiting payment reconciliation" |
+| `created` or `payment_unknown`: the refusal had no code, or step 1 wrote nothing | The rules for these states as before this ticket. Parked: 409. Not parked: checkout resumes and calls its peers, and a finalize of a released claim gives 409 "hold expired". |
+
 **The answer after a lost write.** The refusal shows that no charge is in flight. So when step 1 or 4 changes no
 row and the order is parked, the buyer gets 409 "order awaiting payment reconciliation" in every status that
 recovery resumes. The callers of `answerRecovered` after an ambiguous charge keep the 202 for a parked `created`,
@@ -1140,7 +1151,8 @@ recovery resumes. The callers of `answerRecovered` after an ambiguous charge kee
 
 ### Consequences
 
-- An order whose refusal Payments recorded needs no operator, except when a rule above parks it.
+- An order whose refusal Payments recorded needs no operator, except when its recovery calls keep failing or a rule
+  above parks it.
 - An order whose operation has no result is recovered as before: recovery retries it and then parks it.
 - When recovery finishes the order, Inventory can answer that the claim is absent instead of a 200. The coded 400
   then says that no claim is left, not that a release answered 200.

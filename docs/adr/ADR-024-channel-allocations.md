@@ -340,15 +340,10 @@ We adopt allocation rows with derived usage. Specifics:
       no order can complete behind the old key. (That no charge follows is an inference: Commerce
       calls Payments only after a successful finalize.)
 
-      What a same-key replay gets depends on the refusal that Payments gave (TKT-661):
-
-      - *A 400 without the code* changes neither the order nor the reservation. They stay `created` and
-        `finalizing` on a first checkout, and `payment_unknown` and `unknown` on a resumed one. If the
-        release answered 200 and recovery did not decide the order in between, a replay gets
-        409 `"hold expired"`.
-      - *The coded 400* is recorded on the order, and a replay gets the coded 400 again. If the release
-        failed, a replay gets `202 release_pending` until recovery finishes the order. One exception:
-        while a recovery lease is live, a replay gets 409 before that answer.
+      A same-key replay answers from the durable state of the order. ADR-016 (TKT-661 amendment) has the
+      table. A refusal that Payments did not record changes neither the order nor the reservation. They stay
+      `created` and `finalizing` on a first checkout, and `payment_unknown` and `unknown` on a resumed one.
+      The usual replay after such a refusal and a 200 release is 409 `"hold expired"`.
 
       Every other 400 (code-less, another case, a body that is not
       JSON) and `invalid_payment_token` on any other status keep the hold and the reserve key. The

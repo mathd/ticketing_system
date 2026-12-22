@@ -2083,8 +2083,8 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 	// Any other 400 proves only that this attempt was refused, so the order and the reservation
 	// keep their state, and recovery resolves the operation or parks the order.
 	//
-	// In both cases Commerce writes the coded 400 only after the Inventory release answered 200
-	// with no error (TKT-651); a recorded refusal also needs the acknowledged fact and the
+	// When this request releases the hold, it writes the coded 400 only after the release answered
+	// 200 with no error (TKT-651); a recorded refusal also needs the acknowledged fact and the
 	// terminal write, or 503 or the durable state is the answer. Inventory then refuses to
 	// finalize the released claim, so no order can complete behind the reserve key, and the
 	// storefront retires that key on the code. Any release failure (a transport error, a
@@ -2093,6 +2093,8 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 	// exist.
 	//
 	// A lost write never answers the coded 400 by itself: the durable state of the order decides.
+	// It is the coded 400 when recovery already finished the order, after its own release or on
+	// proof that no claim is left.
 	if code == http.StatusBadRequest {
 		refused := peerevidence.IsChargeRefusal(body)
 		if refused && !s.recordInvalidInstrument(r.Context(), order) {
