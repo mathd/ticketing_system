@@ -42,15 +42,28 @@ re-drive succeeds depends on whatever was failing. It never touches `status`, ne
 
 **It is not, however, a decision with no bearing on money.** A parked `reconciliation_required`
 order may hold **captured** funds (ADR-016 §Consequences), and clearing its marker is what re-admits
-it to the runner's `resolveReconciliation`. What happens there depends on the provider evidence:
+it to the runner. When the runner decides on a payment operation, it first requires that the operation
+belongs to the order. An operation of another order parks the order again, with no status, refund or
+void call: see [Payment operation of another order](#payment-operation-of-another-order-tkt-586). What
+happens to a `reconciliation_required` order with its own operation depends on the provider evidence:
 
 - `captured` **with positive durable captured-amount evidence** → submitted for refund, and only
   *afterwards* does `inventory.Release` discover whether the claim was already confirmed, re-parking
   as *"refunded money against a confirmed claim"* when it was.
-- `captured` **with no such evidence** (an operation predating payments migration 0002) → re-parks in
-  one pass as *"operation predates durable provider evidence"*, without refunding.
+- `captured` **with no such evidence** → re-parks in one pass as *"operation predates durable provider
+  evidence"*, without refunding. An operation from before Payments migration 0002 does not get this far:
+  it has no stored owner, so the order retries and parks after ten attempts.
 - anything else → the shared provider-status decision table (voids release, refunded finishes,
   unknown retries).
+
+Two parked shapes have no owner check:
+
+- A `release_pending` order with `terminal_outcome=not_attempted` retries its release. The runner recorded
+  that outcome because Payments had no operation. If Inventory answers that the claim is confirmed, the
+  order parks for reconciliation.
+- A paid `confirmation_pending` order retries its confirmation. Its own charge succeeded. If Inventory
+  answers that the claim is gone, the runner queues the order for compensation and can refund it in the
+  same pass.
 
 That ordering is the runner's and predates these commands — any unparked `reconciliation_required`
 row reaches it, and migration 0005's backfill created a population of them — but it is what an
@@ -59,7 +72,8 @@ operator is switching on.
 So: **read `last_error` and establish what the order actually needs before unparking one.** If the
 underlying condition has not been fixed, the order burns a fresh budget of ten attempts and parks
 again. If it is a `reconciliation_required` row whose claim may have been confirmed or manually
-repaired, resolve that first — unparking it asks the runner to re-decide on PSP evidence alone.
+repaired, resolve that first — after the owner check, the runner decides on PSP evidence and not on the
+claim.
 
 **A `last_error` that starts with `lookup payment operation: payments operation read`** means that
 Payments gave no usable answer about the charge. The order keeps its status and its seats, and no
@@ -72,6 +86,9 @@ money moved in that pass. The rest of the text names the cause:
 - `no complete answer`: the request or its answer failed. Payments was not reachable, the request
   timed out or was cancelled, or a redirect had a malformed `Location`, which is a routing fault.
 - `the answer is cut`: the connection closed before the end of the answer.
+- `the operation has no valid order id`: Payments did not name the owner of the operation. An older
+  Payments build does not send it, and an operation from before Payments migration 0002 has none. Use
+  [the procedure for a missing owner](#the-operation-has-no-valid-order-id), not the next paragraph.
 - Any other text names a rule that the Payments record breaks. Read the record before you unpark.
   `the capture evidence is not a valid money pair` can be an operation that has the provider state
   `captured` and no stored currency. On a retained Payments database, this optional read-only query
@@ -81,7 +98,8 @@ money moved in that pass. The rest of the text names the cause:
   SELECT count(*) FROM payment_operations WHERE provider_state='captured' AND request_currency IS NULL;
   ```
 
-After you correct the cause, run `unpark-order` for each order.
+After you correct the cause, run `unpark-order` for each order. For
+`the operation has no valid order id`, unpark only through its own procedure.
 
 **`unpark-order` refuses three ways, distinguishably**, because during an incident the three call for different
 next actions: the order does not exist (wrong id); the order is not parked (someone already did
@@ -99,6 +117,102 @@ record a later reader cannot reconstruct.
 by application behaviour, not tamper-evident: anyone holding commerce's database credentials can
 insert, alter or delete these rows and nothing here detects it. The migration's `Down` refuses while
 evidence exists, which protects against an accidental rollback — not against a writer.
+
+### Payment operation of another order (TKT-586)
+
+**`payment operation belongs to another order; manual reconciliation required`** means that the key of
+this order names a payment operation that Payments stored for a different order of the same organizer.
+
+- **The money belongs to the other order.** Do not refund or void under this key for the parked order.
+  The Payments endpoints act by organizer and key, and do not check the owner.
+- **The park does nothing to the seats.** Recovery makes no Inventory call, so the claim keeps the state
+  that it has. A `finalizing` claim does not expire: it keeps its seats, and no command releases it
+  (TKT-700). A `held` claim can still expire. A claim that expired or was released stays gone.
+- **`unpark-order` does not help.** The owner of an operation never changes, so the next pass parks the
+  order again with the same text. Only a Commerce build with TKT-586 does this. An older runner has no
+  owner check, and it can refund the money of the other order. Keep the order parked while an older
+  runner can claim it: see [Deployment and rollback order](#deployment-and-rollback-order).
+
+Before you decide anything, read three things:
+
+1. In the Commerce database, the key, the organizer and the hold of the order:
+
+   ```sql
+   SELECT o.id, r.organizer_id, o.idempotency_key, r.hold_id
+   FROM orders o JOIN reservations r ON r.id = o.reservation_id WHERE o.id = '<order-id>';
+   ```
+
+2. In the Payments database, the owner of the operation:
+
+   ```sql
+   SELECT order_id FROM payment_operations
+   WHERE organizer_id = '<organizer-id>' AND idempotency_key = '<idempotency-key>';
+   ```
+
+3. In the Inventory database, the state of the claim:
+
+   ```sql
+   SELECT status, expires_at FROM claims WHERE organizer_id = '<organizer-id>' AND id = '<hold-id>';
+   ```
+
+Then reconcile the two orders by hand.
+
+**Checkout refuses the keys that can cause this.** `POST /orders` answers 400
+`Idempotency-Key uses a reserved prefix` for a key that starts with `exchange-charge:`, `exchange:` or
+`partner:`. A buyer who repeats an older checkout under such a key also gets this 400, with no order
+state, even when that order completed. Read the state from `GET /orders/{id}` and tell the buyer.
+
+**Find the older orders.** This read-only query on the Commerce database gives the orders that a checkout
+stored under a reserved key, and the orders of one organizer that have the same key. A result is a
+candidate, not a proven error: read its owner in Payments with step 2.
+
+```sql
+SELECT id, status, idempotency_key, recovery_parked_at
+FROM (SELECT o.id, o.status, o.idempotency_key, o.recovery_parked_at, r.reseller_id,
+             count(*) OVER (PARTITION BY r.organizer_id, o.idempotency_key) AS orders_with_key
+      FROM orders o JOIN reservations r ON r.id = o.reservation_id) c
+WHERE orders_with_key > 1
+   OR idempotency_key LIKE 'exchange-charge:%'
+   OR (idempotency_key LIKE 'exchange:%' AND NOT EXISTS (
+         SELECT 1 FROM order_exchanges x WHERE x.replacement_order_id = c.id))
+   OR (idempotency_key LIKE 'partner:%' AND reseller_id IS NULL);
+```
+
+**Check a completed candidate before you refund it or exchange it for a cheaper ticket.** Before TKT-586,
+recovery could complete an order on the payment of another order, for example a checkout under the charge
+key of an exchange, or a second checkout under the key of the first. Commerce sends the stored key with a
+refund or a downgrade, and Payments does not check the owner, so the money comes out of the other order's
+payment. When the owner in Payments is not the order itself, do not refund or downgrade it. Reconcile by
+hand. A cancellation run refunds without this question, so check the candidates of that event first.
+
+#### The operation has no valid order id
+
+A `last_error` that ends with `the operation has no valid order id` has two possible causes: Payments is
+older than Commerce, or the stored owner is NULL. No money moved and no seat was released on that
+answer. The order kept its status and parked after ten attempts. One procedure covers both causes:
+
+1. Deploy the Payments build that sends the owner.
+2. Run `list-parked`. The candidates are the orders whose `last_error` ends with that text.
+3. For each candidate, read its key and organizer in the Commerce database (query 1 above).
+4. Read the owner in the Payments database (query 2 above).
+5. Run `unpark-order` only when that owner is the order's own id **and** the claim checks of this runbook
+   allow it. A NULL owner, the nil UUID, the id of another order or a missing row needs a manual
+   reconciliation.
+
+#### Deployment and rollback order
+
+**Deploy Payments first, then Commerce. Roll back Commerce first, then Payments.** With the new Commerce
+and an older Payments, every operation that Commerce finds has no owner. Recovery then retries and parks
+the orders that need the read, and for an upgrade `unwind-exchange` and `abandon-exchange` do not finish.
+No money moves on such an answer. If Commerce went first, deploy Payments. Recovery then decides the
+orders that are not parked: it finishes the ones that own their operation and parks the others. Use the
+procedure above for the parked ones.
+
+**Only the new Commerce runner has the owner check.** A rollback of Commerce brings the defect back, also
+with the new Payments: an older runner acts on the operation of another order for each order that it can
+claim. The same is true while old and new Commerce processes run together. Before a rollback, run
+`list-parked`, and do not unpark an order that has the text `payment operation belongs to another order`
+until all runners are new again.
 
 ### Knowing a parked order exists (TKT-263)
 
@@ -309,6 +423,11 @@ buyer's binding removes evidence needed for recovery. If the exchange has no rec
 delta is zero, Commerce uses local evidence. The command still checks its three settings before it
 opens the database.
 
+**`the operation belongs to another order`** in an indeterminate refusal means that Payments stored the
+charge key `exchange-charge:<exchange-id>` for an order that is not the source order. No command finishes
+this exchange, and a repeat does not help. Compare the owner in Payments with the source order
+([query 2](#payment-operation-of-another-order-tkt-586)) and reconcile by hand.
+
 **A charged buyer of an UNSETTLED exchange is NOT compensated by this command, by design.** It
 refuses and leaves everything intact. Choosing between refunding them and re-selling them a target
 has not been decided (ADR-039 §2: an exchange has no safe partial state). If you hit this, the exchange row still carries
@@ -473,6 +592,10 @@ organizer=… exchange=… source_order=… replacement_order=… target_hold=�
   progress, and the refund and the capacity return use one stable key, so a retry does not refund or
   return twice. If the same `payments operation read` or `payments refund-leg read` refusal repeats,
   examine the Payments record before the next retry: a contradictory record does not correct itself.
+- **`the operation belongs to another order` never clears.** Payments stored the charge key
+  `exchange-charge:<exchange-id>` for an order that is not the source order. No command finishes this
+  exchange. Compare the owner in Payments with the source order
+  ([query 2](#payment-operation-of-another-order-tkt-586)) and reconcile by hand.
 - **An identical command after success** prints the original record with `replay=true` and its
   original times. It reads Commerce only and calls no other service.
 - **An identical command that overlaps a successful one** also prints the original record with
@@ -487,8 +610,8 @@ organizer=… exchange=… source_order=… replacement_order=… target_hold=�
 | `STOPPED: the provider refused the upgrade's delta refund` | The provider failed the delta refund for good. | Stop. See [The provider refused the delta refund](#the-provider-refused-the-delta-refund-tkt-588). |
 | `REFUSED: exchange … is not a candidate` | The exchange is not settled, Access switched its tickets, its rows are inconsistent, or its gross journal facts disagree with it. A started abandonment whose rows became inconsistent is refused the same way before any further step. Nothing changed. | Not settled: use the [wedged exchange unwind](#wedged-exchange-operator-unwind). Switched: the [exchange obligation sweep](#exchange-obligation-sweep) owns it. Inconsistent rows or facts: treat as an incident. |
 | `REFUSED: Access does not prove an admitted source with an unissued replacement` | Access reports the source not admitted or not fully issued, or reports replacement tickets. Nothing changed. | Replacement tickets mean that the switch happened and its Commerce callback is late. Follow the failed-event procedure in [ticket lifecycle](./ticket-lifecycle.md). A source that is not admitted is not this procedure's case. |
-| `REFUSED: payments evidence for exchange … needs reconciliation first` | The delta charge or the downgrade refund does not match the exchange, a refund of the replacement completed, or Payments holds a leg for a pending refund of the replacement. | Reconcile by hand. Money can have moved on the replacement through the TKT-586 checkout-key alias. Do not abandon until it is understood. |
-| `INCOMPLETE: exchange … was not abandoned` | A dependency was unavailable, gave an answer that proves nothing (a redirect, a `404` that is not Payments' own "not found" answer, an answer that is not exactly what the dependency writes, such as a field named twice, a case variant of a field name, a null field or a malformed journal hash, or an Access admission with no issued ticket), or refused one request. Every recorded step stays. | Clear the cause and run the **same** command again. |
+| `REFUSED: payments evidence for exchange … needs reconciliation first` | The delta charge or the downgrade refund does not match the exchange, a refund of the replacement completed, or Payments holds a leg for a pending refund of the replacement. | Reconcile by hand. Money can have moved on the replacement through the TKT-586 checkout-key alias, when an older checkout order used the replacement's key. Do not abandon until it is understood. |
+| `INCOMPLETE: exchange … was not abandoned` | A dependency was unavailable, gave an answer that proves nothing (a redirect, a `404` that is not Payments' own "not found" answer, an answer that is not exactly what the dependency writes, such as a field named twice, a case variant of a field name, a null field or a malformed journal hash, or an Access admission with no issued ticket), or refused one request. Every recorded step stays. | Clear the cause and run the **same** command again. If the text says `the operation belongs to another order`, a repeat does not help: see [Ownership, retries and replay](#ownership-retries-and-replay). |
 
 ### The provider refused the delta refund (TKT-588)
 
@@ -522,9 +645,16 @@ leave the exchange as it is.
   A replacement with `tickets_exchanged_at` set needs no Access read, so an Access outage does not
   block its refunds. The check exists because of the TKT-586 checkout-key alias. Payments looks up the
   exact (organizer, key) pair. It does not translate the replacement's key `exchange:<id>` to the
-  exchange's `exchange-charge:<id>` operation. The risk is a checkout in the same organizer that used
-  the literal key `exchange:<id>`: a replacement refund would refund that checkout's charge. When you
-  reconcile, look for that checkout, not for the exchange's own charge.
+  exchange's `exchange-charge:<id>` operation. Checkout no longer accepts the literal key
+  `exchange:<id>`, but an older checkout order in the same organizer can have it: a replacement refund
+  would refund that order's charge. When you reconcile, look for that order, not for the exchange's own
+  charge.
+- **The check proves issued tickets, not the owner of the charge.** With a recorded switch or with issued
+  tickets, a refund of the replacement, or a downgrade that takes the replacement as its source, can still
+  draw on the captured money of such an older order. Before either one, when the
+  [candidate query](#payment-operation-of-another-order-tkt-586) returns an order with the replacement's
+  key, find the owner of the charge in Payments. Do not refund or downgrade when the owner is another
+  order. Reconcile by hand.
 - **A pending replacement refund for which Payments answered 404 does not stop the abandonment, and it
   stays `pending` after it.** `record-refund-outcome` cannot close it: both of its outcomes need
   Payments' proof of a provider failure, and there is no Payments leg to prove.

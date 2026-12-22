@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,12 +22,15 @@ import (
 	"github.com/google/uuid"
 )
 
-const testOrg = "33333333-3333-3333-3333-333333333333"
+const (
+	testOrg   = "33333333-3333-3333-3333-333333333333"
+	testOrder = "44444444-4444-4444-4444-444444444444"
+)
 
 // Producer-valid operation answers (services/payments/internal/api/server.go, operation).
 const (
-	boundOperation    = `{"resolved":false,"occurred_at":"2026-08-23T10:00:00Z"`
-	resolvedOperation = `{"resolved":true,"occurred_at":"2026-08-23T10:00:00Z","fact_id":"7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11"`
+	boundOperation    = `{"resolved":false,"occurred_at":"2026-08-23T10:00:00Z","order_id":"` + testOrder + `"`
+	resolvedOperation = `{"resolved":true,"occurred_at":"2026-08-23T10:00:00Z","order_id":"` + testOrder + `","fact_id":"7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11"`
 	capturedOperation = resolvedOperation + `,"status":"captured","captured_amount":1000,"currency":"EUR"}`
 )
 
@@ -36,7 +40,7 @@ var evidenceReads = []struct {
 	call         func(HTTPPayments) (MoneyEvidence, error)
 }{
 	{"charge operation", `{"error":"operation not found"}`, func(p HTTPPayments) (MoneyEvidence, error) {
-		return p.LookupChargeOperation(context.Background(), uuid.MustParse(testOrg), "k")
+		return p.LookupChargeOperation(context.Background(), uuid.MustParse(testOrg), uuid.MustParse(testOrder), "k")
 	}},
 	{"refund leg", `{"error":"refund leg not found"}`, func(p HTTPPayments) (MoneyEvidence, error) {
 		return p.LookupRefundLeg(context.Background(), uuid.MustParse(testOrg), "s", "r")
@@ -92,7 +96,7 @@ func assertPaymentsCredential(t *testing.T, r *http.Request) {
 func TestA404IsTheProofOfAbsenceForACharge(t *testing.T) {
 	r := requestOf(t, http.StatusNotFound, `{"error":"operation not found"}`,
 		func(p HTTPPayments) (MoneyEvidence, error) {
-			return p.LookupChargeOperation(context.Background(), uuid.MustParse(testOrg), "exchange-charge:x")
+			return p.LookupChargeOperation(context.Background(), uuid.MustParse(testOrg), uuid.MustParse(testOrder), "exchange-charge:x")
 		})
 	if r.err != nil {
 		t.Fatalf("LookupChargeOperation: %v", r.err)
@@ -181,21 +185,22 @@ func TestACapturedOperationIsPresence(t *testing.T) {
 
 // A 200 WITHOUT capture evidence is indeterminate, never absent.
 //
-// Three shapes reach here and all must refuse: an operation bound but unresolved (payments
+// Four shapes reach here and all must refuse: an operation bound but unresolved (payments
 // does not know either), one resolved-but-declined (no money moved, but concluding that
 // from a status string means reasoning about provider semantics, and the cost of being wrong
-// is a charged buyer's binding deleted), and a capture recorded before payments stored the
-// amount. Refusing is the safe answer for each; the operator is told which they are looking at.
+// is a charged buyer's binding deleted), a capture recorded before payments stored the
+// amount, and a capture of another order under the same key (TKT-586). Refusing is the safe answer for each; the operator is told which they are looking at.
 func TestA200WithoutCaptureEvidenceIsIndeterminate(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"bound but unresolved", boundOperation + `}`},
 		{"resolved and declined", resolvedOperation + `,"status":"declined"}`},
 		{"captured without its amount", resolvedOperation + `,"status":"captured"}`},
+		{"another order's capture", strings.Replace(capturedOperation, testOrder, "55555555-5555-5555-5555-555555555555", 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := requestOf(t, http.StatusOK, tc.body,
 				func(p HTTPPayments) (MoneyEvidence, error) {
-					return p.LookupChargeOperation(context.Background(), uuid.MustParse(testOrg), "k")
+					return p.LookupChargeOperation(context.Background(), uuid.MustParse(testOrg), uuid.MustParse(testOrder), "k")
 				})
 			if r.evidence == Absent {
 				t.Fatalf("evidence = absent for %q. A 200 means an operation EXISTS; only a 404 "+
@@ -216,7 +221,7 @@ func TestA200WithoutCaptureEvidenceIsIndeterminate(t *testing.T) {
 func TestAServerErrorIsIndeterminate(t *testing.T) {
 	r := requestOf(t, http.StatusInternalServerError, `{"error":"lookup operation"}`,
 		func(p HTTPPayments) (MoneyEvidence, error) {
-			return p.LookupChargeOperation(context.Background(), uuid.MustParse(testOrg), "k")
+			return p.LookupChargeOperation(context.Background(), uuid.MustParse(testOrg), uuid.MustParse(testOrder), "k")
 		})
 	if r.evidence == Absent {
 		t.Fatal("a 500 read as ABSENT — an outage would permit unwinding a charged exchange")
@@ -234,7 +239,7 @@ func TestATransportFailureIsIndeterminate(t *testing.T) {
 	srv.Close()
 	p := NewHTTPPayments(url, "test-token", 2*time.Second)
 
-	ev, err := p.LookupChargeOperation(context.Background(), uuid.MustParse(testOrg), "k")
+	ev, err := p.LookupChargeOperation(context.Background(), uuid.MustParse(testOrg), uuid.MustParse(testOrder), "k")
 	if ev == Absent {
 		t.Fatal("an unreachable payments read as ABSENT")
 	}
@@ -249,7 +254,7 @@ func TestATransportFailureIsIndeterminate(t *testing.T) {
 func TestATrailingContentBodyIsNotProof(t *testing.T) {
 	r := requestOf(t, http.StatusOK, capturedOperation+`} {"resolved":false}`,
 		func(p HTTPPayments) (MoneyEvidence, error) {
-			return p.LookupChargeOperation(context.Background(), uuid.MustParse(testOrg), "k")
+			return p.LookupChargeOperation(context.Background(), uuid.MustParse(testOrg), uuid.MustParse(testOrder), "k")
 		})
 	if r.err == nil {
 		t.Fatal("a body with trailing content was accepted; a body that cannot be read in full is not evidence")

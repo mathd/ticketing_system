@@ -345,9 +345,10 @@ func (s *Service) DriveVoid(ctx context.Context, v commercestore.OrderVoid) comm
 //
 // A replacement refund can move money only through the TKT-586 alias. Payments looks up the
 // exact (organizer, key) pair and does not translate the replacement's key `exchange:<id>` to
-// the exchange's own `exchange-charge:<id>` operation. Checkout accepts the literal key
-// `exchange:<id>`, so a same-organizer checkout that used it holds a real charge under the
-// replacement's key, and the replacement refund would refund that charge. A settled exchange
+// the exchange's own `exchange-charge:<id>` operation. Checkout does not accept the literal key
+// `exchange:<id>`, but an order stored before that refusal can hold a real charge under the
+// replacement's key, and the replacement refund would refund that charge. This check proves
+// issued replacement tickets. It does not prove who owns the charge. A settled exchange
 // whose switch Access refused has no replacement ticket, and its abandonment refunds the delta
 // and returns the target capacity itself. A replacement refund bound before the abandonment
 // reserved must not then move money through the alias.

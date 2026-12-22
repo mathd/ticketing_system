@@ -205,12 +205,12 @@ func (e *ProviderRefundFailedError) Unwrap() error { return ErrProviderRefundFai
 
 func usableRefundRef(ref string) bool { return strings.HasPrefix(ref, "re_") && len(ref) > len("re_") }
 
-// LookupOperation reads payments' recorded outcome for an idempotency key. Read-only:
+// LookupOperation reads payments' recorded outcome for an order's idempotency key. Read-only:
 // it never binds an operation, so a recovery pass cannot fabricate one for an order
-// that never charged. An answer that is not evidence is an error (peerevidence).
-func (c HTTPClients) LookupOperation(ctx context.Context, org uuid.UUID, key string) (Operation, bool, error) {
+// that never charged. An answer that is not evidence for this order is an error (peerevidence).
+func (c HTTPClients) LookupOperation(ctx context.Context, org, order uuid.UUID, key string) (Operation, bool, error) {
 	reader := peerevidence.Reader{Client: c.Client, PaymentsURL: c.PaymentsURL, Tokens: peercred.NewTokens(c.Token, c.PaymentsToken)}
-	op, err := reader.Operation(ctx, org, key)
+	op, err := reader.Operation(ctx, org, order, key)
 	if err != nil || op.Kind == peerevidence.Absent {
 		return Operation{}, false, err
 	}

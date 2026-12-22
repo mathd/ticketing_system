@@ -63,8 +63,8 @@ func (m MoneyEvidence) String() string {
 // buyer who had already been refunded — the failure this split exists to make impossible.
 type Payments interface {
 	// LookupChargeOperation answers for an upgrade's charge, keyed
-	// `exchange-charge:<exchange id>`.
-	LookupChargeOperation(ctx context.Context, org uuid.UUID, key string) (MoneyEvidence, error)
+	// `exchange-charge:<exchange id>`. The settlement charges the delta to the source order.
+	LookupChargeOperation(ctx context.Context, org, sourceOrder uuid.UUID, key string) (MoneyEvidence, error)
 	// LookupRefundLeg answers for a downgrade's partial-refund leg, addressed by the SOURCE
 	// order's checkout key together with `exchange-refund:<exchange id>`. All three
 	// parameters are required by payments: (organizer, source key) identifies a charge that
@@ -88,7 +88,7 @@ func New(db *sql.DB, p Payments) *Service {
 // inlined so the unwind and the settlement cannot drift: if these ever disagree with the
 // handler, the unwind asks payments about an operation that does not exist and reads its
 // absence as proof of safety.
-func ChargeKey(exchangeID uuid.UUID) string { return "exchange-charge:" + exchangeID.String() }
+func ChargeKey(exchangeID uuid.UUID) string { return store.ExchangeChargeKey(exchangeID) }
 func RefundKey(exchangeID uuid.UUID) string { return "exchange-refund:" + exchangeID.String() }
 
 // Evidence asks payments whether this exchange's delta moved any money.
@@ -110,7 +110,7 @@ func (s *Service) Evidence(ctx context.Context, w store.WedgedExchange) (MoneyEv
 	}
 	switch {
 	case w.DeltaAmount > 0:
-		return s.payments.LookupChargeOperation(ctx, w.OrganizerID, ChargeKey(w.ID))
+		return s.payments.LookupChargeOperation(ctx, w.OrganizerID, w.SourceOrderID, ChargeKey(w.ID))
 	case w.DeltaAmount < 0:
 		return s.payments.LookupRefundLeg(ctx, w.OrganizerID, w.PaymentSourceKey, RefundKey(w.ID))
 	default:

@@ -186,7 +186,7 @@ func (s *Server) exchangeOrder(w http.ResponseWriter, r *http.Request) {
 		// re-read could never run for a downgrade.
 		if !existing.Settling && s.moneyEvidence != nil {
 			evidence, evidenceErr := s.moneyEvidence.MoneyEvidence(r.Context(), ex.OrganizerID,
-				ex.ID, ex.DeltaAmount, ex.PaymentSourceKey)
+				ex.SourceOrderID, ex.ID, ex.DeltaAmount, ex.PaymentSourceKey)
 			if evidenceErr == nil && evidence == exchangeunwind.Absent &&
 				!s.checkSourceAdmission(w, r, ex.SourceOrderID, ex.OrganizerID, ex.Quantity) {
 				return
@@ -747,7 +747,7 @@ func (s *Server) settleExchangeDelta(r *http.Request, ex commercestore.Exchange,
 				ErrUpgradeNeedsInstrument, ex.ID, delta, ex.Currency)
 		}
 		code, _, err := s.call(r.Context(), http.MethodPost, s.paymentsURL+"/internal/charges",
-			"exchange-charge:"+ex.ID.String(), map[string]any{
+			exchangeunwind.ChargeKey(ex.ID), map[string]any{
 				"order_id": ex.SourceOrderID, "organizer_id": ex.OrganizerID, "buyer_id": ex.BuyerID,
 				"amount": delta, "currency": ex.Currency, "payment_token": paymentToken,
 				"settlement": map[string]any{
@@ -962,7 +962,7 @@ func (s *Server) persistExchangeReplacement(r *http.Request, ex commercestore.Ex
 		SELECT $1,$2,'completed',$3,'exchange',src.customer_id,rep.channel_code,rep.reseller_id
 		FROM orders src, reservations rep WHERE src.id=$4 AND rep.id=$2
 		ON CONFLICT(id) DO NOTHING`,
-		replacement, reservation, "exchange:"+ex.ID.String(), ex.SourceOrderID); err != nil {
+		replacement, reservation, commercestore.ReplacementOrderKey(ex.ID), ex.SourceOrderID); err != nil {
 		return uuid.Nil, err
 	}
 	return replacement, nil

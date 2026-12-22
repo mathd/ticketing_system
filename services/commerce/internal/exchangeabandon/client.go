@@ -163,9 +163,9 @@ func split(m *peerevidence.Money) (*int64, *string) {
 }
 
 // ChargeOperation reads the operation of one charge key. Found is false only for payments' own
-// absence answer.
-func (h HTTP) ChargeOperation(ctx context.Context, org uuid.UUID, key string) (ChargeEvidence, error) {
-	op, err := h.evidence().Operation(ctx, org, key)
+// absence answer. An operation of an order other than sourceOrder is ErrUnavailable.
+func (h HTTP) ChargeOperation(ctx context.Context, org, sourceOrder uuid.UUID, key string) (ChargeEvidence, error) {
+	op, err := h.evidence().Operation(ctx, org, sourceOrder, key)
 	if err != nil {
 		return ChargeEvidence{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}

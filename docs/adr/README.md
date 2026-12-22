@@ -42,7 +42,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-013 | [Concurrent-occupancy capping is out of the reservation claim core](ADR-013-occupancy-capping-scoped-exception.md) | Accepted scoped exception to ADR-005 |
 | ADR-014 | [Typed dated-slot implementation choices](ADR-014-typed-dated-slot-implementation.md) | Accepted |
 | ADR-015 | [Series and season grouping with slot-derived lifecycle](ADR-015-series-season-grouping-and-lifecycle.md) | Accepted |
-| ADR-016 | [Checkout recovery state machine and journal tamper-detection boundary](ADR-016-checkout-recovery-state-machine.md) | Accepted |
+| ADR-016 | [Checkout recovery state machine and journal tamper-detection boundary](ADR-016-checkout-recovery-state-machine.md) | Accepted; amended by TKT-586 |
 | ADR-017 | [Domain-event schema evolution — when additive stops being safe](ADR-017-domain-event-schema-evolution.md) | Accepted |
 | ADR-018 | [Catalog slot transition concurrency and grouped-member lifecycle ownership](ADR-018-catalog-slot-transition-concurrency.md) | Accepted |
 | ADR-019 | [Catalog read-path scoping and the evidence a scoping fix owes](ADR-019-catalog-read-path-scoping.md) | Accepted |
@@ -58,14 +58,14 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-029 | [Seat-identity pinning contract for safe published-seat-map edits](ADR-029-seat-identity-pinning-contract.md) | Accepted; amended by TKT-318 |
 | ADR-030 | [Catalog stays out of the smoke happy-path coverage gate](ADR-030-catalog-coverage-gate-scope.md) | Accepted |
 | ADR-031 | [Seat-claim ↔ catalog pin coordination (hold-then-pin)](ADR-031-seat-claim-pin-coordination.md) | Accepted; amended by TKT-112, TKT-143, TKT-652, TKT-662 |
-| ADR-032 | [Stripe behind a provider-agnostic PSP port](ADR-032-stripe-behind-the-psp-port.md) | Accepted; post-purchase operator route amended by ADR-087 |
+| ADR-032 | [Stripe behind a provider-agnostic PSP port](ADR-032-stripe-behind-the-psp-port.md) | Accepted; post-purchase operator route amended by ADR-087; evidence reads amended by TKT-586 |
 | ADR-033 | [One domain-event envelope in the shared kernel](ADR-033-shared-domain-event-envelope.md) | Accepted |
 | ADR-034 | [A shared durable-consumer lifecycle primitive — and where it stops](ADR-034-shared-durable-consumer-lifecycle.md) | Accepted |
 | ADR-035 | [Eight Go modules stay; a gate enforces one version per shared dependency](ADR-035-go-module-dependency-declarations.md) | Accepted |
 | ADR-036 | [Pricing rules are typed declarative rows, not a custom DSL](ADR-036-pricing-rules-representation.md) | Accepted |
 | ADR-037 | [Post-purchase refunds are their own dimension, and their own payments identity](ADR-037-post-purchase-refund-money-protocol.md) | Accepted; §4 ceilings amended by ADR-087 for abandoned refunds |
 | ADR-038 | [A refund's reversal is a set of independent obligations, and voiding tickets is the first](ADR-038-refund-reversal-ticket-voiding.md) | Accepted; amended by TKT-527 |
-| ADR-039 | [An exchange settles the difference — one provider movement, two gross facts](ADR-039-exchange-settles-the-difference.md) | Accepted |
+| ADR-039 | [An exchange settles the difference — one provider movement, two gross facts](ADR-039-exchange-settles-the-difference.md) | Accepted; §2 amended by TKT-498 and TKT-586 |
 | ADR-040 | [A cancellation refund is a durable run with a per-order ledger, and the refund key does not know about the run](ADR-040-event-cancellation-bulk-refund-runs.md) | Accepted; §3 ceiling qualified by ADR-087 for abandoned refunds; amended by TKT-607 |
 | ADR-041 | [Where an orphan-seat rule is arbitrated](ADR-041-orphan-seat-arbitration.md) | Accepted |
 | ADR-042 | [Staff identity lives in catalog; the back office holds the session](ADR-042-staff-identity-and-backoffice-sessions.md) | Accepted; TKT-191/194/197/616/636 amendments |
@@ -113,10 +113,10 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-084 | [Promotion storage and redemption contract](ADR-084-promotion-storage-and-redemption-contract.md) | Proposed; no implementation authority |
 | ADR-085 | [Scanner local outcome model](ADR-085-scanner-local-outcome-model.md) | Accepted model; staged delivery and venue qualification limits |
 | ADR-086 | [Parallel CI gate parts](ADR-086-parallel-ci-gate-parts.md) | Accepted |
-| ADR-087 | [Operator outcomes for failed post-purchase refunds](ADR-087-operator-outcomes-for-failed-post-purchase-refunds.md) | Accepted; amends ADR-032, ADR-037 §4 and ADR-040 §3; amended by TKT-595, TKT-602 and TKT-607 |
+| ADR-087 | [Operator outcomes for failed post-purchase refunds](ADR-087-operator-outcomes-for-failed-post-purchase-refunds.md) | Accepted; amends ADR-032, ADR-037 §4 and ADR-040 §3; amended by TKT-586, TKT-595, TKT-602 and TKT-607 |
 | ADR-088 | [Back Office upstream calls refuse redirects](ADR-088-backoffice-upstream-redirects.md) | Accepted; amended by TKT-607, TKT-636, TKT-600, TKT-694 |
 | ADR-089 | [Québec French typography and display formatting](ADR-089-quebec-french-typography-and-display-formatting.md) | Accepted; working typography rule pending TKT-593 |
-| ADR-090 | [Commerce peer calls name their credential and accept only a direct, complete answer](ADR-090-commerce-peer-calls-named-credential-direct-answer.md) | Accepted; amends ADR-032 (one parking exception); amended by TKT-694 |
+| ADR-090 | [Commerce peer calls name their credential and accept only a direct, complete answer](ADR-090-commerce-peer-calls-named-credential-direct-answer.md) | Accepted; amends ADR-032 (one parking exception); amended by TKT-586 and TKT-694 |
 
 Use [the ADR template](<[template].md>) for a new decision. Record current implementation and
 future requirements separately. Historical context inside an ADR is not an operator procedure.

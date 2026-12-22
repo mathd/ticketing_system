@@ -26,6 +26,10 @@ Amended by **TKT-321** (2026-10-10, §Amendment below) — two gauges count the 
 could claim now, from the same SQL predicate as `ClaimStuckOrders`. The parked gauges are unchanged. Adds no
 alert, readiness gate or progress guarantee.
 
+Amended by **TKT-586** (2026-12-22, §Amendment below) — a payment operation is evidence only for the order
+that owns it. Recovery parks an order whose key names another order's operation, and checkout refuses the
+keys that Commerce mints for itself.
+
 Amends [ADR-011](./ADR-011-checkout-journal-protocol.md) — its recovery story only; the protocol is
 unchanged. Also **scopes [ADR-003](./ADR-003-append-only-audit-trail.md)'s "inalterable history"**
 wording (§Decision 7): that phrase describes *application-level append-only behaviour*, not a
@@ -305,7 +309,9 @@ merely unrecorded — and, until this ticket, unasserted by any test.
 
 ### The intersection
 
-`resolveReconciliation` decides from PSP status alone. Where the provider reports `captured` with a
+`resolveReconciliation` decides from PSP status alone. Since TKT-586 a
+`reconciliation_required` row reaches it only after Payments names this order as the owner of the
+operation. Where the provider reports `captured` with a
 positive captured amount, it refunds, and only then does `finishRefunded` call `inventory.Release` —
 which is the first moment it can learn, from a 409, that the claim is **confirmed**: inventory has
 sold the seat. The buyer's money is already back. The order is parked with
@@ -393,13 +399,17 @@ intervention appends: every unpark writes an `order_recovery_unparks` row, and e
 refusal rewrites `recovery_parked_at` and `recovery_last_error`.
 
 Reconciling such a row is a human's job. The operator surface exists — **TKT-146** shipped
-`commerce unpark-order`, and `docs/development.md` §Parked recovery orders documents this ordering
+`commerce unpark-order`, and the
+[order recovery runbook](../runbooks/order-recovery.md#parked-recovery-orders-tkt-146) documents this ordering
 from the operator's side, including the warning that unparking a `reconciliation_required` row asks
-the runner to re-decide on PSP evidence alone. This amendment records the decision behind that
+the runner to decide again. The runner first requires that the payment operation belongs to the order
+(TKT-586), and then decides on PSP evidence. This amendment records the decision behind that
 behaviour; it does not add a second operator path (ADR-062 §4).
 
-What unparking such a row does depends entirely on whether the claim is still confirmed, and both
-outcomes are worth stating because an operator needs to predict which one they are about to get.
+What unparking such a row does depends first on the owner of its payment operation: an operation of
+another order parks the row again with no status, refund or release call (TKT-586). For the order's own
+operation it depends on whether the claim is still confirmed, and both outcomes are worth stating
+because an operator needs to predict which one they are about to get.
 The runner re-reads PSP status — now `refunded` — and `actOnProviderStatus` routes back to
 `finishRefunded` (`runner.go`). From there:
 
@@ -460,6 +470,10 @@ rejected; the refutation is below so it is not re-proposed.
 outcomes that **prove no side effect**: `declined`, `timeout`, `not_attempted`, `no_side_effect`. So
 at this point the system does know, durably, that **no money was captured**.
 
+**Corrected by TKT-586.** An outcome that an older runner took from a payment operation did not carry
+the owner of that operation. It proves that this operation captured nothing. It does not prove that the
+operation belongs to the order. That is why recovery asks for the owner again before the release.
+
 What it does not know is **how the order ends**. `terminal_outcome` records why the *payment*
 finished; the *order* still owes an inventory release, and that release can still be refused. A 402
 here would be a claim the state machine is able to falsify moments later — precisely the discipline
@@ -480,18 +494,19 @@ real ending.
 
 ### Where the buyer's non-202 answer actually comes from — two exits, not one
 
-`release_pending` has three exits, and being exact about them is the whole content of this
-amendment, because the two non-terminal ones **park differently**:
+`release_pending` has four exits (the last one since TKT-586), and being exact about them is the whole
+content of this amendment, because the non-terminal ones **park differently**:
 
 | Exit | Mechanism | Row afterwards | Buyer sees |
 |---|---|---|---|
 | Release succeeds | `MarkReleased` | terminal failure status | 402 / 408, the ordinary ending |
 | Release refused — the claim is **confirmed** while payment did not capture | `releaseAndFail` → **`ParkForReconciliation`** (`recovery/runner.go:556-565`) | **`status='reconciliation_required'`**, `recovery_parked_at` set | 409, through the `reconciliation_required` branch |
 | Attempt budget exhausted | `fail` → **`ReleaseStuckOrder`** (`store/recovery.go:123-133`) | **still `release_pending`**, `recovery_parked_at` set | 409, through the parked check |
+| The operation under the key belongs to another order | `resumeRelease` → **`ParkForReconciliation`**, before any release | **`status='reconciliation_required'`**, `recovery_parked_at` set | 409, through the `reconciliation_required` branch |
 
 `ParkForReconciliation` changes the status; `ReleaseStuckOrder` deliberately does not
 (`recovery_parked_at=CASE WHEN recovery_attempts+1>=$4 THEN now() ELSE NULL END`, status untouched; the `+1` is the attempt this statement records).
-The second row is the only one that is `release_pending` **and** parked — and it is the reason both
+The budget row is the only one that is `release_pending` **and** parked — and it is the reason both
 answer paths read `recovery_parked_at` rather than status alone. Reading it as *"both non-terminal
 exits leave a parked `release_pending` row"* would make the parked check look redundant on one exit
 and absent on the other; it is neither.
@@ -499,7 +514,8 @@ and absent on the other; it is neither.
 Both parked shapes answer **409 "order awaiting payment reconciliation"**, because parked means the
 same thing to a buyer either way: no worker will advance this without a human. `ClaimStuckOrders`
 excludes parked rows (`store/recovery.go:79`, and the claimable index in `0004`/`0005`), so that is
-a statement about the system, not a guess.
+a statement about the system, not a guess. These answers are for a request whose key passes the key
+check of TKT-586. A request with a reserved key gets 400 and no state.
 
 ### What ends the 202, and the narrow thing the attempt budget actually bounds
 
@@ -674,14 +690,15 @@ table. It does not replace the operation lookup, which stays the evidence (§2).
 
 | Zero-total order state | Resolution |
 |---|---|
-| `created`, lookup **error** (transport, 5xx) | Retry with backoff. Never `not_attempted`, never release. |
-| `created`, lookup **found** | A legacy order that bound an operation. Every existing `resolveCreated` branch applies, unchanged: operation status, provider status for an unresolved operation, and compensation for proven captured money with a gone claim. |
+| `created`, lookup **error** (transport, 5xx, an operation without an owner) | Retry with backoff. Never `not_attempted`, never release. |
+| `created` or `confirmation_pending`, lookup finds **another order's** operation (TKT-586) | Park for reconciliation in one pass. No release, no completion. |
+| `created`, lookup **found**, own operation | A legacy order that bound an operation. Every existing `resolveCreated` branch applies, unchanged: operation status, provider status for an unresolved operation, and compensation for proven captured money with a gone claim. |
 | `created`, not found, `order.created` fact present | Replay `order.created`, confirm, submit `order.completed`, run `CompleteOrder`, clear the claim. |
 | `created`, not found, no `order.created` fact | Record `not_attempted` and release. The same path as a paid order with no operation. |
-| `confirmation_pending`, lookup **error** | Retry with backoff. |
-| `confirmation_pending`, lookup **found** | Park for reconciliation in one pass (D22). No producer creates this state: the old charge path could not answer 200 for zero, and checkout writes a zero `confirmation_pending` row only for an order it inserted, which has no operation. Parking is uniform rather than per-outcome: a resolved `captured` operation could still complete through `confirmAndComplete` (`CompleteOrder` accepts `confirmation_pending`), but the `declined` and `timeout` branches cannot finish, because `RecordTerminalOutcome` excludes `confirmation_pending`. |
+| `confirmation_pending`, lookup **error** (the same cases) | Retry with backoff. |
+| `confirmation_pending`, lookup **found**, own operation | Park for reconciliation in one pass. No producer creates this state: the old charge path could not answer 200 for zero, and checkout writes a zero `confirmation_pending` row only for an order it inserted, which has no operation. Parking is uniform rather than per-outcome: a resolved `captured` operation could still complete through `confirmAndComplete` (`CompleteOrder` accepts `confirmation_pending`), but the `declined` and `timeout` branches cannot finish, because `RecordTerminalOutcome` excludes `confirmation_pending`. |
 | `confirmation_pending`, not found | The same completion as above, with no intent read: confirm only runs after the intent fact was written. |
-| `payment_unknown`, `reconciliation_required`, `release_pending` | Existing paths, unchanged. |
+| `payment_unknown`, `reconciliation_required`, `release_pending` | The rules for a paid order, which include the owner check (TKT-586). |
 
 The `order.created` fact is the proof that checkout reached the buyer-details write: checkout writes
 `buyer_pii` before it. The runner reads it with a pure `SELECT` on `order_facts` by the deterministic
@@ -887,6 +904,8 @@ The ticket named three options. This is how each one fares.
     (`server.go:1827-1830`). Recovery keeps that work, and reclaims the order when its own claim conditions allow
     (`store/recovery.go:78-84`).
   - Any other status keeps its answer.
+- These rules hold for a request whose key passes the key check of TKT-586. A request with a reserved key gets
+  400 before any of them, and it takes no stale claim.
 
 ### Residual
 
@@ -1009,6 +1028,69 @@ still starts (`cmd/commerce/main.go:580-583`).
   `commerce_recovery_eligible_unparked` and `commerce_recovery_eligible_unparked_oldest_age_seconds` from the
   real binary through Prometheus.
 - [`docs/evidence/TKT-321/explain.md`](../evidence/TKT-321/explain.md): the query plan of the combined statement.
+
+## Amendment (2026-12-22, TKT-586) — a payment operation is evidence only for the order that owns it
+
+### The gap
+
+Payments stores one operation for each (organizer, key). Checkout accepted any key, also the keys that
+Commerce mints for an exchange charge, a replacement order and a partner order. Two orders of one organizer
+could then name one operation. Recovery looked the operation up by key alone, so it could complete, refund,
+void or release one order on the money of another.
+
+### Decision
+
+**Recovery asks Payments for the owner.** The rule for the read is
+[ADR-090](./ADR-090-commerce-peer-calls-named-credential-direct-answer.md) rule 7. The runner applies it in every
+state that decides on an operation:
+
+| State | Another order's operation | Missing owner, or a failed read | No operation |
+|---|---|---|---|
+| `created`, `payment_unknown`, and a zero-total `confirmation_pending` | Park | Retry | As before |
+| `reconciliation_required` | Park, before any status or refund call | Retry | Park on this one read, with the same reason as before |
+| `release_pending` with `declined`, `timeout` or `no_side_effect` | Park, before any release | Retry | Release: the absence proves that no charge exists under the key |
+
+- **Park** is `ParkForReconciliation` in one pass, with the reason
+  `payment operation belongs to another order; manual reconciliation required`. The owner of an operation never
+  changes, so a retry cannot help. The runner makes no money call and no Inventory call, so the claim keeps its
+  state.
+- **Retry** spends the attempt budget and then parks the order in its own status.
+
+Two states have no check:
+
+- **A paid `confirmation_pending` order.** Checkout writes this status only after Payments accepted the charge of
+  this order. Payments refuses a second charge under one key when the order differs.
+- **A `release_pending` order with `not_attempted`.** The runner recorded that outcome because no operation existed,
+  so there is no operation to own.
+
+**Checkout refuses a reserved key.** `POST /orders` answers 400
+`{"error":"Idempotency-Key uses a reserved prefix"}` for a key that starts with `exchange-charge:`, `exchange:`
+or `partner:`. The check runs before the replay, so the answer does not depend on a stored order: the buyer gets
+no stored result, no parked 409 and no order id, and the request takes no stale claim. The partner confirm derives
+its own key and keeps the replay rules of the TKT-145 and TKT-319 amendments.
+
+### Consequences
+
+- A `reconciliation_required` pass makes one more call. The longest chain from that state is five external calls,
+  inside `MaxCallsPerOrder`.
+- During a Payments outage, an order that waits for its release keeps its seats until the read succeeds.
+- Parking makes no Inventory call. A `finalizing` claim of a mismatched order keeps its seats until a person acts,
+  and no command releases it (TKT-700). A `held` claim, from a crash before the finalize, can still expire.
+- Older orders are not repaired. The [runbook](../runbooks/order-recovery.md#payment-operation-of-another-order-tkt-586)
+  has the query for the candidates and the operator procedure. An order that an older runner completed on another
+  order's payment can still refund or downgrade against that payment, because the Payments refund endpoints do not
+  check the owner.
+- An older Commerce runner has no owner check. A mismatched order must stay parked while one can claim it.
+- The adversary is the honest writer and a client that chooses its key. A writer with access to either database can
+  change the order id, and nothing here detects it (ADR-021).
+
+### Evidence
+
+- `services/commerce/internal/recovery/runner_test.go`: `TestAnotherOrdersOperationIsParkedAndNeverActedOn`,
+  `TestAMissingOwnerIsRetried`, `TestTheReconciliationEntryLookupDecidesBeforeStatus` and
+  `TestAReleaseResumesOnOwnOrAbsentEvidenceOnly`.
+- `services/commerce/internal/api/payment_ownership_smoke_test.go`: `TestRecoveryNeverActsOnAnotherOrdersPayment`, with
+  the real checkout, runner, PostgreSQL and Payments, and `TestCheckoutRefusesKeysThatCommerceMints`.
 
 ## References
 

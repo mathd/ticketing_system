@@ -67,7 +67,8 @@ func TestAdmissionUsesTheSharedReaderWithTheInternalToken(t *testing.T) {
 // status-replay deadline; a confirmation is a complete pair, or omitted on a legacy row.
 const (
 	factIDWire  = "7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11"
-	captureWire = `{"resolved":true,"occurred_at":"2026-11-21T10:00:00.123456Z","status":"captured",` +
+	ownerWire   = "0f2b6b52-6a52-4b57-9a1e-2f9d8f0c1d3a"
+	captureWire = `{"resolved":true,"occurred_at":"2026-11-21T10:00:00.123456Z","order_id":"` + ownerWire + `","status":"captured",` +
 		`"fact_id":"` + factIDWire + `","captured_amount":1000,"currency":"EUR"`
 	opControl = captureWire + `,"confirmed_captured_amount":1000,"confirmed_currency":"EUR"}`
 	opLegacy  = captureWire + `}`
@@ -76,7 +77,7 @@ const (
 func TestChargeOperationReadsTheScopedKey(t *testing.T) {
 	org := uuid.New()
 	h, seen := wire(t, 200, opControl)
-	got, err := h.ChargeOperation(context.Background(), org, "exchange-charge:x")
+	got, err := h.ChargeOperation(context.Background(), org, uuid.MustParse(ownerWire), "exchange-charge:x")
 	if err != nil || !got.Found || !got.Resolved || got.Status != "captured" || *got.CapturedAmount != 1000 ||
 		*got.Currency != "EUR" || *got.ConfirmedAmount != 1000 || *got.ConfirmedCurrency != "EUR" {
 		t.Fatalf("evidence = %+v, %v", got, err)
@@ -87,16 +88,16 @@ func TestChargeOperationReadsTheScopedKey(t *testing.T) {
 	}
 
 	legacy, _ := wire(t, 200, opLegacy)
-	if got, err := legacy.ChargeOperation(context.Background(), org, "k"); err != nil || got.ConfirmedAmount != nil || got.ConfirmedCurrency != nil {
+	if got, err := legacy.ChargeOperation(context.Background(), org, uuid.MustParse(ownerWire), "k"); err != nil || got.ConfirmedAmount != nil || got.ConfirmedCurrency != nil {
 		t.Fatalf("legacy evidence = %+v, %v; want absent confirmation", got, err)
 	}
 	// An unresolved operation carries no status or fact id, and can carry the deadline.
-	unresolved, _ := wire(t, 200, `{"resolved":false,"occurred_at":"2026-11-21T10:00:00Z","status_replay_deadline_at":"2026-11-22T10:00:00Z"}`)
-	if got, err := unresolved.ChargeOperation(context.Background(), org, "k"); err != nil || !got.Found || got.Resolved {
+	unresolved, _ := wire(t, 200, `{"resolved":false,"occurred_at":"2026-11-21T10:00:00Z","order_id":"`+ownerWire+`","status_replay_deadline_at":"2026-11-22T10:00:00Z"}`)
+	if got, err := unresolved.ChargeOperation(context.Background(), org, uuid.MustParse(ownerWire), "k"); err != nil || !got.Found || got.Resolved {
 		t.Fatalf("unresolved evidence = %+v, %v; want found and unresolved", got, err)
 	}
 	absent, _ := wire(t, 404, `{"error":"operation not found"}`)
-	if got, err := absent.ChargeOperation(context.Background(), org, "k"); err != nil || got.Found {
+	if got, err := absent.ChargeOperation(context.Background(), org, uuid.MustParse(ownerWire), "k"); err != nil || got.Found {
 		t.Fatalf("404 = %+v, %v; want not found", got, err)
 	}
 	// Each 200 case changes one property of the producer-valid control (R3-1, R3-2, RA3-1).
@@ -133,7 +134,7 @@ func TestChargeOperationReadsTheScopedKey(t *testing.T) {
 		{"404 with no body", ``, 404},
 	} {
 		h, _ := wire(t, tc.status, tc.body)
-		if _, err := h.ChargeOperation(context.Background(), org, "k"); !errors.Is(err, ErrUnavailable) {
+		if _, err := h.ChargeOperation(context.Background(), org, uuid.MustParse(ownerWire), "k"); !errors.Is(err, ErrUnavailable) {
 			t.Errorf("%s: err = %v, want ErrUnavailable", tc.name, err)
 		}
 	}
@@ -195,16 +196,21 @@ func TestRefundLegReadsTheScopedLeg(t *testing.T) {
 	}
 }
 
-// TKT-694. Payments cannot write either answer: a declined operation carries no capture, and a
-// refund leg has a positive amount. An impossible answer is not evidence, so the command stops for
-// a retry instead of reporting contradictory money.
+// TKT-694. Payments cannot write the first and the last answer: a declined operation carries no
+// capture, and a refund leg has a positive amount. An impossible answer is not evidence, so the
+// command stops for a retry instead of reporting contradictory money. The capture of another order
+// is a possible answer, and it is not evidence about this exchange either (TKT-586).
 func TestAbandonmentReadsRefuseImpossibleEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
 		read       func(HTTP) error
 	}{
 		{"declined with a capture", strings.Replace(opLegacy, `"status":"captured"`, `"status":"declined"`, 1), func(h HTTP) error {
-			_, err := h.ChargeOperation(context.Background(), uuid.New(), "k")
+			_, err := h.ChargeOperation(context.Background(), uuid.New(), uuid.MustParse(ownerWire), "k")
+			return err
+		}},
+		{"another order's capture", opControl, func(h HTTP) error {
+			_, err := h.ChargeOperation(context.Background(), uuid.New(), uuid.New(), "k")
 			return err
 		}},
 		{"refund leg of amount 0", strings.Replace(legWire, `"amount":700`, `"amount":0`, 1) + `}`, func(h HTTP) error {
@@ -385,14 +391,14 @@ func TestEveryEvidenceObjectRefusesADuplicateMemberName(t *testing.T) {
 			return err
 		}},
 		{"operation absence", 404, `{"error":"not found","error":"operation not found"}`, func(h HTTP) error {
-			got, err := h.ChargeOperation(context.Background(), org, "k")
+			got, err := h.ChargeOperation(context.Background(), org, uuid.MustParse(ownerWire), "k")
 			if err == nil && !got.Found {
 				return errors.New("read as absence")
 			}
 			return err
 		}},
 		{"operation", 200, strings.Replace(opControl, `"resolved":true`, `"resolved":false,"resolved":true`, 1), func(h HTTP) error {
-			_, err := h.ChargeOperation(context.Background(), org, "k")
+			_, err := h.ChargeOperation(context.Background(), org, uuid.MustParse(ownerWire), "k")
 			return err
 		}},
 		{"refund-leg absence", 404, `{"error":"x","error":"refund leg not found"}`, func(h HTTP) error {
@@ -449,7 +455,7 @@ func TestEachDependencyCallSendsItsOwnCredential(t *testing.T) {
 	ctx, org, order, hold := context.Background(), uuid.New(), uuid.New(), uuid.New()
 	_, _ = h.Admission(ctx, org, order)
 	_, _ = h.ReturnCapacity(ctx, org, hold, uuid.New(), 1)
-	_, _ = h.ChargeOperation(ctx, org, "k")
+	_, _ = h.ChargeOperation(ctx, org, uuid.MustParse(ownerWire), "k")
 	_, _ = h.RefundLeg(ctx, org, "a", "b")
 	_, _ = h.PartialRefund(ctx, RefundRequest{OrganizerID: org, ChargeKey: "k", RefundKey: "r", Amount: 1, Currency: "EUR"})
 	_ = h.AppendFact(ctx, store.ExchangeAbandonedFact{ID: uuid.New(), OrganizerID: org})
@@ -496,7 +502,7 @@ func TestARedirectIsUnresolvedAndIsNotFollowed(t *testing.T) {
 		ctx, org := context.Background(), uuid.New()
 		calls := map[string]error{}
 		_, calls["admission"] = h.Admission(ctx, org, uuid.New())
-		_, calls["operation"] = h.ChargeOperation(ctx, org, "k")
+		_, calls["operation"] = h.ChargeOperation(ctx, org, uuid.MustParse(ownerWire), "k")
 		_, calls["refund leg"] = h.RefundLeg(ctx, org, "a", "b")
 		_, calls["partial refund"] = h.PartialRefund(ctx, RefundRequest{OrganizerID: org, ChargeKey: "k", RefundKey: "r", Amount: 1, Currency: "EUR"})
 		calls["fact"] = h.AppendFact(ctx, store.ExchangeAbandonedFact{ID: uuid.New(), OrganizerID: org})
@@ -532,13 +538,13 @@ func TestAnswerBodyCapBoundary(t *testing.T) {
 	org := uuid.New()
 
 	at, _ := wire(t, 200, pad(capBytes))
-	got, err := at.ChargeOperation(context.Background(), org, "k")
+	got, err := at.ChargeOperation(context.Background(), org, uuid.MustParse(ownerWire), "k")
 	if err != nil || !got.Found || !got.Resolved || got.Status != "captured" {
 		t.Errorf("%d bytes: evidence = %+v, %v; want a found, resolved capture", capBytes, got, err)
 	}
 
 	over, _ := wire(t, 200, pad(capBytes+1))
-	got, err = over.ChargeOperation(context.Background(), org, "k")
+	got, err = over.ChargeOperation(context.Background(), org, uuid.MustParse(ownerWire), "k")
 	if !errors.Is(err, ErrUnavailable) || err == nil || !strings.Contains(err.Error(), "upstream response body too large") {
 		t.Errorf("%d bytes: evidence = %+v, %v; want ErrUnavailable, upstream response body too large", capBytes+1, got, err)
 	}
@@ -561,7 +567,7 @@ func TestWithTraceSendsTheCommandTraceOnEveryCall(t *testing.T) {
 		ctx, org := context.Background(), uuid.New()
 		_, _ = h.Admission(ctx, org, uuid.New())
 		_, _ = h.ReturnCapacity(ctx, org, uuid.New(), uuid.New(), 1)
-		_, _ = h.ChargeOperation(ctx, org, "k")
+		_, _ = h.ChargeOperation(ctx, org, uuid.MustParse(ownerWire), "k")
 		_, _ = h.RefundLeg(ctx, org, "a", "b")
 		_, _ = h.PartialRefund(ctx, RefundRequest{OrganizerID: org, ChargeKey: "k", RefundKey: "r", Amount: 1, Currency: "EUR"})
 		_ = h.AppendFact(ctx, store.ExchangeAbandonedFact{ID: uuid.New(), OrganizerID: org})

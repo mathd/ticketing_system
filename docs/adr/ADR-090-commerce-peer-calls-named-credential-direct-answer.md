@@ -9,6 +9,9 @@ Accepted
 **Amended by TKT-694 (2026-12-22)** — *rule 7 and the text that depends on it: rule 3, Delivery,
 Consequences and Limits.*
 
+**Amended by TKT-586 (2026-12-22)** — *rule 7, Delivery, Consequences and Limits: an operation is
+evidence only for the order that owns it.*
+
 ## Context
 
 Commerce calls Catalog, Inventory, Payments and Access over HTTP. Payments has its own credential,
@@ -83,11 +86,28 @@ We adopt option 1.
    quotes nothing from the answer, the URL or the key. Each caller decides what the evidence means
    for its operation.
 
+   **The owner is part of the evidence (TKT-586).** Payments stores an operation under (organizer,
+   key), and two Commerce orders can have one key. So the caller passes the order that it expects, the
+   reader sends `include_order_id=true`, and Payments adds `order_id`, the owner that it stored at the
+   bind. The reader gives two different errors:
+
+   - A missing or malformed owner is an unusable answer. It can come from an older Payments build, so
+     recovery retries.
+   - Another order's id is `ErrOtherOrder`. The owner of an operation never changes, so recovery
+     parks the order in one pass ([ADR-016](./ADR-016-checkout-recovery-state-machine.md)). For the
+     unwind and the resume the answer is inconclusive, and the abandonment stops as incomplete.
+
+   Payments sends the owner only on request, because a Commerce build from before TKT-586 refuses an
+   unknown member. Deploy Payments first and roll back Commerce first. Until Payments answers the owner,
+   Commerce refuses every operation that it finds. The check is in Commerce, so a rollback of Commerce,
+   or an older Commerce process beside a new one, acts on another order's operation as before.
+
 ### Delivery
 
 TKT-589 delivers rules 1 to 6 for `Server.call` and its call sites, the recovery clients, the recovery
 journal submission and the Access switch callback. TKT-694 delivers rule 7, and rules 1 to 3 for the
-`exchangeunwind` client.
+`exchangeunwind` client. TKT-586 delivers the owner check of rule 7 in Payments and in the Commerce
+reader.
 
 ## Consequences
 
@@ -99,6 +119,8 @@ journal submission and the Access switch callback. TKT-694 delivers rule 7, and 
     - A generic 404, or a 404 with another body, cannot make recovery report that a claim is gone.
     - A generic 404 cannot make recovery release the seats of a charge, and it cannot make the unwind
       delete the binding of a charged buyer.
+    - Recovery and the exchange commands do not act on an operation that Payments records for another
+      order.
 - **Negative:**
     - A peer that must move behind a redirect needs a new configured URL first.
     - The rules exist in two copies, one in Commerce and one in Access.
@@ -115,12 +137,15 @@ journal submission and the Access switch callback. TKT-694 delivers rule 7, and 
       until TKT-588 ships. For a downgrade, the buyer keeps the refund and the platform writes off the
       delta.
     - Payments answers an empty currency for an operation that has `provider_state='captured'` and no
-      `request_currency`. The reader refuses that answer, and the order parks. An older resolved
-      capture has no provider state either. Payments then omits the money pair, and the reader accepts
-      the answer.
+      `request_currency`. The reader refuses that answer, and the order parks.
+    - A capture without a money pair is a valid answer when its owner is valid. An operation from before
+      Payments migration 0002 has no stored owner either, so the reader refuses it. Recovery retries,
+      then parks the order. There is no backfill.
 
 ### Limits
 
+- The owner check is in the Commerce reader. The Payments status, void and refund endpoints still act
+  by organizer and key, and do not check the owner.
 - A kind cannot stop a valid but wrong choice of kind.
 - An empty configured credential still sends an empty header. The peer refuses the call, so a missing
   secret does not look like a public call.
@@ -141,7 +166,7 @@ journal submission and the Access switch callback. TKT-694 delivers rule 7, and 
 
 ## References
 
-- TKT-589, TKT-694
+- TKT-586, TKT-589, TKT-694
 - [ADR-032](./ADR-032-stripe-behind-the-psp-port.md)
 - [ADR-063](./ADR-063-exchange-reversal-reconciliation.md)
 - [ADR-071](./ADR-071-internal-mutation-ordering-honest-caller.md)

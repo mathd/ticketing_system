@@ -19,6 +19,9 @@ provider-confirmed amounts distinctly from requested ones and fails closed on a 
 lifts the bound TKT-168 wrote into this ADR — the one saying these fields must not be cited as proof
 the *provider* moved that money.
 
+Amended by **TKT-586** (§Provider-neutral evidence reads): the operation read names the owning order
+on request.
+
 Amended by **TKT-347** (§Refund rule 3, and §Amendment — a provider-failed refund is never
 re-submitted): the platform never re-submits a refund that the provider marks `failed` or
 `canceled`. This is the owner's decision D1 (2026-09-25).
@@ -125,6 +128,12 @@ Application-owned lookup keys — an operation's idempotency key, a leg's refund
 identity*, not provider identity, and may be supplied as query parameters. Handlers assemble these
 responses **field by field and never marshal the store row**, so publishing a new field is a
 deliberate act rather than a consequence of adding a column.
+
+**The order id of an operation is application identity, not provider identity (TKT-586).** Commerce
+chose it and sent it with the charge. `GET /internal/operations` publishes it as `order_id` when the
+request has `include_order_id=true`, and omits it when the row has no stored owner. Without the
+parameter the answer has the same members as before, because an older Commerce refuses an unknown
+member.
 
 **This is not a new boundary; it is the existing one written down.** `PSPStatus`
 (`/internal/psp/status`) has published `authorized_amount`, `captured_amount` and `currency` since

@@ -19,7 +19,6 @@ package api
 // the scope rather than trusting it -- see reserveWithScope.
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +31,7 @@ import (
 	"github.com/google/uuid"
 
 	"ticketing/services/commerce/internal/peercred"
+	commercestore "ticketing/services/commerce/internal/store"
 )
 
 // ResellerCommissionFeeCode is the fee code for reseller commission.
@@ -42,8 +42,7 @@ const ResellerCommissionFeeCode = "reseller_commission"
 // raw key do not collide. Rotated credentials for the same partner replay correctly
 // because credential ID is not included.
 func partnerIdempotencyKey(organizerID, resellerID uuid.UUID, rawKey string) string {
-	sum := sha256.Sum256([]byte(rawKey))
-	return fmt.Sprintf("partner:%s:%s:%x", organizerID, resellerID, sum)
+	return commercestore.PartnerOrderKey(organizerID, resellerID, rawKey)
 }
 
 // The two ways a reseller commission can be unusable, and they are NOT the same

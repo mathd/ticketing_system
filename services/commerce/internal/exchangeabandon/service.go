@@ -49,7 +49,7 @@ type Access interface {
 
 // Payments is the money and journal surface the command uses.
 type Payments interface {
-	ChargeOperation(ctx context.Context, org uuid.UUID, key string) (ChargeEvidence, error)
+	ChargeOperation(ctx context.Context, org, sourceOrder uuid.UUID, key string) (ChargeEvidence, error)
 	RefundLeg(ctx context.Context, org uuid.UUID, sourceKey, refundKey string) (LegEvidence, error)
 	PartialRefund(ctx context.Context, r RefundRequest) (RefundAnswer, error)
 	AppendFact(ctx context.Context, f store.ExchangeAbandonedFact) error
@@ -262,7 +262,7 @@ func (s *Service) verifyDeltaEvidence(ctx context.Context, e store.SettledExchan
 	switch {
 	case e.DeltaAmount > 0:
 		key := exchangeunwind.ChargeKey(e.ID)
-		op, err := s.payments.ChargeOperation(ctx, e.OrganizerID, key)
+		op, err := s.payments.ChargeOperation(ctx, e.OrganizerID, e.SourceOrderID, key)
 		if err != nil {
 			return err
 		}

@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -47,9 +48,19 @@ func seedPartnerReservationFixture(t *testing.T, db *sql.DB, ctx context.Context
 	}
 
 	t.Cleanup(func() {
-		_, _ = db.Exec(`DELETE FROM order_facts WHERE organizer_id=$1`, orgID)
-		_, _ = db.Exec(`DELETE FROM orders WHERE reservation_id=$1`, resID)
-		_, _ = db.Exec(`DELETE FROM reservations WHERE id=$1`, resID)
+		for _, del := range []struct {
+			query string
+			id    uuid.UUID
+		}{
+			{`DELETE FROM order_facts WHERE organizer_id=$1`, orgID},
+			{`DELETE FROM completion_outbox WHERE order_id IN (SELECT id FROM orders WHERE reservation_id=$1)`, resID},
+			{`DELETE FROM orders WHERE reservation_id=$1`, resID},
+			{`DELETE FROM reservations WHERE id=$1`, resID},
+		} {
+			if _, err := db.Exec(del.query, del.id); err != nil {
+				t.Errorf("clean up the partner reservation: %v", err)
+			}
+		}
 	})
 
 	return resID
@@ -386,5 +397,57 @@ func TestPartnerConfirmRefusesACommissionNamingAnotherReseller(t *testing.T) {
 	}
 	if orders != 0 {
 		t.Fatalf("orders created = %d, want 0: the refusal must land before the order", orders)
+	}
+}
+
+// TKT-586: checkout refuses the prefixes of the minted keys, and the partner confirm does not. It
+// derives its own key from the raw one, so a raw key with a reserved prefix is harmless.
+func TestPartnerConfirmDerivesItsKeyFromAReservedRawKey(t *testing.T) {
+	db, ctx := exchangeAPIDB(t)
+	peer := newCountingStub(t, func(c *countingStub, w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/internal/charges") {
+			c.keepHeaders("charge", r)
+			_, _ = fmt.Fprintf(w, `{"status":"captured","fact_id":%q}`, uuid.New())
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	})
+	srv := newTestServer(db, http.DefaultClient, "", peer.server.URL, peer.server.URL, "tok")
+	org, reseller, channel := uuid.New(), uuid.New(), "reseller-minted"
+	reservation := seedPartnerReservationFixture(t, db, ctx, org, reseller, &channel, nil,
+		sampleCommissionSnapshot(channel, reseller, 10000, fmt.Sprintf("reseller:%s", reseller)))
+
+	raw := "exchange-charge:" + uuid.NewString()
+	req := httptest.NewRequest(http.MethodPost, "/partners/orders", strings.NewReader(fmt.Sprintf(
+		`{"reservation_id":%q,"name":"Buyer","email":"buyer@example.test","payment_token":"tok"}`, reservation)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", raw)
+	req = req.WithContext(context.WithValue(req.Context(), partnerScopeKey{}, &partnerScope{
+		CredentialID: uuid.New(), ResellerID: reseller, OrganizerID: org, ChannelCode: channel}))
+	rec := httptest.NewRecorder()
+	srv.partnerConfirm(rec, req)
+
+	var order, stored string
+	if err := db.QueryRowContext(ctx, `SELECT id, idempotency_key FROM orders WHERE reservation_id=$1`, reservation).Scan(&order, &stored); err != nil {
+		t.Fatalf("confirm = %d %s, stored order: %v", rec.Code, rec.Body.String(), err)
+	}
+	var answer struct {
+		OrderID string `json:"order_id"`
+		Status  string `json:"status"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil || rec.Code != http.StatusOK || answer.Status != "completed" || answer.OrderID != order {
+		t.Errorf("confirm = %d %s, want 200 and completed for order %s; err = %v", rec.Code, rec.Body.String(), order, err)
+	}
+	want := fmt.Sprintf("partner:%s:%s:%x", org, reseller, sha256.Sum256([]byte(raw)))
+	if stored != want {
+		t.Errorf("stored key = %q, want %q", stored, want)
+	}
+	charges := peer.headersOf("charge")
+	if len(charges) != 1 {
+		t.Fatalf("confirm = %d %s, charges = %d, want 1", rec.Code, rec.Body.String(), len(charges))
+	}
+	if got := charges[0].Get("Idempotency-Key"); got != want {
+		t.Errorf("charge key = %q, want %q", got, want)
 	}
 }

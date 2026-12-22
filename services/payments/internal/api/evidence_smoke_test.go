@@ -309,3 +309,59 @@ func TestLegacyOperationEvidenceOmitsProviderConfirmation(t *testing.T) {
 		t.Fatalf("a legacy row must keep reporting what payments recorded: %v (present=%t)", got, ok)
 	}
 }
+
+// TKT-586, ADR-032: the owner is on the answer only when the caller asks for it and the row has one.
+// An older Commerce reader refuses an unknown member, so the answer without the parameter must
+// keep its members.
+func TestOperationEvidenceNamesTheOrderOnlyOnRequest(t *testing.T) {
+	members := []string{"captured_amount", "currency", "fact_id", "occurred_at", "resolved", "status"}
+	for _, tc := range []struct {
+		name, query string
+		noOwner     bool
+		named       bool
+	}{
+		{name: "asked", query: "&include_order_id=true", named: true},
+		{name: "not asked"},
+		{name: "false", query: "&include_order_id=false"},
+		{name: "asked, row without an owner", query: "&include_order_id=true", noOwner: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			org, key := uuid.New(), "evidence-owner"
+			h, db := evidenceServer(t, evidenceOperation{org: org, key: key, request: 2000, captured: 1250,
+				currency: "EUR", state: "captured"})
+			if tc.noOwner {
+				if _, err := db.Exec(`UPDATE payment_operations SET order_id=NULL WHERE organizer_id=$1`, org); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var owner uuid.NullUUID
+			if err := db.QueryRow(`SELECT order_id FROM payment_operations WHERE organizer_id=$1 AND idempotency_key=$2`, org, key).Scan(&owner); err != nil {
+				t.Fatal(err)
+			}
+			if owner.Valid == tc.noOwner {
+				t.Fatalf("stored owner = %v, want an owner: %t", owner, !tc.noOwner)
+			}
+
+			res := getEvidence(t, h, operationPath(org, key)+tc.query, evidenceCredential)
+			if res.Code != http.StatusOK {
+				t.Fatalf("status = %d %s, want 200", res.Code, res.Body.String())
+			}
+			body := decodeEvidence(t, res)
+			if got := body["order_id"]; tc.named && got != owner.UUID.String() {
+				t.Errorf("order_id = %v, want the stored owner %s", got, owner.UUID)
+			}
+			if tc.named {
+				delete(body, "order_id")
+			}
+			for _, member := range members {
+				if _, ok := body[member]; !ok {
+					t.Errorf("missing member %s in %s", member, res.Body.String())
+				}
+				delete(body, member)
+			}
+			for member, value := range body {
+				t.Errorf("extra member %s = %v", member, value)
+			}
+		})
+	}
+}
