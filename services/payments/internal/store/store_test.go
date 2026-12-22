@@ -126,11 +126,11 @@ func TestValidateRefusesUnsupportedCurrencyAndZeroMoney(t *testing.T) {
 	}
 
 	// ...and the types that are legitimately zero stay legitimate. A comp ticket
-	// is a real order that moves no money, and a decline carries the amount that
-	// was attempted rather than one that moved. Both exchange legs belong here:
+	// is a real order that moves no money, and a decline or a refused token carries the
+	// amount that was attempted rather than one that moved. Both exchange legs belong here:
 	// exchanging a comp gives a zero reversal, and commerce writes the pair one
 	// after the other — refusing the second leaves the first stranded forever.
-	for _, factType := range []string{"order.created", "order.completed", "order.failed", "payment.declined", "payment.timeout", "order.exchange.reversed", "order.exchange.sold"} {
+	for _, factType := range []string{"order.created", "order.completed", "order.failed", "payment.declined", "payment.timeout", "payment.invalid_instrument", "order.exchange.reversed", "order.exchange.sold"} {
 		f := base()
 		f.Type, f.Amount = factType, 0
 		if err := validate(f); err != nil {

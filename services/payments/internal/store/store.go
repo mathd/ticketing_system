@@ -190,10 +190,10 @@ var SupportedCurrencies = map[string]bool{"EUR": true}
 //
 // Deliberately NOT every type. `order.created`, `order.completed` and
 // `order.failed` are legitimately zero — a comp ticket is a real order that moves
-// no money — and `payment.declined` / `payment.timeout` carry the amount that was
-// ATTEMPTED, which says nothing about what moved. Requiring positivity there
-// would refuse honest facts, and a journal that refuses honest facts gets worked
-// around.
+// no money — and `payment.declined` / `payment.timeout` / `payment.invalid_instrument`
+// carry the amount that was ATTEMPTED, which says nothing about what moved.
+// Requiring positivity there would refuse honest facts, and a journal that refuses
+// honest facts gets worked around.
 //
 // `order.exchange.reversed` / `.sold` are excluded for the same reason, and one
 // more. They are legitimately zero — exchange a comp, or exchange down to a
@@ -233,7 +233,7 @@ func validate(f Fact) error {
 	// exchange that was abandoned after its source was admitted (ADR-003, corrections are new
 	// entries). It is the only type with more payload keys than `order_id`; see
 	// validateExchangeAbandoned.
-	allowedTypes := map[string]bool{"order.created": true, "order.completed": true, "order.failed": true, "order.refunded": true, "order.exchange.reversed": true, "order.exchange.sold": true, exchangeAbandonedType: true, "payment.authorized": true, "payment.captured": true, "payment.declined": true, "payment.timeout": true, "payment.voided": true, "payment.refunded": true}
+	allowedTypes := map[string]bool{"order.created": true, "order.completed": true, "order.failed": true, "order.refunded": true, "order.exchange.reversed": true, "order.exchange.sold": true, exchangeAbandonedType: true, "payment.authorized": true, "payment.captured": true, "payment.declined": true, "payment.timeout": true, "payment.invalid_instrument": true, "payment.voided": true, "payment.refunded": true}
 	if !allowedTypes[f.Type] {
 		return refuse("unsupported journal fact type")
 	}
@@ -622,6 +622,9 @@ func nullableDigest(d string) any {
 	return d
 }
 
+// BindOperation binds a charge to its key, or takes the lease again on an unresolved operation whose
+// lease ended. RefuseOperation reads a second attempt from the lease: a new lease must always end
+// later than the one before it, and occurred_at must not change.
 func (j *Journal) BindOperation(ctx context.Context, org uuid.UUID, key, fingerprint string, req OperationRequest) (string, uuid.UUID, time.Time, bool, error) {
 	result, err := j.db.ExecContext(ctx, `INSERT INTO payment_operations(organizer_id,idempotency_key,request_fingerprint,order_id,buyer_id,request_amount,request_currency,payment_method_ref,settlement_digest) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING`, org, key, fingerprint, req.OrderID, req.BuyerID, req.Amount, req.Currency, req.PaymentMethodRef, nullableDigest(req.SettlementDigest))
 	if err != nil {
@@ -825,6 +828,43 @@ func (j *Journal) CompleteOperation(ctx context.Context, org uuid.UUID, key, sta
 		return nil
 	}
 	return nil
+}
+
+// RefuseOperation resolves an operation whose token the provider refused, and appends f, in one
+// transaction. false with a nil error means that the guard matched no row and nothing was written.
+//
+// A refusal proves only that its own attempt had no side effect. So the operation resolves only when
+// it has no result, no provider evidence and no second attempt. The lease shows the last one: the
+// defaults of migration 0001 set lease_until to exactly occurred_at + 30 seconds, and the re-lease in
+// BindOperation always moves it later. Change the default and the predicate together, or no refusal
+// resolves, and read this predicate before you add a writer of lease_until or occurred_at.
+//
+// The UPDATE comes before the append: a journal fact cannot be taken back.
+func (j *Journal) RefuseOperation(ctx context.Context, org uuid.UUID, key string, f Fact) (bool, error) {
+	f, err := prepareFact(f)
+	if err != nil {
+		return false, err
+	}
+	tx, err := j.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `UPDATE payment_operations SET status='invalid_instrument',fact_id=$3 WHERE organizer_id=$1 AND idempotency_key=$2 AND status IS NULL AND provider_state IS NULL AND lease_until=occurred_at+interval '30 seconds'`, org, key, f.ID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return false, err
+	}
+	if _, _, err := j.appendTx(ctx, tx, f, nil); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ErrOperationNotCompleted reports a charge completion that wrote no row and could not be

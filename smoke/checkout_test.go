@@ -406,8 +406,13 @@ func TestCheckoutSuccessDeclineAndRecovery(t *testing.T) {
 		t.Fatalf("completed replay %d %s", replayCode, replayBody)
 	}
 
-	_, invalidTokenTicketType := setupCheckoutOffer(t, "invalid-token")
+	invalidTokenSlot, invalidTokenTicketType := setupCheckoutOffer(t, "invalid-token")
 	invalidTokenReservation := reserveCheckout(t, invalidTokenTicketType, "reserve-invalid-token")
+	// Read before and after: the numbers after the release equal the numbers before the
+	// reservation, so one read at the end would also pass on a stale answer.
+	if held, _, confirmed, available := staffAvailability(t, invalidTokenSlot); held != 2 || confirmed != 0 || available != 3 {
+		t.Fatalf("availability after the reservation: held = %d, confirmed = %d, available = %d, want 2, 0, 3", held, confirmed, available)
+	}
 	invalidTokenRequest := map[string]any{"reservation_id": invalidTokenReservation["reservation_id"], "name": "Buyer Invalid", "email": "invalid@example.test", "payment_token": "not-a-token"}
 	invalidCode, invalidBody := postWithKey(t, gatewayURL+"/api/commerce/orders", "order-invalid-token", invalidTokenRequest)
 	if invalidCode != http.StatusBadRequest {
@@ -425,30 +430,36 @@ func TestCheckoutSuccessDeclineAndRecovery(t *testing.T) {
 	if invalidResp.Error != "invalid payment token" || invalidResp.Code != "invalid_payment_token" {
 		t.Fatalf("invalid payment token body = %s, want error=%q code=%q", invalidBody, "invalid payment token", "invalid_payment_token")
 	}
-	// TKT-651: replay the exact same key and body. Commerce released the hold before it sent
-	// the coded 400, so Inventory refuses to finalize the released claim and Commerce answers
-	// 409 "hold expired": no order can complete behind the old key.
-	//
-	// The error string is the predicate that proves the release. Without the release, the
-	// replay finalizes the live claim, and Payments refuses it under its operation lease, so
-	// Commerce also answers 409, but with "payment operation in progress" (R1-3). A
-	// status-only check cannot tell the two apart.
+	// The hold is back: Commerce sends the coded 400 only after the release (TKT-651).
+	if held, _, confirmed, available := staffAvailability(t, invalidTokenSlot); held != 0 || confirmed != 0 || available != 5 {
+		t.Fatalf("availability after the refusal: held = %d, want 0; confirmed = %d, want 0; available = %d, want 5", held, confirmed, available)
+	}
+	// Payments recorded the refusal and Commerce finished the order on it (TKT-661). Only the real
+	// producer and the real reader together show that they agree on the body of the refusal.
+	statusCtx, cancelStatus := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelStatus()
+	var invalidOrder string
+	if err := commerceDB(t, statusCtx).QueryRow(statusCtx, `SELECT id::text FROM orders WHERE reservation_id=$1`, invalidTokenReservation["reservation_id"]).Scan(&invalidOrder); err != nil {
+		t.Fatalf("read the refused order: %v", err)
+	}
+	orderCode, orderBody := get(t, gatewayURL+"/api/commerce/orders/"+invalidOrder, nil)
+	var invalidStatus struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(orderBody, &invalidStatus); err != nil || orderCode != http.StatusOK || invalidStatus.Status != "invalid_instrument" {
+		t.Fatalf("refused order = %d %s, want 200 with status invalid_instrument", orderCode, orderBody)
+	}
+	// The same key and body replay the refusal: no order can complete behind the old key.
 	sameReplayCode, sameReplayBody := postWithKey(t, gatewayURL+"/api/commerce/orders", "order-invalid-token", invalidTokenRequest)
-	var sameReplayResp struct {
-		Error string `json:"error"`
-	}
-	if err := json.Unmarshal(sameReplayBody, &sameReplayResp); err != nil {
-		t.Fatalf("decode invalid-token replay body %s: %v", sameReplayBody, err)
-	}
-	if sameReplayCode != http.StatusConflict || sameReplayResp.Error != "hold expired" {
-		t.Fatalf("same-key replay after invalid token = %d %s, want 409 {\"error\":\"hold expired\"}", sameReplayCode, sameReplayBody)
+	if sameReplayCode != http.StatusBadRequest || !bytes.Equal(sameReplayBody, invalidBody) {
+		t.Fatalf("same-key replay after invalid token = %d %s, want 400 %s", sameReplayCode, sameReplayBody, invalidBody)
 	}
 	// The reservation is SPENT, since TKT-301. Commerce no longer judges the token, so a
 	// refusal now comes from PAYMENTS — after the order is claimed under a request
 	// fingerprint that includes the token, the hold is finalized and `order.created` is
 	// journalled. A retry carrying a corrected token is a different fingerprint and is
-	// refused as a conflict. That 409 proves nothing about the release; the same-body
-	// replay above does.
+	// refused as a conflict. That 409 proves nothing about the release; the availability
+	// read above does.
 	//
 	// This assertion used to expect 200 for that retry, which was only ever true because
 	// commerce refused the token itself before claiming anything (ADR-069).

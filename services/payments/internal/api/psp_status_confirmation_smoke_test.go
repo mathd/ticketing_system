@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -338,6 +339,48 @@ func TestVoidSupersededStatusPublishesNoConfirmation(t *testing.T) {
 	}
 	if _, present := body["confirmed_currency"]; present {
 		t.Fatalf("a void must publish no confirmed currency, got %s", rec.Body.String())
+	}
+}
+
+// statusCountingPSP counts the status calls that reach the provider.
+type statusCountingPSP struct {
+	psp.PSP
+	statuses int
+}
+
+func (p *statusCountingPSP) Status(ctx context.Context, req psp.StatusRequest) (psp.Result, error) {
+	p.statuses++
+	return p.PSP.Status(ctx, req)
+}
+
+// A refused token is resolved in the record of the operation (TKT-661), so both reads answer from it.
+// The provider must not decide the status of an operation that Payments already closed.
+func TestARefusedOperationAnswersFromTheRecord(t *testing.T) {
+	db, _ := refundDB(t)
+	provider := &statusCountingPSP{PSP: psp.NewFake()}
+	h := refundServerWithPSP(t, db, provider)
+	c := newRefusedCharge()
+	assertTokenRefusal(t, "charge", postCharge(t, h, c.key, c.body), true)
+
+	res := statusRequest(t, h, c.org, c.key)
+	if provider.statuses != 0 {
+		t.Errorf("provider Status calls = %d, want 0", provider.statuses)
+	}
+	wantStatus := map[string]any{"outcome": "invalid_instrument", "terminal_no_side_effect": true, "captured": false, "authorized": false,
+		"authorized_amount": float64(0), "captured_amount": float64(0), "currency": "EUR"}
+	if got := decodeEvidence(t, res); res.Code != http.StatusOK || !maps.Equal(got, wantStatus) {
+		t.Errorf("provider status = %d %v, want 200 %v", res.Code, got, wantStatus)
+	}
+
+	res = getEvidence(t, h, operationPath(c.org, c.key), refundCredential)
+	got := decodeEvidence(t, res)
+	if at, _ := got["occurred_at"].(string); at == "" {
+		t.Errorf("operation %v has no occurred_at", got)
+	}
+	delete(got, "occurred_at")
+	wantOperation := map[string]any{"resolved": true, "status": "invalid_instrument", "fact_id": c.fact.String()}
+	if res.Code != http.StatusOK || !maps.Equal(got, wantOperation) {
+		t.Errorf("operation = %d %v, want 200 %v and no other member", res.Code, got, wantOperation)
 	}
 }
 

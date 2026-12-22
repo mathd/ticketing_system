@@ -105,6 +105,8 @@ func resolvedResult(op store.Operation) (psp.Result, bool) {
 		return psp.Result{Outcome: psp.Declined, TerminalNoSideEffect: true}, true
 	case "timeout":
 		return psp.Result{Outcome: psp.Timeout, TerminalNoSideEffect: true}, true
+	case "invalid_instrument":
+		return psp.Result{Outcome: psp.InvalidInstrument, TerminalNoSideEffect: true}, true
 	default:
 		return psp.Result{}, false
 	}
