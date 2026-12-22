@@ -194,6 +194,7 @@ func TestA200WithoutCaptureEvidenceIsIndeterminate(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"bound but unresolved", boundOperation + `}`},
 		{"resolved and declined", resolvedOperation + `,"status":"declined"}`},
+		{"resolved and refused", resolvedOperation + `,"status":"invalid_instrument"}`},
 		{"captured without its amount", resolvedOperation + `,"status":"captured"}`},
 		{"another order's capture", strings.Replace(capturedOperation, testOrder, "55555555-5555-5555-5555-555555555555", 1)},
 	} {

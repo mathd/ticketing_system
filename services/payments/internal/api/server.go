@@ -253,7 +253,7 @@ func (p *settlementPlanRequest) toStorePlan() store.SettlementPlan {
 
 // writeInvalidPaymentToken answers a token refusal that Payments recorded as the result of the
 // operation. Commerce compares both texts exactly (peerevidence.IsChargeRefusal), and the
-// ChargeRefusal schema fixes them. A refusal that is not recorded has no code.
+// ChargeRefusal schema fixes them. A refusal that is not recorded is a 500 (ADR-069).
 func writeInvalidPaymentToken(w http.ResponseWriter) {
 	write(w, 400, map[string]string{"error": "invalid payment token", "code": "invalid_payment_token"})
 }
@@ -379,19 +379,21 @@ func (s *Server) charge(w http.ResponseWriter, r *http.Request) {
 		IdempotencyKey: key,
 	})
 	if errors.Is(err, psp.ErrInvalidToken) {
-		// Only a refusal that is the recorded result of the operation gets the code (TKT-661).
-		// The caller releases the hold on it for good, so it must not go out while an earlier
-		// attempt can have moved money, or when the record was not written.
+		// Only a refusal that is the recorded result of the operation is a 400 (ADR-069). The
+		// caller releases the hold on each 400, so none may go out while another request can have
+		// moved money, or when the record was not written. A 500 keeps the hold.
 		factID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("payment:"+in.OrganizerID.String()+":"+key+":payment.invalid_instrument"))
 		recorded, err := s.journal.RefuseOperation(r.Context(), in.OrganizerID, key, store.Fact{ID: factID, OrganizerID: in.OrganizerID, Type: "payment.invalid_instrument", OccurredAt: occurredAt, BuyerID: in.BuyerID, Amount: in.Amount, Currency: in.Currency, Payload: map[string]string{"order_id": in.OrderID.String()}})
 		if err != nil {
+			slog.WarnContext(r.Context(), "payments: refusal not stored, or its result is not known",
+				"organizer_id", in.OrganizerID, "order_id", in.OrderID)
 			write(w, 500, map[string]string{"error": "persist payment result"})
 			return
 		}
 		if !recorded {
 			slog.WarnContext(r.Context(), "payments: refused token not recorded: the operation has a result, provider evidence or another attempt",
 				"organizer_id", in.OrganizerID, "order_id", in.OrderID)
-			write(w, 400, map[string]string{"error": "invalid payment token"})
+			write(w, 500, map[string]string{"error": "payment provider error"})
 			return
 		}
 		writeInvalidPaymentToken(w)

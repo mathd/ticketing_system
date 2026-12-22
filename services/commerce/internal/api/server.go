@@ -2080,8 +2080,9 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 	// final result of the operation: no attempt under this key had a side effect. Commerce then
 	// follows ADR-016: the outcome is durable before the release, order.failed is acknowledged
 	// before the terminal status, and each step that fails leaves a state that recovery finishes.
-	// Any other 400 proves only that this attempt was refused, so the order and the reservation
-	// keep their state, and recovery resolves the operation or parks the order.
+	// Any other 400, such as the refusal without a code of a Payments build from before TKT-687,
+	// proves only that this attempt was refused, so the order and the reservation keep their state,
+	// and recovery resolves the operation or parks the order.
 	//
 	// When this request releases the hold, it writes the coded 400 only after the release answered
 	// 200 with no error (TKT-651); a recorded refusal also needs the acknowledged fact and the

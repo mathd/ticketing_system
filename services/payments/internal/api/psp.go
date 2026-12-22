@@ -127,28 +127,18 @@ func statusReplayDeadline(op store.Operation, retention time.Duration) (time.Tim
 	return op.OccurredAt.Add(retention), true
 }
 
-// pspStatus resolves an operation's provider state. A resolved operation answers from
-// its recorded terminal status; an unresolved one asks the provider — retrieve when the
-// provider reference was persisted, replay under the SAME original idempotency key when
-// it was not (ADR-032 §Status/replay) — and persists what it learned as durable evidence
-// for the void/refund state checks.
-func (s *Server) pspStatus(w http.ResponseWriter, r *http.Request) {
-	if !s.authorized(r) {
-		write(w, 401, map[string]string{"error": "unauthorized"})
-		return
-	}
-	org, key, ok := operationParams(w, r)
-	if !ok {
-		return
-	}
+// answerFromRecords answers a status call that the records decide: a missing operation, a completed
+// refund or void, or a resolved operation. true means that it wrote the answer. Otherwise it returns
+// the operation, whose state only the provider knows.
+func (s *Server) answerFromRecords(w http.ResponseWriter, r *http.Request, org uuid.UUID, key string) (store.Operation, bool) {
 	op, found, err := s.journal.LookupOperation(r.Context(), org, key)
 	if err != nil {
 		write(w, 500, map[string]string{"error": "lookup operation"})
-		return
+		return store.Operation{}, true
 	}
 	if !found {
 		write(w, 404, map[string]string{"error": "operation not found"})
-		return
+		return store.Operation{}, true
 	}
 	// A completed compensation supersedes the operation's terminal status (ai-review B6):
 	// after a refund/void, reporting "captured"/"authorized" with live amounts would tell
@@ -163,10 +153,10 @@ func (s *Server) pspStatus(w http.ResponseWriter, r *http.Request) {
 		// provider said it RETURNED, which is the money this answer is about. The
 		// operation's confirmation describes the capture that has since been reversed.
 		write(w, 200, statusBody(psp.Result{Outcome: psp.Refunded}, 0, 0, op.RequestCurrency, confirmedCompensation(comp)))
-		return
+		return store.Operation{}, true
 	} else if err != nil {
 		write(w, 500, map[string]string{"error": "lookup compensation"})
-		return
+		return store.Operation{}, true
 	}
 	if comp, found, err := s.journal.LookupCompensation(r.Context(), org, key, "void"); err == nil && found && comp.Completed {
 		// nil here is deliberate and stays nil, unlike the refund branch above (TKT-298): a
@@ -175,18 +165,55 @@ func (s *Server) pspStatus(w http.ResponseWriter, r *http.Request) {
 		// the column is guaranteed NULL and reading one would be reporting a value the
 		// store forbids writing.
 		write(w, 200, statusBody(psp.Result{Outcome: psp.Voided, TerminalNoSideEffect: true}, 0, 0, op.RequestCurrency, nil))
-		return
+		return store.Operation{}, true
 	} else if err != nil {
 		write(w, 500, map[string]string{"error": "lookup compensation"})
-		return
+		return store.Operation{}, true
 	}
 	if result, ok := resolvedResult(op); ok {
 		write(w, 200, statusBody(result, op.AuthorizedAmount, op.CapturedAmount, op.RequestCurrency, confirmedCapture(op)))
+		return store.Operation{}, true
+	}
+	return op, false
+}
+
+// pspStatus resolves an operation's provider state. A resolved operation answers from
+// its recorded terminal status; an unresolved one asks the provider — retrieve when the
+// provider reference was persisted, replay under the SAME original idempotency key when
+// it was not (ADR-032 §Status/replay) — and persists what it learned as durable evidence
+// for the void/refund state checks.
+func (s *Server) pspStatus(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		write(w, 401, map[string]string{"error": "unauthorized"})
+		return
+	}
+	org, key, ok := operationParams(w, r)
+	if !ok {
+		return
+	}
+	op, answered := s.answerFromRecords(w, r, org, key)
+	if answered {
+		return
+	}
+	// The provider call below can send the create again, so it counts as an attempt before it starts:
+	// a charge that is still open can then no longer record a refusal (ADR-032).
+	marked, err := s.journal.MarkStatusAttempt(r.Context(), org, key)
+	if err != nil {
+		write(w, 500, map[string]string{"error": "lookup operation"})
+		return
+	}
+	if !marked {
+		// The operation got its result after the first read. A status that no record check knows, for
+		// example after a rollback, is still a result: it has no mark, so the provider gets no call.
+		if _, answered := s.answerFromRecords(w, r, org, key); !answered {
+			write(w, 500, map[string]string{"error": "provider evidence inconsistent"})
+		}
 		return
 	}
 	// Deadline guard — deliberately AFTER the completed-compensation and resolved-
 	// operation short-circuits: an old-but-answerable operation keeps answering from its
-	// stored truth forever; only the replay-dependent path is bounded.
+	// stored truth forever; only the replay-dependent path is bounded. AFTER the mark too: the
+	// mark can wait for a row lock, and nothing may wait between this check and the provider call.
 	if deadline, bounded := statusReplayDeadline(op, s.statusReplayRetention); bounded && time.Now().After(deadline) {
 		write(w, 409, map[string]string{"error": "status replay window expired; manual reconciliation required"})
 		return
