@@ -17,6 +17,7 @@ import (
 	"ticketing/services/commerce/internal/accessadmission"
 	"ticketing/services/commerce/internal/exchangeunwind"
 	"ticketing/services/commerce/internal/peercred"
+	"ticketing/services/commerce/internal/peerevidence"
 	"ticketing/services/commerce/internal/refunds"
 	commercestore "ticketing/services/commerce/internal/store"
 
@@ -746,7 +747,7 @@ func (s *Server) settleExchangeDelta(r *http.Request, ex commercestore.Exchange,
 			return fmt.Errorf("%w (exchange %s, delta %d %s)",
 				ErrUpgradeNeedsInstrument, ex.ID, delta, ex.Currency)
 		}
-		code, _, err := s.call(r.Context(), http.MethodPost, s.paymentsURL+"/internal/charges",
+		code, body, err := s.call(r.Context(), http.MethodPost, s.paymentsURL+"/internal/charges",
 			exchangeunwind.ChargeKey(ex.ID), map[string]any{
 				"order_id": ex.SourceOrderID, "organizer_id": ex.OrganizerID, "buyer_id": ex.BuyerID,
 				"amount": delta, "currency": ex.Currency, "payment_token": paymentToken,
@@ -755,8 +756,11 @@ func (s *Server) settleExchangeDelta(r *http.Request, ex commercestore.Exchange,
 					"total_amount": delta, "currency": ex.Currency, "fees": []any{},
 				},
 			}, peercred.Payments)
-		if err != nil || code != http.StatusOK {
+		if err != nil {
 			return fmt.Errorf("exchange charge: status %d: %w", code, err)
+		}
+		if code != http.StatusOK || !peerevidence.IsChargeCapture(body) {
+			return fmt.Errorf("exchange charge: status %d without a capture", code)
 		}
 		return nil
 	default:

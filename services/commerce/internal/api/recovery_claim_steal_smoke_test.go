@@ -485,7 +485,7 @@ func staleStubs(t *testing.T) (inventory, payments *countingStub) {
 			c.hit("charges")
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"captured","fact_id":"` + uuid.NewString() + `"}`))
+		_, _ = w.Write([]byte(capturedChargeBody))
 	})
 	return inventory, payments
 }

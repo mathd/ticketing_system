@@ -27,6 +27,7 @@ import (
 	"ticketing/services/commerce/internal/exchanges"
 	"ticketing/services/commerce/internal/exchangeunwind"
 	"ticketing/services/commerce/internal/peercred"
+	"ticketing/services/commerce/internal/peerevidence"
 	"ticketing/services/commerce/internal/refunds"
 	commercestore "ticketing/services/commerce/internal/store"
 	"ticketing/shared/contract"
@@ -1565,51 +1566,73 @@ func (s *Server) markUnknown(ctx context.Context, reservationID, orderID uuid.UU
 	return n == 1
 }
 
+// recoveredOrder is the durable state that decides the answer after a lost guarded write. Both
+// values come from one statement, so an answer never mixes two moments.
+type recoveredOrder struct {
+	status string
+	parked bool
+}
+
+func (s *Server) readRecovered(ctx context.Context, order uuid.UUID) (recoveredOrder, error) {
+	var o recoveredOrder
+	err := s.db.QueryRowContext(ctx, `SELECT status, recovery_parked_at IS NOT NULL FROM orders WHERE id=$1`, order).Scan(&o.status, &o.parked)
+	return o, err
+}
+
 // answerRecovered re-reads an order a guarded status write missed and answers the
 // recovery truth when there is one; false means the caller's optimistic answer stands
 // (the miss was a plain write failure, and 202-with-a-hint remains the honest default).
 func (s *Server) answerRecovered(ctx context.Context, w http.ResponseWriter, x reservation, order uuid.UUID) bool {
-	var status string
-	// recovery_parked_at is read here, not just in claimOrder (TKT-280). Reading only
-	// `status` made this path answer 202 for a PARKED release_pending row while the
-	// replay branch answered 409 about the identical durable state — see the
-	// normalisation below.
-	var recoveryParked sql.NullTime
-	if err := s.db.QueryRowContext(ctx, `SELECT status,recovery_parked_at FROM orders WHERE id=$1`, order).Scan(&status, &recoveryParked); err != nil {
+	o, err := s.readRecovered(ctx, order)
+	if err != nil {
 		return false
 	}
-	class := classifyRecovered(status)
+	return s.answerRecoveredState(ctx, w, x, order, o)
+}
+
+// answerLostRefusalWrite answers a checkout whose write for a refused token matched no row or
+// failed (TKT-661). A parked row answers 409 in every status that recovery resumes: no worker takes
+// it, and the refusal shows that no charge is in flight. pending is the 202 status when the read
+// fails, or when the row can still be resumed and nothing else is known.
+func (s *Server) answerLostRefusalWrite(ctx context.Context, w http.ResponseWriter, x reservation, order uuid.UUID, pending string) {
+	o, err := s.readRecovered(ctx, order)
+	if err == nil {
+		if o.parked && classifyRecovered(o.status) == recoveredOptimistic {
+			writeAwaitingReconciliation(w, order, o.status)
+			return
+		}
+		if s.answerRecoveredState(ctx, w, x, order, o) {
+			return
+		}
+	}
+	write(w, http.StatusAccepted, map[string]any{"order_id": order, "status": pending})
+}
+
+// answerRecoveredState writes the answer that the durable state owes, and reports whether it owes
+// one.
+func (s *Server) answerRecoveredState(ctx context.Context, w http.ResponseWriter, x reservation, order uuid.UUID, o recoveredOrder) bool {
+	status, class := o.status, classifyRecovered(o.status)
 	// Parking is a durable attribute, not a status, so classifyRecovered cannot see it:
 	// it maps the status VOCABULARY and its test pins that mapping against the CHECK
 	// constraint. Normalising here keeps that function answering one question about one
 	// input, and keeps the parked answer identical to the replay branch's by routing to
 	// the same arm rather than by writing a second copy of the same body.
 	//
-	// SCOPED TO release_pending, and the scope is now EXHAUSTIVE rather than a match to
-	// one branch (TKT-292 closed the rest). ClaimStuckOrders admits five statuses and
-	// ReleaseStuckOrder parks with no status predicate at all
-	// (`WHERE id=$1 AND recovery_claim_id=$2`), so any of the five can carry the marker —
-	// but only release_pending can carry it HERE:
+	// SCOPED TO release_pending. ClaimStuckOrders admits five statuses and ReleaseStuckOrder
+	// parks with no status predicate, so any of the five can carry the marker:
 	//
-	//   - created / payment_unknown / confirmation_pending — cannot reach this function
-	//     parked, because they cannot reach it at all. Every call site is gated on a
-	//     guarded write having matched ZERO rows against
-	//     `status IN ('created','payment_unknown','confirmation_pending')`, which is
-	//     precisely the set classifyRecovered returns recoveredOptimistic for. Reaching
-	//     here means the status is outside that set. A parked one is refused far upstream,
-	//     before any side effect, by the guard in checkout (search TKT-292 there).
+	//   - created / payment_unknown / confirmation_pending — recoveredOptimistic. The callers
+	//     of answerRecovered come after an ambiguous charge, or after a write that failed. For
+	//     them "a charge was sent and its outcome is unknown" is the honest answer, which is
+	//     the 202 that a `false` return preserves. The refusal path knows that no charge is in
+	//     flight, so answerLostRefusalWrite answers such a parked row before it comes here
+	//     (TKT-661).
 	//   - reconciliation_required — already classifies as recoveredReconciling, marker or
 	//     not, so the normalisation below would be a no-op for it.
 	//
-	// That leaves release_pending, which is what this line handles. Do NOT "complete" it
-	// by adding the optimistic class: that branch would be unreachable by construction,
-	// and it would be wrong if it ever fired — every call site here sits downstream of a
-	// submitted charge, where the honest answer is "a charge is in flight and its outcome
-	// is unknown" (the optimistic 202 a `false` return preserves), not "a human must act".
-	//
-	// The two paths still agree across the whole vocabulary, which is this function's
-	// contract; TestParkedReleasePendingGetsTheSameAnswerFromBothPaths pins it.
-	if class == recoveredPending && recoveryParked.Valid {
+	// TestParkedReleasePendingGetsTheSameAnswerFromBothPaths pins the release_pending answer
+	// against the replay branch.
+	if class == recoveredPending && o.parked {
 		class = recoveredReconciling
 	}
 	switch class {
@@ -1708,9 +1731,10 @@ func classifyRecovered(status string) recoveredClass {
 	case "invalid_instrument":
 		return recoveredInvalidInstrument
 	}
-	// Only `created`, `payment_unknown` and `confirmation_pending` are left, and those are
-	// what the guarded write itself targets — reaching them means it lost no race and the
-	// payment genuinely IS unresolved, so the optimistic 202 is honest.
+	// Only `created`, `payment_unknown` and `confirmation_pending` are left. After an ambiguous
+	// charge those are what the guarded write itself targets, so it lost no race and the payment
+	// genuinely IS unresolved: the optimistic 202 is honest. A write of the refusal path can miss
+	// such a row because it is parked, and answerLostRefusalWrite decides that case.
 	return recoveredOptimistic
 }
 
@@ -1727,6 +1751,60 @@ func (s *Server) markTerminalFailure(ctx context.Context, reservationID, orderID
 		return err
 	}
 	return tx.Commit()
+}
+
+// recordInvalidInstrument makes the refused token the durable outcome of the order, before its hold
+// is released (ADR-016). It reports whether exactly one row changed. A parked row is not changed:
+// unpark-order refuses a terminal order, so a finished order must not keep the marker. A
+// confirmation_pending order follows a capture, so a refusal is no proof for it.
+func (s *Server) recordInvalidInstrument(ctx context.Context, order uuid.UUID) bool {
+	res, err := s.db.ExecContext(ctx, `UPDATE orders SET status='release_pending',terminal_outcome='invalid_instrument',updated_at=now()
+		WHERE id=$1 AND status IN ('created','payment_unknown') AND recovery_parked_at IS NULL`, order)
+	if err != nil {
+		slog.Default().ErrorContext(ctx, "record invalid payment token", "order_id", order, "err", err)
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n == 1
+}
+
+// finishInvalidInstrument writes the terminal status of a refused token and fails the reservation.
+// It reports whether both changed, and changes nothing otherwise: recovery then finishes the order.
+// It updates the order first, as recovery does, so the two cannot deadlock. It clears a claim that
+// recovery took in the meantime, so the writes of that pass match no row.
+func (s *Server) finishInvalidInstrument(ctx context.Context, reservationID, order uuid.UUID) bool {
+	done, err := s.tryFinishInvalidInstrument(ctx, reservationID, order)
+	if err != nil {
+		slog.Default().ErrorContext(ctx, "finish invalid payment token", "order_id", order, "err", err)
+	}
+	return done
+}
+
+func (s *Server) tryFinishInvalidInstrument(ctx context.Context, reservationID, order uuid.UUID) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `UPDATE orders SET status='invalid_instrument',recovery_claim_id=NULL,recovery_lease_until=NULL,updated_at=now()
+		WHERE id=$1 AND status='release_pending' AND recovery_parked_at IS NULL`, order)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return false, nil
+	}
+	res, err = tx.ExecContext(ctx, `UPDATE reservations SET status='failed' WHERE id=$1 AND status IN ('finalizing','unknown')`, reservationID)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func terminalCheckoutCode(status string) int {
@@ -1756,7 +1834,7 @@ func (s *Server) checkout(w http.ResponseWriter, r *http.Request) {
 	// supplied and forwards it verbatim; whether a provider will accept it is payments'
 	// question, and payments already answers it in provider-neutral terms — the fake wraps
 	// an unknown token in the port-level psp.ErrInvalidToken and the charge handler returns
-	// 400 "invalid payment token" (payments/internal/api/server.go:361).
+	// 400 "invalid payment token" (ErrInvalidToken in payments/internal/api/server.go).
 	//
 	// This used to call fakepsp.ValidToken, so checkout accepted exactly the four tokens of
 	// the LOCAL SIMULATOR and no Stripe PaymentMethod reference could survive it. That made
@@ -1923,13 +2001,10 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 	// aborted resume did not create an order.
 	//
 	// NOT ALSO NORMALISED IN answerRecovered, and that absence is load-bearing rather than
-	// an oversight. Every answerRecovered call site is gated on a guarded write having
-	// matched ZERO rows against `status IN ('created','payment_unknown','confirmation_pending')`
-	// — which is exactly the set classifyRecovered maps to recoveredOptimistic. So a parked
-	// row in one of these three statuses cannot reach that function at all, and a branch
-	// there would be unreachable by construction. It would also be wrong if it fired: every
-	// call site is downstream of a submitted charge, where "a charge is in flight, outcome
-	// unknown" is the honest answer and "awaiting reconciliation" is not.
+	// an oversight. Its callers come after a submitted charge whose outcome they do not know, or
+	// after a write that failed. There "a charge was sent, outcome unknown" is the honest answer
+	// and "awaiting reconciliation" is not. The refusal path knows that no charge is in flight,
+	// and answerLostRefusalWrite gives its parked rows this same answer (TKT-661).
 	if recoveryParked {
 		writeAwaitingReconciliation(w, order, orderStatus)
 		return
@@ -1999,45 +2074,46 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 		return
 	}
 	// Payments REFUSED the request itself (TKT-301, ADR-069). Since commerce stopped
-	// judging the token, this is where an unusable one surfaces — payments answers a
-	// provider-neutral 400 "invalid payment token", and a Stripe adapter maps its own "no
-	// such payment method" onto the same status.
+	// judging the token, this is where an unusable one surfaces.
 	//
-	// Commerce releases the hold first. After a 200 release the capacity comes back, but
-	// the order is deliberately NOT marked with a terminal outcome. Every value
-	// `terminal_outcome` admits would be a lie:
-	// `declined` and `timeout` are provider answers and no provider ever saw this token,
-	// and `not_attempted` means payments bound no charge — payments binds the operation
-	// BEFORE it validates. Recording a decline would also make the idempotent replay answer
-	// 402 for a request that first answered 400, and would tell every consumer of that
-	// status a provider refused a payment it never received. Giving this its own status is
-	// a migration and a contract change, which is a bigger decision than this ticket owns;
-	// ADR-069 records the gap.
+	// The body decides what the refusal proves (TKT-661). The exact coded body is the recorded
+	// final result of the operation: no attempt under this key had a side effect. Commerce then
+	// follows ADR-016: the outcome is durable before the release, order.failed is acknowledged
+	// before the terminal status, and each step that fails leaves a state that recovery finishes.
+	// Any other 400 proves only that this attempt was refused, so the order and the reservation
+	// keep their state, and recovery resolves the operation or parks the order.
 	//
-	// Left to fall through it was worse than either: a 400 matched no arm below, reached
-	// the confirm call, and answered 202 `payment_unknown` — an order parked for a recovery
-	// runner to retry a token that will be just as invalid every time.
+	// The answer to the buyer is the same in both cases, and Commerce writes the coded 400 only
+	// after the Inventory release answered 200 with no error (TKT-651). Inventory then refuses to
+	// finalize the released claim, so no order can complete behind the reserve key, and the
+	// storefront retires that key on the code. Any release failure (a transport error, a
+	// truncated body, or a status other than 200) answers 202 `release_pending`, like the
+	// 402/408 arm below, so the storefront never retires a key while a live claim can still
+	// exist.
 	//
-	// Commerce writes the coded 400 only after the Inventory release answered 200 with no
-	// error (TKT-651). Inventory then refuses to finalize the released claim, so no order
-	// can complete behind the reserve key, and the storefront retires that key on the
-	// code. Any release failure (a transport error, a truncated body, or a status other
-	// than 200) answers 202 `release_pending`, like the 402/408 arm below, so the
-	// storefront never retires a key while a live claim can still exist. After a failed
-	// release, a same-key replay inside the Payments operation lease (30 s) answers 409
-	// payment_in_progress and does not release; after the lease lapses, the replay reaches
-	// this arm again and re-drives the release. After a 200 release, the replay stops at
-	// finalize with 409 "hold expired".
-	//
-	// The 400 body carries no order_id: the checkout Error schema is `additionalProperties:
-	// false`, so an extra field is rewritten to a 500 by ADR-028's response validator.
+	// A lost write never answers the coded 400 by itself: the durable state of the order decides.
 	if code == http.StatusBadRequest {
+		refused := peerevidence.IsChargeRefusal(body)
+		if refused && !s.recordInvalidInstrument(r.Context(), order) {
+			s.answerLostRefusalWrite(r.Context(), w, x, order, "payment_unknown")
+			return
+		}
 		releaseCode, _, releaseErr := s.call(r.Context(), http.MethodPost, fmt.Sprintf("%s/internal/holds/%s/release?organizer_id=%s", s.inventoryURL, x.HoldID, x.OrganizerID), "", nil, peercred.Internal)
 		if releaseErr != nil || releaseCode != 200 {
 			slog.Default().WarnContext(r.Context(), "release after invalid payment token",
 				"order_id", order, "status", releaseCode, "err", releaseErr)
 			write(w, 202, map[string]any{"order_id": order, "status": "release_pending"})
 			return
+		}
+		if refused {
+			if err := s.fact(r.Context(), x, order, "order.failed"); err != nil {
+				write(w, 503, map[string]string{"error": "journal unavailable"})
+				return
+			}
+			if !s.finishInvalidInstrument(r.Context(), x.ID, order) {
+				s.answerLostRefusalWrite(r.Context(), w, x, order, "release_pending")
+				return
+			}
 		}
 		writeInvalidPaymentToken(w)
 		return
@@ -2065,7 +2141,8 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 		write(w, code, out)
 		return
 	}
-	if code != 200 {
+	// Only a body that says captured is a payment (TKT-661, ADR-069).
+	if code != 200 || !peerevidence.IsChargeCapture(body) {
 		if !s.markUnknown(r.Context(), x.ID, order) && s.answerRecovered(r.Context(), w, x, order) {
 			return
 		}
@@ -2079,7 +2156,7 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 // `confirmation_pending` answer when confirm fails, the order.completed fact, the completion
 // transaction, and the owed publish (TKT-285, D3).
 //
-// A PAID checkout reaches it after payments answered 200; a ZERO-TOTAL checkout reaches it
+// A PAID checkout reaches it after payments answered 200 with a capture; a ZERO-TOTAL checkout reaches it
 // straight after the finalize, because there is no charge to wait for. It exists so the zero
 // path reuses the tail instead of copying it — a copy would let the two drift, and the failure
 // arms below are the part that matters: a confirm that fails must leave the order pending for

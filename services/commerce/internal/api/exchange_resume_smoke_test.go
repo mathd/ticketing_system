@@ -175,6 +175,13 @@ func (c *countingStub) count(name string) int {
 	return c.counts[name]
 }
 
+// capturedChargeBody is a complete 200 answer to a charge, as Payments declares it (ChargeResult).
+const capturedChargeBody = `{"status":"captured","payment_id":"7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11","sequence":1,"replay":false}`
+
+// olderPaymentsRefusalBody is the 200 answer that a Payments build without this status gives for a
+// charge whose recorded status is a refused token (TKT-661).
+const olderPaymentsRefusalBody = `{"status":"invalid_instrument","payment_id":"7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11","replay":true}`
+
 func newCountingStub(t *testing.T, h func(*countingStub, http.ResponseWriter, *http.Request)) *countingStub {
 	t.Helper()
 	c := &countingStub{counts: map[string]int{}, headers: map[string][]http.Header{}, chargeOwners: map[string]string{}}
@@ -353,6 +360,8 @@ type stubPolicy struct {
 	// unroutedRefundKey makes the refund-leg read of this one refund key answer the 404 of a
 	// route that does not exist.
 	unroutedRefundKey atomic.Value
+	// chargeBody replaces the body of a 200 charge answer.
+	chargeBody atomic.Value
 	// claims is the target claim's real state machine (TKT-255), and it exists because
 	// `finalizeFails` cannot express what TKT-255 has to prove.
 	//
@@ -565,7 +574,11 @@ func exchangeStackFor(t *testing.T, db *sql.DB, f exchangeFixture, policy *stubP
 			if c.onCharge != nil {
 				c.onCharge()
 			}
-			_, _ = w.Write([]byte(`{"status":"captured"}`))
+			body, replaced := policy.chargeBody.Load().(string)
+			if !replaced {
+				body = capturedChargeBody
+			}
+			_, _ = w.Write([]byte(body))
 		case strings.HasSuffix(r.URL.Path, "/internal/psp/partial-refund"):
 			c.hit("refund-submissions")
 			if policy.terminalRefund.Load() {
@@ -644,6 +657,32 @@ func exchangeStackFor(t *testing.T, db *sql.DB, f exchangeFixture, policy *stubP
 	r.Post("/internal/exchanges/{id}/tickets-switched", srv.exchangeTicketsSwitched)
 	return &exchangeStack{db: db, server: srv, handler: r, token: token,
 		catalog: catalog, inventory: inventory, payments: payments, access: access, moneyEvidence: moneyEvidence}
+}
+
+// An upgrade settles only on a body that says captured (TKT-661). A Payments build that does not
+// know the recorded status of a refused token answers 200 with that status.
+func TestAnUpgradeIsNotSettledByA200WithoutACapture(t *testing.T) {
+	db, ctx := exchangeAPIDB(t)
+	f := seedExchangeSource(t, db, ctx, "no-capture-upgrade-"+uuid.NewString(), 2, 1000)
+	policy := &stubPolicy{}
+	policy.catalogUnit.Store(1500)
+	policy.chargeBody.Store(olderPaymentsRefusalBody)
+	s := exchangeStackFor(t, db, f, policy)
+
+	const key = "no-capture-upgrade-1"
+	code, out := s.exchange(t, f, key)
+	if code != http.StatusBadGateway || out["error"] != "exchange settlement unresolved" {
+		t.Errorf("status = %d, want 502 exchange settlement unresolved: %v", code, out)
+	}
+	if n := s.payments.count("charge-submissions"); n != 1 {
+		t.Errorf("charge submissions = %d, want 1", n)
+	}
+	if n := s.inventory.count("confirm"); n != 0 {
+		t.Errorf("confirms = %d, want 0", n)
+	}
+	if settled, basis, _, delta, _ := s.exchangeRow(t, ctx, f.organizer, key); settled || !basis || delta != 1000 {
+		t.Errorf("settled=%t basis=%t delta=%d, want an unsettled exchange that keeps its basis of 1000", settled, basis, delta)
+	}
 }
 
 func TestDowngradeProviderTerminalRefundIsReported(t *testing.T) {

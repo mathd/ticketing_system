@@ -114,7 +114,7 @@ func newZeroStack(t *testing.T, db *sql.DB, confirmStatus int) *zeroStack {
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/internal/charges") {
-			_, _ = w.Write([]byte(`{"status":"captured","fact_id":"` + uuid.NewString() + `"}`))
+			_, _ = w.Write([]byte(capturedChargeBody))
 			return
 		}
 		_, _ = w.Write([]byte(`{}`))

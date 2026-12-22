@@ -84,7 +84,7 @@ func TestAParkedResumableOrderIsRefusedBeforeTheMoneyPath(t *testing.T) {
 					c.hit("charges")
 				}
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"status":"captured","fact_id":"` + uuid.NewString() + `"}`))
+				_, _ = w.Write([]byte(capturedChargeBody))
 			})
 
 			srv := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok")
@@ -254,7 +254,7 @@ func TestAnUnparkedResumableOrderStillResumesCheckout(t *testing.T) {
 					c.hit("charges")
 				}
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"status":"captured","fact_id":"` + uuid.NewString() + `"}`))
+				_, _ = w.Write([]byte(capturedChargeBody))
 			})
 
 			srv := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok")

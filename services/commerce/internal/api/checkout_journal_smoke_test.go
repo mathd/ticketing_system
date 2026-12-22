@@ -30,7 +30,7 @@ func TestCheckoutTakesAJournalAcknowledgmentFromPaymentsOnly(t *testing.T) {
 		// replayStatus is the answer after Payments acknowledges the fact directly.
 		replayStatus int
 	}{
-		{"order.created", http.StatusOK, `{"status":"captured"}`, http.StatusOK},
+		{"order.created", http.StatusOK, capturedChargeBody, http.StatusOK},
 		{"order.failed", http.StatusPaymentRequired, `{"error":"payment declined","status":"declined"}`, http.StatusPaymentRequired},
 	} {
 		t.Run(tc.factType, func(t *testing.T) {

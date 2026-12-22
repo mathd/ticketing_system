@@ -55,7 +55,7 @@ func TestEachPeerCallSendsTheCredentialOfItsCallSite(t *testing.T) {
 		case strings.HasSuffix(path, "/holds"), strings.HasSuffix(path, "/holds/seats"):
 			status, body = http.StatusConflict, `{"error":"insufficient capacity"}`
 		case strings.HasSuffix(path, "/internal/charges"):
-			status, body = chargeStatus, `{"status":"captured"}`
+			status, body = chargeStatus, capturedChargeBody
 		case strings.HasSuffix(path, "/internal/psp/partial-refund"):
 			body = `{"status":"refunded","fact_id":"` + uuid.NewString() + `"}`
 		}

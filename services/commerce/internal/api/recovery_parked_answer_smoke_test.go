@@ -3,10 +3,12 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -253,7 +255,7 @@ func TestCheckoutConsultsTheParkedTruthWhenItsGuardedWriteLoses(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"captured"}`))
+		_, _ = w.Write([]byte(capturedChargeBody))
 	}))
 	defer payments.Close()
 
@@ -315,5 +317,144 @@ func TestCheckoutConsultsTheParkedTruthWhenItsGuardedWriteLoses(t *testing.T) {
 	if got := answer["error"]; got != "order awaiting payment reconciliation" {
 		t.Fatalf("a parked order must tell the buyer a human must act, got %v: %s",
 			got, rec.Body.String())
+	}
+}
+
+// Checkout meets a refused token, and something else changes the rows while it waits for a peer
+// (TKT-661). Each write of the refusal is guarded. When a write matches no row or fails, checkout
+// changes nothing more and answers the durable state of the order. A parked order answers 409: no
+// worker takes it, so a 202 would promise work that nobody does.
+//
+// atCharge runs while Payments has the charge, before the outcome is recorded. atFailed runs while
+// Payments has order.failed, between the release and the final write.
+func TestCheckoutAfterALostInvalidInstrumentWrite(t *testing.T) {
+	const parks = `UPDATE orders SET recovery_parked_at=now(), recovery_attempts=10, recovery_last_error='attempts exhausted' WHERE reservation_id=$1`
+	const reconciles = `UPDATE orders SET status='reconciliation_required' WHERE reservation_id=$1`
+	const recorded = "release_pending invalid_instrument finalizing"
+	for _, tc := range []struct {
+		name               string
+		atCharge, atFailed string // SQL; $1 is the reservation
+		failedStatus       int    // the answer to order.failed; 0 is 200
+		table, trigger     string // the body of a trigger on UPDATE of this table, for these rows only
+		code               int
+		answered           string // the status member of the answer
+		state              string // see refusalState
+		releases, facts    int
+		parked             bool
+	}{
+		{name: "a: recovery finished the order", code: 400, state: "invalid_instrument invalid_instrument failed",
+			atCharge: `WITH r AS (UPDATE reservations SET status='failed' WHERE id=$1)
+				UPDATE orders SET status='invalid_instrument', terminal_outcome='invalid_instrument' WHERE reservation_id=$1`},
+		{name: "b: the order needs reconciliation before the outcome", atCharge: reconciles,
+			code: 409, answered: "reconciliation_required", state: "reconciliation_required none finalizing"},
+		{name: "outcome write fails", table: "orders", trigger: `RAISE EXCEPTION 'injected write failure'`,
+			code: 202, answered: "payment_unknown", state: "created none finalizing"},
+		{name: "f: recovery parked the order before the outcome", atCharge: parks,
+			code: 409, answered: "created", state: "created none finalizing", parked: true},
+		{name: "c: order.failed is refused", failedStatus: 503,
+			code: 503, state: recorded, releases: 1, facts: 1},
+		{name: "d: the final write fails", table: "reservations", trigger: `RAISE EXCEPTION 'injected write failure'`,
+			code: 202, answered: "release_pending", state: recorded, releases: 1, facts: 1},
+		{name: "e: recovery claimed the order", code: 400, state: "invalid_instrument invalid_instrument failed", releases: 1, facts: 1,
+			atFailed: `UPDATE orders SET recovery_claim_id=gen_random_uuid(), recovery_lease_until=now()+interval '5 minutes' WHERE reservation_id=$1`},
+		{name: "g: recovery parked the order before the final write", atFailed: parks,
+			code: 409, answered: "release_pending", state: recorded, releases: 1, facts: 1, parked: true},
+		{name: "the order is resumable before the final write", atFailed: `UPDATE orders SET status='payment_unknown' WHERE reservation_id=$1`,
+			code: 202, answered: "release_pending", state: "payment_unknown invalid_instrument finalizing", releases: 1, facts: 1},
+		{name: "h: the order needs reconciliation before the final write", atFailed: reconciles,
+			code: 409, answered: "reconciliation_required", state: "reconciliation_required invalid_instrument finalizing", releases: 1, facts: 1},
+		{name: "i: the reservation write changes no row", table: "reservations", trigger: `RETURN NULL`,
+			code: 202, answered: "release_pending", state: recorded, releases: 1, facts: 1},
+		{name: "j: the reservation has another state", atFailed: `UPDATE reservations SET status='completed' WHERE id=$1`,
+			code: 202, answered: "release_pending", state: "release_pending invalid_instrument completed", releases: 1, facts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, ctx := exchangeAPIDB(t)
+			call := tokenRefusalRoutes()[0].prepare(t, db, ctx)
+			change := func(query string) func() {
+				if query == "" {
+					return nil
+				}
+				return func() {
+					res, err := db.ExecContext(ctx, query, call.reservation)
+					if err != nil {
+						t.Errorf("the race did not happen: %v", err)
+						return
+					}
+					if n, _ := res.RowsAffected(); n != 1 {
+						t.Errorf("the race changed %d rows, want 1", n)
+					}
+				}
+			}
+			with := checkoutAnswers{atCharge: change(tc.atCharge), atFailed: change(tc.atFailed)}
+			if tc.failedStatus != 0 {
+				with.failed = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tc.failedStatus) }
+			}
+			if tc.table != "" {
+				// The order row does not exist yet. The outcome write is the first UPDATE that sets
+				// release_pending, and the final write is the first that sets failed.
+				when := map[string]string{
+					"orders":       `NEW.status='release_pending' AND NEW.reservation_id=`,
+					"reservations": `NEW.status='failed' AND NEW.id=`,
+				}[tc.table] + `'` + call.reservation.String() + `'`
+				interceptUpdate(t, db, ctx, tc.table, when, tc.trigger)
+			}
+			payments, inventory := tokenRefusalStubs(t, with)
+			handler := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok").Router(nil, true)
+
+			rec := call.post(handler, "lost-write-"+uuid.NewString())
+
+			order := orderIDFor(t, db, ctx, call.reservation)
+			want := map[string]string{"order_id": order.String(), "status": tc.answered}
+			switch tc.code {
+			case http.StatusBadRequest:
+				want = map[string]string{"error": "invalid payment token", "code": "invalid_payment_token"}
+			case http.StatusConflict:
+				want["error"] = "order awaiting payment reconciliation"
+			case http.StatusServiceUnavailable:
+				want = map[string]string{"error": "journal unavailable"}
+			}
+			var body map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || !maps.Equal(body, want) {
+				t.Errorf("body = %s, want %v", rec.Body.String(), want)
+			}
+			if rec.Code != tc.code {
+				t.Errorf("status = %d, want %d", rec.Code, tc.code)
+			}
+			if got := refusalState(t, db, ctx, call.reservation); got != tc.state {
+				t.Errorf("order = %s, want %s", got, tc.state)
+			}
+			if n := inventory.count("release"); n != tc.releases {
+				t.Errorf("releases = %d, want %d", n, tc.releases)
+			}
+			if n := payments.count("fact:order.failed"); n != tc.facts {
+				t.Errorf("order.failed facts = %d, want %d", n, tc.facts)
+			}
+			row := readRecoveryRow(t, db, ctx, order)
+			if row.parked.Valid != tc.parked {
+				t.Errorf("parked = %t, want %t", row.parked.Valid, tc.parked)
+			}
+			if row.claim.Valid || row.lease.Valid {
+				t.Errorf("claim is set, want NULL")
+			}
+		})
+	}
+}
+
+// interceptUpdate runs `body` in place of each UPDATE of `table` whose new row satisfies `when`.
+func interceptUpdate(t *testing.T, db *sql.DB, ctx context.Context, table, when, body string) {
+	t.Helper()
+	name := "tkt661_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	t.Cleanup(func() {
+		_, _ = db.Exec(`DROP TRIGGER ` + name + ` ON ` + table)
+		_, _ = db.Exec(`DROP FUNCTION ` + name + `()`)
+	})
+	for _, stmt := range []string{
+		`CREATE FUNCTION ` + name + `() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ` + body + `; END $$`,
+		`CREATE TRIGGER ` + name + ` BEFORE UPDATE ON ` + table + ` FOR EACH ROW WHEN (` + when + `) EXECUTE FUNCTION ` + name + `()`,
+	} {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
