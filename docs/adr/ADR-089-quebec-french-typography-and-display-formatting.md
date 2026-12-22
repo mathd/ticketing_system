@@ -116,6 +116,8 @@ Node 26.13.1 (ICU 78.3), the version CI and the storefront image use, and in hos
 Pay label and the ticket history line. An ICU update that changes them fails the tests. That
 failure needs a decision, not a new expected value copied from the run.
 
+Amendment (TKT-690, 2026-12-21): "the version CI and the storefront image use" was true at the time of the 26.13.1 check; the storefront image now uses Node 26.15.0 (also ICU 78.3), and CI stays at 26.13.1.
+
 ## Consequences
 
 - **Positive:**
