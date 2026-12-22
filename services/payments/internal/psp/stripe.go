@@ -179,7 +179,30 @@ type stripeError struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 		Type    string `json:"type"`
+		Param   string `json:"param"`
+		// PaymentIntent is nil when the member is absent or null. Any other value says that an intent
+		// exists, whatever its shape.
+		PaymentIntent *json.RawMessage `json:"payment_intent"`
 	} `json:"error"`
+	// undecoded: the envelope did not decode without an error. The decoder keeps the members it read
+	// before the error, so their values alone do not prove a readable envelope.
+	undecoded bool
+	// resent: the transport rewound the request body, so this can be the answer to a second send.
+	resent bool
+}
+
+// errNoSuchPaymentMethod has a fixed text: Stripe's message names the token.
+var errNoSuchPaymentMethod = fmt.Errorf("stripe: no such payment method: %w", ErrInvalidToken)
+
+// missingPaymentMethod reports the one answer to a create-intent request that proves a token refusal
+// (ADR-032 gives the reason for each predicate). It fails closed: every other answer keeps the
+// result of classifyError.
+func missingPaymentMethod(status int, se *stripeError) bool {
+	return status == http.StatusBadRequest && !se.undecoded && !se.resent &&
+		se.Err.Type == "invalid_request_error" &&
+		se.Err.Code == "resource_missing" &&
+		se.Err.Param == "payment_method" &&
+		se.Err.PaymentIntent == nil
 }
 
 // unknown is a transport/ambiguity failure: no proof of side effect. NEVER terminal —
@@ -212,6 +235,14 @@ func (s *Stripe) do(ctx context.Context, method, path, idempotencyKey string, fo
 	if err != nil {
 		return 0, nil, nil, err
 	}
+	// The transport can send a request again on a new connection, and it rewinds the body to do that.
+	resent := false
+	if rewind := req.GetBody; rewind != nil {
+		req.GetBody = func() (io.ReadCloser, error) {
+			resent = true
+			return rewind()
+		}
+	}
 	req.SetBasicAuth(s.secretKey, "")
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -232,8 +263,8 @@ func (s *Stripe) do(ctx context.Context, method, path, idempotencyKey string, fo
 		return resp.StatusCode, nil, nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var se stripeError
-		_ = json.Unmarshal(raw, &se) // best effort; may be empty
+		se := stripeError{resent: resent}
+		se.undecoded = json.Unmarshal(raw, &se) != nil // best effort; may be empty
 		return resp.StatusCode, raw, &se, nil
 	}
 	return resp.StatusCode, raw, nil, nil
@@ -309,13 +340,17 @@ func (s *Stripe) createIntent(ctx context.Context, req AuthorizeRequest) (stripe
 // Authorize creates a manual-capture PaymentIntent and, on the immediate-capture charge
 // path, captures it internally — returning Captured, exactly like the fake, so the charge
 // handler is unchanged and never leaves a hold stranded (plan-final F2). A decline on create
-// is Declined (terminal); a transport failure is Unknown.
+// is Declined (terminal); a transport failure is Unknown. A missing payment method is
+// ErrInvalidToken, here only: the same answer to a status replay can follow a create that worked.
 func (s *Stripe) Authorize(ctx context.Context, req AuthorizeRequest) (Result, error) {
 	pi, se, status, err := s.createIntent(ctx, req)
 	if err != nil {
 		return unknown(err)
 	}
 	if se != nil {
+		if missingPaymentMethod(status, se) {
+			return unknown(errNoSuchPaymentMethod)
+		}
 		return classifyError(status, se)
 	}
 	switch pi.Status {

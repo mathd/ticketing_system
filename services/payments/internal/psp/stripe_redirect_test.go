@@ -11,18 +11,6 @@ import (
 	"testing"
 )
 
-// missingPaymentMethodBody is a hand-written answer of Stripe for a payment method that does not
-// exist. Its message names the method, as the real one does.
-const missingPaymentMethodBody = `{
-  "error": {
-    "code": "resource_missing",
-    "doc_url": "https://stripe.com/docs/error-codes/resource-missing",
-    "message": "No such PaymentMethod: 'pm_gone'",
-    "param": "payment_method",
-    "type": "invalid_request_error"
-  }
-}`
-
 // redirectingStripe answers from routes, and redirects one route to the same path of target. An
 // empty target sends no Location. It records each request in order.
 func redirectingStripe(t *testing.T, routes map[string]stubResp, redirected, target string) (*Stripe, *[]string) {

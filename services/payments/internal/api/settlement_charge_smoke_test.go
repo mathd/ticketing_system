@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -494,6 +495,69 @@ func TestASecondAttemptRefusalStaysUnresolved(t *testing.T) {
 	}
 	c.assertRecord(t, db, ctx, "NULL", uuid.Nil, 0)
 	c.assertWarning(t, logs)
+}
+
+// stripeCreate is one create-intent request, in the fields that decide which payment it names.
+type stripeCreate struct{ path, key, paymentMethod string }
+
+// chargeStripe wires the real adapter to a loopback Stripe that gives these answers in order.
+func chargeStripe(t *testing.T, db *sql.DB, answers ...func(http.ResponseWriter)) (http.Handler, *[]stripeCreate) {
+	t.Helper()
+	requests := &[]stripeCreate{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*requests = append(*requests, stripeCreate{r.Method + " " + r.URL.Path, r.Header.Get("Idempotency-Key"), r.FormValue("payment_method")})
+		if len(*requests) > len(answers) {
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		answers[len(*requests)-1](w)
+	}))
+	t.Cleanup(srv.Close)
+	return refundServerWithPSP(t, db, psp.NewStripe("sk_test_dummy", srv.URL, srv.Client())), requests
+}
+
+// noSuchPaymentMethod is a hand-written answer of Stripe for a payment method that does not exist.
+func noSuchPaymentMethod(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusBadRequest)
+	_, _ = w.Write([]byte(`{"error":{"code":"resource_missing","message":"No such PaymentMethod: 'not-a-token'","param":"payment_method","type":"invalid_request_error"}}`))
+}
+
+// Stripe's answer for a missing payment method ends the operation, as a refusal of the fake does
+// (TKT-687). The replay answers from the record.
+func TestAStripeMissingPaymentMethodResolvesTheOperation(t *testing.T) {
+	db, ctx := refundDB(t)
+	h, requests := chargeStripe(t, db, noSuchPaymentMethod)
+	c := newRefusedCharge()
+
+	assertTokenRefusal(t, "charge", postCharge(t, h, c.key, c.body))
+	c.assertRecord(t, db, ctx, "invalid_instrument", c.fact, 1)
+	assertTokenRefusal(t, "replay", postCharge(t, h, c.key, c.body))
+	c.assertRecord(t, db, ctx, "invalid_instrument", c.fact, 1)
+	if want := []stripeCreate{{"POST /v1/payment_intents", c.key, "not-a-token"}}; !slices.Equal(*requests, want) {
+		t.Errorf("Stripe requests = %v, want %v", *requests, want)
+	}
+}
+
+// The first create can have made an intent although its answer was a 500. So the refusal of the
+// second one is not recorded, whatever the age of the operation.
+func TestALaterStripeRefusalIsNotRecorded(t *testing.T) {
+	db, ctx := refundDB(t)
+	h, requests := chargeStripe(t, db, func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":{"message":"An error occurred.","type":"api_error"}}`))
+	}, noSuchPaymentMethod)
+	c := newRefusedCharge()
+
+	assertInternalError(t, "first attempt", postCharge(t, h, c.key, c.body), "payment provider error")
+	c.expireLease(t, db, ctx)
+	logs := captureLog(t)
+	assertInternalError(t, "second attempt", postCharge(t, h, c.key, c.body), "payment provider error")
+	c.assertRecord(t, db, ctx, "NULL", uuid.Nil, 0)
+	c.assertWarning(t, logs)
+	create := stripeCreate{"POST /v1/payment_intents", c.key, "not-a-token"}
+	if want := []stripeCreate{create, create}; !slices.Equal(*requests, want) {
+		t.Errorf("Stripe requests = %v, want %v", *requests, want)
+	}
 }
 
 // refusingPSP refuses each token, after during has run inside the provider call.
