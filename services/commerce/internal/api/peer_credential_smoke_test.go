@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -35,6 +36,7 @@ func TestEachPeerCallSendsTheCredentialOfItsCallSite(t *testing.T) {
 	var mu sync.Mutex
 	var seen []peerRequest
 	var chargeStatus int
+	var channel *string // the channel that Catalog repeats in its answers
 	peers := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -47,9 +49,9 @@ func TestEachPeerCallSendsTheCredentialOfItsCallSite(t *testing.T) {
 		status, body := http.StatusOK, `{}`
 		switch path := r.URL.Path; {
 		case strings.HasSuffix(path, "/price-resolution"):
-			body = resolutionBody(2500, false)
+			body = resolutionBodyFor(2500, false, channel)
 		case strings.HasSuffix(path, "/fee-resolution"):
-			body = emptyFeeResolutionBody(nil)
+			body = emptyFeeResolutionBody(channel)
 		case strings.HasSuffix(path, "/holds"), strings.HasSuffix(path, "/holds/seats"):
 			status, body = http.StatusConflict, `{"error":"insufficient capacity"}`
 		case strings.HasSuffix(path, "/internal/charges"):
@@ -75,16 +77,21 @@ func TestEachPeerCallSendsTheCredentialOfItsCallSite(t *testing.T) {
 	})
 	handler := s.Router(nil, true)
 
-	reserve := func(t *testing.T, selection string) {
+	reserveWith := func(t *testing.T, h http.Handler, key, selection string) {
+		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, "/reservations", strings.NewReader(
 			`{"organizer_id":"`+pricingOrg+`","ticket_type_id":"`+pricingTT+`",`+selection+`}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Idempotency-Key", "peer-credential-"+uuid.NewString())
+		req.Header.Set("Idempotency-Key", key)
 		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
+		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusConflict {
 			t.Fatalf("reserve = %d %s, want inventory's 409", rec.Code, rec.Body.String())
 		}
+	}
+	reserve := func(t *testing.T, selection string) {
+		t.Helper()
+		reserveWith(t, handler, "peer-credential-"+uuid.NewString(), selection)
 	}
 	checkout := func(t *testing.T, charge, want int) {
 		mu.Lock()
@@ -111,6 +118,30 @@ func TestEachPeerCallSendsTheCredentialOfItsCallSite(t *testing.T) {
 			append(slices.Clone(resolutions), peerRequest{inventory + "holds", noCredentialHeader})},
 		{"seated reserve", func(t *testing.T) { reserve(t, `"seat_identities":["A/1/1"]`) },
 			append(slices.Clone(resolutions), peerRequest{inventory + "holds/seats", noCredentialHeader})},
+		{"replayed seated reserve", func(t *testing.T) {
+			org, key := uuid.MustParse(pricingOrg), "peer-credential-"+uuid.NewString()
+			id := reservationID(org, key, nil)
+			if _, err := db.ExecContext(ctx, `
+				INSERT INTO reservations(id, organizer_id, hold_id, slot_id, ticket_type_id, buyer_id, quantity,
+				                         unit_amount, total_amount, face_value_amount, currency, status, seat_identities)
+				VALUES($1, $2, $3, $4, $5, $6, 1, 2500, 2500, 2500, 'EUR', 'held', '["A/1/1"]'::jsonb)`,
+				id, org, uuid.New(), uuid.New(), pricingTT, uuid.New()); err != nil {
+				t.Fatalf("seed reservation: %v", err)
+			}
+			t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM reservations WHERE id=$1`, id) })
+			reserveWith(t, handler, key, `"seat_identities":["A/1/1"]`)
+		}, []peerRequest{{inventory + "holds/seats", noCredentialHeader}}},
+		// The scope is injected, as in reserveAsPartner. A reseller's hold is on the internal route.
+		{"partner reserve", func(t *testing.T) {
+			scope := partnerScope{CredentialID: uuid.New(), ResellerID: uuid.New(),
+				OrganizerID: uuid.MustParse(pricingOrg), ChannelCode: "reseller-peer-credential"}
+			setChannel := func(c *string) { mu.Lock(); channel = c; mu.Unlock() }
+			setChannel(&scope.ChannelCode)
+			defer setChannel(nil)
+			reserveWith(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				s.partnerReserve(w, r.WithContext(context.WithValue(r.Context(), partnerScopeKey{}, &scope)))
+			}), "peer-credential-"+uuid.NewString(), `"quantity":2`)
+		}, append(slices.Clone(resolutions), peerRequest{inventory + "internal/holds", internalTok})},
 		{"paid checkout", func(t *testing.T) { checkout(t, http.StatusOK, http.StatusOK) }, []peerRequest{
 			{pay + "facts", wiringPaymentsTok},
 			{inventory + "internal/holds/{id}/finalize", internalTok},
@@ -124,6 +155,12 @@ func TestEachPeerCallSendsTheCredentialOfItsCallSite(t *testing.T) {
 			{pay + "charges", wiringPaymentsTok},
 			{inventory + "internal/holds/{id}/release", internalTok},
 			{pay + "facts", wiringPaymentsTok},
+		}},
+		{"refused payment token", func(t *testing.T) { checkout(t, http.StatusBadRequest, http.StatusBadRequest) }, []peerRequest{
+			{pay + "facts", wiringPaymentsTok},
+			{inventory + "internal/holds/{id}/finalize", internalTok},
+			{pay + "charges", wiringPaymentsTok},
+			{inventory + "internal/holds/{id}/release", internalTok},
 		}},
 		{"refund with reversal", func(t *testing.T) {
 			f := seedExchangeSource(t, db, ctx, "peer-credential-"+uuid.NewString(), 2, 1000)
