@@ -166,9 +166,9 @@ its idempotency key and needs no new instrument, and an equal exchange moves no 
         recovery runner claims the order, retries `Unknown` until it exhausts its attempt budget, and
         parks the row.
       - *Stripe adapter mapping gap (closed by TKT-687):* the Stripe adapter maps "no such payment method" to
-        `ErrInvalidToken`. Each other token problem stays `Unknown`: a method that was used before, is
-        detached, belongs to another customer or has the wrong mode. Payments then answers 500, and Commerce
-        answers `202 payment_unknown`.
+        `ErrInvalidToken`. An `invalid_request_error` that misses one of the predicates of ADR-032 stays
+        `Unknown`, for example for a method that was used before or belongs to another customer. Payments
+        then answers 500, and Commerce answers `202 payment_unknown`.
 
 ## What this does NOT decide
 
@@ -251,7 +251,10 @@ Payments credential or the database (ADR-021).
 ## Amendment (2026-12-22, TKT-687) — a 400 for a refused token means a recorded refusal
 
 **Payments answers a refused token with a 400 only when the refusal is the recorded result of the operation.** In every
-other case it answers 500, writes one warning with the organizer and the order, and leaves the operation as it is.
+other case it answers 500. It writes one warning with the organizer and the order, except after a resend by the
+transport: ADR-032 does not read that answer as a refusal. A refusal that does not qualify leaves the operation as it is.
+A write or commit error does not prove that: when only the answer of the commit was lost, the refusal is recorded. Read
+the operation again before you conclude that it is not.
 The rule is the same for the fake PSP and for Stripe. ADR-032 gives the one answer of Stripe that is a refused token.
 
 This replaces the TKT-661 rule "write nothing and answer the 400 without a code". Commerce releases the hold on each

@@ -101,6 +101,15 @@ func newStripeStub(t *testing.T, routes map[string]stubResp) *stripeStub {
 	return s
 }
 
+// assertOnlyRequest also proves that the answer came from route: the stub answers another route with
+// an error that these tests cannot tell from a refusal that is not mapped.
+func assertOnlyRequest(t *testing.T, stub *stripeStub, route string) {
+	t.Helper()
+	if len(stub.requests) != 1 || stub.requests[0].method+" "+stub.requests[0].path != route {
+		t.Errorf("requests = %+v, want %s alone", stub.requests, route)
+	}
+}
+
 func newStripeForStub(stub *stripeStub) *Stripe {
 	return NewStripe("sk_test_dummy", stub.srv.URL, stub.srv.Client())
 }
@@ -241,9 +250,7 @@ func TestStripeAuthorizeMapsAMissingPaymentMethod(t *testing.T) {
 			if got != (Result{Outcome: Unknown}) {
 				t.Errorf("result = %+v, want unknown alone", got)
 			}
-			if len(stub.requests) != 1 || stub.requests[0].path != "/v1/payment_intents" {
-				t.Errorf("requests = %+v, want the create alone", stub.requests)
-			}
+			assertOnlyRequest(t, stub, "POST /v1/payment_intents")
 		})
 	}
 }
@@ -260,7 +267,7 @@ func TestStripeMissingPaymentMethodAfterAResendStaysUnknown(t *testing.T) {
 			_, _ = w.Write([]byte(piRequiresCapture)) // leaves an idle connection to reuse
 			return
 		}
-		creates = append(creates, r.Header.Get("Idempotency-Key"))
+		creates = append(creates, r.Method+" "+r.URL.Path+" "+r.Header.Get("Idempotency-Key"))
 		if len(creates) == 1 {
 			conn, _, err := http.NewResponseController(w).Hijack()
 			if err != nil {
@@ -282,8 +289,8 @@ func TestStripeMissingPaymentMethodAfterAResendStaysUnknown(t *testing.T) {
 	got, err := s.Authorize(context.Background(), AuthorizeRequest{
 		Amount: 1250, Currency: "EUR", PaymentToken: "pm_gone", IdempotencyKey: "idem-resent",
 	})
-	if !slices.Equal(creates, []string{"idem-resent", "idem-resent"}) {
-		t.Fatalf("creates = %v, want two under one key", creates)
+	if want := "POST /v1/payment_intents idem-resent"; !slices.Equal(creates, []string{want, want}) {
+		t.Fatalf("creates = %v, want two of %s", creates, want)
 	}
 	if err == nil || errors.Is(err, ErrInvalidToken) {
 		t.Errorf("errors.Is(ErrInvalidToken) = %v, want false with an error: %v", errors.Is(err, ErrInvalidToken), err)
@@ -316,9 +323,7 @@ func TestStripeMissingPaymentMethodIsNotEvidenceOutsideAuthorize(t *testing.T) {
 			if got != (Result{Outcome: Unknown}) {
 				t.Errorf("result = %+v, want unknown alone", got)
 			}
-			if len(stub.requests) != 1 {
-				t.Errorf("requests = %d, want 1", len(stub.requests))
-			}
+			assertOnlyRequest(t, stub, tc.route)
 		})
 	}
 }

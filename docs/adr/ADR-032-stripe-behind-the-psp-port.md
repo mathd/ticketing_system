@@ -659,9 +659,10 @@ capture. The error text is fixed, because Stripe's message names the token.
 | `error.param` is `payment_method` | Another object is missing. |
 | `error.payment_intent` is absent or null | An intent exists. |
 
-Each other answer keeps the mapping from before: `card_error` is a decline, and everything else is `unknown`. So
-these stay `unknown`: 401, 403, 409, 429 and 5xx, a body that is lost, cut, too large or not JSON, and the other
-token problems (a method that was used before, is detached, belongs to another customer or has the wrong mode).
+Each other answer keeps the mapping from before: `card_error` is a decline, and everything else is `unknown`. The
+decline reads only that type, not the HTTP status or a decoding error, so the predicates above do not protect it. Without
+that type, these stay `unknown`: 401, 403, 409, 429 and 5xx, a body that is lost, cut, too large or not JSON, and the
+other token problems (a method that was used before, is detached, belongs to another customer or has the wrong mode).
 Only the seven members decide. When one of these problems gives the same seven, it is refused too.
 
 Only `Authorize` maps the answer. A status replay, a void and a refund listing that get the same envelope stay
@@ -679,7 +680,8 @@ Only `Authorize` maps the answer. A status replay, a void and a refund listing t
 client is a copy of the caller's client that stops at the first response, and `do` refuses each status from 300 to
 399 before it reads the body. The second check is necessary: the Go client returns a 3xx without a `Location` to
 its caller, and that body could hold a `card_error`. The result is `unknown`, or an inconclusive proof for
-`ProveRefundFailure`. The error does not name the target.
+`ProveRefundFailure`. The error does not name the target. There is one exception: the Go client quotes a `Location`
+that it cannot parse. Payments writes no provider error to a log or to an answer.
 
 **The transport can resend a create.** The create has an `Idempotency-Key`, so the Go transport sends it again when
 a reused connection fails before the first response byte. That resend stays: without it, a connection that Stripe

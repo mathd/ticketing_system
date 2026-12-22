@@ -156,14 +156,15 @@ From a build before TKT-586, first deploy TKT-586 in
    compose up -d --wait payments
    ```
 
-3. Test the Payments container that runs, with the second command above. If it prints 0, an older Payments runs.
-   Correct the checkout, and do step 2 again.
+3. Test the Payments container that runs, with the `interval '1 microsecond'` command above. If it prints 0, a Payments
+   from before TKT-687 runs. Correct the checkout, and do step 2 again. The `invalid_payment_token` command is not
+   sufficient: a TKT-661 build passes it too.
 
 ### Roll back
 
 **Payments alone** can go back while Commerce stays at TKT-661 or later. Do not go back past TKT-586. Test the
-Commerce container that runs first: the command above must not print 0. With the fake provider, then do step 2 of
-"Deploy" from the checkout of the target. **With Stripe, use this procedure:**
+Commerce container that runs first: the `peerevidence/charge` command above must not print 0. With the fake provider,
+then do step 2 of "Deploy" from the checkout of the target. **With Stripe, use this procedure:**
 
 1. Stop Payments:
 
@@ -183,11 +184,12 @@ Commerce container that runs first: the command above must not print 0. With the
    ```
 
 A rollback from TKT-687 to TKT-661 keeps the recorded refusals: that build answers them from the record. The old
-behaviour comes back: a missing Stripe payment method parks the order, a refusal that is not recorded releases the
-hold (only with the fake provider), and the Stripe client follows redirects.
+behaviour comes back: a missing Stripe payment method parks the order, and the Stripe client follows redirects. With the
+fake provider, a later attempt that is refused gets a 400 without a code, and Commerce then tries to release the hold. A
+refusal whose write failed still gets a 500, and Commerce keeps the hold.
 
 **Commerce alone** can go back to TKT-586, with the effect in the table. Payments must then stay at TKT-661. Test the
-Payments container that runs first: the command above must not print 0.
+Payments container that runs first: the `invalid_payment_token` command above must not print 0.
 
 **Both services** can go back only when no refused operation exists. In this procedure, both services stay stopped
 until the last check passes:
@@ -251,9 +253,9 @@ causes are in [the table for a refused token](order-recovery.md#refused-payment-
 only after two quiet minutes, so a client that repeats the checkout more often delays it.
 
 **A refused exchange upgrade.** The exchange stays unsettled and keeps its target hold, as after a decline. Each repeat
-with the same token gets the same refusal, and another token gets 409. No command finishes or releases it, and
-`unwind-exchange` answers `indeterminate`. Stop the retries, and keep the binding and the target. TKT-704 is the ticket
-for the resolution.
+gets 502 from Commerce. Behind it, Payments answers the same coded 400 for the same token, and 409 for another token. No
+command finishes or releases it, and `unwind-exchange` answers `indeterminate`. Stop the retries, and keep the binding
+and the target. TKT-704 is the ticket for the resolution.
 
 ## Journal signing key rotation
 

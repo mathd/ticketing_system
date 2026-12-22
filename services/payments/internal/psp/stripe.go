@@ -220,7 +220,8 @@ func unknown(err error) (Result, error) { return Result{Outcome: Unknown}, err }
 // to read, which is Unknown, not success.
 //
 // A 3xx is the fourth mode, with or without a Location: its status, and a non-nil error that does
-// not name the target. Its body is never read, so no caller can classify it.
+// not name the target. Its body is never read, so no caller can classify it. A Location that the Go
+// client cannot parse is a transport failure instead, and that error quotes it.
 //
 // So: check err BEFORE status or the *stripeError, on every path. Every current call
 // site does, which is what keeps an unread body ambiguous rather than terminal, and
