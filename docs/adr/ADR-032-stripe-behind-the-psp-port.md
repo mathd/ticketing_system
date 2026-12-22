@@ -22,6 +22,9 @@ the *provider* moved that money.
 Amended by **TKT-586** (§Provider-neutral evidence reads): the operation read names the owning order
 on request.
 
+Amended by **TKT-661** (§Decision, normalized outcomes): a refused payment token is a normalized outcome,
+`invalid_instrument`.
+
 Amended by **TKT-347** (§Refund rule 3, and §Amendment — a provider-failed refund is never
 re-submitted): the platform never re-submits a refund that the provider marks `failed` or
 `canceled`. This is the owner's decision D1 (2026-09-25).
@@ -94,6 +97,12 @@ concrete Stripe mappings. Constraints:
   released, nothing moved, terminal-no-side-effect) and `refunded` (a successful refund: money moved
   and came back — a real side effect, so **not** terminal-no-side-effect; recovery must never read a
   refund as "no side effect").
+  *Amended (TKT-661):* `invalid_instrument` added — the provider does not accept the payment token, and
+  Payments recorded that as the result of the operation (terminal-no-side-effect). No adapter returns it:
+  `Authorize` reports `ErrInvalidToken`, and Payments records the outcome only when no earlier attempt can
+  have had a side effect ([ADR-069](./ADR-069-opaque-payment-tokens-and-exchange-upgrade-instruments.md)).
+  Only the fake PSP reports `ErrInvalidToken` until TKT-687: the Stripe adapter maps the same case to
+  `unknown`.
   A `Result` additionally carries `Captured`, `Authorized`, `TerminalNoSideEffect` and an opaque
   `ProviderRef`. Recovery may release a claim on `TerminalNoSideEffect`; it must **never** release on
   `unknown` (ADR-016 §Decision 3).

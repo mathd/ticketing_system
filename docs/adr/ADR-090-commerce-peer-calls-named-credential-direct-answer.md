@@ -101,7 +101,9 @@ We adopt option 1.
 
    Payments sends the owner only on request, because a Commerce build from before TKT-586 refuses an
    unknown member. For the step from a build before TKT-586 to a build with it, deploy Payments first and
-   roll back Commerce first. A later release has its own order (TKT-661). Until Payments answers the owner,
+   roll back Commerce first. A later release has its own order: the
+   [table of the build pairs](../runbooks/payments.md#deployment-and-rollback-with-refused-payment-tokens-tkt-661)
+   gives the result of each pair (TKT-661). Until Payments answers the owner,
    Commerce refuses every operation that it finds. The check is in Commerce, so a rollback of Commerce,
    or an older Commerce process beside a new one, acts on another order's operation as before.
 

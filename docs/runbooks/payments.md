@@ -92,6 +92,92 @@ The batch bounds one claim and, through it, the lease.
 Why a second run cannot double-refund, and why the refund key ignores the run:
 [ADR-040](../adr/ADR-040-event-cancellation-bulk-refund-runs.md) §3.
 
+## Deployment and rollback with refused payment tokens (TKT-661)
+
+Payments records a refused payment token as the result of the operation, with the status `invalid_instrument`. This
+is a refused operation. An older Payments build does not know that status, and answers **200** to a replay of the
+charge. This table gives the result of each pair of builds.
+
+- **Old** is a build from before TKT-586: `git merge-base --is-ancestor 882b32ae <build>` exits 1.
+- **TKT-586** is a build that contains TKT-586 and not TKT-661.
+- **TKT-661** for Commerce is a build with the capture check of the charge answer. The
+  [Commerce procedure](order-recovery.md#deploy-commerce-with-the-refused-token-state-tkt-661) identifies it. For
+  Payments, it is a build that records refused tokens:
+  `git grep -q invalid_payment_token <build> -- services/payments/internal/api/server.go` exits 0.
+
+| Commerce | Payments | Result |
+|---|---|---|
+| TKT-661 | TKT-661 | The target. A refused token ends the order. |
+| TKT-661 | TKT-586 | Safe, also with refused operations. Payments records no new refusal, so an order with a refused token parks. For an operation that is already refused, Payments answers 200 with the status `invalid_instrument`. Commerce takes only `captured` as a payment, so it completes no order and no exchange upgrade. Recovery reads the stored status and finishes the order. |
+| TKT-586 | TKT-661 | Commerce takes no refusal for a payment, but refused orders need an operator. The buyer gets the coded 400 after the release, but recovery does not know the status and parks the order. This is also true for an order that is already `release_pending` with the outcome `invalid_instrument`. A replay for an order with the status `invalid_instrument` gets 409 `hold expired`. After the upgrade, use [the table for a refused token](order-recovery.md#refused-payment-token-tkt-661). |
+| TKT-586 | TKT-586 | Safe only with no refused operation. **Forbidden while one exists:** Commerce reads only the 200. An order or an exchange upgrade completes with no money taken. |
+| TKT-586 or TKT-661 | Old | Not a target. Payments does not name the owner of an operation, so recovery parks each order that needs the read. With Commerce TKT-586 and a refused operation, the forbidden case of the row above applies too. |
+| Old | Any | **Forbidden as a target, also with no refused operation.** Recovery has no owner check, and it can act on the payment of another order. |
+
+An older Payments build can leave an operation without a result. A new charge under that key is a second attempt, so
+Payments does not record its refusal.
+
+**Do not change the provider, or its account, on a retained Payments database.** The new provider does not know the
+attempts of the old one, so its answer about an older operation proves nothing.
+
+### Deploy
+
+From a build before TKT-586, first deploy TKT-586 in
+[its own order](order-recovery.md#deployment-and-rollback-order).
+
+1. Deploy Commerce first, with
+   [its procedure](order-recovery.md#deploy-commerce-with-the-refused-token-state-tkt-661). Do all four steps. They
+   check that the capture check runs, and that the old Commerce process and its requests ended.
+2. Then deploy Payments. `compose` is the function of that procedure:
+
+   ```bash
+   compose build payments-migrate payments
+   compose up -d --wait payments
+   ```
+
+### Roll back
+
+**Payments alone** can go back while Commerce stays at TKT-661 or later. Do not go back past TKT-586.
+
+**Commerce alone** can go back to TKT-586, with the effect in the table. Payments must then stay at TKT-661.
+
+**Both services** can go back only when no refused operation exists. In this procedure, both services stay stopped
+until the last check passes:
+
+1. Check both targets before you stop a service. Run this for each one. It must print `contained`:
+
+   ```bash
+   git merge-base --is-ancestor 882b32ae <target> && echo contained
+   ```
+
+   If it does not, select another target or roll forward. A count of zero in step 4 says nothing about the owner check.
+2. Stop both services:
+
+   ```bash
+   compose stop commerce payments
+   ```
+
+3. Wait until the calls in progress end. No session of a service may be open on the Payments database. The query must
+   print `0`:
+
+   ```bash
+   compose exec -T postgres psql -U postgres -d payments -Atc \
+     "SELECT count(*) FROM pg_stat_activity WHERE datname='payments' AND pid<>pg_backend_pid()"
+   ```
+
+4. Count the refused operations:
+
+   ```bash
+   compose exec -T postgres psql -U postgres -d payments -Atc \
+     "SELECT count(*) FROM payment_operations WHERE status='invalid_instrument'"
+   ```
+
+5. If step 4 prints `0`, start both targets. If it prints another number, or if step 3 did not print `0`, do not start
+   the older pair. Roll forward.
+
+A refused operation is a permanent record. After the first one, a joint rollback to builds before TKT-661 is not
+possible.
+
 ## Journal signing key rotation
 
 The payments money journal is signed with HMAC-SHA256 under a **keyring**: one active key that new
