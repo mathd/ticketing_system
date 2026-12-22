@@ -109,8 +109,11 @@ journal submission and the Access switch callback. TKT-694 delivers rule 7, and 
       answer, so a charge or a refund can settle before Access refuses the switch of an admitted
       source. The refusal does not undo the settlement. The
       [abandonment](../runbooks/order-recovery.md#settled-exchange-without-a-ticket-switch-tkt-498)
-      refunds the delta of an upgrade. For a downgrade, the buyer keeps the refund and the platform
-      writes off the delta.
+      refunds the delta of an upgrade when the provider accepts the refund. If the provider refuses it
+      permanently, the buyer stays charged and the target claim stays held, and
+      [no command resolves that state](../runbooks/order-recovery.md#the-provider-refused-the-delta-refund-tkt-588)
+      until TKT-588 ships. For a downgrade, the buyer keeps the refund and the platform writes off the
+      delta.
     - Payments answers an empty currency for an operation that has `provider_state='captured'` and no
       `request_currency`. The reader refuses that answer, and the order parks. An older resolved
       capture has no provider state either. Payments then omits the money pair, and the reader accepts
