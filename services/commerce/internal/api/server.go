@@ -1650,6 +1650,11 @@ func (s *Server) answerRecovered(ctx context.Context, w http.ResponseWriter, x r
 	case recoveredReconciling:
 		writeAwaitingReconciliation(w, order, status)
 		return true
+	case recoveredInvalidInstrument:
+		// No fact is sent again: each writer of this status writes it only after payments
+		// acknowledged order.failed (ADR-016, TKT-661).
+		writeInvalidPaymentToken(w)
+		return true
 	}
 	return false
 }
@@ -1665,6 +1670,13 @@ func writeAwaitingReconciliation(w http.ResponseWriter, order uuid.UUID, status 
 		"error": "order awaiting payment reconciliation", "order_id": order, "status": status})
 }
 
+// writeInvalidPaymentToken is the one answer for a refused payment token. The storefront retires
+// its reserve key on this code (ADR-024), so it is sent only when no claim is left. The body has no
+// order_id: the Error schema of the contract does not declare one.
+func writeInvalidPaymentToken(w http.ResponseWriter) {
+	write(w, http.StatusBadRequest, map[string]string{"error": "invalid payment token", "code": "invalid_payment_token"})
+}
+
 // The answer a checkout owes a buyer when the recovery runner won the race for its order.
 type recoveredClass int
 
@@ -1675,6 +1687,7 @@ const (
 	recoveredTerminal
 	recoveredPending
 	recoveredReconciling
+	recoveredInvalidInstrument
 )
 
 // classifyRecovered maps an order status a guarded checkout write lost the race to onto the
@@ -1692,6 +1705,8 @@ func classifyRecovered(status string) recoveredClass {
 		return recoveredPending
 	case "reconciliation_required":
 		return recoveredReconciling
+	case "invalid_instrument":
+		return recoveredInvalidInstrument
 	}
 	// Only `created`, `payment_unknown` and `confirmation_pending` are left, and those are
 	// what the guarded write itself targets — reaching them means it lost no race and the
@@ -1809,6 +1824,12 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 		// a no-op — a replay must not mint a second, differently-timestamped copy.
 		s.publishOwed(r.Context(), order)
 		write(w, 200, map[string]any{"order_id": order, "guest_order_ref": ref, "status": "completed"})
+		return
+	}
+	if orderStatus == "invalid_instrument" {
+		// Finished: the claim is gone and payments has the order.failed fact (ADR-016), so the
+		// replay repeats the answer and calls no peer.
+		writeInvalidPaymentToken(w)
 		return
 	}
 	if orderStatus == "declined" || orderStatus == "timeout" {
@@ -2018,7 +2039,7 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 			write(w, 202, map[string]any{"order_id": order, "status": "release_pending"})
 			return
 		}
-		write(w, http.StatusBadRequest, map[string]string{"error": "invalid payment token", "code": "invalid_payment_token"})
+		writeInvalidPaymentToken(w)
 		return
 	}
 	if code == 402 || code == 408 {

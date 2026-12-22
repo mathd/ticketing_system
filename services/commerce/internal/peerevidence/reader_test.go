@@ -33,6 +33,7 @@ const (
 	resolved = `{"resolved":true,"occurred_at":"2026-11-21T10:00:00Z"` + owned
 	fact     = `,"fact_id":"7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11"`
 	declined = resolved + fact + `,"status":"declined"`
+	refused  = resolved + fact + `,"status":"invalid_instrument"`
 	noAmount = resolved + fact + `,"status":"captured"`
 	pair     = `,"captured_amount":1000,"currency":"EUR"`
 	legacy   = noAmount + pair
@@ -86,6 +87,7 @@ func TestOperationReadsOnlyProducerAnswers(t *testing.T) {
 		{"captured amount 0", 200, noAmount + `,"captured_amount":0,"currency":"EUR"}`, Operation{Kind: Resolved, Status: "captured", OccurredAt: at, Captured: eur(0)}},
 		{"declined", 200, declined + `}`, Operation{Kind: Resolved, Status: "declined", OccurredAt: at}},
 		{"timeout", 200, resolved + fact + `,"status":"timeout"}`, Operation{Kind: Resolved, Status: "timeout", OccurredAt: at}},
+		{"refused token", 200, refused + `}`, Operation{Kind: Resolved, Status: "invalid_instrument", OccurredAt: at}},
 		{"unresolved", 200, bound + `}`, Operation{Kind: Unresolved, OccurredAt: at}},
 		{"unresolved with a deadline", 200, bound + deadline + `}`, Operation{Kind: Unresolved, OccurredAt: at, StatusReplayDeadlineAt: &until}},
 		{"unresolved with a capture", 200, bound + pair + `}`, Operation{Kind: Unresolved, OccurredAt: at, Captured: eur(1000)}},
@@ -148,6 +150,7 @@ func TestOperationReadsOnlyProducerAnswers(t *testing.T) {
 		{"lowercase currency", 200, bound + `,"captured_amount":1000,"currency":"eur"}`, pairRule, nil},
 		{"empty currency", 200, bound + `,"captured_amount":1000,"currency":""}`, pairRule, nil},
 		{"declined with a capture", 200, declined + pair + `}`, "an operation that did not capture has capture evidence", nil},
+		{"refused token with a capture", 200, refused + pair + `}`, "an operation that did not capture has capture evidence", nil},
 		{"another confirmed amount", 200, legacy + `,"confirmed_captured_amount":999,"confirmed_currency":"EUR"}`, confirmationRule, nil},
 		{"another confirmed currency", 200, legacy + `,"confirmed_captured_amount":1000,"confirmed_currency":"USD"}`, confirmationRule, nil},
 		{"only the confirmed amount", 200, legacy + `,"confirmed_captured_amount":1000}`, confirmationRule, nil},

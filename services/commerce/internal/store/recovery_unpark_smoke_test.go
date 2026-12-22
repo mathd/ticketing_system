@@ -329,7 +329,7 @@ func TestTheTwoStatusSetsAgreeOnEveryStatusTheSchemaPermits(t *testing.T) {
 			// `!terminal[status]` default would turn the arrival of a new status into a test
 			// that blesses the implementation — the failure mode the whole test exists to
 			// close, one level up.
-			terminal := map[string]bool{"completed": true, "declined": true, "timeout": true, "refunded": true}
+			terminal := map[string]bool{"completed": true, "declined": true, "timeout": true, "refunded": true, "invalid_instrument": true}
 			nonTerminal := map[string]bool{
 				"created": true, "payment_unknown": true, "confirmation_pending": true,
 				"release_pending": true, "reconciliation_required": true,

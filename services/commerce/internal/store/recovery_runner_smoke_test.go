@@ -11,7 +11,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -827,5 +829,130 @@ func TestRecoveryKeepsAnOrderWhoseOperationLookupIsInconclusive(t *testing.T) {
 				t.Errorf("recovery_last_error = %q, want %q", lastError, tc.lastError)
 			}
 		})
+	}
+}
+
+// --- TKT-661: a refused payment token, through the real HTTP clients and the real SQL.
+
+// recoveryPeers answers recovery's calls about one order and keeps every request in order. The
+// operation is this order's own and resolved with a refused token.
+type recoveryPeers struct {
+	mu       sync.Mutex
+	requests []string
+}
+
+func newRecoveryPeers(t *testing.T, order uuid.UUID) (*recoveryPeers, string) {
+	t.Helper()
+	p := &recoveryPeers{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request := r.Method + " " + r.URL.RequestURI()
+		body := `{}`
+		switch r.URL.Path {
+		case "/internal/operations":
+			body = fmt.Sprintf(`{"resolved":true,"occurred_at":"2026-11-21T10:00:00Z","order_id":%q,"status":"invalid_instrument","fact_id":%q}`,
+				order, uuid.New())
+		case "/internal/facts":
+			var f submittedFact
+			if err := json.NewDecoder(r.Body).Decode(&f); err != nil {
+				t.Errorf("decode fact: %v", err)
+			}
+			request += factLine(f)
+		}
+		p.mu.Lock()
+		p.requests = append(p.requests, request)
+		p.mu.Unlock()
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return p, srv.URL
+}
+
+func factLine(f submittedFact) string {
+	return fmt.Sprintf(" %s %s %d %s %s", f.FactID, f.FactType, f.Amount, f.Currency, f.OccurredAt.UTC().Format(time.RFC3339Nano))
+}
+
+// One pass finishes the order from each state that a refused token can leave, and charges no
+// attempt. The operation is read one time in each state, also when the outcome is recorded
+// (TKT-586). A fact row of an earlier attempt gives its id and its time to the submission.
+func TestRecoveryFinishesAnInvalidInstrumentOrder(t *testing.T) {
+	for _, status := range []string{"created", "payment_unknown", "release_pending"} {
+		t.Run(status, func(t *testing.T) {
+			db, ctx := store.OutboxDBForTest(t)
+			seeded := store.SeedStuckForTest(t, status)
+			t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM order_facts WHERE order_id=$1`, seeded.OrderID) })
+			if err := db.QueryRowContext(ctx, `SELECT idempotency_key FROM orders WHERE id=$1`, seeded.OrderID).Scan(&seeded.IdempotencyKey); err != nil {
+				t.Fatal(err)
+			}
+			exec := func(query string, args ...any) {
+				t.Helper()
+				if _, err := db.ExecContext(ctx, query, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			factID := uuid.NewSHA1(uuid.NameSpaceOID, []byte(seeded.OrderID.String()+":order.failed"))
+			var earlier time.Time
+			switch status {
+			case "payment_unknown":
+				exec(`UPDATE reservations SET status='unknown' WHERE id=$1`, seeded.ReservationID)
+			case "release_pending":
+				earlier = time.Now().Add(-time.Hour).Truncate(time.Microsecond)
+				exec(`UPDATE orders SET terminal_outcome='invalid_instrument' WHERE id=$1`, seeded.OrderID)
+				exec(`INSERT INTO order_facts(fact_id,order_id,organizer_id,buyer_id,fact_type,amount,currency,occurred_at)
+					SELECT $1,$2,organizer_id,buyer_id,'order.failed',total_amount,currency,$3 FROM reservations WHERE id=$4`,
+					factID, seeded.OrderID, earlier, seeded.ReservationID)
+			}
+			peers, base := newRecoveryPeers(t, seeded.OrderID)
+			client := &http.Client{Timeout: 5 * time.Second}
+			clients := recovery.HTTPClients{Client: client, InventoryURL: base, PaymentsURL: base, Token: "t", PaymentsToken: "p"}
+			journal := recovery.JournalFact{Client: client, PaymentsURL: base, Token: "p", DB: recovery.StoreFactDB{DB: db}}
+			runner, err := recovery.New(isolatedStore{DBStore: recovery.DBStore{DB: db}, t: t, orderID: seeded.OrderID},
+				clients, clients, journal, &connectedCompleter{t: t}, time.Minute, 16, time.Minute, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner.RunOnce(ctx)
+			assertInvalidInstrumentFinished(t, db, ctx, seeded, factID, earlier, peers)
+		})
+	}
+}
+
+// assertInvalidInstrumentFinished checks the final rows and the full list of requests. earlier is the
+// time of a fact row from before the pass, or zero.
+func assertInvalidInstrumentFinished(t *testing.T, db *sql.DB, ctx context.Context, s store.StuckOrder, factID uuid.UUID, earlier time.Time, peers *recoveryPeers) {
+	t.Helper()
+	var order, outcome, reservation, currency string
+	var attempts int
+	var free bool
+	var amount int64
+	if err := db.QueryRowContext(ctx, `
+		SELECT o.status, coalesce(o.terminal_outcome,'none'), r.status, o.recovery_attempts, r.total_amount, r.currency,
+		       o.recovery_claim_id IS NULL AND o.recovery_lease_until IS NULL AND o.recovery_parked_at IS NULL
+		FROM orders o JOIN reservations r ON r.id=o.reservation_id WHERE o.id=$1`, s.OrderID).
+		Scan(&order, &outcome, &reservation, &attempts, &amount, &currency, &free); err != nil {
+		t.Fatal(err)
+	}
+	if order != "invalid_instrument" || outcome != "invalid_instrument" || reservation != "failed" {
+		t.Errorf("order = %s, terminal_outcome = %s, reservation = %s, want invalid_instrument, invalid_instrument and failed", order, outcome, reservation)
+	}
+	if attempts != 0 || !free {
+		t.Errorf("attempts = %d, no claim, lease or park = %t, want 0 and true", attempts, free)
+	}
+	var occurred time.Time
+	if err := db.QueryRowContext(ctx, `SELECT occurred_at FROM order_facts WHERE fact_id=$1`, factID).Scan(&occurred); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+	if !earlier.IsZero() && !occurred.Equal(earlier) {
+		t.Errorf("order.failed is stored at %s, want the earlier %s", occurred, earlier)
+	}
+	query := url.Values{"organizer_id": {s.OrganizerID.String()}, "idempotency_key": {s.IdempotencyKey}, "include_order_id": {"true"}}
+	want := []string{
+		"GET /internal/operations?" + query.Encode(),
+		"POST /internal/holds/" + s.HoldID.String() + "/release?organizer_id=" + s.OrganizerID.String(),
+		"POST /internal/facts" + factLine(submittedFact{FactID: factID, FactType: "order.failed", Amount: amount, Currency: currency, OccurredAt: occurred}),
+	}
+	peers.mu.Lock()
+	defer peers.mu.Unlock()
+	if !slices.Equal(peers.requests, want) {
+		t.Errorf("requests =\n%s\nwant\n%s", strings.Join(peers.requests, "\n"), strings.Join(want, "\n"))
 	}
 }

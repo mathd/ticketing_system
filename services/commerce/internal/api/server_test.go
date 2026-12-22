@@ -378,7 +378,7 @@ func TestConvertOperationalReplayJudgedByChildLifecycle(t *testing.T) {
 }
 
 // The orders status vocabulary, copied from the CHECK constraint in
-// services/commerce/internal/store/migrations/0005_psp_recovery.sql. Pinned here on
+// services/commerce/internal/store/migrations/0029_invalid_instrument_outcome.sql. Pinned here on
 // purpose: a status added to the constraint without a decision about what checkout tells
 // a buyer whose guarded write lost the race to recovery is the F3 defect returning. The
 // first cut answered only refunded/reconciliation_required and silently told buyers
@@ -391,6 +391,7 @@ func TestClassifyRecoveredCoversTheStatusVocabulary(t *testing.T) {
 		"timeout":                 recoveredTerminal,
 		"refunded":                recoveredTerminal,
 		"reconciliation_required": recoveredReconciling,
+		"invalid_instrument":      recoveredInvalidInstrument,
 		// The terminal outcome is already durable here — RecordTerminalOutcome writes it in
 		// the same statement that sets the status — so calling this payment_unknown would
 		// deny evidence the database holds (ai-review pass 3, P3-2).
