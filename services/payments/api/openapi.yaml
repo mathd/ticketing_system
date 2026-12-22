@@ -83,6 +83,9 @@ paths:
       parameters:
         - {name: organizer_id, in: query, required: true, schema: {type: string, format: uuid}}
         - {name: idempotency_key, in: query, required: true, schema: {type: string, minLength: 1, maxLength: 200}}
+        # Asks for order_id in the answer. An older Commerce reader refuses an unknown member,
+        # so the answer carries it only on request (TKT-586, ADR-090).
+        - {name: include_order_id, in: query, required: false, schema: {type: boolean}}
       responses:
         '200': {description: Operation state, content: {application/json: {schema: {$ref: '#/components/schemas/OperationState'}}}}
         '400': {$ref: '#/components/responses/Error'}
@@ -595,6 +598,10 @@ components:
         # NOT promoted to confirmed evidence.
         confirmed_captured_amount: {type: integer, format: int64}
         confirmed_currency: {type: string, pattern: '^[A-Z]{3}$'}
+        # The order that owns the operation (TKT-586, ADR-032). Present only when
+        # include_order_id=true, and omitted for a row without an owner: one from before
+        # migration 0002.
+        order_id: {type: string, format: uuid}
     RefundLegAbandon:
       # One abandonment request (TKT-525 S2). amount and currency are what the caller expects
       # the leg to hold; payments refuses with 409 when the stored leg differs.

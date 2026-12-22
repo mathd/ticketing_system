@@ -139,6 +139,11 @@ func (s *Server) operation(w http.ResponseWriter, r *http.Request) {
 	// all three on the wire. The response is assembled field by field so that adding one is
 	// a deliberate act (ADR-032 §Provider-neutral evidence reads).
 	out := map[string]any{"resolved": op.Resolved, "occurred_at": op.OccurredAt}
+	// The owner, only on request: an older Commerce reader refuses an unknown member. A row from
+	// before migration 0002 has no owner, and a nil UUID must not stand for one (TKT-586).
+	if r.URL.Query().Get("include_order_id") == "true" && op.OrderID != uuid.Nil {
+		out["order_id"] = op.OrderID
+	}
 	if op.Resolved {
 		out["status"] = op.Status
 		out["fact_id"] = op.FactID

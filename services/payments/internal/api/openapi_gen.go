@@ -235,6 +235,7 @@ type OperationState struct {
 	Currency                *string             `json:"currency,omitempty"`
 	FactId                  *openapi_types.UUID `json:"fact_id,omitempty"`
 	OccurredAt              *time.Time          `json:"occurred_at,omitempty"`
+	OrderId                 *openapi_types.UUID `json:"order_id,omitempty"`
 	Resolved                bool                `json:"resolved"`
 	Status                  *string             `json:"status,omitempty"`
 	StatusReplayDeadlineAt  *time.Time          `json:"status_replay_deadline_at,omitempty"`
@@ -408,6 +409,7 @@ type ChargeParams struct {
 type GetOperationParams struct {
 	OrganizerId    openapi_types.UUID `form:"organizer_id" json:"organizer_id"`
 	IdempotencyKey string             `form:"idempotency_key" json:"idempotency_key"`
+	IncludeOrderId *bool              `form:"include_order_id,omitempty" json:"include_order_id,omitempty"`
 }
 
 // GetOrderSettlementParams defines parameters for GetOrderSettlement.
