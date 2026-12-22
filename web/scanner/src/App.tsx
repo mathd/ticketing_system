@@ -62,6 +62,7 @@ function failureText({ cause, last, count }: CarriedFailure): string {
 
 function App() {
   const storage = useRef(pageStorage).current
+  // oxlint-disable-next-line react/refs -- false positive: storage is the module singleton pageStorage, and nothing writes this ref (TKT-690)
   const [readiness, setReadiness] = useState<StorageReadiness>(storage.state)
   const [payload, setPayload] = useState('')
   const [outcome, setOutcome] = useState<{ result: EntryResult; context: ResultContext } | null>(null)
@@ -100,9 +101,11 @@ function App() {
   const isPairing = (captured: Pairing) => captured.token === deviceTokenRef.current && captured.generation === pairingGeneration.current
   const diagnostic = () => { if (mounted.current) setRecordsRefresh((value) => value + 1) }
   const scanner = useRef<ReturnType<typeof createEntryScanner> | null>(null)
+  // oxlint-disable-next-line react/refs -- false positive: one-time lazy init of the scanner ref; its callbacks read refs only after render (TKT-690)
   if (!scanner.current) scanner.current = createEntryScanner({ storage, pairing,
     publish: (result, context) => { if (mounted.current) flushSync(() => setOutcome({ result, context })) },
     busy: (value) => { submittingRef.current = value; if (mounted.current) setSubmitting(value) }, diagnostic,
+    // oxlint-disable-next-line react/immutability -- false positive: createEntryScanner calls refusalQueued only from an async submit, after syncQueued is initialized (TKT-690)
     refusalQueued: () => { if (mounted.current) void syncQueued() },
     authRefused: (captured) => clearPairing('This device is not paired. Enter its pairing token before admitting anyone.', captured, true),
   })
@@ -224,6 +227,7 @@ function App() {
     const update = (state: StorageReadiness) => {
       setReadiness(state)
       diagnostic()
+      // oxlint-disable-next-line react/immutability -- false positive: this effect runs after render, when endAttempt is initialized (TKT-690)
       if (life.attempt && !applicable(life, life.attempt.store)) endAttempt(life, life.attempt.id)
       if (state.status !== 'ready') {
         stopCamera()
@@ -231,6 +235,7 @@ function App() {
       }
       else {
         void refreshQueued()
+        // oxlint-disable-next-line react/immutability -- false positive: this effect runs after render, when pullRevocations is initialized (TKT-690)
         if (deviceTokenRef.current) void pullRevocations()
       }
     }
@@ -577,6 +582,7 @@ function App() {
     diagnostic()
   }
   const ready = readiness.status === 'ready'
+  // oxlint-disable-next-line react/refs -- false positive: storage is the module singleton pageStorage, and nothing writes this ref (TKT-690)
   const warnings = storage.coordinator.repairWarnings()
   const result = outcome ? presentResult(outcome.result, outcome.context) : null
   return <main className="scanner">
@@ -630,6 +636,7 @@ function App() {
     {warnings.some((warning) => warning.kind === 'write_needs_repair') && <p role="alert">{REPAIR_NEEDED}</p>}
     {warnings.some((warning) => warning.kind === 'cannot_repair') && <p role="alert">{CANNOT_REPAIR}</p>}
     {(!ready || storageFailure || warnings.length > 0) && <button type="button" onClick={() => void retryStorage()} disabled={readiness.status === 'draining'}>Retry storage</button>}
+    {/* oxlint-disable-next-line react/refs -- false positive: storage is the module singleton pageStorage, and nothing writes this ref (TKT-690) */}
     <OccurrenceRecords storage={storage} refresh={recordsRefresh} />
   </main>
 }

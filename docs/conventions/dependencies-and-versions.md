@@ -7,7 +7,8 @@ release**, looked up at implementation time — never assumed from memory. Appli
 TypeScript, Vite, PostgreSQL, Redis, NATS, GitHub Actions, linters, everything. Pinning behind
 latest requires a stated compatibility reason, recorded next to the pin.
 
-Current anchors (update as they move): Go 1.27.5 · Node 26.13.1 · pnpm 12 (pinned via `packageManager`,
+Current anchors (update as they move): Go 1.27.5 · Node 26.15.0 in the web images,
+26.13.1 in CI and `.nvmrc` · pnpm 12 (pinned via `packageManager`,
 which also enforces pnpm's supply-chain `minimumReleaseAge` policy) · PostgreSQL 18.7 · Vite 8 ·
 React 19 · TypeScript `~7.0.2`. Read the manifests and lockfile for exact resolutions.
 PostgreSQL 19 waits for TKT-597. The major upgrade needs `pg_upgrade` or a dump and restore of
@@ -23,7 +24,9 @@ existing volumes, an ADR-007 amendment, and a new check of the PostgreSQL ADR cl
   alias when an `openapi-typescript` release accepts `typescript@7`.
 - **Local Node selection.** Run `nvm use` from the repo to select the Node 26.13.1 release
   pinned in `.nvmrc`.
-- **Node 26 in CI and images.** CI and the web images use Node 26.13.1. Node 25+ has no Corepack.
+- **Node 26 in CI and images.** The web images use Node 26.15.0 since TKT-690. CI and `.nvmrc` stay
+  at 26.13.1: that ticket covers the image pins only. CI unit tests thus run another Node release
+  than the images. Both have ICU 78.3 and CLDR 48.0. Node 25+ has no Corepack.
   The web images install pnpm with npm. CI runs `corepack enable` before `setup-node`, with the
   runner's preinstalled Node; the pnpm shim then runs under Node 26.
 
@@ -44,13 +47,27 @@ existing volumes, an ADR-007 amendment, and a new check of the PostgreSQL ADR cl
   `oapi-codegen` moves. Since TKT-675 the OpenTelemetry OTLP exporters import `cenkalti/backoff/v7`,
   and the `// indirect` requirement is on `backoff/v7`. `backoff/v5` is not in the build list. v7 is
   the newest path. A v6 path exists, but no exporter uses it.
-- **Go module versions and holds (TKT-682, 2026-12-19).** `golang.org/x/net` is at v0.65.0, the
-  latest release, with its companions `golang.org/x/sys` v0.51.0 and `golang.org/x/text` v0.45.0
-  in all eight modules. `golang.org/x/crypto` is held at v0.61.0: v0.62.0 is a new minor release
-  outside the TKT-682 selection. `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`
+- **Go module versions and holds (TKT-682, 2026-12-19; TKT-690, 2026-12-21).** `golang.org/x/net`
+  is at v0.65.0 in the seven modules that declare it (`smoke` does not). Its companions
+  `golang.org/x/sys` v0.51.0 and `golang.org/x/text` v0.45.0 are in all eight modules.
+  `golang.org/x/crypto` is at v0.62.0, the latest release, in the five modules that declare it.
+  Vulnerability check of 2026-12-21: advisories that apply to v0.62.0: none. The sources are the Go
+  vulnerability index (`vuln.go.dev`) and an OSV query. govulncheck v1.10.0 found no vulnerability
+  in the five modules. `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`
   is held at v0.72.0: v0.73.0 adds `url.query` to server spans and does not redact `token`, so a
   storefront span for `/<locale>/account/reset-password?token=...` would export the raw
   password-reset token (TKT-682 finding R1, follow-up TKT-686).
+- **Versions held behind the latest release (TKT-690, 2026-12-21).** Each version below was selected
+  for S-12. A newer release existed on that date.
+    - `astro` 7.5.2 and `@astrojs/node` 11.2.1, not 7.5.3 and 11.2.2. The newer releases were about
+      two hours old when the update was planned. They change client CSS chunking, the middleware CSP
+      and the server bundles. Astro 7.5.2 passed `check` on #644 and the adapter 11.2.1 on #643, each
+      without the other. The two versions together passed `check` on #670.
+    - `oxlint` 1.98.0, not 1.99.0. 1.99.0 is a new minor release, and the ticket allows only a newer
+      patch. 1.98.0 needs seven line suppressions in `web/scanner/src/App.tsx`, each with its reason.
+      TKT-693 removes them.
+    - The Node image 26.15.0, not 26.15.1. The ticket names 26.15.0.
+    - `grafana/otel-lgtm` 0.43.0, not 0.44.0. The ticket names 0.43.0.
 - **kin-openapi v0.154.0 accepts lowercase `t` and `z` in `date-time` (TKT-682).** The `date-time`
   format check follows RFC 3339 §5.6, so the contract validator now accepts `2026-01-02t03:04:05z`.
   The request bodies with `date-time` fields (catalog `POST /performances`, inventory
@@ -59,7 +76,7 @@ existing volumes, an ADR-007 amendment, and a new check of the PostgreSQL ADR cl
   the lowercase form. An otherwise valid, authorized request in that form now passes the
   validator and gets the handler's 400 instead of the validator's 400.
 - **npm comes with the Node image (TKT-596).** The web Dockerfiles install pnpm with the npm bundled
-  in `node:26.13.1-alpine3.24` (npm 11.20.0). npm is not pinned on its own: it moves with the Node
+  in `node:26.15.0-alpine3.24` (npm 11.21.3). npm is not pinned on its own: it moves with the Node
   image pin.
 
 ## Executable dependency pins
