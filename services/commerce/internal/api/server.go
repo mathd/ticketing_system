@@ -1727,6 +1727,12 @@ func (s *Server) checkout(w http.ResponseWriter, r *http.Request) {
 		write(w, 400, map[string]string{"error": "Idempotency-Key required"})
 		return
 	}
+	// Before the replay on purpose: an older order under such a key can share its payment operation
+	// with another order, so checkout gives no stored answer for it (TKT-586).
+	if commercestore.ReservedCheckoutKey(key) {
+		write(w, 400, map[string]string{"error": "Idempotency-Key uses a reserved prefix"})
+		return
+	}
 	var in checkoutRequest
 	if !decode(w, r, &in) {
 		return

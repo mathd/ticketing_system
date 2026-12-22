@@ -88,7 +88,7 @@ func New(db *sql.DB, p Payments) *Service {
 // inlined so the unwind and the settlement cannot drift: if these ever disagree with the
 // handler, the unwind asks payments about an operation that does not exist and reads its
 // absence as proof of safety.
-func ChargeKey(exchangeID uuid.UUID) string { return "exchange-charge:" + exchangeID.String() }
+func ChargeKey(exchangeID uuid.UUID) string { return store.ExchangeChargeKey(exchangeID) }
 func RefundKey(exchangeID uuid.UUID) string { return "exchange-refund:" + exchangeID.String() }
 
 // Evidence asks payments whether this exchange's delta moved any money.

@@ -232,7 +232,7 @@ func TestTheZeroEvidenceValueRefuses(t *testing.T) {
 func TestTheDerivedKeysMatchTheSettlementPath(t *testing.T) {
 	id := uuid.MustParse("22222222-2222-2222-2222-222222222222")
 	if got, want := ChargeKey(id), "exchange-charge:22222222-2222-2222-2222-222222222222"; got != want {
-		t.Errorf("ChargeKey = %q, want %q (api/exchanges.go builds \"exchange-charge:\"+ex.ID)", got, want)
+		t.Errorf("ChargeKey = %q, want %q (api/exchanges.go charges under it)", got, want)
 	}
 	if got, want := RefundKey(id), "exchange-refund:22222222-2222-2222-2222-222222222222"; got != want {
 		t.Errorf("RefundKey = %q, want %q (api/exchanges.go builds \"exchange-refund:\"+ex.ID)", got, want)

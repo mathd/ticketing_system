@@ -5,6 +5,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -242,6 +243,93 @@ func TestRecoveryNeverActsOnAnotherOrdersPayment(t *testing.T) {
 				if op, found, err := peers.LookupOperation(ctx, org, order, key); err != nil || !found || op.Status != "captured" {
 					t.Errorf("own operation after the pass = %+v found=%t err=%v, want captured evidence", op, found, err)
 				}
+			}
+		})
+	}
+}
+
+// TKT-586: a key that Commerce mints for itself can become the Payments charge key of two orders.
+func TestCheckoutRefusesKeysThatCommerceMints(t *testing.T) {
+	const name, email, token = "Minted Key", "minted@example.test", "pm_minted_key"
+	id := uuid.NewString()
+	for _, tc := range []struct {
+		name, header string
+		refused      bool
+		// stored is an older order of the same request under the same key.
+		stored string
+	}{
+		{name: "exchange charge key", header: "exchange-charge:" + id, refused: true},
+		{name: "replacement order key", header: "exchange:" + id, refused: true},
+		{name: "partner order key", header: "partner:" + id, refused: true},
+		{name: "bare prefix", header: "partner:", refused: true},
+		{name: "leading space", header: " exchange-charge:" + id, refused: true},
+		{name: "replay of a completed order", header: "exchange-charge:replay-" + id, refused: true,
+			stored: `status='completed', guest_order_ref=gen_random_uuid()`},
+		{name: "replay of a parked order", header: "exchange-charge:replay-" + id, refused: true,
+			stored: `status='reconciliation_required', recovery_parked_at=now()`},
+		{name: "another case", header: "Exchange-Charge:" + id},
+		{name: "prefix inside the key", header: "my-exchange:" + id},
+		{name: "ordinary key", header: id},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, ctx := exchangeAPIDB(t)
+			org, reservation := seedCheckoutable(t, db, ctx)
+			if tc.stored != "" {
+				fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s\n%s\n%s\n%s", reservation, name, email, token))))
+				order := uuid.NewSHA1(uuid.NameSpaceOID, []byte("order:"+org.String()+":"+tc.header))
+				if _, err := db.ExecContext(ctx, `INSERT INTO orders(id,reservation_id,status,idempotency_key,request_fingerprint)
+					VALUES($1,$2,'created',$3,$4)`, order, reservation, tc.header, fingerprint); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.ExecContext(ctx, `UPDATE orders SET `+tc.stored+` WHERE id=$1`, order); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stored := func() (n int, rows string) {
+				t.Helper()
+				if err := db.QueryRowContext(ctx, `SELECT count(*), coalesce(json_agg(o)::text,'') FROM orders o WHERE reservation_id=$1`, reservation).Scan(&n, &rows); err != nil {
+					t.Fatal(err)
+				}
+				return n, rows
+			}
+			orders, before := stored()
+
+			peer := newCountingStub(t, func(c *countingStub, w http.ResponseWriter, _ *http.Request) {
+				c.hit("calls")
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{}`))
+			})
+			srv := newTestServer(db, http.DefaultClient, "", peer.server.URL, peer.server.URL, "tok")
+			req := httptest.NewRequest(http.MethodPost, "/orders", strings.NewReader(fmt.Sprintf(
+				`{"reservation_id":%q,"name":%q,"email":%q,"payment_token":%q}`, reservation, name, email, token)))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", tc.header)
+			rec := httptest.NewRecorder()
+			srv.Router(nil, true).ServeHTTP(rec, req)
+
+			if !tc.refused {
+				var key string
+				if err := db.QueryRowContext(ctx, `SELECT idempotency_key FROM orders WHERE reservation_id=$1`, reservation).Scan(&key); err != nil {
+					t.Fatalf("checkout = %d %s, stored order: %v", rec.Code, rec.Body.String(), err)
+				}
+				if rec.Code != http.StatusOK || key != tc.header {
+					t.Fatalf("checkout = %d %s, stored key %q; want 200 and %q", rec.Code, rec.Body.String(), key, tc.header)
+				}
+				return
+			}
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("status = %d, want 400", rec.Code)
+			}
+			if got, want := strings.TrimSpace(rec.Body.String()), `{"error":"Idempotency-Key uses a reserved prefix"}`; got != want {
+				t.Errorf("body = %s, want %s", got, want)
+			}
+			if got := peer.count("calls"); got != 0 {
+				t.Errorf("peer calls = %d, want 0", got)
+			}
+			if n, after := stored(); n != orders {
+				t.Errorf("orders = %d, want %d", n, orders)
+			} else if after != before {
+				t.Errorf("stored order = %s, want %s", after, before)
 			}
 		})
 	}

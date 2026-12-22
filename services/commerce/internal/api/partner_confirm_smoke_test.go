@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -386,5 +387,50 @@ func TestPartnerConfirmRefusesACommissionNamingAnotherReseller(t *testing.T) {
 	}
 	if orders != 0 {
 		t.Fatalf("orders created = %d, want 0: the refusal must land before the order", orders)
+	}
+}
+
+// TKT-586: checkout refuses the prefixes of the minted keys, and the partner confirm does not. It
+// derives its own key from the raw one, so a raw key with a reserved prefix is harmless.
+func TestPartnerConfirmDerivesItsKeyFromAReservedRawKey(t *testing.T) {
+	db, ctx := exchangeAPIDB(t)
+	peer := newCountingStub(t, func(c *countingStub, w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/internal/charges") {
+			c.keepHeaders("charge", r)
+			_, _ = fmt.Fprintf(w, `{"status":"captured","fact_id":%q}`, uuid.New())
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	})
+	srv := newTestServer(db, http.DefaultClient, "", peer.server.URL, peer.server.URL, "tok")
+	org, reseller, channel := uuid.New(), uuid.New(), "reseller-minted"
+	reservation := seedPartnerReservationFixture(t, db, ctx, org, reseller, &channel, nil,
+		sampleCommissionSnapshot(channel, reseller, 10000, fmt.Sprintf("reseller:%s", reseller)))
+
+	raw := "exchange-charge:" + uuid.NewString()
+	req := httptest.NewRequest(http.MethodPost, "/partners/orders", strings.NewReader(fmt.Sprintf(
+		`{"reservation_id":%q,"name":"Buyer","email":"buyer@example.test","payment_token":"tok"}`, reservation)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", raw)
+	req = req.WithContext(context.WithValue(req.Context(), partnerScopeKey{}, &partnerScope{
+		CredentialID: uuid.New(), ResellerID: reseller, OrganizerID: org, ChannelCode: channel}))
+	rec := httptest.NewRecorder()
+	srv.partnerConfirm(rec, req)
+
+	var stored string
+	if err := db.QueryRowContext(ctx, `SELECT idempotency_key FROM orders WHERE reservation_id=$1`, reservation).Scan(&stored); err != nil {
+		t.Fatalf("confirm = %d %s, stored order: %v", rec.Code, rec.Body.String(), err)
+	}
+	want := fmt.Sprintf("partner:%s:%s:%x", org, reseller, sha256.Sum256([]byte(raw)))
+	if stored != want {
+		t.Errorf("stored key = %q, want %q", stored, want)
+	}
+	charges := peer.headersOf("charge")
+	if len(charges) != 1 {
+		t.Fatalf("confirm = %d %s, charges = %d, want 1", rec.Code, rec.Body.String(), len(charges))
+	}
+	if got := charges[0].Get("Idempotency-Key"); got != want {
+		t.Errorf("charge key = %q, want %q", got, want)
 	}
 }
