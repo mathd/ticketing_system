@@ -552,8 +552,15 @@ func exchangeStackFor(t *testing.T, db *sql.DB, f exchangeFixture, policy *stubP
 			// under one key is answered from the record and never reaches the PSP.
 			c.hit("charge-submissions")
 			c.noteChargeToken(bodyField(r, "payment_token"))
-			if c.bindCharge(r.Header.Get("Idempotency-Key"), bodyField(r, "order_id")) == 1 {
+			key, order := r.Header.Get("Idempotency-Key"), bodyField(r, "order_id")
+			if c.bindCharge(key, order) == 1 {
 				c.hit("charge-movements")
+			}
+			// The order is part of the request fingerprint in Payments.
+			if c.chargeOwner(key) != order {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error":"idempotency key reused with different request"}`))
+				return
 			}
 			if c.onCharge != nil {
 				c.onCharge()
@@ -900,23 +907,26 @@ func TestBasisResumeSkipsAdmissionUnlessPaymentsProvesNoMovement(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name string
-		// unit is the price of the target, and leg the money call that the resume then makes.
+		// unit is the price of the target, leg the money call that the resume then makes, and code
+		// its answer.
 		unit int64
 		leg  string
+		code int
 		// use installs the evidence for the resume and returns the number of lookups made.
 		use func(t *testing.T, s *exchangeStack, policy *stubPolicy, f exchangeFixture) (lookups func() int)
 	}{
-		{"present", 500, "refund-submissions", stubbed(exchangeunwind.Present)},
-		{"indeterminate", 500, "refund-submissions", stubbed(exchangeunwind.Indeterminate)},
+		{"present", 500, "refund-submissions", http.StatusOK, stubbed(exchangeunwind.Present)},
+		{"indeterminate", 500, "refund-submissions", http.StatusOK, stubbed(exchangeunwind.Indeterminate)},
 		// TKT-694. The production evidence client, asked through a route that does not exist.
-		{"generic 404", 500, "refund-submissions", func(_ *testing.T, s *exchangeStack, policy *stubPolicy, f exchangeFixture) func() int {
+		{"generic 404", 500, "refund-submissions", http.StatusOK, func(_ *testing.T, s *exchangeStack, policy *stubPolicy, f exchangeFixture) func() int {
 			policy.unroutedRefundKey.Store(exchangeunwind.RefundKey(commercestore.ExchangeID(f.organizer, key)))
 			s.server.moneyEvidence = NewMoneyEvidence(exchangeunwind.NewHTTPPayments(s.payments.server.URL, s.token, 5*time.Second))
 			return func() int { return s.payments.count("unrouted-refund-leg-reads") }
 		}},
 		// TKT-586. Payments holds a capture under this exchange's charge key that belongs to
-		// another order. It does not prove a movement here, and it does not prove none.
-		{"another order's capture", 1500, "charge-submissions", func(t *testing.T, s *exchangeStack, _ *stubPolicy, f exchangeFixture) func() int {
+		// another order. It does not prove a movement here, and it does not prove none. The resume
+		// goes on to the charge, and Payments refuses it there.
+		{"another order's capture", 1500, "charge-submissions", http.StatusBadGateway, func(t *testing.T, s *exchangeStack, _ *stubPolicy, f exchangeFixture) func() int {
 			evidence := NewMoneyEvidence(exchangeunwind.NewHTTPPayments(s.payments.server.URL, s.token, 5*time.Second))
 			exchange := commercestore.ExchangeID(f.organizer, key)
 			chargeKey := exchangeunwind.ChargeKey(exchange)
@@ -952,8 +962,8 @@ func TestBasisResumeSkipsAdmissionUnlessPaymentsProvesNoMovement(t *testing.T) {
 			policy.finalizeFails.Store(false)
 			policy.admissionBody.Store(`{"admitted":true,"issued_count":2}`)
 
-			if code, out := s.exchange(t, f, key); code != http.StatusOK {
-				t.Fatalf("resume with %s evidence = %d %v, want 200", tc.name, code, out)
+			if code, out := s.exchange(t, f, key); code != tc.code {
+				t.Fatalf("resume with %s evidence = %d %v, want %d", tc.name, code, out, tc.code)
 			}
 			if got := lookups(); got != 1 {
 				t.Fatalf("evidence calls = %d, want 1 for the resume", got)
@@ -963,6 +973,11 @@ func TestBasisResumeSkipsAdmissionUnlessPaymentsProvesNoMovement(t *testing.T) {
 			}
 			if s.inventory.count("finalize") != 1 || s.payments.count(tc.leg) != 1 {
 				t.Fatalf("resume did not proceed: finalize=%d %s=%d", s.inventory.count("finalize"), tc.leg, s.payments.count(tc.leg))
+			}
+			completed := tc.code == http.StatusOK
+			settled, _, _, _, _ := s.exchangeRow(t, ctx, f.organizer, key)
+			if confirmed := s.inventory.count("confirm") == 1; settled != completed || confirmed != completed {
+				t.Fatalf("settled = %t, target confirmed = %t, want both %t", settled, confirmed, completed)
 			}
 		})
 	}

@@ -48,9 +48,19 @@ func seedPartnerReservationFixture(t *testing.T, db *sql.DB, ctx context.Context
 	}
 
 	t.Cleanup(func() {
-		_, _ = db.Exec(`DELETE FROM order_facts WHERE organizer_id=$1`, orgID)
-		_, _ = db.Exec(`DELETE FROM orders WHERE reservation_id=$1`, resID)
-		_, _ = db.Exec(`DELETE FROM reservations WHERE id=$1`, resID)
+		for _, del := range []struct {
+			query string
+			id    uuid.UUID
+		}{
+			{`DELETE FROM order_facts WHERE organizer_id=$1`, orgID},
+			{`DELETE FROM completion_outbox WHERE order_id IN (SELECT id FROM orders WHERE reservation_id=$1)`, resID},
+			{`DELETE FROM orders WHERE reservation_id=$1`, resID},
+			{`DELETE FROM reservations WHERE id=$1`, resID},
+		} {
+			if _, err := db.Exec(del.query, del.id); err != nil {
+				t.Errorf("clean up the partner reservation: %v", err)
+			}
+		}
 	})
 
 	return resID
@@ -418,9 +428,16 @@ func TestPartnerConfirmDerivesItsKeyFromAReservedRawKey(t *testing.T) {
 	rec := httptest.NewRecorder()
 	srv.partnerConfirm(rec, req)
 
-	var stored string
-	if err := db.QueryRowContext(ctx, `SELECT idempotency_key FROM orders WHERE reservation_id=$1`, reservation).Scan(&stored); err != nil {
+	var order, stored string
+	if err := db.QueryRowContext(ctx, `SELECT id, idempotency_key FROM orders WHERE reservation_id=$1`, reservation).Scan(&order, &stored); err != nil {
 		t.Fatalf("confirm = %d %s, stored order: %v", rec.Code, rec.Body.String(), err)
+	}
+	var answer struct {
+		OrderID string `json:"order_id"`
+		Status  string `json:"status"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil || rec.Code != http.StatusOK || answer.Status != "completed" || answer.OrderID != order {
+		t.Errorf("confirm = %d %s, want 200 and completed for order %s; err = %v", rec.Code, rec.Body.String(), order, err)
 	}
 	want := fmt.Sprintf("partner:%s:%s:%x", org, reseller, sha256.Sum256([]byte(raw)))
 	if stored != want {

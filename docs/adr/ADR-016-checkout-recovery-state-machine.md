@@ -1074,7 +1074,8 @@ its own key and keeps the replay rules of the TKT-145 and TKT-319 amendments.
 - A `reconciliation_required` pass makes one more call. The longest chain from that state is five external calls,
   inside `MaxCallsPerOrder`.
 - During a Payments outage, an order that waits for its release keeps its seats until the read succeeds.
-- A mismatched order keeps a live hold until a person acts. No command releases it (TKT-700).
+- Parking makes no Inventory call. A `finalizing` claim of a mismatched order keeps its seats until a person acts,
+  and no command releases it (TKT-700). A `held` claim, from a crash before the finalize, can still expire.
 - Older orders are not repaired. The [runbook](../runbooks/order-recovery.md#payment-operation-of-another-order-tkt-586)
   has the query for the candidates and the operator procedure.
 - The adversary is the honest writer and a client that chooses its key. A writer with access to either database can

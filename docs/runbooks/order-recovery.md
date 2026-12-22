@@ -56,9 +56,14 @@ happens to a `reconciliation_required` order with its own operation depends on t
 - anything else → the shared provider-status decision table (voids release, refunded finishes,
   unknown retries).
 
-Two parked shapes have no owner check. A `release_pending` order with
-`terminal_outcome=not_attempted` finishes its release: the runner recorded that outcome because Payments
-had no operation. A paid `confirmation_pending` order completes: its own charge succeeded.
+Two parked shapes have no owner check:
+
+- A `release_pending` order with `terminal_outcome=not_attempted` retries its release. The runner recorded
+  that outcome because Payments had no operation. If Inventory answers that the claim is confirmed, the
+  order parks for reconciliation.
+- A paid `confirmation_pending` order retries its confirmation. Its own charge succeeded. If Inventory
+  answers that the claim is gone, the runner queues the order for compensation and can refund it in the
+  same pass.
 
 That ordering is the runner's and predates these commands — any unparked `reconciliation_required`
 row reaches it, and migration 0005's backfill created a population of them — but it is what an
@@ -121,8 +126,8 @@ this order names a payment operation that Payments stored for a different order 
 - **The money belongs to the other order.** Do not refund or void under this key for the parked order.
   The Payments endpoints act by organizer and key, and do not check the owner.
 - **The park does nothing to the seats.** Recovery makes no Inventory call, so the claim keeps the state
-  that it has. A live hold stays held, and no command releases it (TKT-700). A hold that expired or was
-  released stays gone.
+  that it has. A `finalizing` claim does not expire: it keeps its seats, and no command releases it
+  (TKT-700). A `held` claim can still expire. A claim that expired or was released stays gone.
 - **`unpark-order` does not help.** The owner of an operation never changes, so the next pass parks the
   order again with the same text.
 
