@@ -25,6 +25,7 @@ import (
 	"ticketing/services/access/internal/ticket"
 	"ticketing/shared/domainevent"
 	"ticketing/shared/durableconsumer"
+	"ticketing/shared/httpx"
 )
 
 const (
@@ -302,11 +303,19 @@ func (c *Consumer) switchEntitlement(ctx context.Context, e exchanged) error {
 	return c.st.SwitchExchange(ctx, in)
 }
 
+// maxCallbackAnswerBytes bounds Commerce's answer to the switch callback, which is three short
+// fields.
+const maxCallbackAnswerBytes = 64 << 10
+
 // notifySwitched tells commerce the switch COMMITTED, which is what lets it return the old
 // capacity (ADR-038 §1). Called only after SwitchExchange returns: capacity freed while the
 // old tickets still admit is the one ordering that oversells, and this call is the evidence
 // that ordering was honoured. Commerce owns the return itself — access has no authority
 // over the source hold and should not acquire any.
+//
+// Only Commerce's own complete 200 acknowledges the switch (ADR-090). A copy of the client
+// carries the redirect rule, because the shared client's other users keep their own. A redirect
+// target gets no request and no token, and the 3xx fails the status test below.
 func (c *Consumer) notifySwitched(ctx context.Context, e exchanged) error {
 	body, err := json.Marshal(map[string]any{"organizer_id": e.Data.OrganizerID})
 	if err != nil {
@@ -319,11 +328,16 @@ func (c *Consumer) notifySwitched(ctx context.Context, e exchanged) error {
 	}
 	req.Header.Set("X-Internal-Token", c.token)
 	req.Header.Set("Content-Type", "application/json")
-	res, err := c.client.Do(req)
+	direct := *c.client
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := direct.Do(req)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = res.Body.Close() }()
+	if _, err := httpx.ReadResponseBody(res.Body, maxCallbackAnswerBytes); err != nil {
+		return fmt.Errorf("commerce exchange switch callback: read answer: %w", err)
+	}
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("commerce exchange switch callback: %d", res.StatusCode)
 	}
