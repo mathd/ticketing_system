@@ -53,7 +53,8 @@ func (p HTTPPayments) reader() peerevidence.Reader {
 //     binding deleted. It answers Indeterminate, and the operator sees why.
 //   - captured before payments stored the amount → Indeterminate, for the same reason: the
 //     status alone is not capture evidence.
-//   - bound but UNRESOLVED → payments does not know either. Indeterminate.
+//   - bound but UNRESOLVED, without capture evidence → payments does not know either.
+//     Indeterminate.
 func (p HTTPPayments) LookupChargeOperation(ctx context.Context, org uuid.UUID, key string) (MoneyEvidence, error) {
 	op, err := p.reader().Operation(ctx, org, key)
 	switch {

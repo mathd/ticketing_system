@@ -97,7 +97,7 @@ func TestOperationReadsOnlyProducerAnswers(t *testing.T) {
 		absenceRule      = "HTTP 404 is not the endpoint's own absence answer"
 		shapeRule        = "the body is not one object of the declared shape"
 		bindRule         = "no bind time"
-		factRule         = "a resolved operation has no fact id"
+		factRule         = "a resolved operation has no valid fact id"
 		statusRule       = "a resolved operation has no known status"
 		unresolvedRule   = "an unresolved operation has a status or a fact id"
 		deadlineRule     = "the status-replay deadline is not after the bind time"
@@ -127,6 +127,8 @@ func TestOperationReadsOnlyProducerAnswers(t *testing.T) {
 		{"zero bind time", 200, `{"resolved":false,"occurred_at":"0001-01-01T00:00:00Z"}`, bindRule},
 		{"declined without a fact id", 200, resolved + `,"status":"declined"}`, factRule},
 		{"declined with the nil fact id", 200, resolved + `,"status":"declined","fact_id":"00000000-0000-0000-0000-000000000000"}`, factRule},
+		{"declined with a character around the fact id", 200, resolved + `,"status":"declined","fact_id":"X7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11Y"}`, factRule},
+		{"declined with an uppercase fact id", 200, resolved + `,"status":"declined","fact_id":"7F1C1F3E-8F53-4B0C-9A51-0F8F0B2F5E11"}`, factRule},
 		{"unknown status", 200, resolved + fact + `,"status":"succeeded"}`, statusRule},
 		{"resolved without a status", 200, resolved + fact + `}`, statusRule},
 		{"unresolved with a status", 200, bound + `,"status":"captured"}`, unresolvedRule},

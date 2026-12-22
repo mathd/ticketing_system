@@ -159,11 +159,19 @@ func money(amount member[int64], currency member[string]) *Money {
 	return &Money{Amount: amount.Value, Currency: currency.Value}
 }
 
+// wireUUID reports that s is a UUID as Payments writes one: 36 lowercase characters, and not nil.
+// Decoding into a uuid.UUID is not that check. It accepts other forms, and it ignores the first and
+// the last character of any 38.
+func wireUUID(s string) bool {
+	id, _ := uuid.Parse(s)
+	return id != uuid.Nil && id.String() == s
+}
+
 type operationBody struct {
 	Resolved               member[bool]      `json:"resolved"`
 	OccurredAt             member[time.Time] `json:"occurred_at"`
 	Status                 member[string]    `json:"status"`
-	FactID                 member[uuid.UUID] `json:"fact_id"`
+	FactID                 member[string]    `json:"fact_id"`
 	CapturedAmount         member[int64]     `json:"captured_amount"`
 	Currency               member[string]    `json:"currency"`
 	ConfirmedAmount        member[int64]     `json:"confirmed_captured_amount"`
@@ -179,8 +187,8 @@ func (b operationBody) refusal() string {
 		return "no resolved member"
 	case b.OccurredAt.Value.IsZero():
 		return "no bind time"
-	case resolved && b.FactID.Value == uuid.Nil:
-		return "a resolved operation has no fact id"
+	case resolved && !wireUUID(b.FactID.Value):
+		return "a resolved operation has no valid fact id"
 	case resolved && b.Status.Value != "captured" && b.Status.Value != "declined" && b.Status.Value != "timeout":
 		return "a resolved operation has no known status"
 	case !resolved && (b.Status.Set || b.FactID.Set):

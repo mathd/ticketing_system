@@ -558,7 +558,7 @@ func exchangeStackFor(t *testing.T, db *sql.DB, f exchangeFixture, policy *stubP
 		// wrong reason and could never detect an implementation that consults the wrong
 		// endpoint; a stub that 200'd everything would refuse every unwind and pass COS 1
 		// for the wrong reason too. Answering from the record is what makes both directions
-		// falsifiable.
+		// falsifiable. The one exception is policy.unroutedRefundKey, a deliberate routing fault.
 		case strings.HasSuffix(r.URL.Path, "/internal/operations"):
 			c.hit("operations-reads")
 			if c.count("charge-key:"+r.URL.Query().Get("idempotency_key")) == 0 {

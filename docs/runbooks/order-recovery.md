@@ -69,10 +69,13 @@ money moved in that pass. The rest of the text names the cause:
   `the body is not one object of the declared shape` or `upstream response body too large`: a router,
   a proxy or a wrong `PAYMENTS_URL` probably answered. Correct the route.
 - `unexpected HTTP status`: a 5xx is a Payments or a proxy fault, and a 401 is a credential fault.
-- `no complete answer` or `the answer is cut`: Payments was not reachable, or the connection closed.
+- `no complete answer`: the request or its answer failed. Payments was not reachable, the request
+  timed out or was cancelled, or a redirect had a malformed `Location`, which is a routing fault.
+- `the answer is cut`: the connection closed before the end of the answer.
 - Any other text names a rule that the Payments record breaks. Read the record before you unpark.
-  `the capture evidence is not a valid money pair` can be a capture that Payments bound before it
-  stored currencies. On a retained Payments database, this optional read-only query counts them:
+  `the capture evidence is not a valid money pair` can be an operation that has the provider state
+  `captured` and no stored currency. On a retained Payments database, this optional read-only query
+  counts those operations:
 
   ```sql
   SELECT count(*) FROM payment_operations WHERE provider_state='captured' AND request_currency IS NULL;

@@ -102,14 +102,19 @@ journal submission and the Access switch callback. TKT-694 delivers rule 7, and 
 - **Negative:**
     - A peer that must move behind a redirect needs a new configured URL first.
     - The rules exist in two copies, one in Commerce and one in Access.
-    - A routing fault on the operation read parks stuck orders and keeps their seats. Before, recovery
-      released them.
+    - A 404 without the exact absence body on the operation read parks a stuck paid order and keeps its
+      seats. Before, recovery released them.
     - A generic 404 no longer starts the second admission read of an exchange resume.
       [ADR-039](./ADR-039-exchange-settles-the-difference.md) requires a resume for an inconclusive
       answer, so a charge or a refund can settle before Access refuses the switch of an admitted
-      source.
-    - Payments answers an empty currency for a capture that it bound before it stored currencies. The
-      reader refuses that answer, and the order parks.
+      source. The refusal does not undo the settlement. The
+      [abandonment](../runbooks/order-recovery.md#settled-exchange-without-a-ticket-switch-tkt-498)
+      refunds the delta of an upgrade. For a downgrade, the buyer keeps the refund and the platform
+      writes off the delta.
+    - Payments answers an empty currency for an operation that has `provider_state='captured'` and no
+      `request_currency`. The reader refuses that answer, and the order parks. An older resolved
+      capture has no provider state either. Payments then omits the money pair, and the reader accepts
+      the answer.
 
 ### Limits
 
@@ -118,7 +123,8 @@ journal submission and the Access switch callback. TKT-694 delivers rule 7, and 
   secret does not look like a public call.
 - Without a Payments credential, `peercred.NewTokens` uses the internal one. Only the startup check in
   `cmd/commerce` (`credentialsAreDistinct`) makes the production credentials distinct.
-- The exact 404 body does not prove which service answered.
+- The exact 404 body does not prove which service answered. When `PAYMENTS_URL` names another
+  Payments instance, that instance gives a valid absence, and recovery still releases the seats.
 - When Go cannot parse the `Location` of a 3xx, the caller gets Go's own transport error, not an
   `exactcall.RedirectError`. No request goes to a target, but the error text quotes the `Location`
   value, and recovery can store that text in `recovery_last_error`. The evidence reads of rule 7 are
