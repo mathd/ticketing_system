@@ -18,6 +18,12 @@ the unwind fixture proves. The operational section states when the command calls
 **Amended by TKT-607 (2026-11-23)** — *§3 and the operational routing check only.* §3 records
 the shipped client's evidence checks and their limits.
 
+**Amended by TKT-694 (2026-12-22)** — *§3 and the operational section only.* The unwind reads both
+evidence endpoints through the strict reader of
+[ADR-090](./ADR-090-commerce-peer-calls-named-credential-direct-answer.md) rule 7. Only the
+endpoint's exact 404 body is absence, and a redirect is refused. The command checks its three
+settings before it opens the database.
+
 Closes the gap [ADR-039](./ADR-039-exchange-settles-the-difference.md) leaves open and that
 TKT-167's adversarial review found and pinned. Inherits ADR-039's exchange lifecycle,
 [ADR-021](./ADR-021-ticket-lifecycle-trail-integrity.md)'s adversary language,
@@ -107,15 +113,15 @@ to establish absence. Every other result refuses the unwind. Commerce reports co
 movement and inconclusive evidence separately. If the basis is missing or the delta is zero,
 Commerce uses local evidence after the configuration checks.
 
-At `1f3dd231`, the client uses Go's default redirect policy. A followed redirect can pass
-`X-Internal-Token` to the next address. This follows from Go's header policy. TKT-589 tracks the
-client fix. The client accepts any final 404 by status on both lookups. It decodes the body only
-on 200 and checks that it contains one JSON value. Malformed JSON or trailing content on a 200
-makes the result inconclusive. A charge response without capture evidence and a bound refund leg
-also leave the result inconclusive.
+A 404 is absence only with the exact body of its endpoint: `{"error":"operation not found"}` for a
+charge and `{"error":"refund leg not found"}` for a refund leg. The client does not follow a
+redirect, so the target gets no request and no credential. A 404 with any other body, a redirect,
+an incomplete answer and an answer that Payments cannot write are inconclusive. A charge without
+capture evidence and a bound refund leg are also inconclusive.
 
-`unwind-exchange` checks only that `PAYMENTS_URL` is set. A wrong base path can return 404 for
-every lookup. The client treats each of those answers as absence. Use the
+`unwind-exchange` refuses a `PAYMENTS_URL` that is not an absolute base URL, a Payments credential
+that is not valid, and an empty `DATABASE_URL`. The exact body does not prove which service
+answered. A `PAYMENTS_URL` that names another Payments instance gives a valid absence. Use the
 [routing check in the runbook](../runbooks/order-recovery.md#wedged-exchange-operator-unwind)
 before an unwind that calls Payments.
 
@@ -283,9 +289,10 @@ Migration `0024` runs out-of-band via commerce's `migrate` subcommand (ADR-022).
 needs `DATABASE_URL`, `PAYMENTS_URL` and the dedicated `PAYMENTS_INTERNAL_TOKEN`. It reads the token
 with `runtimecfg.PaymentsTokenFromEnv`, the validator payments uses: at least 32 bytes, different
 from `INTERNAL_SERVICE_TOKEN`, and no fallback to the shared token. Payments refuses the shared
-token, so the fallback could only send a credential that payments rejects. The command checks that
-`PAYMENTS_URL` is present and validates the token at startup, before it opens the database, because
-its no-basis and zero-delta branches change Commerce without a payments request. The command calls
+token, so the fallback could only send a credential that payments rejects. The command checks
+`PAYMENTS_URL` (an absolute `http` or `https` base URL, with no query and no fragment), the token
+and `DATABASE_URL` (not empty) at startup, before it opens the database, because its no-basis and
+zero-delta branches change Commerce without a payments request. The command calls
 Payments only for an exchange with a recorded nonzero delta. For a missing basis or a zero delta, it
 uses local evidence (`Service.Evidence` in `services/commerce/internal/exchangeunwind/service.go`),
 so a Payments outage does not block those two cases.

@@ -21,6 +21,9 @@ tracks after the read.
 abandonment and Access admission callers now send through `exactcall`, so they are no longer an
 open instance.
 
+**Amended by TKT-694 (2026-12-22)** — *the known exceptions list only.* The Commerce exchange unwind
+client no longer follows redirects, so it is no longer an open instance.
+
 ## Context
 
 The Back Office server calls Catalog, Commerce, Inventory and Access. Some calls go through the
@@ -164,7 +167,6 @@ These instances of the same class are outside this rule and have their own ticke
 
 - Storefront server calls that send the customer assertion: TKT-603.
 - The Payments Go Stripe adapter's exact-decoding gap: TKT-604.
-- TKT-589 tracks the Commerce exchange unwind client that still follows redirects.
 
 ## Consequences
 
