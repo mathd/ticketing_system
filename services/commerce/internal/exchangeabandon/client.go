@@ -8,11 +8,11 @@ package exchangeabandon
 // content, and no null member. The client also refuses an answer that its producer cannot write
 // (the endpoint contract in services/payments/api/openapi.yaml and its handlers). An answer that
 // fails either rule is ErrUnavailable, never a verdict. A 404 is absence only when it is the
-// endpoint's own "not found" object, and a redirect is never followed. The HTTP mechanics follow
-// exchangeunwind and refundoutcome, whose rules came from review there.
+// endpoint's own "not found" object, and a redirect is never followed. The HTTP mechanics are
+// exactcall's (TKT-600): one credentialed request, a 3xx refused before its body is read, a
+// 64 KiB body ceiling, and the exact decode.
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -20,7 +20,6 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -29,8 +28,8 @@ import (
 	"github.com/google/uuid"
 
 	"ticketing/services/commerce/internal/accessadmission"
+	"ticketing/services/commerce/internal/exactcall"
 	"ticketing/services/commerce/internal/store"
-	"ticketing/shared/httpx"
 )
 
 // maxAnswerBytes bounds each response. Every answer here is a handful of short fields.
@@ -88,47 +87,37 @@ func (t traceTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return t.base.RoundTrip(r)
 }
 
-// send performs one request with the credential its caller names.
+// send performs one request through exactcall.Send, with the peer and the credential that its
+// caller names and h's client (its Timeout and Transport included).
 //
-// It never follows a redirect: the 3xx answer is returned as it is, so every method reads it as
-// an unresolved answer, and the redirect target receives no request and no credential. The rule
-// is applied to a copy of the client on each call, so an HTTP built without NewHTTP keeps it.
-func (h HTTP) send(ctx context.Context, method, u, token string, in any) (int, []byte, error) {
-	var body io.Reader
+// It never follows a redirect: a 3xx answer is an error that names the peer and the status, and
+// its body is not read. A 3xx whose Location cannot be parsed is a transport error from Client.Do
+// instead. Every method reads both as an unresolved answer. The redirect target receives no
+// request and no credential. The request body is encoded with encoding/json v1, so the wire bytes
+// do not change.
+func (h HTTP) send(ctx context.Context, peer, method, u, credential string, in any) (int, []byte, error) {
+	var payload []byte
 	if in != nil {
 		raw, err := json.Marshal(in)
 		if err != nil {
 			return 0, nil, err
 		}
-		body = bytes.NewReader(raw)
+		payload = raw
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u, body)
-	if err != nil {
-		return 0, nil, err
-	}
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	req.Header.Set("X-Internal-Token", token)
-	client := *h.Client
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := httpx.ReadResponseBody(resp.Body, maxAnswerBytes)
-	return resp.StatusCode, raw, err
+	return exactcall.Send(ctx, h.Client, exactcall.Request{
+		Peer: peer, Method: method, URL: u, Credential: credential,
+		JSONBody: payload, MaxBody: maxAnswerBytes,
+	})
 }
 
 // payments calls payments with the payments credential.
 func (h HTTP) payments(ctx context.Context, method, u string, in any) (int, []byte, error) {
-	return h.send(ctx, method, u, h.PaymentsToken, in)
+	return h.send(ctx, "payments", method, u, h.PaymentsToken, in)
 }
 
-// internal calls Access or inventory with the internal token.
-func (h HTTP) internal(ctx context.Context, method, u string, in any) (int, []byte, error) {
-	return h.send(ctx, method, u, h.InternalToken, in)
+// inventory calls inventory with the internal token. Access goes through accessadmission.NewCaller.
+func (h HTTP) inventory(ctx context.Context, method, u string, in any) (int, []byte, error) {
+	return h.send(ctx, "inventory", method, u, h.InternalToken, in)
 }
 
 // absent reports payments' own 404 for a missing record: exactly the JSON object
@@ -141,15 +130,16 @@ func absent(raw []byte, message string) bool {
 	return decodeExact(raw, &body) == nil && body.Error != nil && *body.Error == message
 }
 
-// decodeExact accepts exactly one object of out's shape: member names matched exactly, no
-// unknown or duplicate member (escaped spellings included) and no trailing content. It decodes
-// every evidence object here (R2-3, RA2-4, R3-1). The v1 decoder matched names without regard to
-// case, so `resolved` and `Resolved` were two values for one field and the last one won.
+// decodeExact decodes through exactcall.Decode: exactly one object of out's shape, member names
+// matched exactly, no unknown or duplicate member (escaped spellings included) and no trailing
+// content. It decodes every evidence object here (R2-3, RA2-4, R3-1). The v1 decoder matched
+// names without regard to case, so `resolved` and `Resolved` were two values for one field and
+// the last one won.
 //
 // A required field is a pointer, so an absent or null member is nil and the caller refuses it.
 // A member the producer may omit is an optional, which refuses an explicit null.
 func decodeExact(raw []byte, out any) error {
-	if err := jsonv2.Unmarshal(raw, out, jsonv2.RejectUnknownMembers(true)); err != nil {
+	if err := exactcall.Decode(raw, out); err != nil {
 		return fmt.Errorf("%w: decode: %v", ErrUnavailable, err)
 	}
 	return nil
@@ -395,7 +385,7 @@ func isEntryHash(s string) bool {
 // id. 4xx is inventory's conclusive refusal; everything else that is not a decoded 200 is
 // ErrUnavailable, and the same receipt id replays.
 func (h HTTP) ReturnCapacity(ctx context.Context, org, hold, receipt uuid.UUID, quantity int32) (CapacityReturn, error) {
-	code, raw, err := h.internal(ctx, http.MethodPost, fmt.Sprintf("%s/internal/holds/%s/refund-capacity", h.InventoryURL, hold),
+	code, raw, err := h.inventory(ctx, http.MethodPost, fmt.Sprintf("%s/internal/holds/%s/refund-capacity", h.InventoryURL, hold),
 		map[string]any{"organizer_id": org, "refund_id": receipt, "quantity": quantity})
 	if err != nil {
 		return CapacityReturn{}, fmt.Errorf("%w: inventory capacity return: %v", ErrUnavailable, err)
