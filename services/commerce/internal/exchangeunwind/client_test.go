@@ -9,8 +9,12 @@ package exchangeunwind
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +22,26 @@ import (
 )
 
 const testOrg = "33333333-3333-3333-3333-333333333333"
+
+// Producer-valid operation answers (services/payments/internal/api/server.go, operation).
+const (
+	boundOperation    = `{"resolved":false,"occurred_at":"2026-08-23T10:00:00Z"`
+	resolvedOperation = `{"resolved":true,"occurred_at":"2026-08-23T10:00:00Z","fact_id":"7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11"`
+	capturedOperation = resolvedOperation + `,"status":"captured","captured_amount":1000,"currency":"EUR"}`
+)
+
+// evidenceReads are the two reads, each with the one 404 body that its endpoint writes.
+var evidenceReads = []struct {
+	name, absent string
+	call         func(HTTPPayments) (MoneyEvidence, error)
+}{
+	{"charge operation", `{"error":"operation not found"}`, func(p HTTPPayments) (MoneyEvidence, error) {
+		return p.LookupChargeOperation(context.Background(), uuid.MustParse(testOrg), "k")
+	}},
+	{"refund leg", `{"error":"refund leg not found"}`, func(p HTTPPayments) (MoneyEvidence, error) {
+		return p.LookupRefundLeg(context.Background(), uuid.MustParse(testOrg), "s", "r")
+	}},
+}
 
 // evidenceResult is one lookup's outcome plus the request payments actually received.
 //
@@ -30,23 +54,38 @@ type evidenceResult struct {
 	err      error
 }
 
-// requestOf runs one lookup against a payments that answers with the given status and body.
+// requestOf runs one lookup against a payments that answers with the given status and body. The
+// lookup must send exactly one request.
 func requestOf(t *testing.T, status int, body string, call func(HTTPPayments) (MoneyEvidence, error)) evidenceResult {
 	t.Helper()
-	var got *http.Request
-	code := status
+	var mu sync.Mutex
+	var got []*http.Request
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = r.Clone(context.Background())
+		mu.Lock()
+		got = append(got, r.Clone(context.Background()))
+		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(code)
-		if body != "" {
-			_, _ = w.Write([]byte(body))
-		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(srv.Close)
 	p := NewHTTPPayments(srv.URL, "test-token", 5*time.Second)
 	ev, err := call(p)
-	return evidenceResult{evidence: ev, req: got, err: err}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 {
+		t.Fatalf("payments received %d request(s), want 1", len(got))
+	}
+	return evidenceResult{evidence: ev, req: got[0], err: err}
+}
+
+// assertPaymentsCredential requires exactly one credential header, with the payments value.
+func assertPaymentsCredential(t *testing.T, r *http.Request) {
+	t.Helper()
+	if got := r.Header["X-Internal-Token"]; !slices.Equal(got, []string{"test-token"}) {
+		t.Errorf("credential = %q, want only the payments one; payments fails closed on a missing "+
+			"credential and it would read as an outage", got)
+	}
 }
 
 // A 404 is the ONLY proof of absence, and payments documents it as exactly that.
@@ -68,37 +107,90 @@ func TestA404IsTheProofOfAbsenceForACharge(t *testing.T) {
 	if got := r.req.URL.Query().Get("idempotency_key"); got != "exchange-charge:x" {
 		t.Errorf("idempotency_key = %q, want exchange-charge:x", got)
 	}
-	if got := r.req.Header.Get("X-Internal-Token"); got != "test-token" {
-		t.Errorf("credential = %q; payments fails closed on a missing one and it would read as an outage", got)
+	assertPaymentsCredential(t, r.req)
+}
+
+// A 404 with any other body is not that proof. A router, a proxy or a wrong base URL also answers
+// 404, and reading it as absence deletes a charged buyer's binding.
+func TestAnyOther404IsIndeterminate(t *testing.T) {
+	for i, read := range evidenceReads {
+		for _, tc := range []struct{ name, body string }{
+			{"generic", "404 page not found\n"},
+			{"without a body", ""},
+			{"of the other endpoint", evidenceReads[1-i].absent},
+		} {
+			t.Run(read.name+" "+tc.name, func(t *testing.T) {
+				r := requestOf(t, http.StatusNotFound, tc.body, read.call)
+				if r.evidence != Indeterminate || r.err == nil {
+					t.Errorf("evidence = %v, err = %v, want indeterminate with an error", r.evidence, r.err)
+				}
+			})
+		}
+	}
+}
+
+// A redirect is not an answer. The target answers the exact absence body, so a followed redirect
+// would permit the unwind, and it would send the payments credential to the target.
+func TestARedirectIsIndeterminateAndIsNotFollowed(t *testing.T) {
+	for _, read := range evidenceReads {
+		for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+			t.Run(fmt.Sprintf("%s %d", read.name, status), func(t *testing.T) {
+				var reached atomic.Int32
+				target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					reached.Add(1)
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(read.absent))
+				}))
+				defer target.Close()
+				origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					http.Redirect(w, r, target.URL+r.URL.RequestURI(), status)
+				}))
+				defer origin.Close()
+
+				evidence, err := read.call(NewHTTPPayments(origin.URL, "test-token", 5*time.Second))
+				if evidence != Indeterminate || err == nil {
+					t.Errorf("evidence = %v, err = %v, want indeterminate with an error", evidence, err)
+				}
+				if n := reached.Load(); n != 0 {
+					t.Errorf("the redirect target received %d request(s), want 0", n)
+				}
+			})
+		}
 	}
 }
 
 // A captured operation is presence. `captured_amount` is published ONLY when the provider
 // state is `captured`, which makes its presence the least interpretive signal available.
 func TestACapturedOperationIsPresence(t *testing.T) {
-	r := requestOf(t, http.StatusOK, `{"resolved":true,"status":"succeeded","captured_amount":1000,"currency":"EUR"}`,
-		func(p HTTPPayments) (MoneyEvidence, error) {
-			return p.LookupChargeOperation(context.Background(), uuid.MustParse(testOrg), "k")
+	for _, tc := range []struct{ name, body string }{
+		{"resolved", capturedOperation},
+		// A status read can record the capture before the operation has its final result.
+		{"unresolved with a capture", boundOperation + `,"captured_amount":1000,"currency":"EUR"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := requestOf(t, http.StatusOK, tc.body, evidenceReads[0].call)
+			if r.err != nil {
+				t.Fatalf("LookupChargeOperation: %v", r.err)
+			}
+			if r.evidence != Present {
+				t.Errorf("evidence = %v, want present — the buyer was charged", r.evidence)
+			}
 		})
-	if r.err != nil {
-		t.Fatalf("LookupChargeOperation: %v", r.err)
-	}
-	if r.evidence != Present {
-		t.Errorf("evidence = %v, want present — the buyer was charged", r.evidence)
 	}
 }
 
 // A 200 WITHOUT capture evidence is indeterminate, never absent.
 //
-// Two shapes reach here and both must refuse: an operation bound but unresolved (payments
-// does not know either), and one resolved-but-declined (no money moved, but concluding that
+// Three shapes reach here and all must refuse: an operation bound but unresolved (payments
+// does not know either), one resolved-but-declined (no money moved, but concluding that
 // from a status string means reasoning about provider semantics, and the cost of being wrong
-// is a charged buyer's binding deleted). Refusing is the safe answer for both; the operator
-// is told which they are looking at.
+// is a charged buyer's binding deleted), and a capture recorded before payments stored the
+// amount. Refusing is the safe answer for each; the operator is told which they are looking at.
 func TestA200WithoutCaptureEvidenceIsIndeterminate(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
-		{"bound but unresolved", `{"resolved":false,"occurred_at":"2026-08-23T10:00:00Z"}`},
-		{"resolved and declined", `{"resolved":true,"status":"declined","fact_id":"f"}`},
+		{"bound but unresolved", boundOperation + `}`},
+		{"resolved and declined", resolvedOperation + `,"status":"declined"}`},
+		{"captured without its amount", resolvedOperation + `,"status":"captured"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := requestOf(t, http.StatusOK, tc.body,
@@ -155,7 +247,7 @@ func TestATransportFailureIsIndeterminate(t *testing.T) {
 // were accepted as evidence by the recovery client until three review passes closed it; the
 // same check lives here for the same reason.
 func TestATrailingContentBodyIsNotProof(t *testing.T) {
-	r := requestOf(t, http.StatusOK, `{"resolved":true,"captured_amount":1000}} {"resolved":false}`,
+	r := requestOf(t, http.StatusOK, capturedOperation+`} {"resolved":false}`,
 		func(p HTTPPayments) (MoneyEvidence, error) {
 			return p.LookupChargeOperation(context.Background(), uuid.MustParse(testOrg), "k")
 		})
@@ -190,19 +282,59 @@ func TestTheRefundLegReadSendsBothKeysToTheRefundLegEndpoint(t *testing.T) {
 		t.Errorf("query = %v; payments requires all three — (organizer, source key) identifies a "+
 			"charge that may carry many legs, and only the refund key picks this one", q)
 	}
+	assertPaymentsCredential(t, r.req)
 }
 
 // A completed refund leg is presence: the buyer got their money back.
 func TestACompletedRefundLegIsPresence(t *testing.T) {
-	r := requestOf(t, http.StatusOK, `{"completed":true,"amount":1000,"currency":"EUR"}`,
-		func(p HTTPPayments) (MoneyEvidence, error) {
-			return p.LookupRefundLeg(context.Background(), uuid.MustParse(testOrg), "s", "r")
+	for _, tc := range []struct{ name, body string }{
+		{"confirmed", completedLeg + `,"confirmed_amount":1000,"confirmed_currency":"EUR"}`},
+		{"completed before payments recorded confirmations", completedLeg + `}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := requestOf(t, http.StatusOK, tc.body, evidenceReads[1].call)
+			if r.err != nil {
+				t.Fatalf("LookupRefundLeg: %v", r.err)
+			}
+			if r.evidence != Present {
+				t.Errorf("evidence = %v, want present", r.evidence)
+			}
 		})
-	if r.err != nil {
-		t.Fatalf("LookupRefundLeg: %v", r.err)
 	}
-	if r.evidence != Present {
-		t.Errorf("evidence = %v, want present", r.evidence)
+}
+
+// Producer-valid refund legs (services/payments/internal/api/refund_leg.go), without the brace.
+const (
+	completedLeg = `{"completed":true,"amount":1000,"currency":"EUR"`
+	boundLeg     = `{"completed":false,"amount":1000,"currency":"EUR"`
+)
+
+// A leg that payments cannot write is no evidence. Every row changes one property of a valid leg
+// and names the rule that refuses it: the evidence alone cannot show which rule did.
+func TestAnImpossibleRefundLegIsIndeterminate(t *testing.T) {
+	const amountRule, currencyRule = "the amount is not positive", "the currency is not three uppercase letters"
+	const boundRule, confirmationRule = "a bound leg has a confirmation", "the confirmation differs from the leg"
+	for _, tc := range []struct{ name, body, rule string }{
+		{"no completed", `{"amount":1000,"currency":"EUR"}`, "no completed member"},
+		{"no amount", `{"completed":true,"currency":"EUR"}`, amountRule},
+		{"amount 0", `{"completed":true,"amount":0,"currency":"EUR"}`, amountRule},
+		{"negative amount", `{"completed":true,"amount":-1,"currency":"EUR"}`, amountRule},
+		{"no currency", `{"completed":true,"amount":1000}`, currencyRule},
+		{"lowercase currency", `{"completed":true,"amount":1000,"currency":"eur"}`, currencyRule},
+		{"bound with a confirmed amount", boundLeg + `,"confirmed_amount":1000}`, boundRule},
+		{"bound with a confirmed currency", boundLeg + `,"confirmed_currency":"EUR"}`, boundRule},
+		{"confirmed with another amount", completedLeg + `,"confirmed_amount":999,"confirmed_currency":"EUR"}`, confirmationRule},
+		{"confirmed with another currency", completedLeg + `,"confirmed_amount":1000,"confirmed_currency":"USD"}`, confirmationRule},
+		{"only the confirmed amount", completedLeg + `,"confirmed_amount":1000}`, confirmationRule},
+		{"only the confirmed currency", completedLeg + `,"confirmed_currency":"EUR"}`, confirmationRule},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := requestOf(t, http.StatusOK, tc.body, evidenceReads[1].call)
+			want := "payments refund-leg read: " + tc.rule
+			if r.evidence != Indeterminate || r.err == nil || r.err.Error() != want {
+				t.Errorf("evidence = %v, err = %v; want indeterminate and %q", r.evidence, r.err, want)
+			}
+		})
 	}
 }
 
