@@ -6,12 +6,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"ticketing/services/commerce/internal/store"
+	"ticketing/shared/httpx"
 )
 
 // recordingFactDB is the commerce-side fact table: it hands back a fixed identity and the
@@ -132,5 +134,30 @@ func TestJournalFactCarriesAPositiveAmountForAPaidOrder(t *testing.T) {
 	}
 	if got["amount"] != float64(5000) || got["currency"] != "EUR" || got["fact_type"] != "order.failed" {
 		t.Fatalf("submitted %v, want amount 5000 EUR order.failed", got)
+	}
+}
+
+// TKT-589, ADR-011. Payments acknowledges a fact with a complete 200 of at most 64 KiB. The
+// redirect and cut-body rows are in clients_test.go with the other peer calls.
+func TestJournalFactRefusesAnOversizeAcknowledgment(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size int
+		want error
+	}{
+		{"at the limit", answerLimit, nil},
+		{"one byte over", answerLimit + 1, httpx.ErrResponseTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(strings.Repeat(" ", tc.size)))
+			}))
+			defer server.Close()
+			j := JournalFact{Client: server.Client(), PaymentsURL: server.URL, Token: "t",
+				DB: &recordingFactDB{id: uuid.New(), occurred: time.Now()}}
+			if err := j.OrderFailed(context.Background(), zeroStuck("created")); !errors.Is(err, tc.want) {
+				t.Fatalf("a %d-byte acknowledgment gives %v, want %v", tc.size, err, tc.want)
+			}
+		})
 	}
 }

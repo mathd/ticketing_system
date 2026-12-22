@@ -3,14 +3,21 @@ package recovery
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+
+	"ticketing/services/commerce/internal/exactcall"
+	"ticketing/services/commerce/internal/peercred"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -45,6 +52,14 @@ func TestRefund422RequiresValidTerminalBody(t *testing.T) {
 			}
 		})
 	}
+	// A cut 422 is unresolved too, also when the part that arrives is a valid terminal refusal.
+	cut := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		cutAnswer(w, http.StatusUnprocessableEntity, `{"code":"provider_refund_failed","provider_ref":"re_terminal"}`)
+	}))
+	defer cut.Close()
+	if _, err := (HTTPClients{Client: cut.Client(), PaymentsURL: cut.URL, Token: "t"}).Refund(context.Background(), uuid.New(), "key"); !errors.Is(err, ErrProviderUnresolved) || errors.Is(err, ErrProviderRefundFailed) {
+		t.Fatalf("Refund with a cut 422 = %v, want unresolved", err)
+	}
 	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusBadGateway, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`))}, nil
 	})}
@@ -61,32 +76,60 @@ func TestRefund422RequiresValidTerminalBody(t *testing.T) {
 //
 // The two verbs are therefore asymmetric, and reading 409 as "already gone" on both is
 // what makes it dangerous: on confirm it means gone, on release it means sold.
+//
+// A 404 has a meaning only with the exact body that Inventory writes for a missing claim
+// (TKT-589). A router, a proxy or a wrong base URL also answers 404. On release that would
+// discharge an obligation that still exists, and on confirm it would queue the refund of a
+// captured, valid sale.
 func TestInventoryStatusMapping(t *testing.T) {
-	for _, tc := range []struct {
+	type row struct {
 		name   string
 		verb   string
 		status int
+		body   string
+		cut    bool
 		want   error
-	}{
-		{"release already released", "release", http.StatusOK, nil},
-		{"release of a missing claim", "release", http.StatusNotFound, nil},
+	}
+	// The body as Inventory's JSON encoder writes it, with the newline.
+	const missingClaim = `{"error":"not found"}` + "\n"
+	rows := []row{
+		{name: "release already released", verb: "release", status: http.StatusOK},
+		{name: "release of a missing claim", verb: "release", status: http.StatusNotFound, body: missingClaim},
 		// The one that matters: a confirmed claim must not read as a successful release.
-		{"release of a confirmed claim", "release", http.StatusConflict, ErrClaimNotReleasable},
-		{"confirm ok", "confirm", http.StatusOK, nil},
-		{"confirm of a released claim", "confirm", http.StatusConflict, ErrClaimGone},
-		{"confirm of a missing claim", "confirm", http.StatusNotFound, ErrClaimGone},
-	} {
+		{name: "release of a confirmed claim", verb: "release", status: http.StatusConflict, want: ErrClaimNotReleasable},
+		{name: "confirm ok", verb: "confirm", status: http.StatusOK},
+		{name: "confirm of a released claim", verb: "confirm", status: http.StatusConflict, want: ErrClaimGone},
+		{name: "confirm of a missing claim", verb: "confirm", status: http.StatusNotFound, body: missingClaim, want: ErrClaimGone},
+	}
+	for _, verb := range []string{"release", "confirm"} {
+		for _, other := range []row{
+			{name: "generic 404", body: "404 page not found\n"},
+			{name: "404 without a body"},
+			{name: "404 with another message", body: `{"error":"organizer not found"}`},
+			{name: "404 without the error member", body: `{}`},
+			{name: "404 with a null error", body: `{"error":null}`},
+			{name: "404 with one more member", body: `{"error":"not found","code":"route_unknown"}`},
+			{name: "404 with a cut body", body: missingClaim, cut: true},
+		} {
+			other.name, other.verb = verb+" "+other.name, verb
+			other.status, other.want = http.StatusNotFound, ErrClaimAbsenceUnproven
+			rows = append(rows, other)
+		}
+	}
+	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
 			org, hold := uuid.New(), uuid.New()
-			// Pin the request line, not just the status mapping. Inventory answers 404 on
-			// an unknown path, and 404 is a *meaningful* status to both verbs — so a stale
-			// URL here reads as "the claim is gone" and silently discharges an obligation
-			// that was never discharged. Without this assertion the fake answers any path,
-			// and no unit test in the repo would notice the transitions moving (TKT-124).
+			// Pin the request line, not just the status mapping: a stale URL must not pass
+			// because the fake answers any path (TKT-124).
 			var gotPath, gotQuery, gotToken string
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				gotPath, gotQuery, gotToken = r.URL.Path, r.URL.RawQuery, r.Header.Get("X-Internal-Token")
+				if tc.cut {
+					cutAnswer(w, tc.status, tc.body)
+					return
+				}
 				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer srv.Close()
 
@@ -116,6 +159,220 @@ func TestInventoryStatusMapping(t *testing.T) {
 			}
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("%s %d = %v, want %v", tc.verb, tc.status, err, tc.want)
+			}
+		})
+	}
+}
+
+// cutAnswer declares a longer body than it writes, so net/http closes the connection inside the
+// body. The part that arrives can be a complete JSON value: only the transport can see the cut.
+func cutAnswer(w http.ResponseWriter, status int, written string) {
+	w.Header().Set("Content-Length", strconv.Itoa(len(written)+10))
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(written))
+}
+
+// peerCall is one recovery call to another service, with the 200 body that satisfies it.
+type peerCall struct {
+	name, route, ok string
+	credential      string
+	send            func(HTTPClients) error
+}
+
+func peerCalls() []peerCall {
+	ctx := context.Background()
+	return []peerCall{
+		{"Status", "GET /payments/internal/psp/status", `{"outcome":"captured","captured":true,"authorized":true}`, paymentsTok,
+			func(c HTTPClients) error { _, err := c.Status(ctx, uuid.New(), "k"); return err }},
+		{"Void", "POST /payments/internal/psp/void", `{"status":"voided"}`, paymentsTok,
+			func(c HTTPClients) error { _, err := c.Void(ctx, uuid.New(), "k"); return err }},
+		{"Refund", "POST /payments/internal/psp/refund", `{"status":"refunded"}`, paymentsTok,
+			func(c HTTPClients) error { _, err := c.Refund(ctx, uuid.New(), "k"); return err }},
+		{"LookupOperation", "GET /payments/internal/operations", `{"resolved":true,"status":"captured"}`, paymentsTok,
+			func(c HTTPClients) error {
+				_, found, err := c.LookupOperation(ctx, uuid.New(), "k")
+				if err != nil && found {
+					return errors.New("an operation was reported beside an error")
+				}
+				return err
+			}},
+		{"Confirm", "POST /payments-inventory/internal/holds/" + peerHold.String() + "/confirm", `{"status":"confirmed"}`, sharedTok,
+			func(c HTTPClients) error { return c.Confirm(ctx, uuid.New(), peerHold) }},
+		{"Release", "POST /payments-inventory/internal/holds/" + peerHold.String() + "/release", `{"status":"released"}`, sharedTok,
+			func(c HTTPClients) error { return c.Release(ctx, uuid.New(), peerHold) }},
+		// The journal is a client of its own with its own token field, so it is built here from
+		// the same base URL.
+		{"JournalFact", "POST /payments/internal/facts", `{"sequence":1}`, paymentsTok,
+			func(c HTTPClients) error {
+				return JournalFact{Client: c.Client, PaymentsURL: c.PaymentsURL, Token: c.PaymentsToken,
+					DB: &recordingFactDB{id: uuid.New(), occurred: time.Now()}}.OrderFailed(ctx, zeroStuck("created"))
+			}},
+	}
+}
+
+const (
+	sharedTok   = "shared-token"
+	paymentsTok = "payments-only-token"
+)
+
+var peerHold = uuid.MustParse("00000000-0000-0000-0000-0000000000d1")
+
+// sharedPrefixClients puts both peers under one host, with an Inventory URL that starts with the
+// Payments URL. Only a credential named at the call site is correct here.
+func sharedPrefixClients(base string) HTTPClients {
+	return HTTPClients{Client: &http.Client{Timeout: 5 * time.Second},
+		PaymentsURL: base + "/payments", InventoryURL: base + "/payments-inventory",
+		Token: sharedTok, PaymentsToken: paymentsTok}
+}
+
+// verdicts are the errors that the runner turns into a terminal decision or a park.
+var verdicts = []error{ErrClaimGone, ErrClaimNotReleasable, ErrOperationNotFound, ErrReplayWindowExpired,
+	ErrWrongCompensation, ErrProviderRefundFailed}
+
+func assertNoVerdict(t *testing.T, err error) {
+	t.Helper()
+	if err == nil {
+		t.Error("the call succeeded, want an error")
+	}
+	for _, verdict := range verdicts {
+		if errors.Is(err, verdict) {
+			t.Errorf("err = %v is the verdict %q, want an error that the runner retries", err, verdict)
+		}
+	}
+}
+
+// TKT-589. Sending the payments token to Inventory is as wrong as the reverse: Inventory would
+// refuse the confirm, and the hold would leak.
+func TestRecoveryCallsSendTheCredentialOfTheirCallSite(t *testing.T) {
+	for _, call := range peerCalls() {
+		t.Run(call.name, func(t *testing.T) {
+			var route string
+			var credential []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				route, credential = r.Method+" "+r.URL.Path, r.Header["X-Internal-Token"]
+				_, _ = w.Write([]byte(call.ok))
+			}))
+			defer srv.Close()
+			if err := call.send(sharedPrefixClients(srv.URL)); err != nil {
+				t.Fatal(err)
+			}
+			if route != call.route || !slices.Equal(credential, []string{call.credential}) {
+				t.Errorf("sent %s with credentials %q, want %s with %q", route, credential, call.route, call.credential)
+			}
+		})
+	}
+}
+
+// TKT-589, ADR-016 §2. A redirect is not evidence. The target gets no request, and its status is
+// never read as the answer of the peer: not a 200, not an absence, not a conflict.
+func TestRecoveryNeverFollowsARedirect(t *testing.T) {
+	for _, call := range peerCalls() {
+		for _, targetStatus := range []int{http.StatusOK, http.StatusNotFound, http.StatusConflict} {
+			t.Run(fmt.Sprintf("%s to a %d", call.name, targetStatus), func(t *testing.T) {
+				var targetRequests atomic.Int32
+				target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					targetRequests.Add(1)
+					body := call.ok
+					if targetStatus == http.StatusNotFound {
+						body = `{"error":"not found"}`
+					}
+					w.WriteHeader(targetStatus)
+					_, _ = w.Write([]byte(body))
+				}))
+				defer target.Close()
+				origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					http.Redirect(w, r, target.URL+r.URL.RequestURI(), http.StatusFound)
+				}))
+				defer origin.Close()
+
+				err := call.send(sharedPrefixClients(origin.URL))
+				if n := targetRequests.Load(); n != 0 {
+					t.Errorf("the redirect target received %d request(s), want 0", n)
+				}
+				assertNoVerdict(t, err)
+				var refused *exactcall.RedirectError
+				if !errors.As(err, &refused) || refused.Status != http.StatusFound {
+					t.Errorf("err = %v, want the refused redirect with its status", err)
+				}
+			})
+		}
+	}
+}
+
+// TKT-589. Every status is read with its complete body. The cut answers carry a complete JSON
+// value, so a decoder alone cannot see the cut.
+func TestRecoveryRefusesACutAnswer(t *testing.T) {
+	for _, call := range peerCalls() {
+		for _, status := range []int{http.StatusOK, http.StatusNotFound, http.StatusConflict, http.StatusBadGateway} {
+			t.Run(fmt.Sprintf("%s %d", call.name, status), func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					body := call.ok
+					if status == http.StatusNotFound {
+						body = `{"error":"not found"}`
+					}
+					cutAnswer(w, status, body)
+				}))
+				defer srv.Close()
+				err := call.send(sharedPrefixClients(srv.URL))
+				assertNoVerdict(t, err)
+				if !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Errorf("err = %v, want the read error of the cut body", err)
+				}
+			})
+		}
+	}
+}
+
+// TKT-589. A call that names no credential kind is a defect, and nothing may leave the process.
+func TestRecoverySendsNothingWithoutACredentialKind(t *testing.T) {
+	for name, kind := range map[string]peercred.Kind{"zero": 0, "unknown": peercred.Payments + 1} {
+		t.Run(name, func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
+			defer srv.Close()
+			if _, _, err := sharedPrefixClients(srv.URL).do(context.Background(), kind, http.MethodGet, srv.URL, nil, nil); err == nil {
+				t.Error("do accepted the kind, want an error")
+			}
+			if n := requests.Load(); n != 0 {
+				t.Errorf("the peer received %d request(s), want 0", n)
+			}
+		})
+	}
+}
+
+// answerLimit is the size of the longest answer that recovery accepts (TKT-589).
+const answerLimit = 64 << 10
+
+// The refund 422 is the one Payments answer with a field that has no maximum length. At the limit
+// the terminal refusal keeps its whole reference. Above it the refusal is unresolved: the pass
+// retries, and the reference is not used.
+func TestRefund422AtTheAnswerLimit(t *testing.T) {
+	const prefix, suffix = `{"code":"provider_refund_failed","provider_ref":"`, `"}`
+	for _, tc := range []struct {
+		name string
+		size int
+		want error
+	}{
+		{"at the limit", answerLimit, ErrProviderRefundFailed},
+		{"one byte over", answerLimit + 1, ErrProviderUnresolved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ref := "re_" + strings.Repeat("x", tc.size-len(prefix)-len(suffix)-len("re_"))
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(prefix + ref + suffix))
+			}))
+			defer srv.Close()
+			_, err := sharedPrefixClients(srv.URL).Refund(context.Background(), uuid.New(), "k")
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("a %d-byte refusal gives %.120v, want %v", tc.size, err, tc.want)
+			}
+			var terminal *ProviderRefundFailedError
+			if isTerminal := errors.As(err, &terminal); isTerminal != (tc.want == ErrProviderRefundFailed) {
+				t.Fatalf("terminal refusal = %t, want %t", isTerminal, !isTerminal)
+			}
+			if terminal != nil && terminal.ProviderRef != ref {
+				t.Fatalf("the reference has %d bytes, want all %d", len(terminal.ProviderRef), len(ref))
 			}
 		})
 	}
@@ -417,48 +674,6 @@ func TestStatusRejectsContradictoryEvidence(t *testing.T) {
 				t.Fatalf("Status(%s) = %v, want ErrProviderUnresolved", tc.body, err)
 			}
 		})
-	}
-}
-
-// ai-review S8. The money surface has its own credential now, and this runner
-// talks to BOTH inventory and payments — so "which token" is a real decision made
-// on every call. It is made once, from the destination, because the alternative
-// (choosing at each of the six call sites) is six chances to send the shared
-// token to payments and discover it as a 401 in background work nobody watches.
-//
-// Both directions are asserted. Sending the payments token to inventory would be
-// just as wrong and far quieter: inventory would refuse a confirm, and a hold
-// would leak instead of being confirmed.
-func TestRecoveryClientsSendTheCredentialTheDestinationAccepts(t *testing.T) {
-	var payments, inventory *httptest.Server
-	seen := map[string]string{}
-	record := func(name string) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			seen[name] = r.Header.Get("X-Internal-Token")
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"outcome":"captured","captured":true,"authorized":true,"authorized_amount":1,"captured_amount":1,"currency":"EUR","status":"confirmed"}`))
-		}
-	}
-	payments = httptest.NewServer(record("payments"))
-	defer payments.Close()
-	inventory = httptest.NewServer(record("inventory"))
-	defer inventory.Close()
-
-	c := HTTPClients{
-		Client: payments.Client(), PaymentsURL: payments.URL, InventoryURL: inventory.URL,
-		Token: "shared-token", PaymentsToken: "payments-only-token",
-	}
-	if _, err := c.Status(context.Background(), uuid.New(), "k1"); err != nil {
-		t.Fatalf("status: %v", err)
-	}
-	if err := c.Confirm(context.Background(), uuid.New(), uuid.New()); err != nil {
-		t.Fatalf("confirm hold: %v", err)
-	}
-	if seen["payments"] != "payments-only-token" {
-		t.Errorf("payments received %q, want the payments-only credential", seen["payments"])
-	}
-	if seen["inventory"] != "shared-token" {
-		t.Errorf("inventory received %q, want the shared credential", seen["inventory"])
 	}
 }
 

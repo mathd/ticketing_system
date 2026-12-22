@@ -627,3 +627,111 @@ func TestRunnerReleasesAZeroTotalOrderThatNeverRecordedItsIntent(t *testing.T) {
 		t.Fatalf("payments received %+v, want exactly one order.failed and nothing else", facts)
 	}
 }
+
+// --- TKT-589: the release of a declined order, through the real HTTP clients, the real fact table
+// and the real claim SQL.
+
+// A redirect is not an acknowledgment at either step (ADR-016 §2, ADR-011). The redirect target
+// answers 200, so a followed redirect would journal order.failed for a claim that Inventory still
+// holds, or mark the order released without the fact. Each pass resumes where the last one
+// stopped, and the last pass sends the same fact.
+func TestRecoveryReleasesADeclinedOrderOnDirectAnswersOnly(t *testing.T) {
+	db, ctx := store.OutboxDBForTest(t)
+	seeded := store.SeedStuckForTest(t, "release_pending")
+	if _, err := db.ExecContext(ctx, `UPDATE orders SET terminal_outcome='declined' WHERE id=$1`, seeded.OrderID); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var releaseRedirected, journalRedirected bool
+	var releases, targetRequests int
+	var facts []submittedFact
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		targetRequests++
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer target.Close()
+	peers := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		redirected := journalRedirected
+		switch r.URL.Path {
+		case "/internal/holds/" + seeded.HoldID.String() + "/release":
+			releases++
+			redirected = releaseRedirected
+		case "/internal/facts":
+			var f submittedFact
+			if err := json.NewDecoder(r.Body).Decode(&f); err != nil {
+				t.Errorf("decode fact: %v", err)
+			}
+			facts = append(facts, f)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		if redirected {
+			http.Redirect(w, r, target.URL+r.URL.RequestURI(), http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer peers.Close()
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	clients := recovery.HTTPClients{Client: client, InventoryURL: peers.URL, PaymentsURL: peers.URL, Token: "t", PaymentsToken: "p"}
+	journal := recovery.JournalFact{Client: client, PaymentsURL: peers.URL, Token: "p", DB: recovery.StoreFactDB{DB: db}}
+	runner, err := recovery.New(isolatedStore{DBStore: recovery.DBStore{DB: db}, t: t, orderID: seeded.OrderID},
+		clients, clients, journal, &connectedCompleter{t: t}, time.Minute, 16, time.Minute, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, pass := range []struct {
+		name                       string
+		redirectRelease, redirectJ bool
+		order, reservation         string
+		releases, facts            int
+	}{
+		{"redirected release", true, false, "release_pending", "finalizing", 1, 0},
+		{"redirected journal", false, true, "release_pending", "finalizing", 2, 1},
+		{"direct answers", false, false, "declined", "failed", 3, 2},
+	} {
+		// Make the row due again: the failed pass backed it off and refreshed its age.
+		if _, err := db.ExecContext(ctx, `UPDATE orders SET recovery_next_attempt_at=now(), updated_at=now()-interval '10 minutes' WHERE id=$1`, seeded.OrderID); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		releaseRedirected, journalRedirected = pass.redirectRelease, pass.redirectJ
+		mu.Unlock()
+		runner.RunOnce(ctx)
+
+		var order, reservation string
+		if err := db.QueryRowContext(ctx, `SELECT o.status, r.status FROM orders o JOIN reservations r ON r.id=o.reservation_id WHERE o.id=$1`,
+			seeded.OrderID).Scan(&order, &reservation); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		if order != pass.order || reservation != pass.reservation {
+			t.Errorf("%s: order/reservation = %s/%s, want %s/%s", pass.name, order, reservation, pass.order, pass.reservation)
+		}
+		if releases != pass.releases || len(facts) != pass.facts || targetRequests != 0 {
+			t.Errorf("%s: releases=%d facts=%d redirect target requests=%d, want %d/%d/0", pass.name, releases, len(facts), targetRequests, pass.releases, pass.facts)
+		}
+		mu.Unlock()
+		if t.Failed() {
+			t.FailNow()
+		}
+	}
+
+	var stored time.Time
+	if err := db.QueryRowContext(ctx, `SELECT occurred_at FROM order_facts WHERE fact_id=$1`, facts[0].FactID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	wantID := uuid.NewSHA1(uuid.NameSpaceOID, []byte(seeded.OrderID.String()+":order.failed"))
+	for i, f := range facts {
+		if f.FactID != wantID || f.FactType != "order.failed" || !f.OccurredAt.Equal(stored) {
+			t.Errorf("fact %d = %+v, want order.failed %s at %s", i, f, wantID, stored)
+		}
+	}
+}
