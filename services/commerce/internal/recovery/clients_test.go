@@ -368,7 +368,7 @@ func TestRefund422AtTheAnswerLimit(t *testing.T) {
 				t.Fatalf("a %d-byte refusal gives %.120v, want %v", tc.size, err, tc.want)
 			}
 			var terminal *ProviderRefundFailedError
-			if isTerminal := errors.As(err, &terminal); isTerminal != (tc.want == ErrProviderRefundFailed) {
+			if isTerminal := errors.As(err, &terminal); isTerminal != (errors.Is(tc.want, ErrProviderRefundFailed)) {
 				t.Fatalf("terminal refusal = %t, want %t", isTerminal, !isTerminal)
 			}
 			if terminal != nil && terminal.ProviderRef != ref {
