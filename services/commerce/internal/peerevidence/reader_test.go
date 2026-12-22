@@ -166,7 +166,7 @@ func chain(err error) []string {
 		return nil
 	}
 	texts := []string{err.Error()}
-	switch e := err.(type) {
+	switch e := err.(type) { //nolint:errorlint // reads each node of the tree, one by one
 	case interface{ Unwrap() error }:
 		texts = append(texts, chain(e.Unwrap())...)
 	case interface{ Unwrap() []error }:
