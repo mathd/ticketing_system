@@ -129,29 +129,25 @@ If Inventory answers that the claim is confirmed, the order parks as `reconcilia
 
 **Before you unpark such an order, use this table.** It also applies after you correct a lookup fault, and to an order
 that parked before Commerce had this state. `list-parked` gives the status and the `terminal_outcome`. Query 1 of
-[the next section](#payment-operation-of-another-order-tkt-586) gives the organizer and the key.
+[the next section](#payment-operation-of-another-order-tkt-586) gives the organizer.
 
 <a name="read-a-checkout-key"></a>
 
-**Read a checkout key at a prompt.** A buyer can choose this key, and it can contain quotes, backslashes and
-backquotes. Do not put it into SQL, into `\set` or into a shell command. Open `psql` on the Payments database:
+**Read a checkout key as hex.** A buyer can choose this key, and it can contain quotes, backslashes, backquotes and
+tabs. A terminal shows a tab as spaces, so do not copy the key itself. For a refund, the
+[disposition query](#inspect-one-refunds-disposition) gives the order id. In the Commerce database
+(`docker compose exec postgres psql -U postgres -d commerce`), read the key as hex:
 
-```sh
-docker compose exec postgres psql -U postgres -d payments
+```sql
+SELECT encode(convert_to(idempotency_key, 'UTF8'), 'hex') AS key_hex FROM orders WHERE id = '<order-id>';
 ```
 
-Enter this line alone. Then paste the key at the prompt, with no quotes around it, and press Enter:
-
-```text
-\prompt 'Checkout key: ' key
-```
-
-The Payments queries of this runbook use the key as `:'key'`, and `psql` quotes it. Do this again for each key and
-in each new session. Then read the owner and the result:
+Put `key_hex`, as one line, in place of `<key-hex>` in this runbook. Then, in the Payments database (`-d payments`),
+read the owner and the result:
 
 ```sql
 SELECT order_id, status FROM payment_operations
-WHERE organizer_id = '<organizer-id>' AND idempotency_key = :'key';
+WHERE organizer_id = '<organizer-id>' AND idempotency_key = convert_from(decode('<key-hex>', 'hex'), 'UTF8');
 ```
 
 | Order | Its own operation | Action |
@@ -200,11 +196,11 @@ Before you decide anything, read three things:
    FROM orders o JOIN reservations r ON r.id = o.reservation_id WHERE o.id = '<order-id>';
    ```
 
-2. In the Payments database, the owner of the operation. First [read the key at the prompt](#read-a-checkout-key):
+2. In the Payments database, the owner of the operation. First [read the key as hex](#read-a-checkout-key):
 
    ```sql
    SELECT order_id FROM payment_operations
-   WHERE organizer_id = '<organizer-id>' AND idempotency_key = :'key';
+   WHERE organizer_id = '<organizer-id>' AND idempotency_key = convert_from(decode('<key-hex>', 'hex'), 'UTF8');
    ```
 
 3. In the Inventory database, the state of the claim:
@@ -222,7 +218,7 @@ state, even when that order completed. Read the state from `GET /orders/{id}` an
 
 **Find the older orders.** This read-only query on the Commerce database gives the orders that a checkout
 stored under a reserved key, and the orders of one organizer that have the same key. A result is a
-candidate, not a proven error: read its owner in Payments with step 2.
+candidate, not a proven error: read its owner in Payments with steps 1 and 2. Its `id` is the order id.
 
 ```sql
 SELECT id, status, idempotency_key, recovery_parked_at, slot_id
@@ -251,7 +247,8 @@ answer. The order kept its status and parked after ten attempts. One procedure c
 
 1. Deploy the Payments build that sends the owner.
 2. Run `list-parked`. The candidates are the orders whose `last_error` ends with that text.
-3. For each candidate, read its key and organizer in the Commerce database (query 1 above).
+3. For each candidate, read its organizer in the Commerce database (query 1 above), and
+   [its key as hex](#read-a-checkout-key).
 4. Read the owner in the Payments database (query 2 above).
 5. Run `unpark-order` only when that owner is the order's own id **and** the claim checks of this runbook
    allow it. If the operation or the `terminal_outcome` is `invalid_instrument`,
@@ -499,11 +496,12 @@ with `organizer_id` and the `idempotency_key` of a charge you know exists. For a
 client that stops at the first response. Require HTTP 200 and a Payments response for the known
 record. Run the check from the throwaway curl container on the stack network shown under [Prove
 the provider failure](#prove-the-provider-failure), against the address that `PAYMENTS_URL`
-names. A buyer can choose the key of a charge or of a source order. Read each one with `read -r`, as
-that section shows. Stop if the check fails.
-The unwind client refuses a redirect and a 404 that is not the
-endpoint's own answer. The check is still necessary: the exact 404 body does not prove which service
-answered.
+names. [Read the key of the charge or of the source order as hex](#read-a-checkout-key), and set
+`CHECKOUT_KEY` from it as the proof section does. If you start from a Payments row, use the same `encode`
+expression on `idempotency_key` in `payment_operations`, or on `source_idempotency_key` in
+`payment_refund_legs`. Stop if the check fails. The unwind client refuses a redirect and a 404 that is
+not the endpoint's own answer. The check is still necessary: the exact 404 body does not prove which
+service answered.
 
 **The listing reports CANDIDATES, not confirmed wedges.** Commerce holds no copy of inventory's
 claim state, so it cannot tell a genuinely terminal target claim from an exchange that is in flight
@@ -881,27 +879,26 @@ Payments available from the host at `http://127.0.0.1:${PAYMENTS_PORT:-8093}`. T
 Commerce containers have no shell or `curl`.
 
 For `organizer_id`, use the refund's organizer. For `idempotency_key`, read the order's stored
-checkout key from the intended Commerce database. Staff order detail shows the refund attempt's own
-`idempotency_key`. Use the checkout key from the Commerce query for the Payments request.
+checkout key [as hex](#read-a-checkout-key) from the intended Commerce database. Staff order detail
+shows the refund attempt's own `idempotency_key`. Use the checkout key from the Commerce query for the
+Payments request.
 
 ```sh
 docker compose exec postgres psql -U postgres -d commerce
 ```
 
 ```sql
-SELECT o.idempotency_key
+SELECT encode(convert_to(o.idempotency_key, 'UTF8'), 'hex') AS key_hex
 FROM orders o
 JOIN reservations r ON r.id = o.reservation_id
 WHERE o.id = '<order-id>' AND r.organizer_id = '<organizer-id>';
 ```
 
 For `refund_key`, copy `refund_id` exactly as staff order detail shows it, as a canonical lowercase
-UUID. Set `ORGANIZER_ID` and `REFUND_ID` in your shell. A buyer can choose the checkout key, so do not
-put it into a command. Enter this line alone. Then paste the key, with no quotes around it, and press
-Enter:
+UUID. Set `ORGANIZER_ID` and `REFUND_ID` in your shell. Set `CHECKOUT_KEY` from the hex text:
 
 ```sh
-IFS= read -r CHECKOUT_KEY
+CHECKOUT_KEY=$(perl -C0 -e 'print pack "H*", shift' '<key-hex>')
 ```
 
 Export the dedicated `PAYMENTS_INTERNAL_TOKEN` in your shell.
@@ -1211,7 +1208,7 @@ Apply those rules to refunds with and without the stamp.
 
 **Find the Payments leg** for a refund with the scoped leg key: the organizer, the order's checkout
 idempotency key (`orders.idempotency_key`) and the refund id as the refund key. First
-[read the checkout key at the prompt](#read-a-checkout-key).
+[read the checkout key as hex](#read-a-checkout-key).
 
 ```sql
 -- payments database
@@ -1221,7 +1218,7 @@ LEFT JOIN payment_refund_leg_abandonments m
   ON (m.organizer_id, m.source_idempotency_key, m.refund_idempotency_key)
    = (l.organizer_id, l.source_idempotency_key, l.refund_idempotency_key)
 WHERE l.organizer_id = '<organizer-id>'
-  AND l.source_idempotency_key = :'key'
+  AND l.source_idempotency_key = convert_from(decode('<key-hex>', 'hex'), 'UTF8')
   AND l.refund_idempotency_key = '<refund-id>';
 ```
 
@@ -1234,7 +1231,7 @@ that stalls longer can create a new refund, and nothing in the platform stops or
 error. Run this check as part of provider reconciliation for every refund closed with
 `refunded_outside` or `abandoned`:
 
-1. [Read the checkout key at the prompt](#read-a-checkout-key). Then read the leg's compensation stamp
+1. [Read the checkout key as hex](#read-a-checkout-key). Then read the leg's compensation stamp
    and its charge reference:
 
    ```sql
@@ -1245,7 +1242,7 @@ error. Run this check as part of provider reconciliation for every refund closed
    JOIN payment_operations o
      ON (o.organizer_id, o.idempotency_key) = (l.organizer_id, l.source_idempotency_key)
    WHERE l.organizer_id = '<organizer-id>'
-     AND l.source_idempotency_key = :'key'
+     AND l.source_idempotency_key = convert_from(decode('<key-hex>', 'hex'), 'UTF8')
      AND l.refund_idempotency_key = '<refund-id>';
    ```
 
