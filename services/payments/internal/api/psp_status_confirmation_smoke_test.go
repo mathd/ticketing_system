@@ -490,9 +490,6 @@ func TestARefusalBeforeTheMarkStopsTheStatusCall(t *testing.T) {
 				t.Errorf("provider Status calls = %d, want 0", provider.statuses)
 			}
 			got := decodeEvidence(t, res)
-			if got["outcome"] != tc.want["outcome"] {
-				t.Errorf("outcome = %v, want %v", got["outcome"], tc.want["outcome"])
-			}
 			if res.Code != http.StatusOK || !maps.Equal(got, tc.want) {
 				t.Errorf("status = %d %v, want 200 %v", res.Code, got, tc.want)
 			}

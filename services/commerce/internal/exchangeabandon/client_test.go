@@ -74,6 +74,8 @@ const (
 	opLegacy  = captureWire + `}`
 )
 
+// The rules of this read are tested in peerevidence. The refund-leg table below stays: it has wire
+// shapes of the leg that no other test has.
 func TestChargeOperationReadsTheScopedKey(t *testing.T) {
 	org := uuid.New()
 	h, seen := wire(t, 200, opControl)
@@ -99,44 +101,6 @@ func TestChargeOperationReadsTheScopedKey(t *testing.T) {
 	absent, _ := wire(t, 404, `{"error":"operation not found"}`)
 	if got, err := absent.ChargeOperation(context.Background(), org, uuid.MustParse(ownerWire), "k"); err != nil || got.Found {
 		t.Fatalf("404 = %+v, %v; want not found", got, err)
-	}
-	// Each 200 case changes one property of the producer-valid control (R3-1, R3-2, RA3-1).
-	for _, tc := range []struct {
-		name, body string
-		status     int
-	}{
-		{"500", `{}`, 500},
-		{"409", `{}`, 409},
-		{"no resolved", strings.Replace(opControl, `"resolved":true,`, ``, 1), 200},
-		{"null resolved", strings.Replace(opControl, `"resolved":true`, `"resolved":null`, 1), 200},
-		{"unknown field", strings.Replace(opControl, `}`, `,"extra":1}`, 1), 200},
-		{"wrong type", strings.Replace(opControl, `"captured_amount":1000`, `"captured_amount":"1000"`, 1), 200},
-		{"trailing", opControl + `{}`, 200},
-		{"case variant of a member", strings.Replace(opControl, `}`, `,"Captured_Amount":5}`, 1), 200},
-		{"case variant alone", strings.Replace(opControl, `"resolved"`, `"Resolved"`, 1), 200},
-		{"no occurred_at", strings.Replace(opControl, `"occurred_at":"2026-11-21T10:00:00.123456Z",`, ``, 1), 200},
-		{"null occurred_at", strings.Replace(opControl, `"2026-11-21T10:00:00.123456Z"`, `null`, 1), 200},
-		{"malformed occurred_at", strings.Replace(opControl, `"2026-11-21T10:00:00.123456Z"`, `"2026-11-21"`, 1), 200},
-		{"zero occurred_at", strings.Replace(opControl, `"2026-11-21T10:00:00.123456Z"`, `"0001-01-01T00:00:00Z"`, 1), 200},
-		{"resolved without fact_id", strings.Replace(opControl, `"fact_id":"`+factIDWire+`",`, ``, 1), 200},
-		{"resolved with the nil fact_id", strings.Replace(opControl, factIDWire, uuid.Nil.String(), 1), 200},
-		{"null fact_id", strings.Replace(opControl, `"`+factIDWire+`"`, `null`, 1), 200},
-		{"resolved with a status-replay deadline", strings.Replace(opControl, `}`, `,"status_replay_deadline_at":"2026-11-22T10:00:00Z"}`, 1), 200},
-		{"null status-replay deadline", strings.Replace(opControl, `}`, `,"status_replay_deadline_at":null}`, 1), 200},
-		{"null status", strings.Replace(opControl, `"status":"captured"`, `"status":null`, 1), 200},
-		{"null captured_amount", strings.Replace(opControl, `"captured_amount":1000`, `"captured_amount":null`, 1), 200},
-		{"null confirmation pair", captureWire + `,"confirmed_captured_amount":null,"confirmed_currency":null}`, 200},
-		{"null confirmed currency", captureWire + `,"confirmed_captured_amount":1000,"confirmed_currency":null}`, 200},
-		{"route-level 404", "404 page not found\n", 404},
-		{"404 with another message", `{"error":"not found"}`, 404},
-		{"404 with an extra field", `{"error":"operation not found","x":1}`, 404},
-		{"404 with a case variant", `{"Error":"operation not found"}`, 404},
-		{"404 with no body", ``, 404},
-	} {
-		h, _ := wire(t, tc.status, tc.body)
-		if _, err := h.ChargeOperation(context.Background(), org, uuid.MustParse(ownerWire), "k"); !errors.Is(err, ErrUnavailable) {
-			t.Errorf("%s: err = %v, want ErrUnavailable", tc.name, err)
-		}
 	}
 }
 
