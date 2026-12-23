@@ -129,17 +129,34 @@ If Inventory answers that the claim is confirmed, the order parks as `reconcilia
 
 **Before you unpark such an order, use this table.** It also applies after you correct a lookup fault, and to an order
 that parked before Commerce had this state. `list-parked` gives the status and the `terminal_outcome`. Query 1 of
-[the next section](#payment-operation-of-another-order-tkt-586) gives the organizer and the key. In the Payments
-database, read the owner and the result:
+[the next section](#payment-operation-of-another-order-tkt-586) gives the organizer and the key.
+
+<a name="read-a-checkout-key"></a>
+
+**Read a checkout key at a prompt.** A buyer can choose this key, and it can contain quotes, backslashes and
+backquotes. Do not put it into SQL, into `\set` or into a shell command. Open `psql` on the Payments database:
+
+```sh
+docker compose exec postgres psql -U postgres -d payments
+```
+
+Enter this line alone. Then paste the key at the prompt, with no quotes around it, and press Enter:
+
+```text
+\prompt 'Checkout key: ' key
+```
+
+The Payments queries of this runbook use the key as `:'key'`, and `psql` quotes it. Do this again for each key and
+in each new session. Then read the owner and the result:
 
 ```sql
 SELECT order_id, status FROM payment_operations
-WHERE organizer_id = '<organizer-id>' AND idempotency_key = '<idempotency-key>';
+WHERE organizer_id = '<organizer-id>' AND idempotency_key = :'key';
 ```
 
 | Order | Its own operation | Action |
 |---|---|---|
-| `created` or `payment_unknown`, no `terminal_outcome` | `invalid_instrument` | Run `unpark-order`. Recovery records the outcome, releases the hold and finishes the order. |
+| `created`, `payment_unknown` or `reconciliation_required`, no `terminal_outcome` | `invalid_instrument` | Run `unpark-order`. Recovery records the outcome, releases the hold and finishes the order. For `reconciliation_required`, do this only with a Commerce build that has TKT-707 and a Payments build that has TKT-661 or later ([how to test](payments.md#deployment-and-rollback-with-refused-payment-tokens-tkt-661)). |
 | `release_pending`, `terminal_outcome=invalid_instrument` | `invalid_instrument` | Run `unpark-order`. Recovery releases the hold and finishes the order. |
 | Any other combination | | Do not unpark. Reconcile by hand. |
 
@@ -153,8 +170,9 @@ Three examples of the last row:
   fake provider, and `psp status: provider state unresolved; compensation stays bound` with Stripe.
 - The order is `release_pending` with another outcome or none. Recovery finishes with the outcome of the order and does
   not correct it from the operation.
-- The order is `reconciliation_required`. Recovery asks for the provider status in this state and does not act on
-  `invalid_instrument`.
+- The order is `reconciliation_required` and has a `terminal_outcome`, for example because Inventory answered that the
+  claim is confirmed. Recovery cannot record an outcome again. After ten attempts with the same refusal, the order parks
+  again with the `last_error` `record terminal outcome: order changed state during recovery`.
 
 If the operation has another owner or no owner, use the next section.
 
@@ -182,11 +200,11 @@ Before you decide anything, read three things:
    FROM orders o JOIN reservations r ON r.id = o.reservation_id WHERE o.id = '<order-id>';
    ```
 
-2. In the Payments database, the owner of the operation:
+2. In the Payments database, the owner of the operation. First [read the key at the prompt](#read-a-checkout-key):
 
    ```sql
    SELECT order_id FROM payment_operations
-   WHERE organizer_id = '<organizer-id>' AND idempotency_key = '<idempotency-key>';
+   WHERE organizer_id = '<organizer-id>' AND idempotency_key = :'key';
    ```
 
 3. In the Inventory database, the state of the claim:
@@ -207,8 +225,8 @@ stored under a reserved key, and the orders of one organizer that have the same 
 candidate, not a proven error: read its owner in Payments with step 2.
 
 ```sql
-SELECT id, status, idempotency_key, recovery_parked_at
-FROM (SELECT o.id, o.status, o.idempotency_key, o.recovery_parked_at, r.reseller_id,
+SELECT id, status, idempotency_key, recovery_parked_at, slot_id
+FROM (SELECT o.id, o.status, o.idempotency_key, o.recovery_parked_at, r.reseller_id, r.slot_id,
              count(*) OVER (PARTITION BY r.organizer_id, o.idempotency_key) AS orders_with_key
       FROM orders o JOIN reservations r ON r.id = o.reservation_id) c
 WHERE orders_with_key > 1
@@ -481,7 +499,9 @@ with `organizer_id` and the `idempotency_key` of a charge you know exists. For a
 client that stops at the first response. Require HTTP 200 and a Payments response for the known
 record. Run the check from the throwaway curl container on the stack network shown under [Prove
 the provider failure](#prove-the-provider-failure), against the address that `PAYMENTS_URL`
-names. Stop if the check fails. The unwind client refuses a redirect and a 404 that is not the
+names. A buyer can choose the key of a charge or of a source order. Read each one with `read -r`, as
+that section shows. Stop if the check fails.
+The unwind client refuses a redirect and a 404 that is not the
 endpoint's own answer. The check is still necessary: the exact 404 body does not prove which service
 answered.
 
@@ -876,8 +896,16 @@ WHERE o.id = '<order-id>' AND r.organizer_id = '<organizer-id>';
 ```
 
 For `refund_key`, copy `refund_id` exactly as staff order detail shows it, as a canonical lowercase
-UUID. Set `ORGANIZER_ID`, `CHECKOUT_KEY`, and `REFUND_ID` to these three values. Export the dedicated
-`PAYMENTS_INTERNAL_TOKEN` in your shell. For base Compose, use a throwaway, digest-pinned curl
+UUID. Set `ORGANIZER_ID` and `REFUND_ID` in your shell. A buyer can choose the checkout key, so do not
+put it into a command. Enter this line alone. Then paste the key, with no quotes around it, and press
+Enter:
+
+```sh
+IFS= read -r CHECKOUT_KEY
+```
+
+Export the dedicated `PAYMENTS_INTERNAL_TOKEN` in your shell.
+For base Compose, use a throwaway, digest-pinned curl
 container on the `ticketing_default` network. The image runs curl as its entry point. Your host
 shell writes the header to the container's standard input, and curl reads it with `--header @-`.
 `printf` is a shell builtin, so the token is in no command line, and it is not in the container's
@@ -1182,7 +1210,8 @@ checks](#before-an-outside-transfer) to every refund other than the matching ref
 Apply those rules to refunds with and without the stamp.
 
 **Find the Payments leg** for a refund with the scoped leg key: the organizer, the order's checkout
-idempotency key (`orders.idempotency_key`) and the refund id as the refund key.
+idempotency key (`orders.idempotency_key`) and the refund id as the refund key. First
+[read the checkout key at the prompt](#read-a-checkout-key).
 
 ```sql
 -- payments database
@@ -1192,7 +1221,7 @@ LEFT JOIN payment_refund_leg_abandonments m
   ON (m.organizer_id, m.source_idempotency_key, m.refund_idempotency_key)
    = (l.organizer_id, l.source_idempotency_key, l.refund_idempotency_key)
 WHERE l.organizer_id = '<organizer-id>'
-  AND l.source_idempotency_key = '<order checkout key>'
+  AND l.source_idempotency_key = :'key'
   AND l.refund_idempotency_key = '<refund-id>';
 ```
 
@@ -1205,7 +1234,8 @@ that stalls longer can create a new refund, and nothing in the platform stops or
 error. Run this check as part of provider reconciliation for every refund closed with
 `refunded_outside` or `abandoned`:
 
-1. Read the leg's compensation stamp and its charge reference:
+1. [Read the checkout key at the prompt](#read-a-checkout-key). Then read the leg's compensation stamp
+   and its charge reference:
 
    ```sql
    -- payments database
@@ -1215,7 +1245,7 @@ error. Run this check as part of provider reconciliation for every refund closed
    JOIN payment_operations o
      ON (o.organizer_id, o.idempotency_key) = (l.organizer_id, l.source_idempotency_key)
    WHERE l.organizer_id = '<organizer-id>'
-     AND l.source_idempotency_key = '<order checkout key>'
+     AND l.source_idempotency_key = :'key'
      AND l.refund_idempotency_key = '<refund-id>';
    ```
 

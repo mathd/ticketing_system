@@ -14,6 +14,13 @@ container on the `ticketing_default` network, and use the Commerce service addre
 `http://commerce:8080`. The image runs curl as its entry point. Set `INTERNAL_SERVICE_TOKEN` (the
 Commerce shared internal credential), `ORGANIZER_ID` and `SLOT_ID` in your shell.
 
+**Before you start a run, check the older orders of the slot.** Before TKT-586, recovery could complete an order on the
+payment of another order. A run refunds such an order without a question, and the money comes out of the payment of the
+other order. Use "Find the older orders" in
+[Payment operation of another order](order-recovery.md#payment-operation-of-another-order-tkt-586), and check each
+completed candidate with this `slot_id`. If the owner in Payments is not the order itself, do not start the run.
+Reconcile that order by hand first.
+
 ```bash
 CURL_IMAGE=curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
 
@@ -125,6 +132,21 @@ docker cp "$(compose ps -q payments)":/app - | grep -ac invalid_payment_token
 
 An older Payments build can leave an operation without a result. A new charge under that key is a second attempt, so
 Payments does not record its refusal. It answers 500, and Commerce keeps the hold (TKT-687).
+
+**A Commerce build with TKT-707 uses the TKT-661 rows, and finishes more orders.** Recovery then also ends an order when
+the provider status gives the recorded refusal. Thus it can finish a parked `reconciliation_required` order that has no
+`terminal_outcome` and a claim that Inventory can release. It needs a Payments build with TKT-661 or later, because the
+status call of a TKT-586 build does not report the refusal. A Commerce build with TKT-661 and without TKT-707 ends an
+order only when the operation read shows the refusal. It retries a `reconciliation_required` order until it parks
+again, so do not unpark that order there. This command exits 0 for a source revision with TKT-707:
+
+```bash
+git grep -q '"voided", "invalid_instrument"' <build> -- services/commerce/internal/recovery/clients.go
+```
+
+The binary has no mark for this change. If you do not know the source revision of the running Commerce, first build and
+replace it from a revision that passes this command, with steps 2 and 3 of the
+[Commerce procedure](order-recovery.md#deploy-commerce-with-the-refused-token-state-tkt-661).
 
 **A Payments build with TKT-687 uses the TKT-661 rows.** It also answers a refused token with a 400 only when it recorded
 the refusal, and it marks an operation before a status call. This command must not print 0 for such a build. It finds

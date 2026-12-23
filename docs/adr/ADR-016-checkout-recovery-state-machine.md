@@ -1107,10 +1107,12 @@ ten attempts and parked the order for an operator.
 ### Decision
 
 **`invalid_instrument` is a releasable outcome and a terminal status.** Its evidence is a payment operation that
-Payments resolved with that status. Commerce accepts it in two forms: the exact coded refusal of a charge
-([ADR-069](./ADR-069-opaque-payment-tokens-and-exchange-upgrade-instruments.md)), and the operation read of
-ADR-090 rule 7. A refusal without that code proves only that this attempt was refused. It changes neither the order
-nor the reservation. Only a Payments build from before TKT-687 sends it: a newer one answers 500, which leaves the
+Payments resolved with that status. Commerce accepts it in three forms: the exact coded refusal of a charge
+([ADR-069](./ADR-069-opaque-payment-tokens-and-exchange-upgrade-instruments.md)), the operation read of
+ADR-090 rule 7, and, in recovery, a provider status answer with `terminal_no_side_effect` true, `captured` false and
+`authorized` false (TKT-707). A refusal without that code proves only that this attempt was refused. It changes
+neither the order nor the reservation.
+Only a Payments build from before TKT-687 sends it: a newer one answers 500, which leaves the
 order `payment_unknown` and keeps the hold.
 
 **Checkout follows §Decision 2 for this outcome.** Each step starts only after the one before it succeeded:
@@ -1130,7 +1132,10 @@ of a pass that is in progress match no row.
 order answers the coded 400 and calls no peer. A new writer of this status must keep that order.
 
 **Recovery treats the outcome like `declined`.** From `created` or `payment_unknown` it records the outcome, then
-releases, journals and finishes. From `release_pending` it first reads the operation again (TKT-586). An operation
+releases, journals and finishes. It takes the outcome from the operation read, or from the provider status when
+Payments recorded the refusal after that read (TKT-707). A `reconciliation_required` order uses the provider status,
+after the owner check. Recovery never replaces a recorded outcome, so such an order with an outcome retries and parks
+again. From `release_pending` it first reads the operation again (TKT-586). An operation
 of this order permits the release. The exact answer that no operation exists permits it too, because no charge exists
 under the key. That second answer is not an owner check: it names no owner.
 
@@ -1170,6 +1175,9 @@ recovery resumes. The callers of `answerRecovered` after an ambiguous charge kee
   failed release, a resumed checkout, and a refusal without a code.
 - `services/commerce/internal/api/recovery_parked_answer_smoke_test.go`: `TestCheckoutAfterALostInvalidInstrumentWrite`.
 - `services/commerce/internal/store/recovery_runner_smoke_test.go`: `TestRecoveryFinishesAnInvalidInstrumentOrder`.
+- `services/commerce/internal/recovery/`, for the provider status (TKT-707): `TestStatusRejectsContradictoryEvidence`,
+  `TestUnresolvedOperationStatusDecisionTable`, `TestTheReconciliationEntryLookupDecidesBeforeStatus` and
+  `TestAnUnresolvedStatusAnswerChangesNothing`.
 
 ## References
 
