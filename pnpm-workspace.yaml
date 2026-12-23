@@ -4,6 +4,13 @@ packages:
   - web/storefront
 allowBuilds:
   esbuild: true
+# svgo (from astro) needs css-select 6, and css-select 6 needs domutils 3. No domutils 3 release
+# fixes GHSA-67qx-9g9r-35qr (CVE-2026-145164) and GHSA-42h4-gpjh-8xhf (CVE-2026-145165); 4.1.0 does.
+# Safe only for svgo, which gives css-select its own adapter: the default adapter of css-select 6
+# needs isTag, and domutils 4 does not export it. Check each new user of css-select 6. Remove this
+# block when `grep '^  css-select@6\.' pnpm-lock.yaml` prints nothing.
+overrides:
+  'css-select@6>domutils': '^4.1.2'
 # Generated from .trivyignore.yaml by 'node scripts/scan-allowlist.mjs sync' (ADR-081).
 # Do not edit by hand: `make check` refuses a list that is not the mirror of the
 # allowlist, and the pnpm-audit job refuses an expired entry before `pnpm audit`.
