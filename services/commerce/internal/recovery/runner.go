@@ -601,10 +601,11 @@ func (r *Runner) actOnProviderStatus(ctx context.Context, s store.StuckOrder, st
 		}
 		return r.recordAndRelease(ctx, s, "no_side_effect")
 
-	case "declined", "timeout":
-		// The provider's exact terminal answer records ITSELF — never blurred into
-		// no_side_effect, or the audit column stops distinguishing a decline from a
-		// timeout (ADR-032 amendment, TKT-115 G1).
+	case "declined", "timeout", "invalid_instrument":
+		// A terminal answer records ITSELF — never blurred into no_side_effect, or the audit
+		// column stops distinguishing a decline from a timeout (ADR-032 amendment, TKT-115 G1).
+		// invalid_instrument is Payments' own record of a refused token. It arrives here when
+		// Payments wrote it after this pass's lookup, or for a reconciliation_required order.
 		return r.recordAndRelease(ctx, s, st.Outcome)
 
 	case "voided":

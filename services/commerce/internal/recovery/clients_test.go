@@ -680,6 +680,9 @@ func TestStatusRejectsContradictoryEvidence(t *testing.T) {
 		{"captured but flagged no-side-effect", `{"outcome":"captured","captured":true,"terminal_no_side_effect":true}`, false},
 		{"captured without captured money", `{"outcome":"captured"}`, false},
 		{"authorized but captured", `{"outcome":"authorized","authorized":true,"captured":true}`, false},
+		{"invalid_instrument but captured", `{"outcome":"invalid_instrument","terminal_no_side_effect":true,"captured":true}`, false},
+		{"invalid_instrument but authorized", `{"outcome":"invalid_instrument","terminal_no_side_effect":true,"authorized":true}`, false},
+		{"invalid_instrument without no-side-effect", `{"outcome":"invalid_instrument"}`, false},
 		// A refund's money already came back: no live money, NOT no-side-effect.
 		{"refunded flagged no-side-effect", `{"outcome":"refunded","terminal_no_side_effect":true}`, false},
 		// The shapes payments actually emits must keep passing.
@@ -688,6 +691,7 @@ func TestStatusRejectsContradictoryEvidence(t *testing.T) {
 		{"declined", `{"outcome":"declined","terminal_no_side_effect":true}`, true},
 		{"timeout", `{"outcome":"timeout","terminal_no_side_effect":true}`, true},
 		{"voided", `{"outcome":"voided","terminal_no_side_effect":true}`, true},
+		{"invalid_instrument", `{"outcome":"invalid_instrument","terminal_no_side_effect":true}`, true},
 		{"refunded", `{"outcome":"refunded"}`, true},
 		// An unknown outcome proves nothing on its own; the runner retries it.
 		{"unknown", `{"outcome":"unknown"}`, true},

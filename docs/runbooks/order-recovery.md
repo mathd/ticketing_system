@@ -98,7 +98,9 @@ money moved in that pass. The rest of the text names the cause:
   SELECT count(*) FROM payment_operations WHERE provider_state='captured' AND request_currency IS NULL;
   ```
 
-After you correct the cause, run `unpark-order` for each order, with two exceptions. For
+After you correct the cause, read the `status` of the payment operation of each order
+([query 2](#payment-operation-of-another-order-tkt-586)), because `list-parked` does not show it.
+Then run `unpark-order` for each order, with two exceptions. For
 `the operation has no valid order id`, unpark only through its own procedure. For an order whose
 `terminal_outcome` or payment operation is `invalid_instrument`, use
 [the table for a refused token](#refused-payment-token-tkt-661) first.
@@ -129,17 +131,49 @@ If Inventory answers that the claim is confirmed, the order parks as `reconcilia
 
 **Before you unpark such an order, use this table.** It also applies after you correct a lookup fault, and to an order
 that parked before Commerce had this state. `list-parked` gives the status and the `terminal_outcome`. Query 1 of
-[the next section](#payment-operation-of-another-order-tkt-586) gives the organizer and the key. In the Payments
-database, read the owner and the result:
+[the next section](#payment-operation-of-another-order-tkt-586) gives the organizer.
+
+<a name="read-a-checkout-key"></a>
+
+**Read a checkout key as hex.** A buyer can choose this key, and it can contain quotes, backslashes, backquotes and
+tabs. A terminal shows a tab as spaces, so do not copy the key itself. For a refund, the
+[disposition query](#inspect-one-refunds-disposition) gives the order id. In the Commerce database
+(`docker compose exec postgres psql -U postgres -d commerce`), read the key as hex and its digest:
+
+```sql
+SELECT encode(convert_to(idempotency_key, 'UTF8'), 'hex') AS key_hex,
+       encode(sha256(convert_to(idempotency_key, 'UTF8')), 'hex') AS key_sha256
+FROM orders WHERE id = '<order-id>';
+```
+
+<a name="read-an-exchange-charge-key"></a>
+
+**For the charge of an exchange upgrade, use this query instead.** The source order does not hold this key: Commerce
+makes it from the exchange id. The listings [`list-wedged-exchanges`](#wedged-exchange-operator-unwind) and
+[`list-settled-unswitched-exchanges`](#1-list-the-candidates) show the id as `exchange=` and the organizer as
+`organizer=`. In the Commerce database, run:
+
+```sql
+SELECT encode(convert_to(k, 'UTF8'), 'hex') AS key_hex,
+       encode(sha256(convert_to(k, 'UTF8')), 'hex') AS key_sha256
+FROM (SELECT 'exchange-charge:' || '<exchange-id>'::uuid AS k) c;
+```
+
+In the SQL queries of this runbook, put `key_sha256` in place of `<key-sha256>`. The
+[shell step](#prove-the-provider-failure) needs both values: put `key_hex`, as one line, in place of `<key-hex>`, and
+`key_sha256` in place of `<key-sha256>`. When a query with `<key-sha256>` gives no row, compare the 64 characters with
+the Commerce result again before you conclude that the row does not exist.
+
+Then, in the Payments database (`-d payments`), read the owner and the result:
 
 ```sql
 SELECT order_id, status FROM payment_operations
-WHERE organizer_id = '<organizer-id>' AND idempotency_key = '<idempotency-key>';
+WHERE organizer_id = '<organizer-id>' AND encode(sha256(convert_to(idempotency_key, 'UTF8')), 'hex') = '<key-sha256>';
 ```
 
 | Order | Its own operation | Action |
 |---|---|---|
-| `created` or `payment_unknown`, no `terminal_outcome` | `invalid_instrument` | Run `unpark-order`. Recovery records the outcome, releases the hold and finishes the order. |
+| `created`, `payment_unknown` or `reconciliation_required`, no `terminal_outcome` | `invalid_instrument` | Run `unpark-order`. Recovery records the outcome, releases the hold and finishes the order. For `reconciliation_required`, do this only with a Commerce build that has TKT-707 and a Payments build that has TKT-661 or later ([how to test](payments.md#deployment-and-rollback-with-refused-payment-tokens-tkt-661)). |
 | `release_pending`, `terminal_outcome=invalid_instrument` | `invalid_instrument` | Run `unpark-order`. Recovery releases the hold and finishes the order. |
 | Any other combination | | Do not unpark. Reconcile by hand. |
 
@@ -153,8 +187,9 @@ Three examples of the last row:
   fake provider, and `psp status: provider state unresolved; compensation stays bound` with Stripe.
 - The order is `release_pending` with another outcome or none. Recovery finishes with the outcome of the order and does
   not correct it from the operation.
-- The order is `reconciliation_required`. Recovery asks for the provider status in this state and does not act on
-  `invalid_instrument`.
+- The order is `reconciliation_required` and has a `terminal_outcome`, for example because Inventory answered that the
+  claim is confirmed. Recovery cannot record an outcome again. After ten attempts with the same refusal, the order parks
+  again with the `last_error` `record terminal outcome: order changed state during recovery`.
 
 If the operation has another owner or no owner, use the next section.
 
@@ -182,11 +217,12 @@ Before you decide anything, read three things:
    FROM orders o JOIN reservations r ON r.id = o.reservation_id WHERE o.id = '<order-id>';
    ```
 
-2. In the Payments database, the owner of the operation:
+2. In the Payments database, the owner and the `status` of the operation. First
+   [read the digest of the key](#read-a-checkout-key):
 
    ```sql
-   SELECT order_id FROM payment_operations
-   WHERE organizer_id = '<organizer-id>' AND idempotency_key = '<idempotency-key>';
+   SELECT order_id, status FROM payment_operations
+   WHERE organizer_id = '<organizer-id>' AND encode(sha256(convert_to(idempotency_key, 'UTF8')), 'hex') = '<key-sha256>';
    ```
 
 3. In the Inventory database, the state of the claim:
@@ -204,11 +240,11 @@ state, even when that order completed. Read the state from `GET /orders/{id}` an
 
 **Find the older orders.** This read-only query on the Commerce database gives the orders that a checkout
 stored under a reserved key, and the orders of one organizer that have the same key. A result is a
-candidate, not a proven error: read its owner in Payments with step 2.
+candidate, not a proven error: read its owner in Payments with steps 1 and 2. Its `id` is the order id.
 
 ```sql
-SELECT id, status, idempotency_key, recovery_parked_at
-FROM (SELECT o.id, o.status, o.idempotency_key, o.recovery_parked_at, r.reseller_id,
+SELECT id, status, idempotency_key, recovery_parked_at, slot_id
+FROM (SELECT o.id, o.status, o.idempotency_key, o.recovery_parked_at, r.reseller_id, r.slot_id,
              count(*) OVER (PARTITION BY r.organizer_id, o.idempotency_key) AS orders_with_key
       FROM orders o JOIN reservations r ON r.id = o.reservation_id) c
 WHERE orders_with_key > 1
@@ -233,12 +269,13 @@ answer. The order kept its status and parked after ten attempts. One procedure c
 
 1. Deploy the Payments build that sends the owner.
 2. Run `list-parked`. The candidates are the orders whose `last_error` ends with that text.
-3. For each candidate, read its key and organizer in the Commerce database (query 1 above).
-4. Read the owner in the Payments database (query 2 above).
+3. For each candidate, read its organizer in the Commerce database (query 1 above), and
+   [the digest of its key](#read-a-checkout-key).
+4. Read the owner and the `status` of the operation in the Payments database (query 2 above).
 5. Run `unpark-order` only when that owner is the order's own id **and** the claim checks of this runbook
-   allow it. If the operation or the `terminal_outcome` is `invalid_instrument`,
-   [the table for a refused token](#refused-payment-token-tkt-661) must also allow it. A NULL owner, the nil UUID, the id of another order or a missing row needs a manual
-   reconciliation.
+   allow it. If the `status` of the operation or the `terminal_outcome` of the order is
+   `invalid_instrument`, [the table for a refused token](#refused-payment-token-tkt-661) must also allow
+   it. A NULL owner, the nil UUID, the id of another order or a missing row needs a manual reconciliation.
 
 #### Deployment and rollback order
 
@@ -481,9 +518,14 @@ with `organizer_id` and the `idempotency_key` of a charge you know exists. For a
 client that stops at the first response. Require HTTP 200 and a Payments response for the known
 record. Run the check from the throwaway curl container on the stack network shown under [Prove
 the provider failure](#prove-the-provider-failure), against the address that `PAYMENTS_URL`
-names. Stop if the check fails. The unwind client refuses a redirect and a 404 that is not the
-endpoint's own answer. The check is still necessary: the exact 404 body does not prove which service
-answered.
+names. Read the key as hex: for the charge of an exchange, with
+[the query for an exchange charge](#read-an-exchange-charge-key); for the charge of an order, or for
+the source order of a downgrade, with [the query on `orders`](#read-a-checkout-key). Set
+`CHECKOUT_KEY` as the proof section does. If you start from a Payments row, use the same two `encode`
+expressions on `idempotency_key` in `payment_operations`, or on `source_idempotency_key` in
+`payment_refund_legs`. Stop if the check fails. The unwind client refuses a redirect and a 404 that is
+not the endpoint's own answer. The check is still necessary: the exact 404 body does not prove which
+service answered.
 
 **The listing reports CANDIDATES, not confirmed wedges.** Commerce holds no copy of inventory's
 claim state, so it cannot tell a genuinely terminal target claim from an exchange that is in flight
@@ -530,7 +572,9 @@ opens the database.
 
 **`the operation belongs to another order`** in an indeterminate refusal means that Payments stored the
 charge key `exchange-charge:<exchange-id>` for an order that is not the source order. No command finishes
-this exchange, and a repeat does not help. Compare the owner in Payments with the source order
+this exchange, and a repeat does not help. Read
+[the digest of the exchange charge key](#read-an-exchange-charge-key), not of the source order's key. With
+that digest, compare the owner in Payments with the source order
 ([query 2](#payment-operation-of-another-order-tkt-586)) and reconcile by hand.
 
 **A charged buyer of an UNSETTLED exchange is NOT compensated by this command, by design.** It
@@ -699,7 +743,8 @@ organizer=… exchange=… source_order=… replacement_order=… target_hold=�
   examine the Payments record before the next retry: a contradictory record does not correct itself.
 - **`the operation belongs to another order` never clears.** Payments stored the charge key
   `exchange-charge:<exchange-id>` for an order that is not the source order. No command finishes this
-  exchange. Compare the owner in Payments with the source order
+  exchange. Read [the digest of the exchange charge key](#read-an-exchange-charge-key), not of the source
+  order's key. With that digest, compare the owner in Payments with the source order
   ([query 2](#payment-operation-of-another-order-tkt-586)) and reconcile by hand.
 - **An identical command after success** prints the original record with `replay=true` and its
   original times. It reads Commerce only and calls no other service.
@@ -861,23 +906,34 @@ Payments available from the host at `http://127.0.0.1:${PAYMENTS_PORT:-8093}`. T
 Commerce containers have no shell or `curl`.
 
 For `organizer_id`, use the refund's organizer. For `idempotency_key`, read the order's stored
-checkout key from the intended Commerce database. Staff order detail shows the refund attempt's own
-`idempotency_key`. Use the checkout key from the Commerce query for the Payments request.
+checkout key [as hex](#read-a-checkout-key) from the intended Commerce database. Staff order detail
+shows the refund attempt's own `idempotency_key`. Use the checkout key from the Commerce query for the
+Payments request.
 
 ```sh
 docker compose exec postgres psql -U postgres -d commerce
 ```
 
 ```sql
-SELECT o.idempotency_key
+SELECT encode(convert_to(o.idempotency_key, 'UTF8'), 'hex') AS key_hex,
+       encode(sha256(convert_to(o.idempotency_key, 'UTF8')), 'hex') AS key_sha256
 FROM orders o
 JOIN reservations r ON r.id = o.reservation_id
 WHERE o.id = '<order-id>' AND r.organizer_id = '<organizer-id>';
 ```
 
 For `refund_key`, copy `refund_id` exactly as staff order detail shows it, as a canonical lowercase
-UUID. Set `ORGANIZER_ID`, `CHECKOUT_KEY`, and `REFUND_ID` to these three values. Export the dedicated
-`PAYMENTS_INTERNAL_TOKEN` in your shell. For base Compose, use a throwaway, digest-pinned curl
+UUID. Set `ORGANIZER_ID` and `REFUND_ID` in your shell. Set `CHECKOUT_KEY` from `key_hex`
+and `key_sha256`:
+
+```sh
+CHECKOUT_KEY=$(perl -C0 -MDigest::SHA=sha256_hex -e '($h, $d) = @ARGV; $h =~ /\A(?:[0-9a-f]{2})+\z/ && sha256_hex($k = pack "H*", $h) eq $d or die "key and digest do not agree\n"; print $k' '<key-hex>' '<key-sha256>')
+```
+
+If this step prints an error, stop: `CHECKOUT_KEY` is empty. Copy both values from the Commerce result again.
+
+Export the dedicated `PAYMENTS_INTERNAL_TOKEN` in your shell.
+For base Compose, use a throwaway, digest-pinned curl
 container on the `ticketing_default` network. The image runs curl as its entry point. Your host
 shell writes the header to the container's standard input, and curl reads it with `--header @-`.
 `printf` is a shell builtin, so the token is in no command line, and it is not in the container's
@@ -1182,7 +1238,8 @@ checks](#before-an-outside-transfer) to every refund other than the matching ref
 Apply those rules to refunds with and without the stamp.
 
 **Find the Payments leg** for a refund with the scoped leg key: the organizer, the order's checkout
-idempotency key (`orders.idempotency_key`) and the refund id as the refund key.
+idempotency key (`orders.idempotency_key`) and the refund id as the refund key. First
+[read the digest of the checkout key](#read-a-checkout-key).
 
 ```sql
 -- payments database
@@ -1192,7 +1249,7 @@ LEFT JOIN payment_refund_leg_abandonments m
   ON (m.organizer_id, m.source_idempotency_key, m.refund_idempotency_key)
    = (l.organizer_id, l.source_idempotency_key, l.refund_idempotency_key)
 WHERE l.organizer_id = '<organizer-id>'
-  AND l.source_idempotency_key = '<order checkout key>'
+  AND encode(sha256(convert_to(l.source_idempotency_key, 'UTF8')), 'hex') = '<key-sha256>'
   AND l.refund_idempotency_key = '<refund-id>';
 ```
 
@@ -1205,7 +1262,8 @@ that stalls longer can create a new refund, and nothing in the platform stops or
 error. Run this check as part of provider reconciliation for every refund closed with
 `refunded_outside` or `abandoned`:
 
-1. Read the leg's compensation stamp and its charge reference:
+1. [Read the digest of the checkout key](#read-a-checkout-key). Then read the leg's compensation stamp
+   and its charge reference:
 
    ```sql
    -- payments database
@@ -1215,7 +1273,7 @@ error. Run this check as part of provider reconciliation for every refund closed
    JOIN payment_operations o
      ON (o.organizer_id, o.idempotency_key) = (l.organizer_id, l.source_idempotency_key)
    WHERE l.organizer_id = '<organizer-id>'
-     AND l.source_idempotency_key = '<order checkout key>'
+     AND encode(sha256(convert_to(l.source_idempotency_key, 'UTF8')), 'hex') = '<key-sha256>'
      AND l.refund_idempotency_key = '<refund-id>';
    ```
 
