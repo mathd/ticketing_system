@@ -98,7 +98,9 @@ money moved in that pass. The rest of the text names the cause:
   SELECT count(*) FROM payment_operations WHERE provider_state='captured' AND request_currency IS NULL;
   ```
 
-After you correct the cause, run `unpark-order` for each order, with two exceptions. For
+After you correct the cause, read the `status` of the payment operation of each order
+([query 2](#payment-operation-of-another-order-tkt-586)), because `list-parked` does not show it.
+Then run `unpark-order` for each order, with two exceptions. For
 `the operation has no valid order id`, unpark only through its own procedure. For an order whose
 `terminal_outcome` or payment operation is `invalid_instrument`, use
 [the table for a refused token](#refused-payment-token-tkt-661) first.
@@ -142,6 +144,19 @@ tabs. A terminal shows a tab as spaces, so do not copy the key itself. For a ref
 SELECT encode(convert_to(idempotency_key, 'UTF8'), 'hex') AS key_hex,
        encode(sha256(convert_to(idempotency_key, 'UTF8')), 'hex') AS key_sha256
 FROM orders WHERE id = '<order-id>';
+```
+
+<a name="read-an-exchange-charge-key"></a>
+
+**For the charge of an exchange upgrade, use this query instead.** The source order does not hold this key: Commerce
+makes it from the exchange id. The listings [`list-wedged-exchanges`](#wedged-exchange-operator-unwind) and
+[`list-settled-unswitched-exchanges`](#1-list-the-candidates) show the id as `exchange=` and the organizer as
+`organizer=`. In the Commerce database, run:
+
+```sql
+SELECT encode(convert_to(k, 'UTF8'), 'hex') AS key_hex,
+       encode(sha256(convert_to(k, 'UTF8')), 'hex') AS key_sha256
+FROM (SELECT 'exchange-charge:' || '<exchange-id>'::uuid AS k) c;
 ```
 
 In the SQL queries of this runbook, put `key_sha256` in place of `<key-sha256>`. The
@@ -202,10 +217,11 @@ Before you decide anything, read three things:
    FROM orders o JOIN reservations r ON r.id = o.reservation_id WHERE o.id = '<order-id>';
    ```
 
-2. In the Payments database, the owner of the operation. First [read the digest of the key](#read-a-checkout-key):
+2. In the Payments database, the owner and the `status` of the operation. First
+   [read the digest of the key](#read-a-checkout-key):
 
    ```sql
-   SELECT order_id FROM payment_operations
+   SELECT order_id, status FROM payment_operations
    WHERE organizer_id = '<organizer-id>' AND encode(sha256(convert_to(idempotency_key, 'UTF8')), 'hex') = '<key-sha256>';
    ```
 
@@ -255,11 +271,11 @@ answer. The order kept its status and parked after ten attempts. One procedure c
 2. Run `list-parked`. The candidates are the orders whose `last_error` ends with that text.
 3. For each candidate, read its organizer in the Commerce database (query 1 above), and
    [the digest of its key](#read-a-checkout-key).
-4. Read the owner in the Payments database (query 2 above).
+4. Read the owner and the `status` of the operation in the Payments database (query 2 above).
 5. Run `unpark-order` only when that owner is the order's own id **and** the claim checks of this runbook
-   allow it. If the operation or the `terminal_outcome` is `invalid_instrument`,
-   [the table for a refused token](#refused-payment-token-tkt-661) must also allow it. A NULL owner, the nil UUID, the id of another order or a missing row needs a manual
-   reconciliation.
+   allow it. If the `status` of the operation or the `terminal_outcome` of the order is
+   `invalid_instrument`, [the table for a refused token](#refused-payment-token-tkt-661) must also allow
+   it. A NULL owner, the nil UUID, the id of another order or a missing row needs a manual reconciliation.
 
 #### Deployment and rollback order
 
@@ -502,7 +518,9 @@ with `organizer_id` and the `idempotency_key` of a charge you know exists. For a
 client that stops at the first response. Require HTTP 200 and a Payments response for the known
 record. Run the check from the throwaway curl container on the stack network shown under [Prove
 the provider failure](#prove-the-provider-failure), against the address that `PAYMENTS_URL`
-names. [Read the key of the charge or of the source order as hex](#read-a-checkout-key), and set
+names. Read the key as hex: for the charge of an exchange, with
+[the query for an exchange charge](#read-an-exchange-charge-key); for the charge of an order, or for
+the source order of a downgrade, with [the query on `orders`](#read-a-checkout-key). Set
 `CHECKOUT_KEY` as the proof section does. If you start from a Payments row, use the same two `encode`
 expressions on `idempotency_key` in `payment_operations`, or on `source_idempotency_key` in
 `payment_refund_legs`. Stop if the check fails. The unwind client refuses a redirect and a 404 that is
@@ -554,7 +572,9 @@ opens the database.
 
 **`the operation belongs to another order`** in an indeterminate refusal means that Payments stored the
 charge key `exchange-charge:<exchange-id>` for an order that is not the source order. No command finishes
-this exchange, and a repeat does not help. Compare the owner in Payments with the source order
+this exchange, and a repeat does not help. Read
+[the digest of the exchange charge key](#read-an-exchange-charge-key), not of the source order's key. With
+that digest, compare the owner in Payments with the source order
 ([query 2](#payment-operation-of-another-order-tkt-586)) and reconcile by hand.
 
 **A charged buyer of an UNSETTLED exchange is NOT compensated by this command, by design.** It
@@ -723,7 +743,8 @@ organizer=… exchange=… source_order=… replacement_order=… target_hold=�
   examine the Payments record before the next retry: a contradictory record does not correct itself.
 - **`the operation belongs to another order` never clears.** Payments stored the charge key
   `exchange-charge:<exchange-id>` for an order that is not the source order. No command finishes this
-  exchange. Compare the owner in Payments with the source order
+  exchange. Read [the digest of the exchange charge key](#read-an-exchange-charge-key), not of the source
+  order's key. With that digest, compare the owner in Payments with the source order
   ([query 2](#payment-operation-of-another-order-tkt-586)) and reconcile by hand.
 - **An identical command after success** prints the original record with `replay=true` and its
   original times. It reads Commerce only and calls no other service.
@@ -906,7 +927,7 @@ UUID. Set `ORGANIZER_ID` and `REFUND_ID` in your shell. Set `CHECKOUT_KEY` from 
 and `key_sha256`:
 
 ```sh
-CHECKOUT_KEY=$(perl -C0 -MDigest::SHA=sha256_hex -e '$k = pack "H*", shift; sha256_hex($k) eq shift or die "key and digest do not agree\n"; print $k' '<key-hex>' '<key-sha256>')
+CHECKOUT_KEY=$(perl -C0 -MDigest::SHA=sha256_hex -e '($h, $d) = @ARGV; $h =~ /\A(?:[0-9a-f]{2})+\z/ && sha256_hex($k = pack "H*", $h) eq $d or die "key and digest do not agree\n"; print $k' '<key-hex>' '<key-sha256>')
 ```
 
 If this step prints an error, stop: `CHECKOUT_KEY` is empty. Copy both values from the Commerce result again.

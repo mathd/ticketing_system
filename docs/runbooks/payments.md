@@ -138,14 +138,17 @@ the provider status gives the recorded refusal. Thus it can finish a parked `rec
 `terminal_outcome` and a claim that Inventory can release. It needs a Payments build with TKT-661 or later, because the
 status call of a TKT-586 build does not report the refusal. A Commerce build with TKT-661 and without TKT-707 ends an
 order only when the operation read shows the refusal. It retries a `reconciliation_required` order until it parks
-again, so do not unpark that order there. The first command prints the commit of TKT-707, and must print one commit. The
-second prints `contained` for a source revision with TKT-707:
+again, so do not unpark that order there. Test the source revision of the Commerce build. The change is in two functions,
+and the build needs both:
 
 ```bash
-added=$(git log -S'"voided", "invalid_instrument"' --format=%H origin/main -- \
-  services/commerce/internal/recovery/clients.go); echo "$added"
-git merge-base --is-ancestor "$added" <build> && echo contained
+dir=services/commerce/internal/recovery
+git show <build>:$dir/clients.go | sed -n '/^func consistentStatus/,/^}/p' | grep '^[[:space:]]*case .*"invalid_instrument"'
+git show <build>:$dir/runner.go | sed -n '/) actOnProviderStatus/,/^}/p' | grep '^[[:space:]]*case .*"invalid_instrument"'
 ```
+
+Each of the last two commands must print one line. If one of them prints nothing, do not unpark a
+`reconciliation_required` order on that build.
 
 The binary has no mark for this change. If you do not know the source revision of the running Commerce, first build and
 replace it from a revision that passes this test, with steps 1 to 3 of the
