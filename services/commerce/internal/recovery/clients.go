@@ -137,7 +137,7 @@ func consistentStatus(s PSPStatus) bool {
 		return s.Captured && !s.TerminalNoSideEffect
 	case "authorized":
 		return s.Authorized && !s.Captured && !s.TerminalNoSideEffect
-	case "declined", "timeout", "voided":
+	case "declined", "timeout", "voided", "invalid_instrument":
 		return s.TerminalNoSideEffect && !s.Captured && !s.Authorized
 	case "refunded":
 		return !s.TerminalNoSideEffect && !s.Captured && !s.Authorized

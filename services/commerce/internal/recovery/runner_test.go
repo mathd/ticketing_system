@@ -1161,8 +1161,8 @@ func TestCreatedResolvedTerminalFailureRecordsOutcomeThenReleases(t *testing.T) 
 
 // Rows: created/payment_unknown + operation bound but unresolved — resolved against
 // real PSP status since TKT-115. The decision table below is ADR-032's: captured buys
-// the seat; an exact provider decline/timeout records ITSELF (never blurred into
-// no_side_effect — the audit column keeps decline and timeout distinguishable, G1);
+// the seat; an exact decline, timeout or refused token records ITSELF (never blurred into
+// no_side_effect — the audit column keeps them distinguishable, G1);
 // authorized voids FIRST (an authorization is not terminal-no-side-effect); an already-
 // voided hold records no_side_effect (P2-3: no synthetic payment.voided — commerce never
 // initiated a compensation); refunded finishes as a refunded order; unknown retries.
@@ -1213,7 +1213,7 @@ func TestUnresolvedOperationStatusDecisionTable(t *testing.T) {
 			}
 		})
 
-		for _, terminal := range []string{"declined", "timeout"} {
+		for _, terminal := range []string{"declined", "timeout", "invalid_instrument"} {
 			t.Run(status+"/"+terminal+" records the exact outcome", func(t *testing.T) {
 				p, resolved := run(t, []store.StuckOrder{stuck(status)}, func(p *ports) {
 					p.payments.found = true
@@ -1229,7 +1229,8 @@ func TestUnresolvedOperationStatusDecisionTable(t *testing.T) {
 				if p.payments.voidCalls != 0 || p.payments.refundCalls != 0 {
 					t.Fatal("a terminal provider decision needs no compensation")
 				}
-				p.trace.mustPrecede(t, "store.RecordTerminalOutcome", "inventory.Release")
+				assertTrace(t, p, "payments.LookupOperation", "payments.Status", "store.RecordTerminalOutcome",
+					"inventory.Release", "journal.OrderFailed", "store.MarkReleased")
 			})
 		}
 
@@ -1649,6 +1650,37 @@ func TestTheReconciliationEntryLookupDecidesBeforeStatus(t *testing.T) {
 			t.Errorf("resolved = %d, parked = %q, want 1 and [%q]", resolved, p.store.parked, want)
 		}
 	})
+	t.Run("own operation, refused token", func(t *testing.T) {
+		p, resolved := run(t, []store.StuckOrder{stuck("reconciliation_required")}, func(p *ports) {
+			p.payments.found = true
+			p.payments.op = Operation{Resolved: true, Status: "invalid_instrument"}
+			p.payments.status = PSPStatus{Outcome: "invalid_instrument", TerminalNoSideEffect: true}
+		})
+		assertTrace(t, p, "payments.LookupOperation", "payments.Status", "store.RecordTerminalOutcome",
+			"inventory.Release", "journal.OrderFailed", "store.MarkReleased")
+		if resolved != 1 || !slices.Equal(p.store.outcomes, []string{"invalid_instrument"}) {
+			t.Errorf("resolved = %d, outcomes = %q, want 1 and [invalid_instrument]", resolved, p.store.outcomes)
+		}
+	})
+}
+
+// A status answer that contradicts itself is an unresolved error (TestStatusRejectsContradictoryEvidence).
+// Each state that asks for the status must then record nothing and release nothing. The fake also
+// returns a releasable status beside the error, so a path that ignores the error leaves its calls.
+func TestAnUnresolvedStatusAnswerChangesNothing(t *testing.T) {
+	for _, status := range []string{"created", "payment_unknown", "reconciliation_required"} {
+		t.Run(status, func(t *testing.T) {
+			p, resolved := run(t, []store.StuckOrder{stuck(status)}, func(p *ports) {
+				p.payments.found = true
+				p.payments.status = PSPStatus{Outcome: "declined", TerminalNoSideEffect: true}
+				p.payments.statusErr = ErrProviderUnresolved
+			})
+			assertTrace(t, p, "payments.LookupOperation", "payments.Status", "store.ReleaseStuckOrder")
+			if resolved != 0 {
+				t.Errorf("resolved = %d, want 0", resolved)
+			}
+		})
+	}
 }
 
 // A recorded outcome releases the claim only when the operation is the order's own or does not
