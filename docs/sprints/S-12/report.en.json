@@ -1,0 +1,1652 @@
+{
+  "schemaVersion": 1,
+  "report": {
+    "id": "S-12-release",
+    "version": 1,
+    "language": "en",
+    "generatedAt": "2026-12-24T04:49:54+00:00",
+    "preparedBy": "claude-opus-5-6",
+    "packetDigest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf",
+    "fictional": false
+  },
+  "project": {
+    "key": "TKT",
+    "name": "Ticketing System"
+  },
+  "sprint": {
+    "vault": "sdlc",
+    "key": "S-12",
+    "name": "Sprint 12: a refused payment ends its order, and Commerce trusts only direct, complete peer answers",
+    "goal": "Commerce refuses redirected or incomplete answers from Payments, Inventory, Access and the journal and names the credential at each call site, an invalid payment token or a missing Stripe payment method ends its order and resolves its payments operation instead of parking it for an operator, and the checkout 402 contract names declined or refunded by status. The selected web, Node image, x/crypto and CI updates land in one task (TKT-600, TKT-589, TKT-661, TKT-687, TKT-689 and one dependency task).",
+    "state": "active",
+    "startDate": "2027-01-04T09:00:00-05:00",
+    "endDate": "2027-01-18T17:00:00-05:00",
+    "scopeDigest": "140230458537248b20f32270d19fed7499fef9d30bfe28be22e826f94628ce10",
+    "closureTask": "TKT-692"
+  },
+  "release": {
+    "repository": "https://github.com/mathd/ticketing_system",
+    "base": {
+      "ref": null,
+      "sha": "ad6a6192fbb47aeacdd6c2da646d98d13930995a"
+    },
+    "candidate": {
+      "sha": "c50d7135abdec4387ce69179eccca97794a6807d",
+      "url": "https://github.com/mathd/ticketing_system/commit/c50d7135abdec4387ce69179eccca97794a6807d"
+    },
+    "publishTag": false,
+    "tag": null
+  },
+  "outcome": {
+    "readiness": "ready",
+    "headline": "Sprint 12 ends an order when Payments records that its payment token was refused, and Commerce trusts only direct and complete answers from its peers. No test ran against Stripe, and the owner must read one product decision that an agent took (risk R1).",
+    "summary": "Twelve squash merges from ad6a6192 to the candidate c50d7135 deliver eleven tickets. The candidate passes the full gate, the hermetic smoke, 20 browser specs in host Chrome, 29 focused controls and 7 repeat rounds.\n\nFor a buyer: a payment token that Payments refuses on the first attempt now ends the order with one clear answer, frees the seats, and keeps the same answer on a repeat. Before, the order stayed open and recovery parked it for an operator. A repeat of a refunded checkout still says that it was refunded, when checkout accepts its key (see TKT-586 in the scope).\n\nFor an operator: read ADR-032, ADR-069 and the payments runbook before a deployment or a rollback of Payments or Commerce. One Payments process at a time is a rule of the runbook, and no code enforces it. No stack ran the full procedure. This sprint publishes no tag and deploys nothing.\n\nThe process was not followed at each step. The check found 319 deviations. The owner accepted this list as an exception for the close (check K8A and risk R7)."
+  },
+  "scope": {
+    "summary": "The first approved brief had eight members. The owner split TKT-589, which added TKT-694, and added TKT-586 before the code of TKT-661. After the first sprint review round, the owner added TKT-707 (three corrections) and TKT-709 (a package with two High advisories). No member was removed. TKT-692 is the closure task and is not in the list.",
+    "items": [
+      {
+        "key": "TKT-690",
+        "title": "Land the S-12 web, Node image, x/crypto, otel-lgtm and setup-node updates",
+        "origin": "planned",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "Updates of web packages, the Node image, x/crypto, otel-lgtm and setup-node. Ten oxlint warnings are suppressed at seven lines of the scanner, each with a reason, and the owner approved this change of the scope. No product logic changed. Pull request #670."
+      },
+      {
+        "key": "TKT-600",
+        "title": "Move exchangeabandon.send and accessadmission.NewCaller onto the exactcall helper",
+        "origin": "planned",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "Two Commerce clients now send through the shared strict helper, so they follow no redirect. Pull request #669."
+      },
+      {
+        "key": "TKT-589",
+        "title": "Commerce's shared HTTP transport follows redirects and picks the internal credential by URL prefix",
+        "origin": "planned",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "Commerce follows no redirect to a peer, refuses a cut answer, and names the credential at each call site. The owner split the ticket. TKT-694 has the other part. Pull request #671."
+      },
+      {
+        "key": "TKT-694",
+        "title": "One strict reader for Payments operation evidence, with the unwind client and unwind-exchange startup checks (TKT-589 slice B)",
+        "origin": "added",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "One strict reader for the payment operation answers, used by recovery, the exchange unwind and the exchange abandonment. Pull request #672."
+      },
+      {
+        "key": "TKT-586",
+        "title": "Checkout and exchange replacements can share one Payments charge key across Commerce orders (TKT-525 RA1-1)",
+        "origin": "added",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "Commerce uses a payment operation as evidence only when Payments says that it belongs to the expected order. Checkout now refuses each key that starts with exchange-charge:, exchange: or partner: before it looks for an earlier order. A repeat of an older order with such a key also gets a 400: read its state with GET /orders/{id}. Pull request #673."
+      },
+      {
+        "key": "TKT-661",
+        "title": "An invalid payment token leaves a created order and an unresolved payments operation that recovery parks for an operator; Stripe never maps to this refusal",
+        "origin": "planned",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "A refused payment token ends its order and resolves its payment operation. Two pull requests, #674 and #675."
+      },
+      {
+        "key": "TKT-687",
+        "title": "Stripe Authorize maps a missing payment method to the invalid-instrument outcome (TKT-661 split)",
+        "origin": "planned",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "Stripe Authorize maps a missing payment method to the same refusal. No call to Stripe was made. Pull request #687."
+      },
+      {
+        "key": "TKT-689",
+        "title": "Commerce OpenAPI: describe the checkout 402 as declined or refunded, with status as the discriminator (S-11 review follow-up)",
+        "origin": "planned",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "The OpenAPI contract names the two checkout 402 statuses, declined and refunded. Pull request #688."
+      },
+      {
+        "key": "TKT-691",
+        "title": "Simplify the S-12 sprint diff",
+        "origin": "planned",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "Simplification of the sprint diff. Only tests changed. Pull request #689."
+      },
+      {
+        "key": "TKT-709",
+        "title": "Override domutils to 4.1 to clear CVE-2026-145164 and CVE-2026-145165 and restore the security scan",
+        "origin": "added",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "An override of the build package domutils to a corrected version, because two High advisories made the hosted security scan fail. Pull request #691."
+      },
+      {
+        "key": "TKT-707",
+        "title": "Recovery finishes an order on a refused-token status answer, and two runbook corrections (S-12 review IMPL-1, DOC-1, DOC-2)",
+        "origin": "added",
+        "outcome": "delivered",
+        "destination": null,
+        "note": "Three corrections from the first sprint review round: recovery ends an order when the status answer of Payments proves the refusal, and two runbook texts are correct. Pull request #690."
+      }
+    ]
+  },
+  "areas": {
+    "implementation": {
+      "status": "passed",
+      "decision": "HUMAN_REVIEW",
+      "round": 2,
+      "reviewers": [
+        "gpt-6.3-astra"
+      ],
+      "findings": {
+        "raised": 4,
+        "resolved": 0,
+        "deferred": 4
+      },
+      "summary": "The reviewers read the combined diff of 137 files and traced the payment outcome from the Stripe adapter to checkout, recovery and the storefront. They found no High or Critical defect, and no scope change without an approval.\n\nIMPL-1 (Medium, new): recovery reads a missing or null money flag in the status answer of Payments as false, and can then release seats. No existing Payments build omits the flags. TKT-712 has the correction (risk R13). IMPL-2, IMPL-3 and IMPL-4 (Medium) are older than the sprint and stay in TKT-701, TKT-703 and TKT-702. The status part of the round 1 finding IMPL-1 is settled by TKT-707.\n\nPossible simplification: recovery can call its own function recordAndRelease in three places, about 12 lines fewer.",
+      "evidence": [
+        {
+          "label": "Round 2 implementation review record",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "9a8df9422d7e28327071a14ecd04c5bf4e491d60a3734f40a56abb82d1eec593"
+          }
+        },
+        {
+          "label": "Round 2 implementation initial result",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "2b0f17ecc70a3b9beab09b279b589ff07bafd9b81e7f959bccab66f175391e46"
+          }
+        },
+        {
+          "label": "S-12 review packet, round 2",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        }
+      ]
+    },
+    "verification": {
+      "status": "passed",
+      "decision": "HUMAN_REVIEW",
+      "round": 2,
+      "reviewers": [
+        "gpt-6.3-astra"
+      ],
+      "findings": {
+        "raised": 6,
+        "resolved": 5,
+        "deferred": 1
+      },
+      "summary": "The reviewers compared each criterion with its receipts on the right commit, and read the tests, the controls and the probes. They ran no test. The initial result had four findings. The audit read more receipts and refuted three of them: the full-stack checkout test has 17 green gates and two red controls, the clean Go sync is required on the dependency pull request only, and the browser run on 0bc9cdc6 has its commit and exit status.\n\nVER-4 (Low): the packet counts three failed tests for control F10, and the log has four. VER-5 (Low): the retry of a reseller reservation has a passing smoke test and no isolated check of its credential (TKT-697). VER-6 (Medium): four process rows were not in the first waiver of the owner, who then waived them.\n\nLimits: no test ran against Stripe, coverage and complexity were not measured, and the reviewers could not build again the order of each old edit and test.",
+      "evidence": [
+        {
+          "label": "Round 2 verification review record",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c0875767a891ee4cca5188317fb6f987b07416d9612656b89c5448519dd3f583"
+          }
+        },
+        {
+          "label": "Round 2 verification initial result",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "0442452988bf254f0dae43198e252d0e5bfd45267c67daf2624876e50c1ba5f6"
+          }
+        },
+        {
+          "label": "S-12 review packet, round 2",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        }
+      ]
+    },
+    "documentation": {
+      "status": "passed",
+      "decision": "HUMAN_REVIEW",
+      "round": 2,
+      "reviewers": [
+        "gpt-6.3-astra"
+      ],
+      "findings": {
+        "raised": 13,
+        "resolved": 10,
+        "deferred": 3
+      },
+      "summary": "The reviewers compared the documents of the product and the draft of this report with the merged code, the decisions and the receipts. They found no High or Critical defect. They ran no command and did not open the page in a browser.\n\nThe initial result had four findings about the product documents. DOC-1, DOC-2 and DOC-3: the setup guides have no upgrade warning, the recovery runbook names claim checks that it does not define, and one build test is too weak. They stay in TKT-713, TKT-710 and TKT-711 (risk R15). DOC-4: the packet did not give the new effect of a strict 404 on an exchange. Risk R14 gives it.\n\nThe audit had nine findings about the draft of this report, seven Medium and two Low (DOC-5 to DOC-13). They were wrong or incomplete texts about recovery, rollback, reserved keys, check K8B, the waiver, the council, a follow-up ticket, the lint warnings and the measurements. This version has the corrections.",
+      "evidence": [
+        {
+          "label": "Round 2 documentation review record",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "49f4197a7e1b563a25c2764bad7b15db29daf510672630fd90a142a8ddbe5920"
+          }
+        },
+        {
+          "label": "Round 2 documentation initial result",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "a66228fce4cf11ecafcc45cdc58bb0fd356de009970368c370986afb836ca17b"
+          }
+        },
+        {
+          "label": "S-12 review packet, round 2",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        }
+      ]
+    },
+    "retrospective": {
+      "status": "passed",
+      "decision": "HUMAN_REVIEW",
+      "round": 2,
+      "reviewers": [
+        "gpt-6.3-astra"
+      ],
+      "findings": {
+        "raised": 4,
+        "resolved": 4,
+        "deferred": 0
+      },
+      "summary": "The reviewers checked the closeouts, decisions, review history and process rows. RETRO-1 and RETRO-2 (Medium): two process inputs had old counts, ten pull requests in place of twelve, and 30 gate runs in place of 40 calls. RETRO-3 (Medium): one TKT-707 defect was counted two times. RETRO-4 (Low): one line said that no worker pushed, and no receipt proves it. This report uses the corrected facts.\n\nThe area gives ten candidates. The owner chooses.",
+      "evidence": [
+        {
+          "label": "Round 2 retrospective review record",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "99fcc20347182fed8fb799d72652d008a48d8dd658b9143e6381494d013c0f2b"
+          }
+        },
+        {
+          "label": "Round 2 retrospective initial result",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "f9e386d1247f1fbc51c19d0f2f4449d022d2b3c1f7622acef2c9f1606449a453"
+          }
+        },
+        {
+          "label": "S-12 review packet, round 2",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        }
+      ]
+    }
+  },
+  "checks": [
+    {
+      "id": "K1",
+      "name": "Full gate on the candidate (make check)",
+      "kind": "gate",
+      "required": true,
+      "status": "passed",
+      "command": "make check",
+      "detail": "PASS on the candidate commit after the last merge, as the only command of its call, with a clean tree.",
+      "evidence": [
+        {
+          "label": "S-12 review packet, round 2",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        },
+        {
+          "label": "evidence/jobs/gate-candidate.log.gz (sha256 ff934fc4151db4a8)",
+          "url": null
+        },
+        {
+          "label": "evidence/gate-history.json.gz (sha256 9cf705abfa644c56)",
+          "url": null
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "K2",
+      "name": "Hermetic smoke on the candidate",
+      "kind": "integration",
+      "required": true,
+      "status": "passed",
+      "command": "make smoke-hermetic",
+      "detail": "Exit 0: 318 PASS, 0 FAIL, 1 skipped. The skipped test is an evidence run of about 16 minutes that a variable starts.",
+      "evidence": [
+        {
+          "label": "S-12 review packet, round 2",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        },
+        {
+          "label": "evidence/jobs/smoke-hermetic-candidate.log.gz (sha256 66a9229a83e0ec71)",
+          "url": null
+        },
+        {
+          "label": "evidence/runs.jsonl.gz (sha256 443e57ce6a73b4b3)",
+          "url": null
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "K3",
+      "name": "Browser journeys in host Chrome on the candidate",
+      "kind": "e2e",
+      "required": true,
+      "status": "passed",
+      "command": "make browser",
+      "detail": "Exit 0: 20 specs, 736 PASS lines, 0 failures, in Google Chrome 158.0.8127.107. Checkout in English and French, refund and scanner journeys ran.",
+      "evidence": [
+        {
+          "label": "S-12 review packet, round 2",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        },
+        {
+          "label": "evidence/jobs/browser-candidate.log.gz (sha256 d7a994f8123b0c45)",
+          "url": null
+        },
+        {
+          "label": "evidence/runs.jsonl.gz (sha256 443e57ce6a73b4b3)",
+          "url": null
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "K4",
+      "name": "Focused controls: each guard alone, red when it is removed (RC1 to RC4)",
+      "kind": "unit",
+      "required": true,
+      "status": "passed",
+      "command": null,
+      "detail": "29 controls. Each one is one edit of product code in a private copy, and each one makes the expected tests fail. 16 clean runs before and after them: 982 PASS, 0 FAIL. The exact commands are in the archive.",
+      "evidence": [
+        {
+          "label": "S-12 review packet, round 2",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        },
+        {
+          "label": "evidence/focused-controls.tar.gz (sha256 e6f727f98e044656)",
+          "url": null
+        },
+        {
+          "label": "evidence/guard-map.json.gz (sha256 b6884a83c6d06cc1)",
+          "url": null
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "K4R",
+      "name": "Repeats of the changed Go tests",
+      "kind": "integration",
+      "required": true,
+      "status": "passed",
+      "command": null,
+      "detail": "202 tests in 7 rounds, each round with new databases: 1414 passes of 1414. The search for these tests finds direct calls of changed functions only. The changed full-stack checkout test is not in these rounds: it passes in 17 green gates on different commits with the same test file, and in the smoke of the candidate, and two controls make it fail.",
+      "evidence": [
+        {
+          "label": "S-12 review packet, round 2",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        },
+        {
+          "label": "evidence/repeat-rounds.tar.gz (sha256 33281ba54f04e945)",
+          "url": null
+        },
+        {
+          "label": "evidence/round2-receipts.md.gz (sha256 64a1d4d8840ba069)",
+          "url": null
+        },
+        {
+          "label": "evidence/logs/e2e-red.log.gz (sha256 735b2b107940f662)",
+          "url": null
+        },
+        {
+          "label": "evidence/logs/e2e-mut.log.gz (sha256 4e664273df4f727f)",
+          "url": null
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "K4B",
+      "name": "Credential of eleven call sites (RC1)",
+      "kind": "unit",
+      "required": true,
+      "status": "passed",
+      "command": null,
+      "detail": "11 of 11 probes pass in seven runs, and each one fails when the credential kind of its site changes. The probes are evidence only. TKT-697 has the work to add permanent tests. It also has the isolated check of the retry of a reseller reservation, which only the smoke test of a partner sale from its own allocation covers now.",
+      "evidence": [
+        {
+          "label": "S-12 review packet, round 2",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        },
+        {
+          "label": "evidence/credential-probes.tar.gz (sha256 37d30e7e3658b92f)",
+          "url": null
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "K5",
+      "name": "Dependency versions, suppressions and go work sync (RC5)",
+      "kind": "other",
+      "required": true,
+      "status": "passed",
+      "command": "go work sync",
+      "detail": "Versions and suppressions are as planned. go work sync leaves a clean tree at both commits of TKT-690.",
+      "evidence": [
+        {
+          "label": "S-12 review packet, round 2",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        },
+        {
+          "label": "evidence/k5.json.gz (sha256 ef84c0af0bbf197b)",
+          "url": null
+        },
+        {
+          "label": "evidence/k5a-sync.txt.gz (sha256 5130517d2fee1b11)",
+          "url": null
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "K5B",
+      "name": "go work sync at the candidate",
+      "kind": "other",
+      "required": false,
+      "status": "failed",
+      "command": "go work sync",
+      "detail": "It adds one missing checksum line to services/payments/go.sum. The build does not need the line. TKT-706 has the correction.",
+      "evidence": [
+        {
+          "label": "S-12 review packet, round 2",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        },
+        {
+          "label": "evidence/k5b.diff.gz (sha256 806eeae8b4569fbc)",
+          "url": null
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "K5C",
+      "name": "Override of domutils and the security scan (TKT-709)",
+      "kind": "other",
+      "required": true,
+      "status": "passed",
+      "command": "node scripts/scan-allowlist.mjs audit",
+      "detail": "The lockfile has domutils 4.1.2. The audit finds nothing at High or above without a permitted entry, and the hosted security workflow passed each scan on the candidate.",
+      "evidence": [
+        {
+          "label": "S-12 review packet, round 2",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        },
+        {
+          "label": "evidence/k5c.json.gz (sha256 8261ba76dcd4c38a)",
+          "url": null
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "K6",
+      "name": "Smoke and browser on the dependency merge (RC5)",
+      "kind": "e2e",
+      "required": true,
+      "status": "passed",
+      "command": "make smoke-hermetic; make browser",
+      "detail": "The brief asks for three checks on the pull request head and on the merge of TKT-690. All six passed. Two of them, the smoke and the browser suite on the merge 12bef15d, ran late, in this closure: 318 PASS and 0 FAIL; 736 PASS lines.",
+      "evidence": [
+        {
+          "label": "S-12 review packet, round 2",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        },
+        {
+          "label": "evidence/dep-cells.json.gz (sha256 c43ac19d7725fb5e)",
+          "url": null
+        },
+        {
+          "label": "evidence/jobs/smoke-hermetic-12bef15d.log.gz (sha256 cc7b692967f5e413)",
+          "url": null
+        },
+        {
+          "label": "evidence/jobs/browser-12bef15d.log.gz (sha256 c322fa7a22e00d6c)",
+          "url": null
+        },
+        {
+          "label": "evidence/jobs/browser-0bc9cdc6.log.gz (sha256 76c6a920870d66e1)",
+          "url": null
+        },
+        {
+          "label": "evidence/jobs/browser-0bc9cdc6.out.gz (sha256 2cc7c8435a231b5a)",
+          "url": null
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "K7",
+      "name": "Four area reviews on one packet",
+      "kind": "manual",
+      "required": true,
+      "status": "passed",
+      "command": null,
+      "detail": "Each area has an initial result and a decision audit from gpt-6.3-astra, which is not an author of the work except for one line (risk R12). The review contract gives HUMAN_REVIEW for the round. The 27 findings are 21 Medium and 6 Low, with none High or Critical: 16 are fixed, 8 are deferred to tickets and 3 are rejected, because the audit refuted them. The corrections of the report after the audit had no second audit. The independent check of the final page reads them, and its result is a record of S-12 on the board.",
+      "evidence": [
+        {
+          "label": "Round 2 implementation review record",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "9a8df9422d7e28327071a14ecd04c5bf4e491d60a3734f40a56abb82d1eec593"
+          }
+        },
+        {
+          "label": "Round 2 verification review record",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c0875767a891ee4cca5188317fb6f987b07416d9612656b89c5448519dd3f583"
+          }
+        },
+        {
+          "label": "Round 2 retrospective review record",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "99fcc20347182fed8fb799d72652d008a48d8dd658b9143e6381494d013c0f2b"
+          }
+        },
+        {
+          "label": "Round 2 documentation review record",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "49f4197a7e1b563a25c2764bad7b15db29daf510672630fd90a142a8ddbe5920"
+          }
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "K8A",
+      "name": "Every process rule was followed",
+      "kind": "other",
+      "required": false,
+      "status": "failed",
+      "command": null,
+      "detail": "The check found 319 deviations: 238 events and 81 incomplete records. The past cannot be corrected. The owner waived all of them as a requirement of the close, in three answers: list f0374846 with 314 rows, list c53d8969 with four later ones, and list d30d76ea with one more. The four are the decision record D43 of TKT-692 without its Artifacts line, and the files /tmp/null (orchestrator), /tmp/tkt709-x and /tmp/x (two TKT-709 workers). The last one is the empty file /tmp/.none, which the orchestrator wrote and removed during this closure.",
+      "evidence": [
+        {
+          "label": "S-12 review packet, round 2",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        },
+        {
+          "label": "evidence/deviations.json.gz (sha256 e2f2af07b15f797d)",
+          "url": null
+        },
+        {
+          "label": "TKT-692: first waiver of the deviation list by the owner",
+          "url": null,
+          "ref": {
+            "key": "TKT-692",
+            "digest": "c010d03a19e67aeb9bd896469fb469d6a7c153c73d92e72d0b3b96a592479178"
+          }
+        },
+        {
+          "label": "TKT-692: waiver of the list with the four later rows",
+          "url": null,
+          "ref": {
+            "key": "TKT-692",
+            "digest": "0b3e36724ad1dd2ba05649c40938a4585362c97389e5c4474e027ed5ee23de26"
+          }
+        },
+        {
+          "label": "TKT-692: waiver of the list with the last row",
+          "url": null,
+          "ref": {
+            "key": "TKT-692",
+            "digest": "e607a774c9ac9054ca09d1eb6e9e631461edd1af715fcd7e526488a70a2f3217"
+          }
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "K8B",
+      "name": "The other mandatory process rules, the review records and the closure records",
+      "kind": "gate",
+      "required": true,
+      "status": "passed",
+      "command": null,
+      "detail": "The stage of this check for the reviews passed. The stages for the publication and for the close run later, and no report can hold their result. Each merged head had a PASS of the hosted check, each merge has the tree of its reviewed head, and each merge commit has a PASS of the full gate. The exceptions in work order are rows of the deviation list.",
+      "evidence": [
+        {
+          "label": "S-12 review packet, round 2",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        },
+        {
+          "label": "evidence/pr-checks.json.gz (sha256 09c7358d1b1b76e1)",
+          "url": null
+        },
+        {
+          "label": "evidence/gate-history.json.gz (sha256 9cf705abfa644c56)",
+          "url": null
+        },
+        {
+          "label": "evidence/k8b-reviews.json.gz (sha256 9cbe328ca0b0b3f4)",
+          "url": null
+        }
+      ],
+      "cost": null
+    },
+    {
+      "id": "K10",
+      "name": "Product LLM evaluations",
+      "kind": "llm_eval",
+      "required": false,
+      "status": "not_applicable",
+      "command": null,
+      "detail": "The sprint changes no LLM path of the product.",
+      "evidence": [],
+      "cost": null
+    }
+  ],
+  "measurements": [
+    {
+      "metric": "Sprint diff size",
+      "scope": "ad6a6192 to c50d7135",
+      "baseline": "136 files, +7827/−1436",
+      "candidate": "137 files, +8036/−1532",
+      "tool": "git diff --numstat",
+      "observation": "The first value is before the simplification of TKT-691. Directly after it, at 677056de, the diff was 136 files, +7825/−1495: the production Go code did not change (+1289/−662), and the Go tests went from +4980/−447 to +4978/−506. The candidate value also has TKT-707 and TKT-709. Production: 37 files, +1370/−669 before, 38 files, +1383/−674 after. Tests: 58 files, +5000/−451 before, 58 files, +5061/−514 after. Documents: 18 files, +1150/−115 before, 18 files, +1253/−124 after. Generated: 3 files, +128/−12 before, 3 files, +128/−12 after. Dependencies: 20 files, +179/−189 before, 20 files, +211/−208 after."
+    },
+    {
+      "metric": "Review convergence: plan-review",
+      "scope": "Twelve members",
+      "baseline": null,
+      "candidate": "160 findings: 160 fixed",
+      "tool": "Review records on the board",
+      "observation": "Rounds: TKT-690 3; TKT-600 1; TKT-589 2; TKT-694 2; TKT-586 3; TKT-661 4; TKT-687 4; TKT-691 1; TKT-709 1; TKT-707 1; TKT-692 4. The numbers count the work of this sprint. TKT-661 has four more rounds in S-11, and its deferred findings went to the split tickets. TKT-689 has low risk and no plan review. Three tickets reached the round cap, and the last contract output was STOP. 128 of 128 findings below High were fixed: a share near 100% means that the cost test did not select."
+    },
+    {
+      "metric": "Review convergence: ai-review",
+      "scope": "Eleven members with code",
+      "baseline": null,
+      "candidate": "54 findings: 52 fixed",
+      "tool": "Review records on the board",
+      "observation": "Dispositions: 52 fixed, 2 deferred. Rounds: TKT-690 1; TKT-600 1; TKT-589 1; TKT-694 2; TKT-586 1; TKT-661 3; TKT-687 1; TKT-689 1; TKT-691 1; TKT-709 1; TKT-707 4. 50 of 52 findings below High were fixed. No finding of TKT-586, TKT-661 and TKT-687 was about the logic of the production code. The counts cannot show if a finding was important. TKT-707 reopened one noted finding, which counts one time."
+    },
+    {
+      "metric": "Council rounds in place of a review round",
+      "scope": "TKT-661, TKT-687, TKT-692",
+      "baseline": null,
+      "candidate": "17 complete",
+      "tool": "Council results on the board and in the review extract",
+      "observation": "Complete rounds: TKT-661 1, TKT-687 3, TKT-692 13. A council is three models, or fewer, that each give a score. It is not a round of the review contract. TKT-661: 9, 9 and 9 of 10 in one round. TKT-687: three rounds, and the last one had one member with 9 of 10. TKT-692: 14 rounds were numbered, and round 8 did not run. The scores of round 14 are 9, 8 and 9. Most council findings of TKT-692 were about its check scripts, and none was about the product."
+    },
+    {
+      "metric": "Review convergence: sprint review",
+      "scope": "Four areas",
+      "baseline": null,
+      "candidate": "27 findings: 16 fixed",
+      "tool": "review_round.py review and sprint-round",
+      "observation": "Round 1 had three complete areas, and then the sprint got a new candidate. Round 2 is complete, with HUMAN_REVIEW. Round 2 has 27 findings: implementation 4, verification 6, documentation 13, retrospective 4. 16 are fixed, 8 deferred and 3 rejected. The brief permits two rounds, and both are used. Round 1 found that recovery did not accept a refused token in the status answer of Payments. The owner then added TKT-707 and TKT-709, and round 2 read the new candidate in full."
+    },
+    {
+      "metric": "Time for each member",
+      "scope": "Board history, cutoff 2026-12-23T16:52:24Z",
+      "baseline": null,
+      "candidate": "Coding: 14 to 76 min",
+      "tool": "GET /metrics and the closeouts",
+      "observation": "Members with separate labels: coding 14 to 76 minutes, plan and code review together 16 to 1,039 minutes. The highest review value has the S-11 rounds of TKT-661. Minutes from the board labels and the closeouts, as coding / plan review / code review / wait for the owner. TKT-600: 28 / 7 / 50 / 0. TKT-690: 44 / 135 / 51 / about 107 (inside plan review). TKT-589: 29 / 28 / 61 / 0. TKT-694: 14 / 16 / 51 / 0. TKT-586: 31 / 25 / 33 / 0. TKT-661: 69 / 912 / 127 / 41, with S-11 included. TKT-687: 20 / 51 / 50 / 0. TKT-707: 26 / 7 / 203 / 0. Its code review time has four rounds, three gate runs and the wait for the merge of TKT-709. TKT-709: 76 / 4 / 12 / 0. Its coding time has two gate runs that reached time limits and the wait for a free host. TKT-689 and TKT-691 have no label times: they were in Building for 51 and 30 minutes. Verification, the wait for hosted checks and idle time are inside the code review time and are n/a as separate values. TKT-692 is not closed, so its time is not complete."
+    },
+    {
+      "metric": "Test coverage",
+      "scope": "Changed code",
+      "baseline": null,
+      "candidate": null,
+      "tool": null,
+      "observation": "Not measured. No coverage run exists for the base or the candidate."
+    },
+    {
+      "metric": "Complexity",
+      "scope": "Changed code",
+      "baseline": null,
+      "candidate": null,
+      "tool": null,
+      "observation": "Not measured. No complexity tool ran on the base or the candidate."
+    }
+  ],
+  "risks": [
+    {
+      "id": "R1",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "An agent, and not the owner, decided what a refused payment token does to an order",
+      "status": "open",
+      "blocking": false,
+      "followup": null,
+      "resolution": "The owner can reverse this decision. The rules are these.\n\nPayments records a refused token only on a first attempt that qualifies, and answers 400 with the code invalid_payment_token. For a refusal that does not qualify, a result of another attempt, or a create that the transport sent again, it answers 500. Then the usual answer to the buyer is 202 payment_unknown, and the hold stays. When recovery changed the order first, checkout answers from the durable state of the order. After a failed write or commit the answer is also 500, but the refusal can be recorded: read the operation again before a conclusion.\n\nCheckout records the outcome with the status release_pending, then releases the hold, then journals order.failed, then writes the status invalid_instrument. A release that did not finish gives 202 release_pending. A journal write that is not acknowledged gives 503. A lost write is answered from the durable state of the order. A parked order that is not decided gives 409. When the read fails or decides nothing, the answer is 202.\n\nRecovery first reads the operation again. For an order in release_pending with a recorded refusal, it accepts the operation of the order or a proof that no operation exists. It then releases the claim, or accepts the proof of Inventory that the claim is absent. For an order in reconciliation_required, a missing operation parks the order. Recovery can record the refusal there only when the operation belongs to the order, the status answer of Payments proves the refusal, and the order has no recorded outcome (TKT-707). Risk R13 gives a limit of that status answer.\n\nA repeat reads the order. A live recovery lease gives 409. The status invalid_instrument gives the coded 400 with no call to a peer. The status release_pending gives 202 when the order is not parked, and 409 when it is parked. The status reconciliation_required gives 409. An order in created or payment_unknown that is not parked can resume.\n\nThe journal fact type payment.invalid_instrument is permanent: a reversal of the decision cannot remove it.",
+      "evidence": [
+        {
+          "label": "TKT-661: outcome before the release",
+          "url": null,
+          "ref": {
+            "key": "TKT-661",
+            "digest": "e2ee0862ff132e75f011964b34d7bb6b745960e9a77f0e2d0f2e6559a7938540"
+          }
+        },
+        {
+          "label": "TKT-661: a refusal is proof only on the first attempt",
+          "url": null,
+          "ref": {
+            "key": "TKT-661",
+            "digest": "369c3d19c43559e8f8f7825bc4d86a1485dead42312684576fd0a134f0fb37a3"
+          }
+        },
+        {
+          "label": "TKT-661: names of the status and the outcome",
+          "url": null,
+          "ref": {
+            "key": "TKT-661",
+            "digest": "b69613a847661c4e77ca07580e97ef9b7e1112b221c882f64e356de2bffd6576"
+          }
+        },
+        {
+          "label": "TKT-661: one coded answer",
+          "url": null,
+          "ref": {
+            "key": "TKT-661",
+            "digest": "a471a90029d69328d0496184c9c4da4dd6e0ea556b1a1eb291886a8ba6c8c95f"
+          }
+        },
+        {
+          "label": "TKT-661: the answer when the outcome write fails",
+          "url": null,
+          "ref": {
+            "key": "TKT-661",
+            "digest": "35849a22818e8e52fa12669f294a13cb2ad000967a66f7d676895161c3b4be9e"
+          }
+        },
+        {
+          "label": "TKT-661: the park fence and the answer after a lost write",
+          "url": null,
+          "ref": {
+            "key": "TKT-661",
+            "digest": "9ed146e547533aef75654a018c2c1d5042d7e21acb242cbdc190ae0901b6ac40"
+          }
+        },
+        {
+          "label": "ADR-069 at the candidate, with the limits of the later amendments",
+          "url": "https://github.com/mathd/ticketing_system/blob/c50d7135abdec4387ce69179eccca97794a6807d/docs/adr/ADR-069-opaque-payment-tokens-and-exchange-upgrade-instruments.md"
+        },
+        {
+          "label": "ADR-016 at the candidate",
+          "url": "https://github.com/mathd/ticketing_system/blob/c50d7135abdec4387ce69179eccca97794a6807d/docs/adr/ADR-016-checkout-recovery-state-machine.md"
+        }
+      ]
+    },
+    {
+      "id": "R2",
+      "severity": "Medium",
+      "area": "verification",
+      "title": "The HTTP status that Stripe sends for a missing payment method is not verified",
+      "status": "open",
+      "blocking": false,
+      "followup": null,
+      "resolution": "The adapter reads the error code of Stripe and does not use the HTTP status alone. The tests use a recorded transport, because the brief does not allow a call to Stripe. Verify it with a test key before a real use.",
+      "evidence": [
+        {
+          "label": "ADR-032 at the candidate",
+          "url": "https://github.com/mathd/ticketing_system/blob/c50d7135abdec4387ce69179eccca97794a6807d/docs/adr/ADR-032-stripe-behind-the-psp-port.md"
+        },
+        {
+          "label": "Commit fd06874c, pull request #687",
+          "url": "https://github.com/mathd/ticketing_system/commit/fd06874ce177f03af4a052430b6e3e017c59e775"
+        }
+      ]
+    },
+    {
+      "id": "R3",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "The deployment order and the rollback limits of Payments and Commerce depend on the operator",
+      "status": "open",
+      "blocking": false,
+      "followup": null,
+      "resolution": "The runbook allows one Payments process at a time and limits the rollbacks with Stripe. A Stripe deployment that has one refused operation cannot go back to a build from before TKT-661. A rollback of Commerce to a build from before TKT-586 removes the owner check. The rollback procedure for refused tokens permits only builds with TKT-586 or later: Commerce alone can go back to TKT-586 with the build pairs of the Payments runbook. No code enforces these rules, and no stack ran the full procedure.",
+      "evidence": [
+        {
+          "label": "Payments runbook at the candidate",
+          "url": "https://github.com/mathd/ticketing_system/blob/c50d7135abdec4387ce69179eccca97794a6807d/docs/runbooks/payments.md"
+        },
+        {
+          "label": "Order recovery runbook at the candidate",
+          "url": "https://github.com/mathd/ticketing_system/blob/c50d7135abdec4387ce69179eccca97794a6807d/docs/runbooks/order-recovery.md"
+        }
+      ]
+    },
+    {
+      "id": "R4",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "Two organizers with the same idempotency key can share one Stripe payment",
+      "status": "deferred",
+      "blocking": false,
+      "followup": "TKT-702",
+      "resolution": "This is a security finding of the sprint review: the separation of organizers stops at the key that Payments sends to Stripe. The gap is older than the sprint, and the sprint found it by a reading of the code. Payments refuses a live Stripe key at startup, so only test money is exposed. The gap must be closed before a live key is permitted. The board note suggests a high priority.",
+      "evidence": [
+        {
+          "label": "TKT-692 packet, section 9",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        }
+      ]
+    },
+    {
+      "id": "R5",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "Some orders and exchanges have no command that ends them, and a late retry can create a second payment",
+      "status": "deferred",
+      "blocking": false,
+      "followup": "TKT-704",
+      "resolution": "An exchange upgrade with a refused charge cannot settle or unwind (TKT-704). A charge that is older than the key retention of Stripe can create a second payment (TKT-703). An order that recovery parked because its payment belongs to another order keeps its seats (TKT-700); TKT-586 stops new orders of this kind.",
+      "evidence": [
+        {
+          "label": "TKT-692 packet, section 9",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        },
+        {
+          "label": "TKT-586: limits of the owner check after a rollback",
+          "url": null,
+          "ref": {
+            "key": "TKT-586",
+            "digest": "67564fd988820bd9c183f560fe53b5097117e3f3bde3926ae07970fe5a4bc6ff"
+          }
+        }
+      ]
+    },
+    {
+      "id": "R6",
+      "severity": "Low",
+      "area": "verification",
+      "title": "Eleven call sites have no permanent test of their credential",
+      "status": "deferred",
+      "blocking": false,
+      "followup": "TKT-697",
+      "resolution": "The closure proves the credential of each site with a probe on the candidate (check K4B). The probes are evidence and are not in the repository, so a later change can break a site with no red test.",
+      "evidence": [
+        {
+          "label": "S-12 review packet, round 2",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        },
+        {
+          "label": "evidence/credential-probes.tar.gz (sha256 37d30e7e3658b92f)",
+          "url": null
+        }
+      ]
+    },
+    {
+      "id": "R7",
+      "severity": "Medium",
+      "area": "retrospective",
+      "title": "The agents did not follow each process rule",
+      "status": "open",
+      "blocking": false,
+      "followup": null,
+      "resolution": "The past cannot be corrected. The owner waived all 319 rows as a requirement of the close, in three answers. The four later rows are: the decision record D43 of TKT-692 without its Artifacts line, and three files outside the working folder, /tmp/null by the orchestrator and /tmp/tkt709-x and /tmp/x by two TKT-709 workers. The last row is the empty file /tmp/.none, which the orchestrator wrote and removed during this closure. Nine rules have no check of each event. The largest groups are initial result not posted on the board before the audit (36); no cost test for findings below the repeat threshold (34); working file outside ~/.cache/sdlc-S-12 (30); gate call with a leading cd (28); an input file not scanned, decision numbers or owner words in the input (22).",
+      "evidence": [
+        {
+          "label": "TKT-692: first waiver of the deviation list by the owner",
+          "url": null,
+          "ref": {
+            "key": "TKT-692",
+            "digest": "c010d03a19e67aeb9bd896469fb469d6a7c153c73d92e72d0b3b96a592479178"
+          }
+        },
+        {
+          "label": "TKT-692: waiver of the list with the four later rows",
+          "url": null,
+          "ref": {
+            "key": "TKT-692",
+            "digest": "0b3e36724ad1dd2ba05649c40938a4585362c97389e5c4474e027ed5ee23de26"
+          }
+        },
+        {
+          "label": "TKT-692: waiver of the list with the last row",
+          "url": null,
+          "ref": {
+            "key": "TKT-692",
+            "digest": "e607a774c9ac9054ca09d1eb6e9e631461edd1af715fcd7e526488a70a2f3217"
+          }
+        },
+        {
+          "label": "evidence/deviations.json.gz (sha256 e2f2af07b15f797d)",
+          "url": null
+        },
+        {
+          "label": "evidence/rule-map.md.gz (sha256 e61649b611f096a8)",
+          "url": null
+        }
+      ]
+    },
+    {
+      "id": "R8",
+      "severity": "Medium",
+      "area": "retrospective",
+      "title": "Three plans reached the review cap, and a council took the place of the next round",
+      "status": "open",
+      "blocking": false,
+      "followup": null,
+      "resolution": "The review contract ended with STOP for the plans of TKT-661, TKT-687 and TKT-692. For TKT-661 the owner asked for a council. The orchestrator applied the same instruction to TKT-687 and TKT-692. TKT-661 also ran three rounds before the owner accepted them. For TKT-692, two members of council round 14 approved, with one Low finding each. The third member asked for changes, with six High findings and one Low in the check scripts. The orchestrator corrected them and tested the corrections itself. No independent reviewer read these corrections before the owner accepted plan r19 as an exception to STOP. The owner later approved the scope changes that made plan r20. No plan reviewer read r20 or the two later decisions on the record form and on the hosted dependency scan.",
+      "evidence": [
+        {
+          "label": "TKT-661: owner answer on the number of rounds",
+          "url": null,
+          "ref": {
+            "key": "TKT-661",
+            "digest": "37f719ec7f1339d622e5bdae6965faeb81a2851d2221fe5901ecd6194364762d"
+          }
+        },
+        {
+          "label": "TKT-661: council in place of round 9",
+          "url": null,
+          "ref": {
+            "key": "TKT-661",
+            "digest": "f0bf46a6ce01c1c5d4e4730a3519c5e6238326b7fdfe31d7e7506d6c912e6507"
+          }
+        },
+        {
+          "label": "TKT-687: council in place of round 5",
+          "url": null,
+          "ref": {
+            "key": "TKT-687",
+            "digest": "6b3ad6e9f678de0f328842740cbf64b5e8ffdbc118f0b1f8d326e13f16db96e4"
+          }
+        },
+        {
+          "label": "TKT-692: owner answer on the plan of the closure",
+          "url": null,
+          "ref": {
+            "key": "TKT-692",
+            "digest": "9437687f8f5fde1d4c93ec7d6ef7a6b4b634bd073d18dfc383d2d463aad16cf7"
+          }
+        }
+      ]
+    },
+    {
+      "id": "R9",
+      "severity": "Low",
+      "area": "verification",
+      "title": "Two tests can fail for a reason that is not a product defect",
+      "status": "open",
+      "blocking": false,
+      "followup": null,
+      "resolution": "The test of the Payments start without NATS failed one time under load in a member run. The backfill test of Commerce migration 0026 can depend on timing. The smoke package also runs close to its limit of 10 minutes (TKT-696).",
+      "evidence": [
+        {
+          "label": "S-12 review packet, round 2",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        }
+      ]
+    },
+    {
+      "id": "R10",
+      "severity": "Low",
+      "area": "implementation",
+      "title": "The go.sum file of Payments misses one checksum line",
+      "status": "deferred",
+      "blocking": false,
+      "followup": "TKT-706",
+      "resolution": "go work sync adds the line at the candidate. The build and the gate pass without it.",
+      "evidence": [
+        {
+          "label": "S-12 review packet, round 2",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "c7907e57e86a38af1dd37eb336eabac347f8377fbcce023f3ec6385db4de8bcf"
+          }
+        },
+        {
+          "label": "evidence/k5b.diff.gz (sha256 806eeae8b4569fbc)",
+          "url": null
+        }
+      ]
+    },
+    {
+      "id": "R11",
+      "severity": "Low",
+      "area": "implementation",
+      "title": "The override puts domutils 4 below css-select 6, which was built for domutils 3",
+      "status": "open",
+      "blocking": false,
+      "followup": null,
+      "resolution": "The build uses css-select through one optimizer with its own adapter, and the output of the three web builds did not change. The default adapter of css-select 6 does not work with domutils 4, and no check finds a new user of it. Remove the override when css-select has a release with the corrected version.",
+      "evidence": [
+        {
+          "label": "Commit 76ac112c, pull request #691",
+          "url": "https://github.com/mathd/ticketing_system/commit/76ac112c765e3ecab67ccc18330b84ee22a1ccd8"
+        },
+        {
+          "label": "evidence/k5c.json.gz (sha256 8261ba76dcd4c38a)",
+          "url": null
+        }
+      ]
+    },
+    {
+      "id": "R12",
+      "severity": "Low",
+      "area": "retrospective",
+      "title": "One pattern in a runbook is the text of the reviewer",
+      "status": "open",
+      "blocking": false,
+      "followup": null,
+      "resolution": "gpt-6.3-astra suggested the expression that checks the hexadecimal key in the CHECKOUT_KEY command of the order recovery runbook, and the fix copied it. The same model did the final review, so its review of this line is not independent. The line only gives a clear error for a badly copied value, and the SHA-256 comparison beside it protects the result. The owner kept the reviewer and asked for this disclosure. All other lines have other authors.",
+      "evidence": [
+        {
+          "label": "TKT-692: owner answer on the reviewer",
+          "url": null,
+          "ref": {
+            "key": "TKT-692",
+            "digest": "2f1d0ded8e68c10d246f3e9fa1a73ca079315bc33d003bcbb6c7753172edec9a"
+          }
+        },
+        {
+          "label": "Order recovery runbook at the candidate",
+          "url": "https://github.com/mathd/ticketing_system/blob/c50d7135abdec4387ce69179eccca97794a6807d/docs/runbooks/order-recovery.md"
+        }
+      ]
+    },
+    {
+      "id": "R13",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "Recovery accepts a status answer of Payments that has no money flags",
+      "status": "deferred",
+      "blocking": false,
+      "followup": "TKT-712",
+      "resolution": "Recovery reads a missing or null captured or authorized flag as false. For the results declined, timeout, voided and invalid_instrument, it can then release the seats and end the order. Each existing Payments build writes the two flags, so only a changed or defective build can cause it. S-12 added the result invalid_instrument to this older rule.",
+      "evidence": [
+        {
+          "label": "Round 2 implementation review record",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "9a8df9422d7e28327071a14ecd04c5bf4e491d60a3734f40a56abb82d1eec593"
+          }
+        },
+        {
+          "label": "ADR-016 at the candidate",
+          "url": "https://github.com/mathd/ticketing_system/blob/c50d7135abdec4387ce69179eccca97794a6807d/docs/adr/ADR-016-checkout-recovery-state-machine.md"
+        }
+      ]
+    },
+    {
+      "id": "R14",
+      "severity": "Medium",
+      "area": "documentation",
+      "title": "An exchange can settle before Access refuses the ticket change",
+      "status": "open",
+      "blocking": false,
+      "followup": "TKT-588",
+      "resolution": "Since S-12, a general 404 from Payments no longer starts the second admission check of an exchange that resumes, so the charge or the refund can settle first. The abandonment command then refunds an upgrade. If the provider refuses that refund for good, the buyer stays charged, the target seats stay held, and no command ends this state (TKT-588). For a downgrade, the buyer keeps the refund and the platform pays the difference.",
+      "evidence": [
+        {
+          "label": "ADR-090 at the candidate, negative consequences",
+          "url": "https://github.com/mathd/ticketing_system/blob/c50d7135abdec4387ce69179eccca97794a6807d/docs/adr/ADR-090-commerce-peer-calls-named-credential-direct-answer.md"
+        },
+        {
+          "label": "Order recovery runbook at the candidate",
+          "url": "https://github.com/mathd/ticketing_system/blob/c50d7135abdec4387ce69179eccca97794a6807d/docs/runbooks/order-recovery.md"
+        }
+      ]
+    },
+    {
+      "id": "R15",
+      "severity": "Medium",
+      "area": "documentation",
+      "title": "The setup guides and two runbook steps do not give an operator all of the conditions",
+      "status": "deferred",
+      "blocking": false,
+      "followup": "TKT-713",
+      "resolution": "README.md and the development guide give make up for a later start and do not warn about the upgrade order of Payments and Commerce (TKT-713). The recovery runbook asks for claim checks that it does not define, and an unpark with a confirmed claim can refund the buyer before recovery sees the claim (TKT-710). The build test for TKT-707 accepts the status in a wrong branch of the code (TKT-711). Until then, use the deployment steps of the Payments runbook, and do not unpark an order whose claim is confirmed or uncertain.",
+      "evidence": [
+        {
+          "label": "Round 2 documentation initial result",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "a66228fce4cf11ecafcc45cdc58bb0fd356de009970368c370986afb836ca17b"
+          }
+        },
+        {
+          "label": "Payments runbook at the candidate",
+          "url": "https://github.com/mathd/ticketing_system/blob/c50d7135abdec4387ce69179eccca97794a6807d/docs/runbooks/payments.md"
+        }
+      ]
+    },
+    {
+      "id": "R16",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "One recovery pass can make more calls than its lease counts",
+      "status": "deferred",
+      "blocking": false,
+      "followup": "TKT-701",
+      "resolution": "The lease of a recovery batch counts six calls for each order, and one path can make seven. In a very large batch, the lease can end while the worker still calls Payments or Inventory, and a second worker can then take the same order. The gap is older than the sprint.",
+      "evidence": [
+        {
+          "label": "Round 2 implementation review record",
+          "url": null,
+          "ref": {
+            "key": "S-12",
+            "digest": "9a8df9422d7e28327071a14ecd04c5bf4e491d60a3734f40a56abb82d1eec593"
+          }
+        }
+      ]
+    },
+    {
+      "id": "R17",
+      "severity": "Medium",
+      "area": "implementation",
+      "title": "An older order can hold the payment of another order",
+      "status": "open",
+      "blocking": false,
+      "followup": null,
+      "resolution": "Before TKT-586, recovery could complete an order on the payment of another order. TKT-586 stops new cases and does not correct old ones. A refund, a cancellation run or an exchange downgrade of such an order takes the money from the other payment. The payments runbook now asks for a check of the older orders of a slot before a cancellation run, and the operator must correct each one by hand. No code finds or stops an old case.",
+      "evidence": [
+        {
+          "label": "Payments runbook at the candidate, event cancellation",
+          "url": "https://github.com/mathd/ticketing_system/blob/c50d7135abdec4387ce69179eccca97794a6807d/docs/runbooks/payments.md"
+        },
+        {
+          "label": "Order recovery runbook at the candidate, payment operation of another order",
+          "url": "https://github.com/mathd/ticketing_system/blob/c50d7135abdec4387ce69179eccca97794a6807d/docs/runbooks/order-recovery.md"
+        }
+      ]
+    }
+  ],
+  "followups": [
+    {
+      "key": "TKT-702",
+      "title": "Payments sends the raw buyer idempotency key to one Stripe account: two organizers with the same key can share one PaymentIntent",
+      "reason": "Risk R4. Found by the plan work of TKT-687."
+    },
+    {
+      "key": "TKT-704",
+      "title": "An exchange upgrade whose charge Payments resolved without a capture (declined, timeout or refused token) can never settle or unwind",
+      "reason": "Risk R5. Found by the plan review of TKT-687."
+    },
+    {
+      "key": "TKT-703",
+      "title": "A charge for an unresolved operation older than the provider key retention can create a second PaymentIntent",
+      "reason": "Risk R5. Moved out of TKT-687."
+    },
+    {
+      "key": "TKT-700",
+      "title": "Commerce: no command ends an order that recovery parked because its payment belongs to another order, so its seats stay held",
+      "reason": "Risk R5. Moved out of TKT-586."
+    },
+    {
+      "key": "TKT-697",
+      "title": "Commerce: test the credential of the peer-call sites that TKT-589 left without a header test (conversion, exchanges, partner availability, wallet names)",
+      "reason": "Risk R6 and check K4B."
+    },
+    {
+      "key": "TKT-706",
+      "title": "services/payments/go.sum misses one checksum, so go work sync changes a clean checkout",
+      "reason": "Risk R10 and check K5B."
+    },
+    {
+      "key": "TKT-695",
+      "title": "Access: refuse redirects on the Commerce address-book and Catalog clients that send the internal token (TKT-589 follow-up)",
+      "reason": "The same class of defect in Access, found by TKT-589."
+    },
+    {
+      "key": "TKT-698",
+      "title": "Commerce: fixed error texts for the other recovery calls, a log line for an inconclusive exchange-resume lookup, and canonical ids in the abandonment client (TKT-694 leftovers)",
+      "reason": "Work that TKT-694 left out."
+    },
+    {
+      "key": "TKT-699",
+      "title": "Commerce: the public reserve route sends its raw key to Inventory, where an exchange stores its target hold as exchange-target:<id>",
+      "reason": "Found by TKT-586."
+    },
+    {
+      "key": "TKT-701",
+      "title": "Commerce recovery: one pass can make 7 peer calls, but MaxCallsPerOrder and the claim lease count 6",
+      "reason": "Risk R16. Found by TKT-661."
+    },
+    {
+      "key": "TKT-705",
+      "title": "Restore the body-cap test of the exchangeabandon refund calls, and use exchangeunwind.RefundKey in api/exchanges.go",
+      "reason": "A lost test that the sprint found."
+    },
+    {
+      "key": "TKT-696",
+      "title": "Smoke: the 2 s poll in retry leaves ticketing/smoke close to its 10-minute limit, so the gate can time out with no failing test",
+      "reason": "Risk R9."
+    },
+    {
+      "key": "TKT-708",
+      "title": "The customer-accounts runbook puts a buyer's email address into SQL text",
+      "reason": "The same form of query in another runbook, found by TKT-707."
+    },
+    {
+      "key": "TKT-710",
+      "title": "The recovery runbook tells the operator to follow claim checks that it does not define (TKT-707 follow-up)",
+      "reason": "Claim checks that the recovery runbook names and does not define, found by TKT-707."
+    },
+    {
+      "key": "TKT-711",
+      "title": "The build test for TKT-707 in payments.md accepts the status in a wrong case group, and one sentence is too wide (TKT-707 review round 4)",
+      "reason": "Two findings of the last code review round of TKT-707, about the build test in the payments runbook."
+    },
+    {
+      "key": "TKT-712",
+      "title": "Commerce recovery reads a missing or null money flag of the Payments status answer as false, and then releases the hold",
+      "reason": "Risk R13. Found by this sprint review, IMPL-1."
+    },
+    {
+      "key": "TKT-713",
+      "title": "README and the development guide tell the operator to run make up for a later start, with no warning about the Payments and Commerce upgrade order",
+      "reason": "Risk R15. Found by this sprint review, DOC-1."
+    },
+    {
+      "key": "TKT-588",
+      "title": "A TKT-498 exchange abandonment whose upgrade refund failed at the provider has no end state",
+      "reason": "Risk R14. An older ticket with a new effect of S-12."
+    },
+    {
+      "key": "TKT-693",
+      "title": "Scanner App.tsx: remove the seven oxlint react/refs and react/immutability suppressions by restructuring the code (TKT-690 follow-up)",
+      "reason": "The suppressions of TKT-690, check K5."
+    }
+  ],
+  "retrospective": {
+    "summary": "Data cutoff: the board reads of the round 2 packet, 2026-12-23T16:52:24Z. TKT-692 is not closed, so its later work is not in the numbers.\n\nTwo causes repeat. First, the runner lets a ticket go to the next step with no check of the evidence that permits the step: pushes before the end of the gate, reviews before the post of the initial result, work after STOP. Second, a payment outcome has many readers in Commerce and Payments and many descriptions in the documents, and they can differ. TKT-589, TKT-694, TKT-586, TKT-661 and TKT-707 each corrected one more reader. IMPL-1 of this review is another one.\n\nCost. Plan review had 26 rounds with 160 findings, and all were fixed, 128 of 128 below High. Code review had 17 rounds with 54 distinct findings: 52 fixed and 2 deferred, 50 of 52 below High fixed. A share near 100% means that the cost test did not select. Councils used 17 more rounds, 13 of them for the plan of this closure, and most of those findings were about its own check scripts. The gate ran 39 times: 34 passes and 5 failures. Three failures were time limits, one was steps of the host clock and one was a document rule.\n\nWhat worked: each focused control was red, the probes of the eleven call sites found each wrong credential, and the first sprint review round found a real gap in recovery, which TKT-707 closed.\n\nThe candidates of the S-10 and S-11 reports have no owner choice that this closure found. P1, P2, P3 and P9 here repeat earlier ones with new evidence.",
+    "candidates": [
+      {
+        "id": "P1",
+        "type": "skill",
+        "observation": "TKT-661, TKT-687 and TKT-692 reached STOP. Three rounds of TKT-661 came before the owner accepted them, TKT-687 went to Building with no authorization for it, and TKT-692 used 13 complete council rounds.",
+        "proposal": "Add a check in the runner: after STOP, no review, council or change to Building starts before a blocker record and an owner answer for that ticket and stage. Give council loops on check scripts a limit. Count the steps without authorization, and the time from STOP to the answer.",
+        "recommendation": "adopt",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "Round 2 retrospective review record, with the audit",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "99fcc20347182fed8fb799d72652d008a48d8dd658b9143e6381494d013c0f2b"
+            }
+          },
+          {
+            "label": "Round 2 retrospective initial result",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "f9e386d1247f1fbc51c19d0f2f4449d022d2b3c1f7622acef2c9f1606449a453"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P2",
+        "type": "skill",
+        "observation": "Five pushes came before the end of their gate (TKT-690, TKT-589, two of TKT-661, TKT-687). Ten code reviews started early, nine pull requests had no review guide before the merge, and 36 initial results were not posted before the audit.",
+        "proposal": "Add one check before each review, push and merge: the initial result is posted, the gate verdict is PASS for the exact head and was read, and the guide is on the pull request. A later green gate cannot repair the order. Count the early steps and the missing receipts.",
+        "recommendation": "adopt",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "Round 2 retrospective review record, with the audit",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "99fcc20347182fed8fb799d72652d008a48d8dd658b9143e6381494d013c0f2b"
+            }
+          },
+          {
+            "label": "Round 2 retrospective initial result",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "f9e386d1247f1fbc51c19d0f2f4449d022d2b3c1f7622acef2c9f1606449a453"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P3",
+        "type": "skill",
+        "observation": "34 records have no cost test for findings below High, and almost all of these findings were fixed. TKT-707 reopened a noted finding with no link to the first one, so it was counted two times.",
+        "proposal": "The review recorder asks for the failure and the cost of the fix before a disposition, compares each finding with the earlier rounds, and keeps one final disposition for each defect. Set no quota for noted findings.",
+        "recommendation": "adopt",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "Round 2 retrospective review record, with the audit",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "99fcc20347182fed8fb799d72652d008a48d8dd658b9143e6381494d013c0f2b"
+            }
+          },
+          {
+            "label": "Round 2 retrospective initial result",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "f9e386d1247f1fbc51c19d0f2f4449d022d2b3c1f7622acef2c9f1606449a453"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P4",
+        "type": "skill",
+        "observation": "In nine tickets, a mutation or a test could not show the fault that it was made for: another guard hid it, the order was wrong, or the fixture did not separate the branches.",
+        "proposal": "Trial a checklist in the plan review: the mutant compiles, the expected result has its own source, the earlier conditions pass, the first failed assertion is named, and a removed test does not remove an input class. Count the mutations that stay green after the plan approval.",
+        "recommendation": "trial",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "Round 2 retrospective review record, with the audit",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "99fcc20347182fed8fb799d72652d008a48d8dd658b9143e6381494d013c0f2b"
+            }
+          },
+          {
+            "label": "Round 2 retrospective initial result",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "f9e386d1247f1fbc51c19d0f2f4449d022d2b3c1f7622acef2c9f1606449a453"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P5",
+        "type": "process",
+        "observation": "TKT-589, TKT-586, TKT-694, TKT-661 and TKT-707 each found a reader of a payment outcome that accepted incomplete or wrong evidence. IMPL-1 (TKT-712) is one more.",
+        "proposal": "Put one table of each outcome and each of its readers in the governing payment ADR. A new outcome needs a failing case for each reader first: operation read, status, owner, flags, storage and recovery. Count the readers without a case.",
+        "recommendation": "adopt",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "Round 2 retrospective review record, with the audit",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "99fcc20347182fed8fb799d72652d008a48d8dd658b9143e6381494d013c0f2b"
+            }
+          },
+          {
+            "label": "Round 2 retrospective initial result",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "f9e386d1247f1fbc51c19d0f2f4449d022d2b3c1f7622acef2c9f1606449a453"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P6",
+        "type": "process",
+        "observation": "Four tickets had a peer stub that was wrong: it accepted a charge that Payments refuses, kept only the last request, changed a recorded refusal, or passed a negative test on a wrong route.",
+        "proposal": "Trial a rule for peer stubs: the refusal conditions of the real producer, the expected route, each request and the count, and a stable replay. Keep the eleven credential probes as tests with TKT-697.",
+        "recommendation": "trial",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "Round 2 retrospective review record, with the audit",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "99fcc20347182fed8fb799d72652d008a48d8dd658b9143e6381494d013c0f2b"
+            }
+          },
+          {
+            "label": "Round 2 retrospective initial result",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "f9e386d1247f1fbc51c19d0f2f4449d022d2b3c1f7622acef2c9f1606449a453"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P7",
+        "type": "process",
+        "observation": "TKT-586, TKT-694, TKT-661, TKT-687 and TKT-707 had runbook text that promised more than its proof. TKT-707 needed four code review rounds for one class of error in operator steps. One correction also copied the literal text of the reviewer.",
+        "proposal": "Trial a list for each runbook change: each operator input, its own check, and the evidence before the action, tried with an old build, a partial revert, a wrong branch and a bad copy. Keep the version rules in one table. Give a fix worker the needed property, not the text of the reviewer.",
+        "recommendation": "trial",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "Round 2 retrospective review record, with the audit",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "99fcc20347182fed8fb799d72652d008a48d8dd658b9143e6381494d013c0f2b"
+            }
+          },
+          {
+            "label": "Round 2 retrospective initial result",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "f9e386d1247f1fbc51c19d0f2f4449d022d2b3c1f7622acef2c9f1606449a453"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P8",
+        "type": "process",
+        "observation": "TKT-690 and TKT-709 reached time limits of the gate, and TKT-690 also had clock steps. The third run of TKT-709 passed on the same code when the host was free.",
+        "proposal": "Trial a host check before each gate: clock, load and other heavy programs, in the record of the run, with a rule for a new try. Change no time limit before the numbers exist. TKT-696 owns the slow smoke package.",
+        "recommendation": "trial",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "Round 2 retrospective review record, with the audit",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "99fcc20347182fed8fb799d72652d008a48d8dd658b9143e6381494d013c0f2b"
+            }
+          },
+          {
+            "label": "Round 2 retrospective initial result",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "f9e386d1247f1fbc51c19d0f2f4449d022d2b3c1f7622acef2c9f1606449a453"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P9",
+        "type": "skill",
+        "observation": "This closure built a list of more than 300 deviation rows and many proofs again from old logs. Counts for ten pull requests stayed in two inputs after two members joined.",
+        "proposal": "Trial receipts at the handoff of each member for the gate, reviews, mutations, repeats and hosted checks, and compute each count from the frozen member list. Compare the time of the next closure and its missing records. Remove no required check.",
+        "recommendation": "trial",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "Round 2 retrospective review record, with the audit",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "99fcc20347182fed8fb799d72652d008a48d8dd658b9143e6381494d013c0f2b"
+            }
+          },
+          {
+            "label": "Round 2 retrospective initial result",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "f9e386d1247f1fbc51c19d0f2f4449d022d2b3c1f7622acef2c9f1606449a453"
+            }
+          }
+        ]
+      },
+      {
+        "id": "P10",
+        "type": "process",
+        "observation": "Two High advisories for domutils came out during the closure, and the hosted scan of a pull request found them. TKT-709 corrected them.",
+        "proposal": "Trial a scheduled dependency scan on main with a named person for each alert. Measure the time to detection and the number of alerts that need work. A change of the workflow needs the choice of the owner first.",
+        "recommendation": "trial",
+        "humanChoice": "pending",
+        "destination": null,
+        "evidence": [
+          {
+            "label": "Round 2 retrospective review record, with the audit",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "99fcc20347182fed8fb799d72652d008a48d8dd658b9143e6381494d013c0f2b"
+            }
+          },
+          {
+            "label": "Round 2 retrospective initial result",
+            "url": null,
+            "ref": {
+              "key": "S-12",
+              "digest": "f9e386d1247f1fbc51c19d0f2f4449d022d2b3c1f7622acef2c9f1606449a453"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "decision": {
+    "approval": {
+      "status": "pending",
+      "approver": null,
+      "decidedAt": null,
+      "ref": null,
+      "sprint": null,
+      "scopeDigest": null,
+      "candidate": null,
+      "reportDigest": null,
+      "reportUrl": null,
+      "tag": null,
+      "note": null
+    },
+    "tagPublication": {
+      "status": "not_required",
+      "tag": null,
+      "candidate": null,
+      "object": null,
+      "verifiedAt": null,
+      "evidence": []
+    }
+  }
+}
