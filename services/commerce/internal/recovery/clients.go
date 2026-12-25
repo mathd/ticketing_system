@@ -212,9 +212,10 @@ func (c HTTPClients) compensate(ctx context.Context, kind string, org uuid.UUID,
 		// unexpected body (version skew, a bug upstream) must read as unresolved — the
 		// callers release seats and mark orders refunded on this answer, so it fails
 		// closed like every other ambiguous provider signal (ai-review B1).
+		// The text names only what was expected: the cause reaches recovery_last_error.
 		if want := kind + "ed"; body.Status != want {
-			return CompensationResult{}, fmt.Errorf("psp %s: 200 with status %q (want %q): %w",
-				kind, body.Status, want, ErrProviderUnresolved)
+			return CompensationResult{}, fmt.Errorf("psp %s: 200 without status %q: %w",
+				kind, want, ErrProviderUnresolved)
 		}
 		return body, nil
 	case http.StatusNotFound:

@@ -1758,3 +1758,32 @@ func TestAReleaseResumesOnOwnOrAbsentEvidenceOnly(t *testing.T) {
 		})
 	}
 }
+
+// A value that Payments sends is not written to recovery_last_error. fail() stores the cause, and
+// a peer can put any text in an unrecognized outcome or operation status.
+func TestAPaymentsValueStaysOutOfTheStoredCause(t *testing.T) {
+	const secret = "card 4242424242424242"
+	for _, tc := range []struct {
+		name, status string
+		op           Operation
+		outcome      string
+	}{
+		{"unrecognized outcome from created", "created", Operation{Resolved: false}, secret},
+		{"unrecognized outcome from reconciliation_required", "reconciliation_required", Operation{Resolved: false}, secret},
+		{"unrecognized operation status", "created", Operation{Resolved: true, Status: secret}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, resolved := run(t, []store.StuckOrder{stuck(tc.status)}, func(p *ports) {
+				p.payments.found = true
+				p.payments.op = tc.op
+				p.payments.status = PSPStatus{Outcome: tc.outcome}
+			})
+			if resolved != 0 || len(p.store.failed) != 1 {
+				t.Fatalf("resolved = %d, stored causes = %v; want one retry", resolved, p.store.failed)
+			}
+			if got := p.store.failed[0].Error(); strings.Contains(got, "4242") {
+				t.Fatalf("stored cause %q quotes the Payments value", got)
+			}
+		})
+	}
+}

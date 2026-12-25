@@ -639,6 +639,21 @@ func TestCompensationMapping(t *testing.T) {
 		}
 		srv.Close()
 	}
+	// The cause reaches recovery_last_error, so it does not quote the answer's status.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"card 4242424242424242"}`))
+	}))
+	defer srv.Close()
+	c := HTTPClients{Client: srv.Client(), PaymentsURL: srv.URL, Token: "t"}
+	for kind, call := range map[string]func() (CompensationResult, error){
+		"void":   func() (CompensationResult, error) { return c.Void(context.Background(), org, "k1") },
+		"refund": func() (CompensationResult, error) { return c.Refund(context.Background(), org, "k1") },
+	} {
+		if _, err := call(); !errors.Is(err, ErrProviderUnresolved) || strings.Contains(err.Error(), "4242") {
+			t.Fatalf("%s 200 with an unknown status = %v, want ErrProviderUnresolved without the status", kind, err)
+		}
+	}
 	for _, tc := range []struct {
 		status int
 		want   error
