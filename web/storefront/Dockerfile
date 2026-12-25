@@ -3,7 +3,7 @@
 # directly, pinned to the root packageManager version (pnpm@12.22.0).
 # @astrojs/node standalone bundles runtime deps into dist/server, so the
 # runtime stage ships dist only.
-FROM node:26.15.0-alpine3.24@sha256:5ad993aa6dbdfde1ee44f2e9d3cfba127e9985815965d4269b7ade77b54a8392 AS build
+FROM node:26.15.1-alpine3.24@sha256:dd6f241b9c59c6b93629e3b597f4581a834bce342b9834a68cd6cb264abe113f AS build
 ENV CI=true ASTRO_TELEMETRY_DISABLED=1
 WORKDIR /src
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
@@ -13,7 +13,7 @@ COPY web/scanner/package.json web/scanner/
 COPY web/storefront/ web/storefront/
 RUN pnpm install --frozen-lockfile --filter storefront && pnpm --filter storefront build
 
-FROM node:26.15.0-alpine3.24@sha256:5ad993aa6dbdfde1ee44f2e9d3cfba127e9985815965d4269b7ade77b54a8392
+FROM node:26.15.1-alpine3.24@sha256:dd6f241b9c59c6b93629e3b597f4581a834bce342b9834a68cd6cb264abe113f
 ENV HOST=0.0.0.0 PORT=8080 NODE_ENV=production
 WORKDIR /app
 COPY --from=build /src/web/storefront/dist ./dist
