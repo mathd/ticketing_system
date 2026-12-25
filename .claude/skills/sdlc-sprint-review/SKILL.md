@@ -108,6 +108,9 @@ Set `artifact` to the packet identity. Prefix every finding ID with the area (`I
 
 Run implementation, verification and retrospective concurrently where the runner supports it. Documentation initial inspection can run concurrently. Run its decision audit after the other three areas have final results and the report draft is assembled. Give it those results and the source and HTML draft as audit supplements, while both documentation lenses retain the same frozen product packet. Do not edit that packet or the candidate while any lens is running. Record the supplement digests in the documentation area record.
 
+Before each lens, run `step_check.py review` or `audit` with the sprint key and `--area`
+(`sdlc-ticket/references/reviews.md` § Step checks).
+
 **One round is four pairs.** A round holds the four complete area pairs on one packet. It has one round
 number. The cap is four rounds for the whole sprint. Count the distinct `round` values among the
 `sprint-review` / `review` records on the sprint note. A session change, a rebase, a model failure or

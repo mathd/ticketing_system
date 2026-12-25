@@ -90,7 +90,8 @@ audit-only.
    the base revision before you defer on it (§ Pre-existing findings).
    Then compare the findings with this stage's earlier rounds. When a finding is the same defect as
    an earlier one, set `priorFinding` to `R<round>:<id>` and keep its history in one place rather
-   than posting it again. When code changes or new evidence make an earlier resolution wrong, reopen
+   than posting it again. When it is not, set `newFinding` to the reason that no earlier finding is
+   the same defect. From round 2, the contract refuses a finding with neither. When code changes or new evidence make an earlier resolution wrong, reopen
    the finding with `priorFinding` and the new evidence. Never give the initial lens the earlier
    dispositions as a suppression list; they go to the audit.
 5. **Triage, then fix** accepted findings. § Stage policy decides what must be fixed, what can be
@@ -171,9 +172,10 @@ code written to fix an earlier finding (`quality-practices.md` §2). Judge `mate
 
 A fix is not free. It adds code or text that no reviewer has seen, and a plan fix also changes the
 plan digest and the recap. Fixing is not the default for a finding below the repeat threshold. For
-each such finding, record one line with two facts: what fails for the deliverable if the artifact
-stays as it is, and what the fix costs (code or text added, a new digest and recap, new behaviour to
-verify). Then choose one disposition:
+each such finding, record two facts under `costTest[<finding id>]`: `failure`, what fails for the
+deliverable if the artifact stays as it is, and `fixCost`, what the fix costs (code or text added, a
+new digest and recap, new behaviour to verify). The contract refuses a disposition without them.
+There is no quota for noted findings. Then choose one disposition:
 
 - `fixed`: a must-fix as § Stage policy defines it, or a fix that is worth more than it costs.
 - `noted`: the finding is valid and the artifact stays as it is. Use it when no COS fails without the
@@ -259,6 +261,52 @@ the note and the digest of the comment body). In `gates: "autonomous"`
 this is a STOP condition (SKILL.md § Autonomous mode) — the agent never authorizes extra rounds for
 itself, and silence or a timeout is not authorization.
 
+## Step checks
+
+Run `scripts/step_check.py` before each step in this table, from the ticket worktree. Start the step
+only when it prints `ALLOWED`. On `REFUSED`, supply what is missing first. A later green gate or a
+late record does not repair the order: the refused or unchecked step stays in the count.
+
+| Before | Command (add `--ledger ~/.cache/sdlc-<sprint or ticket>/steps.jsonl`) | It requires |
+|---|---|---|
+| the initial lens | `review <KEY> --stage <stage> --round N --artifact <artifact>` | the next round number, inside the authorized budget; for `ai-review`, a gate PASS for the exact head |
+| the audit | `audit <KEY> --stage <stage> --round N --artifact <artifact>` | the complete initial result on the board |
+| a council | `council <KEY> --stage <stage> --round N` | every earlier council record on the board, and the limit |
+| `Planning → Building` | `building <KEY>` | the last `plan-review` output is `HUMAN_REVIEW` |
+| `git push` | `push <KEY>` | a clean tree, and a gate PASS for the exact head and tree |
+| the merge | `merge <KEY> --pr <n>` | the push conditions, the same head on the PR, the review guide, and the required hosted checks |
+
+For `sprint-review`, give the sprint key and `--area`. For `merge`, set `GH_TOKEN` to the project's
+account.
+
+**After `STOP`**, each of these steps except the audit and the push also needs, in this order and for
+that stage: a `kind=blocker` comment, then a `kind=decision` comment with the owner's answer. A council
+is not an exception: an answer for one ticket and stage never covers another. Each holds a JSON block:
+
+```json
+{"stop": {"stage": "plan-review", "round": 4, "at": "<time of the contract output>"}}
+```
+
+```json
+{"ownerAnswer": {"stage": "plan-review", "allows": ["council", "building"], "owner": "<name>",
+ "answer": "<the owner's words>", "at": "<time of the answer, from the transcript>"}}
+```
+
+`allows` lists `review`, `council`, `building` or `merge`. For more rounds, add `"reviewThrough": N` or
+`"councilThrough": N`. Never write an answer that the owner did not give.
+
+**Council limit: three rounds for each ticket and stage**, on any artifact, check scripts included.
+Only an owner answer extends it. Post each council round as a `kind=review` comment with
+`{"council": {"stage": "<stage>", "round": N, "artifact": "<artifact>"}}` in a JSON block.
+
+**Post the initial result** as a `kind=summary` comment of the stage, with the complete lens object in
+a JSON block, before the audit check.
+
+**Measure.** `step_check.py report <KEY>… --ledger <file>` gives the early steps, the initial results
+that were not posted, the refused steps, the steps with no receipt, and the seconds from each STOP to
+the owner answer. Put the totals in `kind=metrics` and in the sprint retrospective. The script reads
+records: it cannot stop a step that nobody checks, and it cannot prove who wrote an answer.
+
 ## Refutations
 
 A rejected finding below the repeat threshold needs recorded counter-evidence, without a reviewer
@@ -333,7 +381,7 @@ Tell the reviewer to give, for each finding:
 - for a defect fix under review: whether the correction removes the cause of the failing mechanism,
   not only the symptom.
 
-You add `priorFinding` during triage (§ One round step 4). Start `summary` with the number of
+You add `priorFinding` or `newFinding` during triage (§ One round step 4). Start `summary` with the number of
 findings; with none, write `0 findings. Nothing to fix.`
 
 A `sprint-review` result also carries `area` (`implementation`, `verification`, `documentation` or
@@ -350,8 +398,8 @@ Assemble it after both lenses, shaped like `assets/review-round.example.json`: `
 `area` (`sprint-review` only), `artifact`, `inspection` (`full` | `delta`) and, for a delta,
 `previousArtifact`, `reviewer`, optional `researcher`, optional `arm` (A/B only), `results` (the two lens objects, in order),
 `dispositions` (`fixed` | `noted` | `rejected` | `deferred` per finding ID), `dispositionEvidence`
-(fix SHA and verification, the cost-test line for a noted finding, refutation evidence, or follow-up
-ticket and scope reason), `verificationPassed`,
+(fix SHA and verification, the reason for a noted finding, refutation evidence, or follow-up
+ticket and scope reason), `costTest` (each finding below High), `verificationPassed`,
 `materialChange`, `refutationChecks`, and `securityPass` when `config.review.securityPass` is
 enabled. Carry still-unresolved findings from earlier rounds into the new results; a new round
 cannot hide them by omission. Keep each round's complete record in its comment: a later delta round
@@ -370,12 +418,13 @@ python3 .claude/skills/sdlc-ticket/scripts/review_round.py review .review-<ticke
   --config .claude/sdlc.config.json --artifact <expected artifact> \
   --reviewer <actual reviewer model> --author <actual author> [--author <another author>] \
   [--area <implementation|verification|documentation|retrospective>] \
-  [--history .review-<ticket>-<stage>-history.json]
+  [--history .review-<ticket>-<stage>-history.json]   # required from round 2
 ```
 
 `--history` takes a JSON array of this stage's earlier round records, rounds 1 to N-1, copied from
-the `kind=review` comments (the latest record of each round). It is required for a delta inspection
-and checks every `priorFinding` reference when given. A record cannot prove its own history. The
+the `kind=review` comments (the latest record of each round). It is required from round 2
+and checks every `priorFinding` reference. To count the defects of a stage once each, with the final
+disposition, run `review_round.py defects <JSON array of all its round records> --config …`. A record cannot prove its own history. The
 script normalizes the known Claude aliases (`opus-5.5` = `claude-opus-5-5`), a provider prefix and
 an `:effort` suffix before it compares the reviewer with the authors; it cannot prove which model
 actually ran.
@@ -470,7 +519,8 @@ The contract's tests run without external services:
 python3 -B -m unittest discover -s .claude/skills/sdlc-ticket/tests -v
 ```
 
-They are not part of `make check`. Run them after any edit to `scripts/review_round.py`, and run a
+They are not part of `make check`. Run them after any edit to `scripts/review_round.py` or
+`scripts/step_check.py`, and run a
 mutation of the edited rule to confirm a test goes red.
 
 These tests check record shape and the decision rule, not review quality. Fewer review rounds alone

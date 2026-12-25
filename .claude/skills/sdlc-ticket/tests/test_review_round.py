@@ -133,6 +133,19 @@ class ConfigTests(unittest.TestCase):
             json.loads((SKILL / "assets" / name).read_text(encoding="utf-8"))
 
 
+def triaged(item):
+    """Add the cost test and the comparison that the command asks for."""
+    item["costTest"] = {
+        key: {"failure": "No COS fails.", "fixCost": "Two lines."}
+        for key in item["dispositions"]
+    }
+    if item["round"] > 1:
+        for output in item["results"]:
+            for one in output["findings"]:
+                one["newFinding"] = "No earlier finding is about this file."
+    return item
+
+
 class ReviewTests(unittest.TestCase):
     def test_cli_distinguishes_valid_actions_from_invalid_records(self):
         cases = [
@@ -165,10 +178,24 @@ class ReviewTests(unittest.TestCase):
                 "--author",
                 "opus-5.5",
             ]
+            history = Path(directory) / "history.json"
             for candidate, expected, code in cases:
+                triaged(candidate)
                 path.write_text(json.dumps(candidate), encoding="utf-8")
+                history.write_text(
+                    json.dumps(
+                        [
+                            record(round_number=number, stage=candidate["stage"])
+                            for number in range(1, candidate["round"])
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
                 completed = subprocess.run(
-                    command, capture_output=True, text=True, check=False
+                    [*command, "--history", str(history)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
                 )
                 with self.subTest(expected=expected):
                     self.assertEqual(completed.returncode, code)
@@ -1179,6 +1206,109 @@ class SecurityPassTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, message),
             ):
                 review_round.validate_policy(broken)
+
+
+class TriageTests(unittest.TestCase):
+    def test_a_disposition_below_high_needs_its_cost_test(self):
+        for level in ("Medium", "Low", "Nit", "P2"):
+            item = triaged(record(level))
+            review_round.validate_triage(item, policy())
+            for broken in (
+                {},
+                {"F1": {"failure": "x"}},
+                {"F1": {"fixCost": "x"}},
+                {"F1": {"failure": " ", "fixCost": "x"}},
+            ):
+                item["costTest"] = broken
+                with (
+                    self.subTest(level=level, broken=broken),
+                    self.assertRaisesRegex(ValueError, "F1 needs costTest"),
+                ):
+                    review_round.validate_triage(item, policy())
+        for level in ("High", "Critical"):
+            review_round.validate_triage(record(level), policy())
+        open_finding = record("Low")
+        open_finding["dispositions"] = {}
+        review_round.validate_triage(open_finding, policy())
+
+    def test_a_later_round_links_each_finding_or_says_that_it_is_new(self):
+        def later(**fields):
+            item = triaged(record("Low", 2))
+            found = item["results"][0]["findings"][0]
+            del found["newFinding"]
+            found.update(fields)
+            return item
+
+        review_round.validate_triage(later(priorFinding="R1:F1"), policy())
+        review_round.validate_triage(later(newFinding="Another file."), policy())
+        for fields in ({}, {"priorFinding": "R1:F1", "newFinding": "Another file."}):
+            with (
+                self.subTest(fields=fields),
+                self.assertRaisesRegex(ValueError, "needs priorFinding"),
+            ):
+                review_round.validate_triage(later(**fields), policy())
+        twice = later(priorFinding="R1:F1")
+        other = {**finding("High"), "id": "A1", "priorFinding": "R1:F1"}
+        twice["results"][1]["findings"] = [other]
+        twice["dispositions"]["A1"] = "fixed"
+        with self.assertRaisesRegex(ValueError, "same prior finding"):
+            review_round.validate_triage(twice, policy())
+
+    def test_cli_refuses_missing_triage_and_missing_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "round.json"
+            config = Path(directory) / "config.json"
+            config.write_text(json.dumps({"review": POLICY}), encoding="utf-8")
+
+            def run(action, value, *extra):
+                path.write_text(json.dumps(value), encoding="utf-8")
+                command = [sys.executable, "-B", str(SKILL / "scripts/review_round.py")]
+                command += [action, str(path), "--config", str(config), *extra]
+                return subprocess.run(
+                    command, capture_output=True, text=True, check=False
+                )
+
+            target = ["--artifact", "base:a/head:b", "--author", "opus-5.5"]
+            one = [*target, "--reviewer", "gpt-6.1-sol"]
+            self.assertIn("costTest", run("review", record("Low"), *one).stdout)
+            self.assertIn(
+                "needs --history", run("review", triaged(record("Low", 2)), *one).stdout
+            )
+            records = sprint_records()
+            records[0]["results"][0]["findings"] = [finding("Low")]
+            records[0]["results"][0]["verdict"] = "REVISE"
+            records[0]["dispositions"] = {"F1": "fixed"}
+            records[0]["dispositionEvidence"] = {"F1": "Fixed at c."}
+            four = [*target]
+            for area in AREAS:
+                four += ["--reviewer", area + "=gpt-6.1-sol"]
+            self.assertIn("costTest", run("sprint-round", records, *four).stdout)
+            counted = run("defects", [record("Low"), record(round_number=2)])
+            self.assertEqual(counted.returncode, 0)
+            self.assertEqual(json.loads(counted.stdout)["defects"], 1)
+
+    def test_a_defect_that_comes_back_is_counted_once(self):
+        first, second = record("Low"), triaged(record("Low", 2))
+        first["results"][0]["findings"][0]["security"] = False
+        first["dispositions"] = {"F1": "noted"}
+        found = second["results"][0]["findings"][0]
+        self.assertEqual(len(review_round.defects([first, second], policy())), 2)
+        del found["newFinding"]
+        found["priorFinding"] = "R1:F1"
+        self.assertEqual(
+            review_round.defects([second, first], policy()),
+            [{"findings": ["R1:F1", "R2:F1"], "disposition": "fixed"}],
+        )
+        second["results"][1]["findings"] = [
+            {**finding("Low"), "id": "A1", "priorFinding": "R1:F1"}
+        ]
+        with self.assertRaisesRegex(ValueError, "already has"):
+            review_round.defects([first, second], policy())
+        found["priorFinding"] = "R1:F9"
+        with self.assertRaisesRegex(ValueError, "unknown prior finding"):
+            review_round.defects([first, second], policy())
+        with self.assertRaisesRegex(ValueError, "one record for each round"):
+            review_round.defects([first, first], policy())
 
 
 if __name__ == "__main__":

@@ -10,6 +10,8 @@ Commands:
     review        decide the next action for one record (one lens pair)
     sprint-round  decide the next action for one sprint round: the four area
                   records of one `sprint-review` round, taken together
+    defects       count the defects of one stage once each, with their final
+                  disposition, from the records of all its rounds
 """
 
 from __future__ import annotations
@@ -261,7 +263,7 @@ def validate_finding_fields(item: dict[str, Any]) -> None:
             type(item.get("affectedByChange")) is bool,
             "pre-existing finding must state affectedByChange",
         )
-    for key in ("bugClass", "priorFinding"):
+    for key in ("bugClass", "priorFinding", "newFinding"):
         require(key not in item or text(item[key]), f"{key} must be nonempty text")
     require(
         type(item.get("security", False)) is bool, "finding security must be boolean"
@@ -412,6 +414,76 @@ def validate_history(
             require(prior is None or prior in known, f"unknown prior finding: {prior}")
 
 
+def validate_triage(record: dict[str, Any], policy: dict[str, Any]) -> None:
+    """Refuse a disposition that has no cost test or no comparison with earlier rounds.
+
+    It applies to the record under decision only. Older records in a history
+    were posted before this rule.
+    """
+    dispositions = record.get("dispositions", {})
+    tests = record.get("costTest", {})
+    require(isinstance(tests, dict), "costTest must be an object")
+    priors = []
+    for output in record["results"]:
+        for item in output["findings"]:
+            key = item["id"]
+            if key not in dispositions:
+                continue
+            test = tests.get(key)
+            require(
+                severity(item["severity"], policy) in REPEAT_SEVERITIES
+                or (
+                    isinstance(test, dict)
+                    and text(test.get("failure"))
+                    and text(test.get("fixCost"))
+                ),
+                f"{key} needs costTest with failure (what fails if nothing changes) "
+                "and fixCost before its disposition",
+            )
+            prior, new = item.get("priorFinding"), item.get("newFinding")
+            require(
+                record["round"] == 1 or text(prior) != text(new),
+                f"{key} needs priorFinding (R<round>:<id>), or newFinding with the "
+                "reason that no earlier finding is the same defect",
+            )
+            priors.append(prior)
+    linked = [prior for prior in priors if prior is not None]
+    require(
+        len(set(linked)) == len(linked),
+        "two findings of one round name the same prior finding; merge them",
+    )
+
+
+def defects(records: Any, policy: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return each defect of one stage once, with the disposition of its last finding."""
+    require(isinstance(records, list) and records, "round records required")
+    for record in records:
+        review_action(record, policy, max(MAX_REVIEW_ROUNDS, record["round"]))
+    require(
+        len({(record["stage"], record.get("area")) for record in records}) == 1
+        and len({record["round"] for record in records}) == len(records),
+        "give one record for each round of one stage and area",
+    )
+    chains: dict[str, dict[str, Any]] = {}
+    for record in sorted(records, key=lambda item: item["round"]):
+        for output in record["results"]:
+            for item in output["findings"]:
+                name, prior = f"R{record['round']}:{item['id']}", item.get("priorFinding")
+                require(prior is None or prior in chains, f"unknown prior finding: {prior}")
+                chain = chains[prior] if prior else {"findings": []}
+                require(
+                    not any(
+                        known.startswith(f"R{record['round']}:")
+                        for known in chain["findings"]
+                    ),
+                    f"{name} repeats a defect that this round already has",
+                )
+                chain["findings"].append(name)
+                chain["disposition"] = record.get("dispositions", {}).get(item["id"])
+                chains[name] = chain
+    return [chain for name, chain in chains.items() if chain["findings"][0] == name]
+
+
 def validate_security_pass(
     record: dict[str, Any], findings: dict[str, Any], policy: dict[str, Any]
 ) -> None:
@@ -549,7 +621,7 @@ def main() -> int:
     )
     review.add_argument(
         "--history",
-        help="JSON array of this stage's earlier round records; required for delta",
+        help="JSON array of this stage's earlier round records; required after round one",
     )
     sprint_round = sub.add_parser("sprint-round")
     sprint_round.add_argument("path", help="JSON array of the four area records")
@@ -562,6 +634,9 @@ def main() -> int:
         help="AREA=actual-model-identity, once per area",
     )
     sprint_round.add_argument("--author", required=True, action="append")
+    count = sub.add_parser("defects")
+    count.add_argument("path", help="JSON array of one stage's round records")
+    count.add_argument("--config", required=True)
     for command in (review, sprint_round):
         command.add_argument(
             "--authorized-through", type=int, default=MAX_REVIEW_ROUNDS
@@ -573,6 +648,10 @@ def main() -> int:
     args = parser.parse_args()
     try:
         data = load(args.path)
+        if args.action == "defects":
+            found = defects(data, validate_policy(load(args.config)))
+            print(json.dumps({"defects": len(found), "items": found}, indent=1))
+            return 0
         if args.action == "review":
             validate_review_target(
                 data, args.artifact, args.reviewer, args.author, args.area
@@ -588,6 +667,11 @@ def main() -> int:
                 "delta inspection needs --history",
             )
             action = review_action(data, policy, args.authorized_through)
+            validate_triage(data, policy)
+            require(
+                data["round"] == 1 or args.history,
+                "a round after the first needs --history to compare its findings",
+            )
             if args.history:
                 validate_history(data, load(args.history), policy)
         else:
@@ -605,6 +689,8 @@ def main() -> int:
                 args.author,
                 args.authorized_through,
             )
+            for record in data:
+                validate_triage(record, policy)
     except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
         print(f"FAIL: {exc}")
         return 1

@@ -17,6 +17,10 @@
     "R1": "Fixed at FIX_SHA in store.go:42 and store.go:88; regression test observed red before the fix, green after.",
     "R2": "Deferred to TKT-NNN; pre-existing at BASE_SHA, outside the COS and not reached by this change."
   },
+  "costTest": {
+    "R1": {"failure": "COS-2 fails for a replay.", "fixCost": "Four lines and one test."},
+    "R2": {"failure": "Nothing in the COS.", "fixCost": "A second migration."}
+  },
   "verificationPassed": true,
   "materialChange": false,
   "refutationChecks": {}

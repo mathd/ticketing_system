@@ -16,6 +16,9 @@ source: a regression test, a lint rule, a review-guidance entry or a skill chang
 occurrences and say which control would prevent the next one. Repetition alone does not prove that a
 lint rule fits.
 
+Run `step_check.py report` on every member and on the sprint key (`sdlc-ticket/references/reviews.md`
+§ Step checks). Report its totals and the time from each STOP to the owner answer in `measurements`.
+
 Report review convergence in `measurements`, per stage (`plan-review`, `ai-review`): rounds to pass,
 and finding dispositions (fixed, noted, rejected, deferred), counted once per finding across lenses and
 rounds through `priorFinding`. Say what the counts cannot show: `rejected` does not separate a wrong
