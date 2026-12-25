@@ -118,6 +118,8 @@ failure needs a decision, not a new expected value copied from the run.
 
 Amendment (TKT-690, 2026-12-21): "the version CI and the storefront image use" was true at the time of the 26.13.1 check; the storefront image now uses Node 26.15.0 (also ICU 78.3), and CI stays at 26.13.1.
 
+Amendment (TKT-718, 2026-12-25): the storefront image now uses Node 26.15.1, which has the same ICU 78.3.
+
 ## Consequences
 
 - **Positive:**

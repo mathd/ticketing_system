@@ -7,10 +7,10 @@ release**, looked up at implementation time — never assumed from memory. Appli
 TypeScript, Vite, PostgreSQL, Redis, NATS, GitHub Actions, linters, everything. Pinning behind
 latest requires a stated compatibility reason, recorded next to the pin.
 
-Current anchors (update as they move): Go 1.27.5 · Node 26.15.0 in the web images,
+Current anchors (update as they move): Go 1.27.5 · Node 26.15.1 in the web images,
 26.13.1 in CI and `.nvmrc` · pnpm 12 (pinned via `packageManager`,
 which also enforces pnpm's supply-chain `minimumReleaseAge` policy) · PostgreSQL 18.7 · Vite 8 ·
-React 19 · TypeScript `~7.0.2`. Read the manifests and lockfile for exact resolutions.
+React 19 · TypeScript `~7.1.2`. Read the manifests and lockfile for exact resolutions.
 PostgreSQL 19 waits for TKT-597. The major upgrade needs `pg_upgrade` or a dump and restore of
 existing volumes, an ADR-007 amendment, and a new check of the PostgreSQL ADR claims.
 
@@ -24,7 +24,7 @@ existing volumes, an ADR-007 amendment, and a new check of the PostgreSQL ADR cl
   alias when an `openapi-typescript` release accepts `typescript@7`.
 - **Local Node selection.** Run `nvm use` from the repo to select the Node 26.13.1 release
   pinned in `.nvmrc`.
-- **Node 26 in CI and images.** The web images use Node 26.15.0 since TKT-690. CI and `.nvmrc` stay
+- **Node 26 in CI and images.** The web images use Node 26.15.1 since TKT-718. CI and `.nvmrc` stay
   at 26.13.1: that ticket covers the image pins only. CI unit tests thus run another Node release
   than the images. Both have ICU 78.3 and CLDR 48.0. Node 25+ has no Corepack.
   The web images install pnpm with npm. CI runs `corepack enable` before `setup-node`, with the
@@ -66,8 +66,9 @@ existing volumes, an ADR-007 amendment, and a new check of the PostgreSQL ADR cl
     - `oxlint` 1.98.0, not 1.99.0. 1.99.0 is a new minor release, and the ticket allows only a newer
       patch. 1.98.0 needs seven line suppressions in `web/scanner/src/App.tsx`, each with its reason.
       TKT-693 removes them.
-    - The Node image 26.15.0, not 26.15.1. The ticket names 26.15.0.
-    - `grafana/otel-lgtm` 0.43.0, not 0.44.0. The ticket names 0.43.0.
+- **Hold: `vite` 8.4.4 in the scanner, not 8.4.5 or 8.4.6 (TKT-718, 2026-12-25).** The Astro apps
+  resolve vite 8.4.4, so the scanner stays on it and the repository has one vite version. 8.4.6
+  also needs rolldown `~1.6.0`, a new minor release of 2026-12-23.
 - **kin-openapi v0.154.0 accepts lowercase `t` and `z` in `date-time` (TKT-682).** The `date-time`
   format check follows RFC 3339 §5.6, so the contract validator now accepts `2026-01-02t03:04:05z`.
   The request bodies with `date-time` fields (catalog `POST /performances`, inventory
@@ -76,7 +77,7 @@ existing volumes, an ADR-007 amendment, and a new check of the PostgreSQL ADR cl
   the lowercase form. An otherwise valid, authorized request in that form now passes the
   validator and gets the handler's 400 instead of the validator's 400.
 - **npm comes with the Node image (TKT-596).** The web Dockerfiles install pnpm with the npm bundled
-  in `node:26.15.0-alpine3.24` (npm 11.21.3). npm is not pinned on its own: it moves with the Node
+  in `node:26.15.1-alpine3.24` (npm 11.21.3). npm is not pinned on its own: it moves with the Node
   image pin.
 
 ## Executable dependency pins
