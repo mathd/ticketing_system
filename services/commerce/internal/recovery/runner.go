@@ -61,13 +61,13 @@ type Operation struct {
 // PSPStatus is payments' provider-neutral status answer: the normalized outcome plus
 // the amounts the durable evidence proves. Integer minor units; never provider refs.
 type PSPStatus struct {
-	Outcome              string `json:"outcome"`
-	TerminalNoSideEffect bool   `json:"terminal_no_side_effect"`
-	Captured             bool   `json:"captured"`
-	Authorized           bool   `json:"authorized"`
-	AuthorizedAmount     int64  `json:"authorized_amount"`
-	CapturedAmount       int64  `json:"captured_amount"`
-	Currency             string `json:"currency"`
+	Outcome              string
+	TerminalNoSideEffect bool
+	Captured             bool
+	Authorized           bool
+	AuthorizedAmount     int64
+	CapturedAmount       int64
+	Currency             string
 }
 
 // CompensationResult is payments' answer to a driven void/refund. Replay reports that
@@ -459,7 +459,8 @@ func (r *Runner) resolveCreated(ctx context.Context, s store.StuckOrder) error {
 		s.TerminalOutcome, s.Status = op.Status, "release_pending"
 		return r.releaseAndFail(ctx, s)
 	default:
-		return fmt.Errorf("unrecognized payment status %q", op.Status)
+		// The text is fixed: fail() stores it in recovery_last_error, so a peer value stays out.
+		return errors.New("unrecognized payment status")
 	}
 }
 
@@ -621,8 +622,9 @@ func (r *Runner) actOnProviderStatus(ctx context.Context, s store.StuckOrder, st
 
 	default:
 		// unknown, or a future outcome: proves nothing. Retry later; never release,
-		// never record, never park (ADR-016 §Decision 3).
-		return fmt.Errorf("provider status %q proves nothing; retrying", st.Outcome)
+		// never record, never park (ADR-016 §Decision 3). The text is fixed: fail() stores it in
+		// recovery_last_error, so a peer value stays out.
+		return errors.New("provider status proves nothing; retrying")
 	}
 }
 

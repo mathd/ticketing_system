@@ -42,7 +42,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-013 | [Concurrent-occupancy capping is out of the reservation claim core](ADR-013-occupancy-capping-scoped-exception.md) | Accepted scoped exception to ADR-005 |
 | ADR-014 | [Typed dated-slot implementation choices](ADR-014-typed-dated-slot-implementation.md) | Accepted |
 | ADR-015 | [Series and season grouping with slot-derived lifecycle](ADR-015-series-season-grouping-and-lifecycle.md) | Accepted |
-| ADR-016 | [Checkout recovery state machine and journal tamper-detection boundary](ADR-016-checkout-recovery-state-machine.md) | Accepted; amended by TKT-586, TKT-661, TKT-687, TKT-707 |
+| ADR-016 | [Checkout recovery state machine and journal tamper-detection boundary](ADR-016-checkout-recovery-state-machine.md) | Accepted; amended by TKT-586, TKT-661, TKT-687, TKT-707, TKT-712 |
 | ADR-017 | [Domain-event schema evolution — when additive stops being safe](ADR-017-domain-event-schema-evolution.md) | Accepted |
 | ADR-018 | [Catalog slot transition concurrency and grouped-member lifecycle ownership](ADR-018-catalog-slot-transition-concurrency.md) | Accepted |
 | ADR-019 | [Catalog read-path scoping and the evidence a scoping fix owes](ADR-019-catalog-read-path-scoping.md) | Accepted |
@@ -116,7 +116,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-087 | [Operator outcomes for failed post-purchase refunds](ADR-087-operator-outcomes-for-failed-post-purchase-refunds.md) | Accepted; amends ADR-032, ADR-037 §4 and ADR-040 §3; amended by TKT-586, TKT-595, TKT-602 and TKT-607 |
 | ADR-088 | [Back Office upstream calls refuse redirects](ADR-088-backoffice-upstream-redirects.md) | Accepted; amended by TKT-607, TKT-636, TKT-600, TKT-694 |
 | ADR-089 | [Québec French typography and display formatting](ADR-089-quebec-french-typography-and-display-formatting.md) | Accepted; working typography rule pending TKT-593 |
-| ADR-090 | [Commerce peer calls name their credential and accept only a direct, complete answer](ADR-090-commerce-peer-calls-named-credential-direct-answer.md) | Accepted; amends ADR-032 (one parking exception); amended by TKT-586, TKT-661 and TKT-694 |
+| ADR-090 | [Commerce peer calls name their credential and accept only a direct, complete answer](ADR-090-commerce-peer-calls-named-credential-direct-answer.md) | Accepted; amends ADR-032 (one parking exception); amended by TKT-586, TKT-661, TKT-694 and TKT-712 |
 
 Use [the ADR template](<[template].md>) for a new decision. Record current implementation and
 future requirements separately. Historical context inside an ADR is not an operator procedure.

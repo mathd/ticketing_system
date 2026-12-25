@@ -2,6 +2,7 @@ package recovery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,49 @@ import (
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// answering returns clients whose every call gets a 200 with this body.
+func answering(body string) HTTPClients {
+	return HTTPClients{PaymentsURL: "http://payments", Token: "t",
+		Client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+		})}}
+}
+
+// paymentsStatus is the complete status answer that Payments writes for an outcome (statusBody in
+// services/payments/internal/api/psp.go). The flags are the ones that psp.Result.Validate requires.
+// A test takes one member away or changes one, so its answer has exactly one defect.
+func paymentsStatus(outcome string) map[string]any {
+	answer := map[string]any{
+		"outcome": outcome, "terminal_no_side_effect": false, "captured": false, "authorized": false,
+		"authorized_amount": 0, "captured_amount": 0, "currency": "CAD",
+	}
+	switch outcome {
+	case "captured":
+		answer["captured"], answer["authorized"] = true, true
+		answer["captured_amount"], answer["authorized_amount"] = 5000, 5000
+		answer["confirmed_captured_amount"], answer["confirmed_currency"] = 5000, "CAD"
+	case "authorized":
+		answer["authorized"], answer["authorized_amount"] = true, 5000
+	case "declined", "timeout", "voided", "invalid_instrument":
+		answer["terminal_no_side_effect"] = true
+	case "refunded":
+		answer["confirmed_refunded_amount"], answer["confirmed_currency"] = 5000, "CAD"
+	case "unknown":
+	default:
+		panic("Payments has no outcome " + outcome)
+	}
+	return answer
+}
+
+func encode(t *testing.T, answer map[string]any) string {
+	t.Helper()
+	body, err := json.Marshal(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
 
 func TestRefund422RequiresValidTerminalBody(t *testing.T) {
 	for _, tc := range []struct {
@@ -183,7 +227,7 @@ type peerCall struct {
 func peerCalls() []peerCall {
 	ctx := context.Background()
 	return []peerCall{
-		{"Status", "GET /payments/internal/psp/status", `{"outcome":"captured","captured":true,"authorized":true}`, paymentsTok,
+		{"Status", "GET /payments/internal/psp/status", `{"outcome":"captured","terminal_no_side_effect":false,"captured":true,"authorized":true}`, paymentsTok,
 			func(c HTTPClients) error { _, err := c.Status(ctx, uuid.New(), "k"); return err }},
 		{"Void", "POST /payments/internal/psp/void", `{"status":"voided"}`, paymentsTok,
 			func(c HTTPClients) error { _, err := c.Void(ctx, uuid.New(), "k"); return err }},
@@ -521,16 +565,25 @@ func TestPSPStatusDecodesEvidence(t *testing.T) {
 	}
 }
 
-// A malformed 200 is a transport failure, not evidence: the caller must get an error it
-// retries on, never a zero-valued PSPStatus it might read as terminal.
+// A 200 that is not exactly one object of the declared shape is not evidence. The caller must get
+// the unresolved error, never a PSPStatus that it might read as terminal. The duplicate and the
+// undeclared member are beside a complete answer, so only the decoder can refuse them.
 func TestPSPStatusMalformed200IsAnError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{`))
-	}))
-	defer srv.Close()
-	c := HTTPClients{Client: srv.Client(), PaymentsURL: srv.URL, Token: "t"}
-	if _, err := c.Status(context.Background(), uuid.New(), "k1"); err == nil {
-		t.Fatal("a malformed 200 must be an error")
+	complete := encode(t, paymentsStatus("invalid_instrument"))
+	for _, tc := range []struct{ name, body string }{
+		{"cut object", `{`},
+		{"duplicate member", `{"captured":true,` + complete[1:]},
+		{"undeclared member", `{"settled":true,` + complete[1:]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := answering(tc.body).Status(context.Background(), uuid.New(), "k1")
+			if !errors.Is(err, ErrProviderUnresolved) || !strings.Contains(err.Error(), "declared shape") {
+				t.Errorf("Status(%s) error = %v, want ErrProviderUnresolved for the declared shape", tc.body, err)
+			}
+			if got != (PSPStatus{}) {
+				t.Errorf("Status returned %+v beside the error", got)
+			}
+		})
 	}
 }
 
@@ -585,6 +638,21 @@ func TestCompensationMapping(t *testing.T) {
 			t.Fatalf("refund 200 with body %s = %v, want ErrProviderUnresolved", body, err)
 		}
 		srv.Close()
+	}
+	// The cause reaches recovery_last_error, so it does not quote the answer's status.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"card 4242424242424242"}`))
+	}))
+	defer srv.Close()
+	c := HTTPClients{Client: srv.Client(), PaymentsURL: srv.URL, Token: "t"}
+	for kind, call := range map[string]func() (CompensationResult, error){
+		"void":   func() (CompensationResult, error) { return c.Void(context.Background(), org, "k1") },
+		"refund": func() (CompensationResult, error) { return c.Refund(context.Background(), org, "k1") },
+	} {
+		if _, err := call(); !errors.Is(err, ErrProviderUnresolved) || strings.Contains(err.Error(), "4242") {
+			t.Fatalf("%s 200 with an unknown status = %v, want ErrProviderUnresolved without the status", kind, err)
+		}
 	}
 	for _, tc := range []struct {
 		status int
@@ -666,53 +734,59 @@ func TestCompensationRejectsTrailingContent(t *testing.T) {
 // recordAndRelease. A body whose outcome contradicts its money flags would therefore
 // free the seats against money the same body says is captured — the release-on-unproven
 // case ADR-016 §D3 forbids. Fail closed at the boundary (ai-review pass 2, F2).
+//
+// Each refused row flips one flag of a complete answer, so it has exactly one contradiction and no
+// other check can refuse it (TKT-712).
 func TestStatusRejectsContradictoryEvidence(t *testing.T) {
+	const noSideEffect, captured, authorized = "terminal_no_side_effect", "captured", "authorized"
 	for _, tc := range []struct {
-		name string
-		body string
-		ok   bool
+		name, outcome string
+		flip          string // the flag to change, or "" for the answer that Payments writes
+		ok            bool
 	}{
 		// The dangerous shapes: a terminal answer carrying live money.
-		{"declined but captured", `{"outcome":"declined","terminal_no_side_effect":true,"captured":true}`, false},
-		{"timeout but authorized", `{"outcome":"timeout","terminal_no_side_effect":true,"authorized":true}`, false},
-		{"voided but captured", `{"outcome":"voided","terminal_no_side_effect":true,"captured":true}`, false},
-		{"declined without no-side-effect", `{"outcome":"declined"}`, false},
-		{"captured but flagged no-side-effect", `{"outcome":"captured","captured":true,"terminal_no_side_effect":true}`, false},
-		{"captured without captured money", `{"outcome":"captured"}`, false},
-		{"authorized but captured", `{"outcome":"authorized","authorized":true,"captured":true}`, false},
-		{"invalid_instrument but captured", `{"outcome":"invalid_instrument","terminal_no_side_effect":true,"captured":true}`, false},
-		{"invalid_instrument but authorized", `{"outcome":"invalid_instrument","terminal_no_side_effect":true,"authorized":true}`, false},
-		{"invalid_instrument without no-side-effect", `{"outcome":"invalid_instrument"}`, false},
+		{"declined but captured", "declined", captured, false},
+		{"timeout but authorized", "timeout", authorized, false},
+		{"voided but captured", "voided", captured, false},
+		{"declined without no-side-effect", "declined", noSideEffect, false},
+		{"captured but flagged no-side-effect", "captured", noSideEffect, false},
+		{"captured without captured money", "captured", captured, false},
+		{"authorized but captured", "authorized", captured, false},
+		{"authorized without authorized money", "authorized", authorized, false},
+		{"authorized but flagged no-side-effect", "authorized", noSideEffect, false},
+		{"invalid_instrument but captured", "invalid_instrument", captured, false},
+		{"invalid_instrument but authorized", "invalid_instrument", authorized, false},
+		{"invalid_instrument without no-side-effect", "invalid_instrument", noSideEffect, false},
 		// A refund's money already came back: no live money, NOT no-side-effect.
-		{"refunded flagged no-side-effect", `{"outcome":"refunded","terminal_no_side_effect":true}`, false},
+		{"refunded flagged no-side-effect", "refunded", noSideEffect, false},
+		{"refunded but captured", "refunded", captured, false},
+		{"refunded but authorized", "refunded", authorized, false},
 		// The shapes payments actually emits must keep passing.
-		{"captured", `{"outcome":"captured","captured":true,"authorized":true}`, true},
-		{"authorized", `{"outcome":"authorized","authorized":true}`, true},
-		{"declined", `{"outcome":"declined","terminal_no_side_effect":true}`, true},
-		{"timeout", `{"outcome":"timeout","terminal_no_side_effect":true}`, true},
-		{"voided", `{"outcome":"voided","terminal_no_side_effect":true}`, true},
-		{"invalid_instrument", `{"outcome":"invalid_instrument","terminal_no_side_effect":true}`, true},
-		{"refunded", `{"outcome":"refunded"}`, true},
+		{"captured", "captured", "", true},
+		{"authorized", "authorized", "", true},
+		{"declined", "declined", "", true},
+		{"timeout", "timeout", "", true},
+		{"voided", "voided", "", true},
+		{"invalid_instrument", "invalid_instrument", "", true},
+		{"refunded", "refunded", "", true},
 		// An unknown outcome proves nothing on its own; the runner retries it.
-		{"unknown", `{"outcome":"unknown"}`, true},
+		{"unknown", "unknown", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write([]byte(tc.body))
-			}))
-			defer srv.Close()
-
-			c := HTTPClients{Client: srv.Client(), PaymentsURL: srv.URL, Token: "t"}
-			_, err := c.Status(context.Background(), uuid.New(), "key")
+			answer := paymentsStatus(tc.outcome)
+			if tc.flip != "" {
+				answer[tc.flip] = !answer[tc.flip].(bool)
+			}
+			body := encode(t, answer)
+			_, err := answering(body).Status(context.Background(), uuid.New(), "key")
 			if tc.ok {
 				if err != nil {
 					t.Fatalf("Status rejected a body payments emits: %v", err)
 				}
 				return
 			}
-			if !errors.Is(err, ErrProviderUnresolved) {
-				t.Fatalf("Status(%s) = %v, want ErrProviderUnresolved", tc.body, err)
+			if !errors.Is(err, ErrProviderUnresolved) || !strings.Contains(err.Error(), "contradicts") {
+				t.Fatalf("Status(%s) = %v, want ErrProviderUnresolved for the contradiction", body, err)
 			}
 		})
 	}
@@ -726,7 +800,7 @@ func TestRecoveryClientsFallBackToTheSharedTokenWhenUnsplit(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = r.Header.Get("X-Internal-Token")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"outcome":"captured","captured":true,"authorized":true,"authorized_amount":1,"captured_amount":1,"currency":"EUR"}`))
+		_, _ = w.Write([]byte(`{"outcome":"captured","terminal_no_side_effect":false,"captured":true,"authorized":true,"authorized_amount":1,"captured_amount":1,"currency":"EUR"}`))
 	}))
 	defer srv.Close()
 	c := HTTPClients{Client: srv.Client(), PaymentsURL: srv.URL, Token: "shared-token"}

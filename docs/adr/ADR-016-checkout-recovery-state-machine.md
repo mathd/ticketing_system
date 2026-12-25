@@ -34,6 +34,9 @@ Amended by **TKT-661** (2026-12-22, §Amendment below) — a payment token that 
 refused, is a releasable outcome and a terminal order status, both named `invalid_instrument`. Checkout writes
 that outcome before it releases the hold.
 
+Amended by **TKT-712** (2026-12-25, in the TKT-661 amendment below) — a provider status answer is evidence only when
+it states its three flags, for every outcome. A missing or null flag is not false.
+
 Amends [ADR-011](./ADR-011-checkout-journal-protocol.md) — its recovery story only; the protocol is
 unchanged. Also **scopes [ADR-003](./ADR-003-append-only-audit-trail.md)'s "inalterable history"**
 wording (§Decision 7): that phrase describes *application-level append-only behaviour*, not a
@@ -1109,11 +1112,18 @@ ten attempts and parked the order for an operator.
 **`invalid_instrument` is a releasable outcome and a terminal status.** Its evidence is a payment operation that
 Payments resolved with that status. Commerce accepts it in three forms: the exact coded refusal of a charge
 ([ADR-069](./ADR-069-opaque-payment-tokens-and-exchange-upgrade-instruments.md)), the operation read of
-ADR-090 rule 7, and, in recovery, a provider status answer with `terminal_no_side_effect` true, `captured` false and
-`authorized` false (TKT-707). A refusal without that code proves only that this attempt was refused. It changes
+ADR-090 rule 7, and, in recovery, a provider status answer that states `terminal_no_side_effect` true, `captured` false
+and `authorized` false (TKT-707). A refusal without that code proves only that this attempt was refused. It changes
 neither the order nor the reservation.
 Only a Payments build from before TKT-687 sends it: a newer one answers 500, which leaves the
 order `payment_unknown` and keeps the hold.
+
+**A provider status answer must state its three flags, for every outcome (TKT-712).** Payments always writes
+`terminal_no_side_effect`, `captured` and `authorized`. When one is missing or null, the answer is not evidence, and
+recovery does not read that flag as false. The answer is unresolved: the pass charges a retry and does nothing else.
+It does not void, refund, confirm, release, journal or record an outcome. The order parks only at the retry limit,
+as for each unresolved answer. The rule constrains an honest Payments build that changed or regressed, not a writer
+with database access (ADR-021).
 
 **Checkout follows §Decision 2 for this outcome.** Each step starts only after the one before it succeeded:
 
@@ -1177,7 +1187,8 @@ recovery resumes. The callers of `answerRecovered` after an ambiguous charge kee
 - `services/commerce/internal/store/recovery_runner_smoke_test.go`: `TestRecoveryFinishesAnInvalidInstrumentOrder`.
 - `services/commerce/internal/recovery/`, for the provider status (TKT-707): `TestStatusRejectsContradictoryEvidence`,
   `TestUnresolvedOperationStatusDecisionTable`, `TestTheReconciliationEntryLookupDecidesBeforeStatus` and
-  `TestAnUnresolvedStatusAnswerChangesNothing`.
+  `TestAnUnresolvedStatusAnswerChangesNothing`. For the three stated flags (TKT-712):
+  `TestAnIncompleteStatusAnswerChangesNothing`.
 
 ## References
 
