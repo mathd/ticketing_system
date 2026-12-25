@@ -172,8 +172,11 @@ type fakePayments struct {
 	calls int
 	asked []operationQuery // LookupOperation arguments, in call order
 
-	status       PSPStatus
-	statusErr    error
+	status    PSPStatus
+	statusErr error
+	// readStatus answers Status when it is set. It lets a test put the real status client behind
+	// the runner.
+	readStatus   func(context.Context, uuid.UUID, string) (PSPStatus, error)
 	statusCalls  int
 	voidResult   CompensationResult
 	voidErr      error
@@ -196,9 +199,12 @@ func (f *fakePayments) LookupOperation(_ context.Context, organizerID, orderID u
 	return f.op, f.found, f.err
 }
 
-func (f *fakePayments) Status(context.Context, uuid.UUID, string) (PSPStatus, error) {
+func (f *fakePayments) Status(ctx context.Context, organizerID uuid.UUID, key string) (PSPStatus, error) {
 	f.tr.add("payments.Status")
 	f.statusCalls++
+	if f.readStatus != nil {
+		return f.readStatus(ctx, organizerID, key)
+	}
 	return f.status, f.statusErr
 }
 
@@ -1683,6 +1689,43 @@ func TestAnUnresolvedStatusAnswerChangesNothing(t *testing.T) {
 	}
 }
 
+// Payments always states the three flags of a status answer (TKT-712). A missing or null flag is not
+// false: the pass charges a retry and does nothing else. The real client reads the answer here.
+// The stored cause must name the flag, because consistentStatus also refuses some of these answers
+// and the trace cannot show which check did it.
+func TestAnIncompleteStatusAnswerChangesNothing(t *testing.T) {
+	outcomes := []string{"captured", "authorized", "declined", "timeout", "voided", "invalid_instrument", "refunded", "unknown"}
+	for _, status := range []string{"created", "reconciliation_required"} {
+		for _, outcome := range outcomes {
+			for _, flag := range []string{"terminal_no_side_effect", "captured", "authorized"} {
+				for _, defect := range []string{"missing", "null"} {
+					t.Run(fmt.Sprintf("%s/%s/%s %s", status, outcome, flag, defect), func(t *testing.T) {
+						answer := paymentsStatus(outcome)
+						if defect == "null" {
+							answer[flag] = nil
+						} else {
+							delete(answer, flag)
+						}
+						p, resolved := run(t, []store.StuckOrder{stuck(status)}, func(p *ports) {
+							p.payments.found = true
+							p.payments.readStatus = answering(encode(t, answer)).Status
+						})
+						assertTrace(t, p, "payments.LookupOperation", "payments.Status", "store.ReleaseStuckOrder")
+						if resolved != 0 {
+							t.Errorf("resolved = %d, want 0", resolved)
+						}
+						want := flag + " is missing or null"
+						if len(p.store.failed) != 1 || !errors.Is(p.store.failed[0], ErrProviderUnresolved) ||
+							!strings.Contains(p.store.failed[0].Error(), want) {
+							t.Errorf("stored causes = %v, want one ErrProviderUnresolved with %q", p.store.failed, want)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
 // A recorded outcome releases the claim only when the operation is the order's own or does not
 // exist. not_attempted was recorded on that absence, so it needs no lookup.
 func TestAReleaseResumesOnOwnOrAbsentEvidenceOnly(t *testing.T) {
@@ -1711,6 +1754,35 @@ func TestAReleaseResumesOnOwnOrAbsentEvidenceOnly(t *testing.T) {
 			assertTrace(t, p, append(slices.Repeat([]string{"payments.LookupOperation"}, tc.lookups), tc.then...)...)
 			if tc.err != nil && tc.lookups == 1 {
 				assertFailedRead(t, p, resolved, tc.err)
+			}
+		})
+	}
+}
+
+// A value that Payments sends is not written to recovery_last_error. fail() stores the cause, and
+// a peer can put any text in an unrecognized outcome or operation status.
+func TestAPaymentsValueStaysOutOfTheStoredCause(t *testing.T) {
+	const secret = "card 4242424242424242"
+	for _, tc := range []struct {
+		name, status string
+		op           Operation
+		outcome      string
+	}{
+		{"unrecognized outcome from created", "created", Operation{Resolved: false}, secret},
+		{"unrecognized outcome from reconciliation_required", "reconciliation_required", Operation{Resolved: false}, secret},
+		{"unrecognized operation status", "created", Operation{Resolved: true, Status: secret}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, resolved := run(t, []store.StuckOrder{stuck(tc.status)}, func(p *ports) {
+				p.payments.found = true
+				p.payments.op = tc.op
+				p.payments.status = PSPStatus{Outcome: tc.outcome}
+			})
+			if resolved != 0 || len(p.store.failed) != 1 {
+				t.Fatalf("resolved = %d, stored causes = %v; want one retry", resolved, p.store.failed)
+			}
+			if got := p.store.failed[0].Error(); strings.Contains(got, "4242") {
+				t.Fatalf("stored cause %q quotes the Payments value", got)
 			}
 		})
 	}
