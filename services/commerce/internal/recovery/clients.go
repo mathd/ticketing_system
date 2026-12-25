@@ -90,18 +90,28 @@ var (
 )
 
 // Status resolves an operation's provider state via payments' provider-neutral
-// GET /internal/psp/status. Only a decoded 200 is evidence; every other answer maps to
-// a sentinel naming the decision it forces.
+// GET /internal/psp/status. Only a 200 that decodes exactly and states its three flags is
+// evidence; every other answer maps to a sentinel naming the decision it forces.
 func (c HTTPClients) Status(ctx context.Context, org uuid.UUID, key string) (PSPStatus, error) {
 	u := fmt.Sprintf("%s/internal/psp/status?organizer_id=%s&idempotency_key=%s",
 		c.PaymentsURL, org, url.QueryEscape(key))
-	var body PSPStatus
-	code, _, err := c.do(ctx, peercred.Payments, http.MethodGet, u, nil, &body)
+	code, raw, err := c.do(ctx, peercred.Payments, http.MethodGet, u, nil, nil)
 	if err != nil {
 		return PSPStatus{}, err
 	}
 	switch code {
 	case http.StatusOK:
+		var answer statusAnswer
+		if exactcall.Decode(raw, &answer) != nil {
+			// The text is fixed: the decoder error can quote the answer into recovery_last_error.
+			return PSPStatus{}, fmt.Errorf("psp status: the body is not one object of the declared shape: %w", ErrProviderUnresolved)
+		}
+		if flag := answer.unstatedFlag(); flag != "" {
+			return PSPStatus{}, fmt.Errorf("psp status: %s is missing or null: %w", flag, ErrProviderUnresolved)
+		}
+		body := PSPStatus{Outcome: answer.Outcome, TerminalNoSideEffect: *answer.TerminalNoSideEffect,
+			Captured: *answer.Captured, Authorized: *answer.Authorized,
+			AuthorizedAmount: answer.AuthorizedAmount, CapturedAmount: answer.CapturedAmount, Currency: answer.Currency}
 		// A 200 is proof only when the outcome and the money flags AGREE. actOnProviderStatus
 		// dispatches on Outcome alone, so a contradictory body (version skew, an upstream bug)
 		// such as outcome=declined with captured=true would reach recordAndRelease and free
@@ -143,6 +153,36 @@ func consistentStatus(s PSPStatus) bool {
 		return !s.TerminalNoSideEffect && !s.Captured && !s.Authorized
 	}
 	return true
+}
+
+// statusAnswer is the 200 body of GET /internal/psp/status. It declares every member that Payments
+// can write (statusBody in services/payments/internal/api/psp.go), because exactcall.Decode refuses
+// an unknown one. Payments always writes the three flags: nil means missing or null, never false.
+type statusAnswer struct {
+	Outcome              string `json:"outcome"`
+	TerminalNoSideEffect *bool  `json:"terminal_no_side_effect"`
+	Captured             *bool  `json:"captured"`
+	Authorized           *bool  `json:"authorized"`
+	AuthorizedAmount     int64  `json:"authorized_amount"`
+	CapturedAmount       int64  `json:"captured_amount"`
+	Currency             string `json:"currency"`
+	// Optional. Recovery does not use them.
+	ConfirmedCapturedAmount int64  `json:"confirmed_captured_amount"`
+	ConfirmedRefundedAmount int64  `json:"confirmed_refunded_amount"`
+	ConfirmedCurrency       string `json:"confirmed_currency"`
+}
+
+// unstatedFlag names the first flag that the answer does not state, or returns "".
+func (a statusAnswer) unstatedFlag() string {
+	switch {
+	case a.TerminalNoSideEffect == nil:
+		return "terminal_no_side_effect"
+	case a.Captured == nil:
+		return "captured"
+	case a.Authorized == nil:
+		return "authorized"
+	}
+	return ""
 }
 
 // Void cancels an authorized, uncaptured operation via POST /internal/psp/void.

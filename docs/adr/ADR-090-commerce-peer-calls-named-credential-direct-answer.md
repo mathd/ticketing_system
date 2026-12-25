@@ -14,6 +14,9 @@ evidence only for the order that owns it.*
 
 **Amended by TKT-661 (2026-12-22)** — *rule 7: its deployment order applies to one step only.*
 
+**Amended by TKT-712 (2026-12-25)** — *rule 7, Delivery and Consequences: the recovery status reader
+decodes exactly and requires its three flags.*
+
 ## Context
 
 Commerce calls Catalog, Inventory, Payments and Access over HTTP. Payments has its own credential,
@@ -107,12 +110,24 @@ We adopt option 1.
    Commerce refuses every operation that it finds. The check is in Commerce, so a rollback of Commerce,
    or an older Commerce process beside a new one, acts on another order's operation as before.
 
+   **The provider status has the same decoder, but its reader stays in `recovery` (TKT-712).**
+   `HTTPClients.Status` is the one Commerce reader of `GET /internal/psp/status`. It decodes the 200 with
+   `exactcall.Decode`, and refuses an answer in which `terminal_no_side_effect`, `captured` or
+   `authorized` is missing or null. Both refusals are `ErrProviderUnresolved`, so recovery retries
+   ([ADR-016](./ADR-016-checkout-recovery-state-machine.md)). The error text of these two refusals is
+   fixed: it names the refused rule or the flag, and quotes nothing from the answer. The reader is not in
+   `peerevidence` because it needs the error classes of `recovery` for the 409 and the 502, and
+   `recovery` imports `peerevidence`, so the import would be a cycle.
+
 ### Delivery
 
 TKT-589 delivers rules 1 to 6 for `Server.call` and its call sites, the recovery clients, the recovery
 journal submission and the Access switch callback. TKT-694 delivers rule 7, and rules 1 to 3 for the
 `exchangeunwind` client. TKT-586 delivers the owner check of rule 7 in Payments and in the Commerce
-reader.
+reader. TKT-712 delivers the exact decoder and the three required flags of the status reader.
+
+The status reader refuses an undeclared member. So a Payments build that adds a member to the status
+answer needs a Commerce build that declares it first, and the rollback order is Payments first.
 
 ## Consequences
 
@@ -126,6 +141,8 @@ reader.
       delete the binding of a charged buyer.
     - Recovery and the exchange commands do not act on an operation that Payments records for another
       order.
+    - A status answer without one of its flags cannot make recovery release seats, move money or
+      complete an order.
 - **Negative:**
     - A peer that must move behind a redirect needs a new configured URL first.
     - The rules exist in two copies, one in Commerce and one in Access.
@@ -146,6 +163,8 @@ reader.
     - A capture without a money pair is a valid answer when its owner is valid. An operation from before
       Payments migration 0002 has no stored owner either, so the reader refuses it. Recovery retries,
       then parks the order. There is no backfill.
+    - If Payments adds a status member before Commerce declares it, recovery refuses each status answer
+      that carries it. The orders retry, then park. No money moves.
 
 ### Limits
 
@@ -171,7 +190,8 @@ reader.
 
 ## References
 
-- TKT-586, TKT-589, TKT-694
+- TKT-586, TKT-589, TKT-694, TKT-712
+- [ADR-016](./ADR-016-checkout-recovery-state-machine.md)
 - [ADR-032](./ADR-032-stripe-behind-the-psp-port.md)
 - [ADR-063](./ADR-063-exchange-reversal-reconciliation.md)
 - [ADR-071](./ADR-071-internal-mutation-ordering-honest-caller.md)

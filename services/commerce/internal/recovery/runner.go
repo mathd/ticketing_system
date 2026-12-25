@@ -61,13 +61,13 @@ type Operation struct {
 // PSPStatus is payments' provider-neutral status answer: the normalized outcome plus
 // the amounts the durable evidence proves. Integer minor units; never provider refs.
 type PSPStatus struct {
-	Outcome              string `json:"outcome"`
-	TerminalNoSideEffect bool   `json:"terminal_no_side_effect"`
-	Captured             bool   `json:"captured"`
-	Authorized           bool   `json:"authorized"`
-	AuthorizedAmount     int64  `json:"authorized_amount"`
-	CapturedAmount       int64  `json:"captured_amount"`
-	Currency             string `json:"currency"`
+	Outcome              string
+	TerminalNoSideEffect bool
+	Captured             bool
+	Authorized           bool
+	AuthorizedAmount     int64
+	CapturedAmount       int64
+	Currency             string
 }
 
 // CompensationResult is payments' answer to a driven void/refund. Replay reports that
