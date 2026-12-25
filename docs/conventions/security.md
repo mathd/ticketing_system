@@ -123,7 +123,7 @@ suppress. An entry with no finding would also hide a later change to the advisor
   or uses an adapter other than `@astrojs/node`. It also fails if app source imports the Astro image
   pipeline, imports `http-cache-semantics`, or imports a module under `astro/dist/`. The last rule
   exists because the loader does not check the initial URL. The guard does not run the hooks of the
-  allowed integration and adapter. We read the hooks of `@astrojs/react` 7.1.9 and `@astrojs/node`
+  allowed integration and adapter. We read the hooks of `@astrojs/react` 7.1.11 and `@astrojs/node`
   11.2.1. They add no remote image domains or patterns. We did not execute them. The guard does not
   read dependency code. The guard detects honest drift: a change that starts to use Astro image
   optimization without knowledge of this risk. It does not stop a writer who changes the config or
