@@ -204,14 +204,33 @@ then do step 2 of "Deploy" from the checkout of the target. **With Stripe, use t
 
 2. Do step 3 of the joint rollback below. Continue only when the query prints `0`. A stopped process can leave a refusal
    that still commits, and the target could send the payment again before that.
-3. If the target is from before TKT-661, also do step 4 below. If it does not print `0`, do not start that target: use a
-   TKT-661 build or roll forward. A TKT-661 target does not need this count.
-4. Start the target, from its checkout with no local change:
+3. If the target is from before TKT-661, also count the refused operations, with the command in step 4 of the joint
+   rollback below. If it does not print `0`, do not start that target: use a TKT-661 build or roll forward. A TKT-661
+   target does not need this count.
+4. Test if the target contains Payments migration 0008 (TKT-702):
+
+   ```bash
+   git cat-file -e <target>:services/payments/internal/store/migrations/0008_operation_provider_key.sql && echo contained
+   ```
+
+   If it prints `contained`, go to step 5. If not, count the open operations with a stored Stripe key:
+
+   ```bash
+   compose exec -T postgres psql -U postgres -d payments -Atc \
+     "SELECT count(*) FROM payment_operations WHERE status IS NULL AND provider_idempotency_key IS NOT NULL"
+   ```
+
+   Continue only when the query prints `0`. For any other result, do not start that target: roll forward. An older build
+   sends Stripe the raw key for such an operation, and that can create a second PaymentIntent. Do not wait for `0`:
+   recovery can finish an order and leave its operation open.
+5. Start the target, from its checkout with no local change:
 
    ```bash
    compose build payments-migrate payments
    compose up -d --wait payments
    ```
+
+The schema stays at 0008, and the `payments-migrate` of an older target accepts it. Do not run the Down of 0008.
 
 A rollback from TKT-687 to TKT-661 keeps the recorded refusals: that build answers them from the record. The old
 behaviour comes back: a missing Stripe payment method parks the order, and the Stripe client follows redirects. With the
@@ -252,8 +271,10 @@ until the last check passes:
      "SELECT count(*) FROM payment_operations WHERE status='invalid_instrument'"
    ```
 
-5. If step 4 prints `0`, start both targets. If it prints another number, or if step 3 did not print `0`, do not start
-   the older pair. Roll forward.
+   With Stripe, also run the count of open operations with a stored Stripe key, from step 4 of the procedure for
+   Payments alone. Each target of this rollback is older than migration 0008.
+5. If each count of step 4 prints `0`, start both targets. If one prints another number, or if step 3 did not print `0`,
+   do not start the older pair. Roll forward.
 
 A refused operation is a permanent record. After the first one, a joint rollback to builds before TKT-661 is not
 possible. With Stripe, a rollback of Payments alone to such a build is not possible either.

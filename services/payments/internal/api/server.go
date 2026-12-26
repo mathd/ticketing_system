@@ -357,7 +357,7 @@ func (s *Server) charge(w http.ResponseWriter, r *http.Request) {
 		write(w, 500, map[string]string{"error": "settlement plan unusable"})
 		return
 	}
-	boundStatus, boundID, occurredAt, replay, err := s.journal.BindOperation(r.Context(), in.OrganizerID, key, fingerprint, store.OperationRequest{
+	boundStatus, boundID, occurredAt, providerKey, replay, err := s.journal.BindOperation(r.Context(), in.OrganizerID, key, fingerprint, store.OperationRequest{
 		OrderID: in.OrderID, BuyerID: in.BuyerID, Amount: in.Amount, Currency: in.Currency, PaymentMethodRef: in.PaymentToken,
 		SettlementDigest: store.PlanDigest(plan),
 	})
@@ -376,7 +376,7 @@ func (s *Server) charge(w http.ResponseWriter, r *http.Request) {
 		Amount:         in.Amount,
 		Currency:       in.Currency,
 		PaymentToken:   in.PaymentToken,
-		IdempotencyKey: key,
+		IdempotencyKey: providerKey,
 	})
 	if errors.Is(err, psp.ErrInvalidToken) {
 		// Only a refusal that is the recorded result of the operation is a 400 (ADR-069). The

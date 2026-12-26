@@ -185,7 +185,7 @@ func leaseLength(t *testing.T, db *sql.DB, ctx context.Context, org uuid.UUID, k
 
 func bindRefusal(t *testing.T, j *Journal, ctx context.Context, org uuid.UUID, key string, f Fact) {
 	t.Helper()
-	if _, _, _, resolved, err := j.BindOperation(ctx, org, key, "fingerprint", OperationRequest{
+	if _, _, _, _, resolved, err := j.BindOperation(ctx, org, key, "fingerprint", OperationRequest{
 		OrderID: uuid.MustParse(f.Payload["order_id"]), BuyerID: f.BuyerID, Amount: f.Amount, Currency: f.Currency, PaymentMethodRef: "tok",
 	}); err != nil || resolved {
 		t.Fatalf("bind = resolved %v, %v", resolved, err)

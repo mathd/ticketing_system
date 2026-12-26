@@ -32,6 +32,9 @@ attempt.
 Amended by **TKT-717** (§Payment outcomes and their readers): one table names each reader of a payment outcome
 and its test, and a new outcome or reader adds its failing cases first.
 
+Amended by **TKT-702** (§Amendment — the Stripe key of a charge): each new payment operation stores a Stripe key
+that names its organizer, and each create for the operation sends the stored key.
+
 Amended by **TKT-347** (§Refund rule 3, and §Amendment — a provider-failed refund is never
 re-submitted): the platform never re-submits a refund that the provider marks `failed` or
 `canceled`. This is the owner's decision D1 (2026-09-25).
@@ -717,12 +720,51 @@ charge operation:
 | A status replay by an older Payments build after a rollback | The rollback rule for Stripe in ADR-069. |
 
 These are not excluded: an operation history that is incomplete or was changed by hand, a proxy that repeats
-requests, another deployment on the same Stripe account, and an action in the Stripe dashboard. The raw Stripe key is
-not the operation either. Another organizer can send the same key, and so can a derived key of the same organizer
-(`capture:…`, `psp-comp-v1:…`, `psp-refund-leg-v1:…`), because Payments accepts each charge key.
+requests, another deployment on the same Stripe account, and an action in the Stripe dashboard. For an operation with
+no stored Stripe key (bound before migration 0008, or by an older build), the raw key is not the operation either.
+Another organizer can have sent the same raw key, and it can be equal to a derived key (`capture:…`, `psp-comp-v1:…`,
+`psp-refund-leg-v1:…`, `psp-charge-v1:…`), because Payments accepts each charge key. The next amendment has the
+remaining gap.
 
 **The verification stacks never call Stripe.** `scripts/stack-env.sh` pins the fake provider and a 24h replay
 retention, and each adapter test uses a loopback server.
+
+### Amendment — the Stripe key of a charge (TKT-702)
+
+Payments stores a charge under the pair (organizer, key). But it sent Stripe the key alone, and all organizers share
+one Stripe account. Two organizers with the same key, amount, currency and token could thus get one PaymentIntent for
+two captured operations.
+
+**The form.** `store.ChargeKey` gives `psp-charge-v1:` and the hexadecimal SHA-256 of the organizer ID, a NUL byte and
+the operation key.
+
+**The rule.** The Stripe key of an operation is fixed when `BindOperation` inserts the row.
+
+- A new operation stores its derived key in `payment_operations.provider_idempotency_key` (migration 0008).
+- Each create for that operation sends the stored value as it is: the first charge, a charge after the lease ends and a
+  status replay. No code derives the key again, so a later change of the form does not change an operation that exists.
+- `NULL` means that the operation was bound before migration 0008, or by an older build. Stripe can already have a
+  create under the raw key, so each later create sends the raw key too.
+- Nothing fills a `NULL`: no backfill, no default and no later write.
+
+The fact IDs, the request fingerprint, and the compensation and refund-leg keys still use the operation key. The stored
+key is a provider idempotency key, so no answer publishes it (§Provider-neutral evidence reads).
+
+**The remaining gap.** Two derived keys differ when the organizer or the operation differs. A raw key does not have that
+property. The raw key of an operation with no stored key can be equal to another raw key, or to a derived
+`psp-charge-v1:` key, because Commerce does not reserve that prefix and Payments accepts each key of up to 200 bytes.
+Stripe keeps the first create for its retention window, also after the local operation gets its result. So the risk
+lasts for that window, and it does not end when the old operations close. A rollback to an older build starts it again.
+It cannot be closed for a request that Stripe may already have. **Close or accept this risk before live keys are
+enabled.**
+
+**The rollback rule.** A build without migration 0008 sends the raw key for each operation. For an open operation with a
+stored key, that is a second create under another key, and it can take the money twice. Do not start such a build with
+Stripe while one exists. The [Payments runbook](../runbooks/payments.md#roll-back) has the count. The Down of 0008
+refuses while a stored key exists, also for an operation with a result.
+
+**No order ID in the Stripe metadata.** Nothing reads it. It would also change the body of the create, and Stripe
+refuses a replay with the same key and another body. A replay of an old operation would then never get its result.
 
 ### Payment outcomes and their readers (TKT-717)
 
@@ -777,7 +819,7 @@ No hit and no branch may stay without a row or a reason. "It uses the answer of 
 5. confirms each new citation: break the decision, and the named case must go red. If it stays green, the cell is `none`;
 6. updates these tables in the same change.
 
-**Limit of this table.** The search and the branch reading prove that each listed branch has a verdict. They do not prove that each verdict is right: a person decided which branches choose something. They also do not find a SQL line that nobody listed: Go branches are listed by a program, but the lines of triggers and of SQL constants are listed by hand. The cases that need a database were checked by reading them, and no broken decision was tried on them. If a reader is missing here, that is a defect of this table and not proof that the code has no such decision.
+**Limit of this table.** The search and the branch reading prove that each listed branch has a verdict. They do not prove that each verdict is right: a person decided which branches choose something. They also do not find a SQL line that nobody listed: Go branches are listed by a program, but the lines of triggers and of SQL constants are listed by hand. The cases that need a database were checked by reading them, and no broken decision was tried on them. The exceptions are P78 and P79: TKT-702 broke each decision, and the named case went red. If a reader is missing here, that is a defect of this table and not proof that the code has no such decision.
 
 **How to read a cell.**
 
@@ -790,7 +832,9 @@ No hit and no branch may stay without a row or a reason. "It uses the answer of 
 - "A regression control" is a test that a reader still ignores a value. It is not a case for that value.
 - `–` means that the reader has no input of that kind.
 
-At `952f2abc`: **271 readers, 123 with a gap, 320 gaps**. By ticket: 32 in TKT-721, 3 in TKT-722 and 5 in TKT-724 (code gaps), and 280 in TKT-723 (missing tests).
+At `952f2abc`, and with P78 and P79 from TKT-702: **273 readers, 123 with a gap, 320 gaps**. By ticket: 32 in TKT-721, 3 in TKT-722 and 5 in TKT-724 (code gaps), and 280 in TKT-723 (missing tests).
+
+TKT-702 repeated the search with the seeds `provider_idempotency_key`, `ProviderKey`, `ChargeKey` and `sentProviderKey`. It found no other new decision: `charge` and `pspStatus` send the key that the store gives them.
 
 #### Payments
 
@@ -875,6 +919,8 @@ Paths are under `services/payments/internal/`.
 | P75 `pspPartialRefundAbandon` (marker after the proof) `api/partial_refund_abandon.go` | all eight: n/a, it reads the answer of P49 | – | a proven failed refund: `TestAbandonMarksTheLegAfterAProof` (rows "failed", "canceled", "255-byte reference")<br>a refused proof: `TestAbandonRefusesProviderEvidenceThatIsNotAProof` (rows "the stamped refund succeeded", "the stamped refund is pending", "no refund carries the stamp", "a malformed listing", "the provider is unavailable", "the provider has no proof capability"; a store call after the refusal adds a second answer to the body) |
 | P76 `pspPartialRefundFailureProof` (provider call after the first read) `api/partial_refund_failure_proof.go` | all eight: n/a, it reads the answer of P48 | bound: `TestFailureProofReturnsTheMatchingTerminalRefund` (rows "failed", "canceled")<br>completed, abandoned: `TestFailureProofRefusesACompletedOrMarkedLeg` (rows "completed", "marked"; no provider call)<br>absent: `TestFailureProofRefusesBeforeAskingTheProvider` (rows "another organizer", "another charge", "another leg"; a proof after the refusal adds a second answer to the body) | – |
 | P77 `pspPartialRefundFailureProof` (second read after the proof) `api/partial_refund_failure_proof.go` | all eight: n/a, it reads the answer of P49 | – | a proven failed refund: `TestFailureProofRechecksTheLegAfterTheProvider` (rows "the leg completes", "a marker commits", "the charge reference changes", "the leg's provider key changes")<br>a refused proof: `TestFailureProofRefusesProviderEvidenceThatIsNotAProof` (rows "the stamped refund succeeded", "two refunds carry the stamp", "the stamped refund is pending", "no refund carries the stamp", "a different PaymentIntent", "a different amount", "a malformed listing", "an incomplete listing", "the provider is unavailable", "the provider has no proof capability", "the charge has no provider reference"; a second read after the refusal adds a second answer to the body) |
+| P78 `BindOperation` (provider key) `store/store.go` | all eight: n/a, it reads the stored key and no outcome | a stored key: `TestEachCreateSendsTheKeyOfItsFirstRequest` (rows "new operation, charge after the lease ends", "stored key of another form, charge after the lease ends")<br>no stored key: `TestEachCreateSendsTheKeyOfItsFirstRequest` (row "old operation, charge after the lease ends") | – |
+| P79 `LookupOperation` (provider key) `store/store.go` | all eight: n/a, it reads the stored key and no outcome | a stored key: `TestEachCreateSendsTheKeyOfItsFirstRequest` (rows "new operation, status replay", "stored key of another form, status replay")<br>no stored key: `TestEachCreateSendsTheKeyOfItsFirstRequest` (row "old operation, status replay") | – |
 
 #### Commerce
 

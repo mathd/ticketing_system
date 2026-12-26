@@ -396,6 +396,20 @@ func (c refusedCharge) expireLease(t *testing.T, db *sql.DB, ctx context.Context
 	}
 }
 
+// insertOldOperation adds the open operation of this charge as a build from before migration 0008 leaves
+// it: no stored provider key. The other columns come from a refused charge of the fake provider under
+// another key, so the fingerprint cannot drift from the real formula and Stripe gets no request.
+func (c refusedCharge) insertOldOperation(t *testing.T, db *sql.DB, ctx context.Context) {
+	t.Helper()
+	seedKey := "seed-" + c.key
+	assertTokenRefusal(t, "seed charge", postCharge(t, refundServerWithPSP(t, db, psp.NewFake()), seedKey, c.body))
+	if _, err := db.ExecContext(ctx, `INSERT INTO payment_operations(organizer_id,idempotency_key,request_fingerprint,order_id,buyer_id,request_amount,request_currency,payment_method_ref,settlement_digest)
+		SELECT organizer_id,$3,request_fingerprint,order_id,buyer_id,request_amount,request_currency,payment_method_ref,settlement_digest
+		FROM payment_operations WHERE organizer_id=$1 AND idempotency_key=$2`, c.org, seedKey, c.key); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // assertWarning requires one warning that names the organizer and the order, and no secret.
 func (c refusedCharge) assertWarning(t *testing.T, logs *lockedBuffer) {
 	t.Helper()
@@ -522,6 +536,12 @@ func noSuchPaymentMethod(w http.ResponseWriter) {
 	_, _ = w.Write([]byte(`{"error":{"code":"resource_missing","message":"No such PaymentMethod: 'not-a-token'","param":"payment_method","type":"invalid_request_error"}}`))
 }
 
+// stripeServerError is an answer that does not say if Stripe made an intent.
+func stripeServerError(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusInternalServerError)
+	_, _ = w.Write([]byte(`{"error":{"message":"An error occurred.","type":"api_error"}}`))
+}
+
 // Stripe's answer for a missing payment method ends the operation, as a refusal of the fake does
 // (TKT-687). The replay answers from the record.
 func TestAStripeMissingPaymentMethodResolvesTheOperation(t *testing.T) {
@@ -533,7 +553,7 @@ func TestAStripeMissingPaymentMethodResolvesTheOperation(t *testing.T) {
 	c.assertRecord(t, db, ctx, "invalid_instrument", c.fact, 1)
 	assertTokenRefusal(t, "replay", postCharge(t, h, c.key, c.body))
 	c.assertRecord(t, db, ctx, "invalid_instrument", c.fact, 1)
-	if want := []stripeCreate{{"POST /v1/payment_intents", c.key, "not-a-token"}}; !slices.Equal(*requests, want) {
+	if want := []stripeCreate{{"POST /v1/payment_intents", store.ChargeKey(c.org, c.key), "not-a-token"}}; !slices.Equal(*requests, want) {
 		t.Errorf("Stripe requests = %v, want %v", *requests, want)
 	}
 }
@@ -542,10 +562,7 @@ func TestAStripeMissingPaymentMethodResolvesTheOperation(t *testing.T) {
 // second one is not recorded, whatever the age of the operation.
 func TestALaterStripeRefusalIsNotRecorded(t *testing.T) {
 	db, ctx := refundDB(t)
-	h, requests := chargeStripe(t, db, func(w http.ResponseWriter) {
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"error":{"message":"An error occurred.","type":"api_error"}}`))
-	}, noSuchPaymentMethod)
+	h, requests := chargeStripe(t, db, stripeServerError, noSuchPaymentMethod)
 	c := newRefusedCharge()
 
 	assertInternalError(t, "first attempt", postCharge(t, h, c.key, c.body), "payment provider error")
@@ -554,9 +571,102 @@ func TestALaterStripeRefusalIsNotRecorded(t *testing.T) {
 	assertInternalError(t, "second attempt", postCharge(t, h, c.key, c.body), "payment provider error")
 	c.assertRecord(t, db, ctx, "NULL", uuid.Nil, 0)
 	c.assertWarning(t, logs)
-	create := stripeCreate{"POST /v1/payment_intents", c.key, "not-a-token"}
+	create := stripeCreate{"POST /v1/payment_intents", store.ChargeKey(c.org, c.key), "not-a-token"}
 	if want := []stripeCreate{create, create}; !slices.Equal(*requests, want) {
 		t.Errorf("Stripe requests = %v, want %v", *requests, want)
+	}
+}
+
+// All organizers share one Stripe account, and two organizers can use one key. The
+// two charges must never name one PaymentIntent (TKT-702).
+func TestTwoOrganizersWithOneKeySendTwoStripeKeys(t *testing.T) {
+	db, _ := refundDB(t)
+	h, requests := chargeStripe(t, db, noSuchPaymentMethod, noSuchPaymentMethod)
+	first, second := newRefusedCharge(), newRefusedCharge()
+
+	assertTokenRefusal(t, "first organizer", postCharge(t, h, first.key, first.body))
+	assertTokenRefusal(t, "second organizer", postCharge(t, h, first.key, second.body))
+	if len(*requests) != 2 {
+		t.Fatalf("Stripe requests = %v, want 2", *requests)
+	}
+	// Not compared with store.ChargeKey: that would accept a derivation without the organizer.
+	one, two := (*requests)[0].key, (*requests)[1].key
+	if one == two {
+		t.Errorf("both organizers sent the key %q", one)
+	}
+	for _, key := range []string{one, two} {
+		if key == first.key {
+			t.Errorf("Stripe got the raw key %q", key)
+		}
+	}
+}
+
+// Stripe can have made an intent under the key of the first create, although its answer was a 500. A
+// second create under another key could then take the money twice, so each later one sends the key of
+// the first, also after ChargeKey gets another form (TKT-702). An operation from before migration 0008
+// has no stored key: its first create had the raw key, and nothing may fill the column.
+func TestEachCreateSendsTheKeyOfItsFirstRequest(t *testing.T) {
+	const otherForm = "psp-charge-v0:test-only-stored-key"
+	for _, tc := range []struct {
+		name   string
+		old    bool   // inserted as by an older build, with no stored key and no request of this build
+		stored string // replaces the stored key after the first create
+		status bool   // the second create comes from a status call, not from a charge
+	}{
+		{name: "new operation, charge after the lease ends"},
+		{name: "new operation, status replay", status: true},
+		{name: "stored key of another form, charge after the lease ends", stored: otherForm},
+		{name: "stored key of another form, status replay", stored: otherForm, status: true},
+		{name: "old operation, charge after the lease ends", old: true},
+		{name: "old operation, status replay", old: true, status: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, ctx := refundDB(t)
+			h, requests := chargeStripe(t, db, stripeServerError, stripeServerError)
+			c := newRefusedCharge()
+			var want []stripeCreate
+			create := func(key string) stripeCreate {
+				return stripeCreate{"POST /v1/payment_intents", key, "not-a-token"}
+			}
+			second := sql.NullString{String: store.ChargeKey(c.org, c.key), Valid: true}
+			if tc.old {
+				second = sql.NullString{}
+				c.insertOldOperation(t, db, ctx)
+			} else {
+				assertInternalError(t, "first create", postCharge(t, h, c.key, c.body), "payment provider error")
+				want = append(want, create(second.String))
+			}
+			if tc.stored != "" {
+				second.String = tc.stored
+				if _, err := db.ExecContext(ctx, `UPDATE payment_operations SET provider_idempotency_key=$3 WHERE organizer_id=$1 AND idempotency_key=$2`, c.org, c.key, tc.stored); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.expireLease(t, db, ctx)
+
+			if tc.status {
+				if res := statusRequest(t, h, c.org, c.key); res.Code != http.StatusBadGateway {
+					t.Errorf("status call: status=%d body=%s, want 502", res.Code, res.Body.String())
+				}
+			} else {
+				assertInternalError(t, "second charge", postCharge(t, h, c.key, c.body), "payment provider error")
+			}
+			if second.Valid {
+				want = append(want, create(second.String))
+			} else {
+				want = append(want, create(c.key))
+			}
+			if !slices.Equal(*requests, want) {
+				t.Errorf("Stripe requests = %v, want %v", *requests, want)
+			}
+			var stored sql.NullString
+			if err := db.QueryRowContext(ctx, `SELECT provider_idempotency_key FROM payment_operations WHERE organizer_id=$1 AND idempotency_key=$2`, c.org, c.key).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if stored != second {
+				t.Errorf("stored key = %+v, want %+v", stored, second)
+			}
+		})
 	}
 }
 
