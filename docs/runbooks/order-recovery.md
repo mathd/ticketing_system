@@ -358,7 +358,7 @@ use [the table for a refused token](#refused-payment-token-tkt-661) before you u
 ### Charge window expired (TKT-703)
 
 Payments answers 409 `charge window expired; manual reconciliation required`, with the code `charge_window_expired`, when
-an operation has no result and is older than its limit (23 hours with Stripe). After that time, Stripe can have forgotten the
+an operation has no result and is older than its limit: the configured `PAYMENTS_STATUS_REPLAY_RETENTION`, at most 23 hours with Stripe (a shorter setting stops the charge sooner). After that time, Stripe can have forgotten the
 key, so a new create could take the money twice ([ADR-032](../adr/ADR-032-stripe-behind-the-psp-port.md)). A buyer then gets
 409 `order awaiting payment reconciliation`. An exchange upgrade gets 409
 `exchange charge can no longer be sent; manual reconciliation required`.
@@ -409,8 +409,11 @@ result has no age limit. Thus read the operation again before each decision.
    | `status` is NULL, `has_reference` is `t` | A status call reads the payment at Stripe, at any age. It sends no create. | If the order is not parked, wait for recovery. If it is parked, `unpark-order` can help. First read [what it does](#parked-recovery-orders-tkt-146): a `reconciliation_required` order with a capture is refunded. |
    | `status` is NULL, `has_reference` is `f` | A status call would have to send the create again, so it answers 409 `status replay window expired; manual reconciliation required` | Recovery parks the order. Do not unpark it while the row stays like this: it parks again. Continue with step 5. |
 
-   **The procedure for a result.** `captured`: recovery finishes an order that is not parked. For a parked one, use
-   [what `unpark-order` does](#parked-recovery-orders-tkt-146). `invalid_instrument`: use
+   **The procedure for a result.** `captured`: read the Commerce order `status` and its parking marker together; the
+   marker alone does not tell what recovery does. An order in `created` or `payment_unknown` goes on to confirmation.
+   An order in `reconciliation_required` (recovery parked it when the status call answered 409) goes to compensation, and
+   a proven capture is **refunded**, also after `unpark-order` clears the marker. Read
+   [what `unpark-order` does](#parked-recovery-orders-tkt-146) and the compensation precautions there before you choose. `invalid_instrument`: use
    [the table for a refused token](#refused-payment-token-tkt-661). `declined` or `timeout`: no money moved, and recovery
    releases the hold, after an unpark if the order is parked.
 
@@ -645,8 +648,9 @@ genuinely moved money is still refused, ageing or not.
 A marker much older than the window is not "now safe" — it is a settlement that crashed after
 finalize, or one whose charge was refused or declined. Read the timestamp and check payments before
 unwinding. If the operation has no result, a retry of the buyer's request may still complete it, but only
-until the operation is 23 hours old with Stripe. After that, use
-[Charge window expired](#charge-window-expired-tkt-703). If the operation is resolved without a capture (`invalid_instrument`, `declined` or `timeout`), no retry helps:
+inside the configured charge window (`PAYMENTS_STATUS_REPLAY_RETENTION`, at most 23 hours with Stripe). As soon as a
+retry gets the coded 409 `exchange charge can no longer be sent; manual reconciliation required`, stop the retries, also
+with a shorter window, and use [Charge window expired](#charge-window-expired-tkt-703). If the operation is resolved without a capture (`invalid_instrument`, `declined` or `timeout`), no retry helps:
 stop the retries, keep the binding and the target, and read
 [Stripe refusals](payments.md#stripe-refusals-tkt-687).
 
