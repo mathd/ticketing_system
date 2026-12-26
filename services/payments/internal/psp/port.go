@@ -68,11 +68,12 @@ type AuthorizeRequest struct {
 	// PaymentToken is the opaque provider payment-method reference. For the fake PSP it is
 	// one of the fakepsp tokens; for Stripe it is a PaymentMethod/PaymentIntent reference.
 	PaymentToken string
-	// IdempotencyKey is the payment operation's stable idempotency key (the same key the
-	// handler binds the operation under). A provider must submit under this key so a retry
-	// after a lost response cannot create a second authorization — the fake ignores it, but
-	// the contract carries it from Slice 1 so the Stripe adapter (Slice 2) never has to
-	// reshape this struct to become crash-safe. See ADR-032 §Status/replay.
+	// IdempotencyKey is the payment operation's stable provider key. It is not the key that the
+	// handler binds the operation under: a new operation stores a key that also names its
+	// organizer, and each create sends that value (TKT-702). A provider must submit under this
+	// key so a retry after a lost response cannot create a second authorization — the fake
+	// ignores it, but the contract carries it from Slice 1 so the Stripe adapter (Slice 2) never
+	// has to reshape this struct to become crash-safe. See ADR-032 §Status/replay.
 	IdempotencyKey string
 }
 
@@ -254,7 +255,7 @@ func (r Result) validateConfirmed() error {
 // so no duplicate charge) and reads the outcome. ADR-032 §Status/replay (TKT-114/S2).
 type StatusRequest struct {
 	ProviderRef    string // e.g. "pi_..."; empty when it was never persisted
-	IdempotencyKey string // the ORIGINAL authorize idempotency key, for replay
+	IdempotencyKey string // the IdempotencyKey of the ORIGINAL authorize, for replay
 	Amount         int64  // original request amount (minor units), for the replay body
 	Currency       string // original request currency (uppercase ISO), for the replay body
 	PaymentToken   string // original opaque payment-method ref, for the replay body

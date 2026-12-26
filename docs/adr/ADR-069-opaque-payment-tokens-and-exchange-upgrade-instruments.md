@@ -17,6 +17,9 @@ says `captured` completes a charge.
 Amended by **TKT-687** (2026-12-22, §Amendment below) — a refused token gets a 400 only when Payments recorded the
 refusal. Each other refusal is a 500, and Commerce keeps the hold. The Stripe adapter refuses a token too.
 
+Amended by **TKT-702** (2026-12-26, §Amendment below) — a rollback of Payments alone with Stripe has a third rule, for
+open operations with a stored Stripe key.
+
 Enforces [ADR-032](./ADR-032-stripe-behind-the-psp-port.md) rather than amending it: ADR-032 already
 put provider semantics behind payments' port, and this records that a *different service* had
 foreclosed it. Touches the exchange lifecycle governed by
@@ -280,7 +283,7 @@ without the mark of ADR-032, so its create could follow a recorded refusal. `com
 container before it starts the new one. Do not scale Payments, and do not start a second copy by hand. A deployment with
 an overlap would need the mark in every process before the mapping.
 
-**With Stripe, a rollback of Payments alone has two more rules.**
+**With Stripe, a rollback of Payments alone has three more rules.**
 
 - Stop Payments first, and start the target only when the Payments database has no session of a service. The refusal of
   a process that just stopped can still commit, and a target without the mark could read the operation before that and
@@ -288,6 +291,9 @@ an overlap would need the mark in every process before the mapping.
 - Do not start a build from before TKT-661 while a refused operation exists. It does not know `invalid_instrument`, so
   its status call sends the create again, after Commerce released the seats. A refused operation is a permanent record,
   so after the first one this rollback is not possible.
+- Do not start a build without Payments migration 0008 while an open operation has a stored Stripe key (TKT-702). That
+  build sends the raw key, so its create could make a second PaymentIntent for the same charge. Roll forward instead.
+  [ADR-032](./ADR-032-stripe-behind-the-psp-port.md) has the reason.
 
 The [Payments runbook](../runbooks/payments.md#stripe-refusals-tkt-687) has the procedure.
 

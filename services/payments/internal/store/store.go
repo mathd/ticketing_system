@@ -625,22 +625,25 @@ func nullableDigest(d string) any {
 // BindOperation binds a charge to its key, or takes the lease again on an unresolved operation whose
 // lease ended. RefuseOperation reads a second attempt from the lease: a new lease must always end
 // later than the one before it, and occurred_at must not change.
-func (j *Journal) BindOperation(ctx context.Context, org uuid.UUID, key, fingerprint string, req OperationRequest) (string, uuid.UUID, time.Time, bool, error) {
-	result, err := j.db.ExecContext(ctx, `INSERT INTO payment_operations(organizer_id,idempotency_key,request_fingerprint,order_id,buyer_id,request_amount,request_currency,payment_method_ref,settlement_digest) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING`, org, key, fingerprint, req.OrderID, req.BuyerID, req.Amount, req.Currency, req.PaymentMethodRef, nullableDigest(req.SettlementDigest))
+//
+// It returns the status, the fact ID, the time of the operation, the key that each provider create for
+// it must send, and whether the operation has a result.
+func (j *Journal) BindOperation(ctx context.Context, org uuid.UUID, key, fingerprint string, req OperationRequest) (string, uuid.UUID, time.Time, string, bool, error) {
+	result, err := j.db.ExecContext(ctx, `INSERT INTO payment_operations(organizer_id,idempotency_key,request_fingerprint,order_id,buyer_id,request_amount,request_currency,payment_method_ref,settlement_digest,provider_idempotency_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`, org, key, fingerprint, req.OrderID, req.BuyerID, req.Amount, req.Currency, req.PaymentMethodRef, nullableDigest(req.SettlementDigest), ChargeKey(org, key))
 	if err != nil {
-		return "", uuid.Nil, time.Time{}, false, err
+		return "", uuid.Nil, time.Time{}, "", false, err
 	}
-	var stored string
+	var stored, providerKey string
 	var status sql.NullString
 	var factID uuid.NullUUID
 	var occurredAt, leaseUntil time.Time
 	var storedDigest sql.NullString
-	err = j.db.QueryRowContext(ctx, `SELECT request_fingerprint,status,fact_id,occurred_at,lease_until,settlement_digest FROM payment_operations WHERE organizer_id=$1 AND idempotency_key=$2`, org, key).Scan(&stored, &status, &factID, &occurredAt, &leaseUntil, &storedDigest)
+	err = j.db.QueryRowContext(ctx, `SELECT request_fingerprint,status,fact_id,occurred_at,lease_until,settlement_digest,`+sentProviderKey+` FROM payment_operations WHERE organizer_id=$1 AND idempotency_key=$2`, org, key).Scan(&stored, &status, &factID, &occurredAt, &leaseUntil, &storedDigest, &providerKey)
 	if err != nil {
-		return "", uuid.Nil, time.Time{}, false, err
+		return "", uuid.Nil, time.Time{}, "", false, err
 	}
 	if stored != fingerprint {
-		return "", uuid.Nil, time.Time{}, false, refuse("idempotency key reused with different request")
+		return "", uuid.Nil, time.Time{}, "", false, refuse("idempotency key reused with different request")
 	}
 	inserted, _ := result.RowsAffected()
 	if inserted == 0 && !status.Valid {
@@ -655,18 +658,18 @@ func (j *Journal) BindOperation(ctx context.Context, org uuid.UUID, key, fingerp
 		// to compare against and nothing to recover it from, so the retry's plan is
 		// adopted below -- the behaviour that preceded this check, and no worse.
 		if storedDigest.Valid && storedDigest.String != req.SettlementDigest {
-			return "", uuid.Nil, time.Time{}, false, refuse("idempotency key reused with a different settlement plan")
+			return "", uuid.Nil, time.Time{}, "", false, refuse("idempotency key reused with a different settlement plan")
 		}
 		taken, err := j.db.ExecContext(ctx, `UPDATE payment_operations SET lease_until=now()+interval '30 seconds', settlement_digest=COALESCE(settlement_digest,$3) WHERE organizer_id=$1 AND idempotency_key=$2 AND status IS NULL AND lease_until<=now()`, org, key, nullableDigest(req.SettlementDigest))
 		if err != nil {
-			return "", uuid.Nil, time.Time{}, false, err
+			return "", uuid.Nil, time.Time{}, "", false, err
 		}
 		rows, _ := taken.RowsAffected()
 		if rows == 0 {
-			return "", uuid.Nil, time.Time{}, false, refuse("payment operation in progress")
+			return "", uuid.Nil, time.Time{}, "", false, refuse("payment operation in progress")
 		}
 	}
-	return status.String, factID.UUID, occurredAt.UTC().Truncate(time.Microsecond), status.Valid, nil
+	return status.String, factID.UUID, occurredAt.UTC().Truncate(time.Microsecond), providerKey, status.Valid, nil
 }
 
 // Operation is the recorded outcome of a payment operation, read without binding.
@@ -690,6 +693,9 @@ type Operation struct {
 	RequestAmount    int64
 	RequestCurrency  string
 	PaymentMethodRef string
+	// ProviderKey is the idempotency key that each provider create for this operation must send: the
+	// stored key, or the operation's own key when none is stored (TKT-702). Never published (ADR-032).
+	ProviderKey string
 	// Provider evidence, written by CompleteOperation (charge path) or
 	// RecordProviderState (status resolution). Empty until either has run.
 	ProviderPaymentRef string
@@ -757,8 +763,8 @@ func (j *Journal) LookupOperation(ctx context.Context, org uuid.UUID, key string
 	var reqAmount, authAmount, capAmount, confAmount sql.NullInt64
 	var reqCurrency, pmRef, provPayRef, provChRef, provState, confCurrency sql.NullString
 	var fingerprint string
-	err := j.db.QueryRowContext(ctx, `SELECT status,fact_id,occurred_at,order_id,buyer_id,request_amount,request_currency,payment_method_ref,provider_payment_ref,provider_charge_ref,provider_state,authorized_amount,captured_amount,request_fingerprint,confirmed_captured_amount,confirmed_currency FROM payment_operations WHERE organizer_id=$1 AND idempotency_key=$2`, org, key).
-		Scan(&status, &factID, &occurredAt, &orderID, &buyerID, &reqAmount, &reqCurrency, &pmRef, &provPayRef, &provChRef, &provState, &authAmount, &capAmount, &fingerprint, &confAmount, &confCurrency)
+	err := j.db.QueryRowContext(ctx, `SELECT status,fact_id,occurred_at,order_id,buyer_id,request_amount,request_currency,payment_method_ref,provider_payment_ref,provider_charge_ref,provider_state,authorized_amount,captured_amount,request_fingerprint,confirmed_captured_amount,confirmed_currency,`+sentProviderKey+` FROM payment_operations WHERE organizer_id=$1 AND idempotency_key=$2`, org, key).
+		Scan(&status, &factID, &occurredAt, &orderID, &buyerID, &reqAmount, &reqCurrency, &pmRef, &provPayRef, &provChRef, &provState, &authAmount, &capAmount, &fingerprint, &confAmount, &confCurrency, &op.ProviderKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Operation{}, false, nil
 	}
@@ -914,6 +920,20 @@ func (j *Journal) RecordProviderState(ctx context.Context, org uuid.UUID, key st
 	}
 	return n > 0, nil
 }
+
+// ChargeKey derives the provider idempotency key of a new payment operation from its database identity
+// (ADR-032, TKT-702). All organizers share one Stripe account, so the key names the organizer. It is
+// used once, when BindOperation inserts the row: later requests send the stored value, so a change of
+// this form cannot change the key of an operation that Stripe may already know.
+func ChargeKey(org uuid.UUID, key string) string {
+	sum := sha256.Sum256([]byte(org.String() + "\x00" + key))
+	return "psp-charge-v1:" + hex.EncodeToString(sum[:])
+}
+
+// sentProviderKey selects the key that the provider gets for each create of an operation. NULL means that
+// the operation was bound before migration 0008, or by an older build, so the provider may already have
+// a create under the raw key. Never replace that value: another key could take the money twice.
+const sentProviderKey = "COALESCE(provider_idempotency_key,idempotency_key)"
 
 // CompensationKey derives the bounded, versioned provider idempotency key for a
 // compensation from its database identity (ADR-032 §Refund; plan-final). Deterministic by
