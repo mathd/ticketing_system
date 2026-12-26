@@ -179,9 +179,9 @@ func (s *Server) answerFromRecords(w http.ResponseWriter, r *http.Request, org u
 
 // pspStatus resolves an operation's provider state. A resolved operation answers from
 // its recorded terminal status; an unresolved one asks the provider — retrieve when the
-// provider reference was persisted, replay under the SAME original idempotency key when
-// it was not (ADR-032 §Status/replay) — and persists what it learned as durable evidence
-// for the void/refund state checks.
+// provider reference was persisted, replay under the SAME provider key as the first create
+// (Operation.ProviderKey) when it was not (ADR-032 §Status/replay) — and persists what it
+// learned as durable evidence for the void/refund state checks.
 func (s *Server) pspStatus(w http.ResponseWriter, r *http.Request) {
 	if !s.authorized(r) {
 		write(w, 401, map[string]string{"error": "unauthorized"})
@@ -220,7 +220,7 @@ func (s *Server) pspStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.psp.Status(r.Context(), psp.StatusRequest{
 		ProviderRef:    op.ProviderPaymentRef,
-		IdempotencyKey: key,
+		IdempotencyKey: op.ProviderKey,
 		Amount:         op.RequestAmount,
 		Currency:       op.RequestCurrency,
 		PaymentToken:   op.PaymentMethodRef,

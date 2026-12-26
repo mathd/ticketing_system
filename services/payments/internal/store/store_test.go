@@ -83,6 +83,15 @@ func TestCompensationKeyDeterministic(t *testing.T) {
 	}
 }
 
+// The form of a charge key is fixed (TKT-702). The digest comes from sha256sum, not from this code:
+// printf '00000000-0000-0000-0000-000000000042\0order-1-charge' | sha256sum
+func TestChargeKeyForm(t *testing.T) {
+	const want = "psp-charge-v1:9edd0cd29a9ad77e1a9f15026f01ac210446e686cb0f23119dad46e92d1b2efb"
+	if got := ChargeKey(uuid.MustParse("00000000-0000-0000-0000-000000000042"), "order-1-charge"); got != want {
+		t.Errorf("ChargeKey = %q, want %q", got, want)
+	}
+}
+
 // ai-review S13. Two assumptions the journal rested on without stating: that
 // every currency has exponent 2, and that a fact claiming money moved actually
 // moved some.

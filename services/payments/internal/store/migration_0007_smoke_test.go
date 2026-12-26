@@ -175,6 +175,32 @@ func TestMigration0007DownRefusesOverMarkers(t *testing.T) {
 	}
 }
 
+// waitForDownLock returns when a Down waits for a lock in the statement that starts with prefix. done
+// carries the result of that Down, which must not arrive before the open insert ends.
+func waitForDownLock(t *testing.T, ctx context.Context, db *sql.DB, done <-chan error, prefix string) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		var waiting bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE datname=current_database() AND wait_event_type='Lock' AND starts_with(ltrim(query),$1))`, prefix).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			return
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("the Down finished before it waited on the open insert (err=%v)", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the Down never waited on the open insert")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // The Down locks before it checks. A marker insert that is open when the Down starts makes the
 // Down wait; once it commits, the check must see it and refuse.
 func TestMigration0007DownLocksBeforeItChecksMarkers(t *testing.T) {
@@ -195,28 +221,7 @@ func TestMigration0007DownLocksBeforeItChecksMarkers(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- MigrateDownTo(ctx, db, 6) }()
-
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		var waiting bool
-		if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-			WHERE datname=current_database() AND wait_event_type='Lock'
-			  AND ltrim(query) LIKE 'LOCK TABLE payment_operations, payment_refund_legs, payment_refund_leg_abandonments%')`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting {
-			break
-		}
-		select {
-		case err := <-done:
-			t.Fatalf("the Down finished before it waited on the open marker insert (err=%v)", err)
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the Down never waited on the open marker insert")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitForDownLock(t, ctx, db, done, "LOCK TABLE payment_operations, payment_refund_legs, payment_refund_leg_abandonments")
 	if err := writer.Commit(); err != nil {
 		t.Fatal(err)
 	}
