@@ -58,7 +58,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-029 | [Seat-identity pinning contract for safe published-seat-map edits](ADR-029-seat-identity-pinning-contract.md) | Accepted; amended by TKT-318 |
 | ADR-030 | [Catalog stays out of the smoke happy-path coverage gate](ADR-030-catalog-coverage-gate-scope.md) | Accepted |
 | ADR-031 | [Seat-claim ↔ catalog pin coordination (hold-then-pin)](ADR-031-seat-claim-pin-coordination.md) | Accepted; amended by TKT-112, TKT-143, TKT-652, TKT-662 |
-| ADR-032 | [Stripe behind a provider-agnostic PSP port](ADR-032-stripe-behind-the-psp-port.md) | Accepted; post-purchase operator route amended by ADR-087; evidence reads amended by TKT-586; normalized outcomes amended by TKT-661; Stripe refusals, redirects and status calls amended by TKT-687 |
+| ADR-032 | [Stripe behind a provider-agnostic PSP port](ADR-032-stripe-behind-the-psp-port.md) | Accepted; post-purchase operator route amended by ADR-087; evidence reads amended by TKT-586; normalized outcomes amended by TKT-661; Stripe refusals, redirects and status calls amended by TKT-687; outcome readers listed by TKT-717 |
 | ADR-033 | [One domain-event envelope in the shared kernel](ADR-033-shared-domain-event-envelope.md) | Accepted |
 | ADR-034 | [A shared durable-consumer lifecycle primitive — and where it stops](ADR-034-shared-durable-consumer-lifecycle.md) | Accepted |
 | ADR-035 | [Eight Go modules stay; a gate enforces one version per shared dependency](ADR-035-go-module-dependency-declarations.md) | Accepted |

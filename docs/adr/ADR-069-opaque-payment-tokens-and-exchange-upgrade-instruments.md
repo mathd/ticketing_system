@@ -294,7 +294,7 @@ The [Payments runbook](../runbooks/payments.md#stripe-refusals-tkt-687) has the 
 ## References
 
 - TKT-301 (architecture finding R1, code finding R9 of the 2026-08-28 review)
-- [ADR-032](./ADR-032-stripe-behind-the-psp-port.md) — the port and the opaque-token rule this enforces
+- [ADR-032](./ADR-032-stripe-behind-the-psp-port.md) — the port and the opaque-token rule this enforces; [each payment outcome, its readers and their tests](./ADR-032-stripe-behind-the-psp-port.md#payment-outcomes-and-their-readers-tkt-717)
 - [ADR-039](./ADR-039-exchange-settles-the-difference.md) — exchange settlement, whose upgrade arm changes
 - [ADR-063](./ADR-063-exchange-reversal-reconciliation.md), [ADR-067](./ADR-067-wedged-exchange-operator-unwind.md) — the exchange lifecycle, unchanged
 - [ADR-048](./ADR-048-settlement-ledger.md) — why the delta charge still carries a settlement plan

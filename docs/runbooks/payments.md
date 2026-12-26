@@ -101,6 +101,8 @@ Why a second run cannot double-refund, and why the refund key ignores the run:
 
 ## Deployment and rollback with refused payment tokens (TKT-661)
 
+The code that reads this outcome, and the test of each reader, are in [ADR-032](../adr/ADR-032-stripe-behind-the-psp-port.md#payment-outcomes-and-their-readers-tkt-717).
+
 Payments records a refused payment token as the result of the operation, with the status `invalid_instrument`. This
 is a refused operation. An older Payments build does not know that status, and answers **200** to a replay of the
 charge. This table gives the result of each pair of builds.

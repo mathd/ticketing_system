@@ -124,6 +124,8 @@ evidence exists, which protects against an accidental rollback — not against a
 
 ### Refused payment token (TKT-661)
 
+The code that reads this outcome, and the test of each reader, are in [ADR-032](../adr/ADR-032-stripe-behind-the-psp-port.md#payment-outcomes-and-their-readers-tkt-717).
+
 `terminal_outcome=invalid_instrument` means that Payments refused the payment token and recorded the refusal. While
 such an order is `release_pending` and not parked, recovery finishes it: it reads the operation again, releases the
 hold, journals `order.failed` and sets the status `invalid_instrument`. That status is terminal and needs no action.

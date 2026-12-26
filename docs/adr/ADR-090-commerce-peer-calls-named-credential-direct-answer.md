@@ -192,7 +192,7 @@ answer needs a Commerce build that declares it first, and the rollback order is 
 
 - TKT-586, TKT-589, TKT-694, TKT-712
 - [ADR-016](./ADR-016-checkout-recovery-state-machine.md)
-- [ADR-032](./ADR-032-stripe-behind-the-psp-port.md)
+- [ADR-032](./ADR-032-stripe-behind-the-psp-port.md) — [each payment outcome, its readers and their tests](./ADR-032-stripe-behind-the-psp-port.md#payment-outcomes-and-their-readers-tkt-717)
 - [ADR-063](./ADR-063-exchange-reversal-reconciliation.md)
 - [ADR-071](./ADR-071-internal-mutation-ordering-honest-caller.md)
 - [ADR-088](./ADR-088-backoffice-upstream-redirects.md)
