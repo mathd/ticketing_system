@@ -14,6 +14,18 @@ func IsChargeRefusal(raw []byte) bool {
 		body.Error == "invalid payment token" && body.Code == "invalid_payment_token"
 }
 
+// IsChargeWindowExpired reports that raw is exactly the body of a charge that Payments can no longer send,
+// because the provider can have forgotten its key (ADR-032, TKT-703). It is not a result: an earlier attempt
+// can have moved money. It has its own comparison, apart from IsChargeRefusal, which decides a hold release.
+func IsChargeWindowExpired(raw []byte) bool {
+	var body struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	return exactcall.Decode(raw, &body) == nil &&
+		body.Error == "charge window expired; manual reconciliation required" && body.Code == "charge_window_expired"
+}
+
 // IsChargeCapture reports that raw, the body of a 200 answer to a charge, is one ChargeResult that
 // says captured. A 200 alone is not that proof: a Payments build that does not know a recorded
 // status answers 200 with that status. The payment id and the replay flag are required members, so

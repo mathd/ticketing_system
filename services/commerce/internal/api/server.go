@@ -1682,11 +1682,13 @@ func (s *Server) answerRecoveredState(ctx context.Context, w http.ResponseWriter
 	return false
 }
 
-// writeAwaitingReconciliation is the one answer a buyer gets about an order nothing will
-// advance without a human — whether it is parked (recovery_parked_at set) or sitting in
-// `reconciliation_required`. Both mean the same thing to a buyer, so they say the same
-// thing, and saying it in one place is what stops the four call sites from drifting apart
-// (TKT-280 was born from exactly that drift, one branch fixed and its twin left behind).
+// writeAwaitingReconciliation is the one answer a buyer gets about an order that a repeat of the
+// checkout cannot advance: it is parked (recovery_parked_at set), it is in
+// `reconciliation_required`, or its charge can no longer be sent (TKT-703). Nothing advances the
+// first two without a human. Recovery can still finish the last one, when Payments has a provider
+// reference. All mean the same thing to a buyer, so they say the same thing, and saying it in one
+// place is what stops the call sites from drifting apart (TKT-280 was born from exactly that
+// drift, one branch fixed and its twin left behind).
 // TestParkedReleasePendingGetsTheSameAnswerFromBothPaths pins the literal from two of them.
 func writeAwaitingReconciliation(w http.ResponseWriter, order uuid.UUID, status string) {
 	write(w, http.StatusConflict, map[string]any{
@@ -2067,6 +2069,18 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 			return
 		}
 		write(w, 202, map[string]any{"order_id": order, "status": "payment_unknown"})
+		return
+	}
+	// Payments can no longer send this charge, so the advice of the plain 409 below, to repeat, is wrong
+	// (TKT-703). Nobody knows if an earlier attempt moved money: the hold stays and the payment is unknown.
+	// When recovery moved the order first, its durable state is the answer. When the write is lost and that
+	// state gives no answer, this 409 still says only that the result is uncertain, not that the write
+	// committed.
+	if code == http.StatusConflict && peerevidence.IsChargeWindowExpired(body) {
+		if !s.markUnknown(r.Context(), x.ID, order) && s.answerRecovered(r.Context(), w, x, order) {
+			return
+		}
+		writeAwaitingReconciliation(w, order, "payment_unknown")
 		return
 	}
 	if problemCode, message, active := paymentOutcomeProblem(code); active {

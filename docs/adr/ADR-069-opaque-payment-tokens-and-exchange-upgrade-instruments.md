@@ -20,6 +20,10 @@ refusal. Each other refusal is a 500, and Commerce keeps the hold. The Stripe ad
 Amended by **TKT-702** (2026-12-26, §Amendment below) — a rollback of Payments alone with Stripe has a third rule, for
 open operations with a stored Stripe key.
 
+Amended by **TKT-703** (2026-12-26, §Amendment below) — a coded 409 says that a charge can no longer be sent. Commerce
+releases and settles nothing on it, and an exchange upgrade answers a permanent 409. A rollback of Payments alone with
+Stripe has a fourth rule, for old open operations.
+
 Enforces [ADR-032](./ADR-032-stripe-behind-the-psp-port.md) rather than amending it: ADR-032 already
 put provider semantics behind payments' port, and this records that a *different service* had
 foreclosed it. Touches the exchange lifecycle governed by
@@ -227,7 +231,16 @@ one for a refused token. The second one comes from a Payments build from before 
 | Exactly `{"error":"invalid payment token","code":"invalid_payment_token"}` | Payments resolved the operation as refused. No attempt under this key had a side effect. | Records `invalid_instrument`, releases, journals `order.failed` and finishes the order ([ADR-016](./ADR-016-checkout-recovery-state-machine.md), TKT-661 amendment). |
 | Any other body | This attempt was refused. An earlier attempt can have an unknown result. | Releases the hold. The order and the reservation keep their state, and recovery treats the operation as before. |
 
-The buyer gets 202 `release_pending` after a failed release in both cases. After a 200 release, a 400 without the
+**A 409 has two forms too (TKT-703).** Exactly
+`{"error":"charge window expired; manual reconciliation required","code":"charge_window_expired"}` means that Payments can
+no longer send this charge: the provider can have forgotten its key, and a new create could take the money twice
+([ADR-032](./ADR-032-stripe-behind-the-psp-port.md)). It is not a result, and an earlier attempt can have moved money, so
+nothing is released or settled. Checkout marks the payment unknown and answers 409 `order awaiting payment reconciliation`.
+An exchange upgrade answers 409 `exchange charge can no longer be sent; manual reconciliation required`, stays unsettled and
+keeps its basis. Any other 409 keeps its answer: checkout says that the payment is in progress and advises a repeat, and
+an upgrade answers 502.
+
+The buyer gets 202 `release_pending` after a failed release in both cases of a 400. After a 200 release, a 400 without the
 code gives the coded 400 at once. A recorded refusal gives it after Payments acknowledged `order.failed` and the
 terminal write committed. If one of these two fails, the answer is 503 or the durable state of the order. A replay
 always answers from that state: the table is in ADR-016. So a buyer can also get the coded 400 when recovery finished
@@ -283,7 +296,7 @@ without the mark of ADR-032, so its create could follow a recorded refusal. `com
 container before it starts the new one. Do not scale Payments, and do not start a second copy by hand. A deployment with
 an overlap would need the mark in every process before the mapping.
 
-**With Stripe, a rollback of Payments alone has three more rules.**
+**With Stripe, a rollback of Payments alone has four more rules.**
 
 - Stop Payments first, and start the target only when the Payments database has no session of a service. The refusal of
   a process that just stopped can still commit, and a target without the mark could read the operation before that and
@@ -294,6 +307,12 @@ an overlap would need the mark in every process before the mapping.
 - Do not start a build without Payments migration 0008 while an open operation has a stored Stripe key (TKT-702). That
   build sends the raw key, so its create could make a second PaymentIntent for the same charge. Roll forward instead.
   [ADR-032](./ADR-032-stripe-behind-the-psp-port.md) has the reason.
+- A build without the age limit of a charge (TKT-703) sends the create of an operation at any age, so a repeat of an old
+  charge can take the money twice. While an open operation is older than 23 hours, Commerce stays stopped, because only
+  Commerce sends charges. A deadline applies from the start: an operation that is still open reaches that age later.
+
+The first three rules have no exception. The owner can accept the exposure of the fourth one, in writing. That
+acceptance covers the age only, and never one of the first three.
 
 The [Payments runbook](../runbooks/payments.md#stripe-refusals-tkt-687) has the procedure.
 

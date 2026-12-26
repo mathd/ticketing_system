@@ -18,9 +18,39 @@ func TestChargeRefusal(t *testing.T) {
 		{"case alias", `{"error":"invalid payment token","Code":"invalid_payment_token"}`, false},
 		{"unknown member", `{"error":"invalid payment token","code":"invalid_payment_token","status":"declined"}`, false},
 		{"trailing content", `{"error":"invalid payment token","code":"invalid_payment_token"}{}`, false},
+		{"expired charge window", `{"error":"charge window expired; manual reconciliation required","code":"charge_window_expired"}`, false},
 	} {
 		if got := IsChargeRefusal([]byte(tc.body)); got != tc.want {
 			t.Errorf("%s: refusal = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Each refused row changes one property of the accepted body, or is the body of a refused token, which
+// ends an order and must not be taken for an expired window.
+func TestChargeWindowExpired(t *testing.T) {
+	const (
+		message = `"error":"charge window expired; manual reconciliation required"`
+		code    = `"code":"charge_window_expired"`
+	)
+	for _, tc := range []struct {
+		name, body string
+		want       bool
+	}{
+		{"coded", `{` + message + `,` + code + `}`, true},
+		{"missing error", `{` + code + `}`, false},
+		{"null error", `{"error":null,` + code + `}`, false},
+		{"other error", `{"error":"payment operation in progress",` + code + `}`, false},
+		{"missing code", `{` + message + `}`, false},
+		{"other code", `{` + message + `,"code":"sold_out"}`, false},
+		{"duplicate code", `{` + message + `,"code":"sold_out",` + code + `}`, false},
+		{"case alias", `{` + message + `,"Code":"charge_window_expired"}`, false},
+		{"unknown member", `{` + message + `,` + code + `,"status":"declined"}`, false},
+		{"trailing content", `{` + message + `,` + code + `}{}`, false},
+		{"token refusal", `{"error":"invalid payment token","code":"invalid_payment_token"}`, false},
+	} {
+		if got := IsChargeWindowExpired([]byte(tc.body)); got != tc.want {
+			t.Errorf("%s: expired window = %t, want %t", tc.name, got, tc.want)
 		}
 	}
 }

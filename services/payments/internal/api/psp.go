@@ -127,6 +127,14 @@ func statusReplayDeadline(op store.Operation, retention time.Duration) (time.Tim
 	return op.OccurredAt.Add(retention), true
 }
 
+// chargeExpired reports that it is too late to send the create of an operation bound at occurredAt. Only the
+// bind time counts: a stored provider reference lets a status call read the payment, but a charge always
+// sends the create. It reads the clock itself, so call it after each wait.
+func (s *Server) chargeExpired(occurredAt time.Time) bool {
+	deadline, bounded := statusReplayDeadline(store.Operation{OccurredAt: occurredAt}, s.statusReplayRetention)
+	return bounded && time.Now().After(deadline)
+}
+
 // answerFromRecords answers a status call that the records decide: a missing operation, a completed
 // refund or void, or a resolved operation. true means that it wrote the answer. Otherwise it returns
 // the operation, whose state only the provider knows.

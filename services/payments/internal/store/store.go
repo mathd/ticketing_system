@@ -167,6 +167,16 @@ func IsRefusal(err error) bool {
 	return errors.As(err, &r)
 }
 
+// OperationInProgressError refuses a bind because another attempt holds the lease of an unresolved operation. It
+// carries the original bind time, so that the caller can see that the operation is too old to charge.
+type OperationInProgressError struct {
+	error
+	OccurredAt time.Time
+}
+
+// Unwrap returns the Refusal, so IsRefusal still reports that the text is safe to show.
+func (e OperationInProgressError) Unwrap() error { return e.error }
+
 // SupportedCurrencies is the set the money paths are proven for.
 //
 // A SET rather than a bare `== "EUR"` because the shape is what makes adding one
@@ -627,7 +637,8 @@ func nullableDigest(d string) any {
 // later than the one before it, and occurred_at must not change.
 //
 // It returns the status, the fact ID, the time of the operation, the key that each provider create for
-// it must send, and whether the operation has a result.
+// it must send, and whether the operation has a result. When another attempt has the lease, the error is an
+// OperationInProgressError.
 func (j *Journal) BindOperation(ctx context.Context, org uuid.UUID, key, fingerprint string, req OperationRequest) (string, uuid.UUID, time.Time, string, bool, error) {
 	result, err := j.db.ExecContext(ctx, `INSERT INTO payment_operations(organizer_id,idempotency_key,request_fingerprint,order_id,buyer_id,request_amount,request_currency,payment_method_ref,settlement_digest,provider_idempotency_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`, org, key, fingerprint, req.OrderID, req.BuyerID, req.Amount, req.Currency, req.PaymentMethodRef, nullableDigest(req.SettlementDigest), ChargeKey(org, key))
 	if err != nil {
@@ -666,7 +677,17 @@ func (j *Journal) BindOperation(ctx context.Context, org uuid.UUID, key, fingerp
 		}
 		rows, _ := taken.RowsAffected()
 		if rows == 0 {
-			return "", uuid.Nil, time.Time{}, "", false, refuse("payment operation in progress")
+			// Another attempt has the lease, or a result arrived after the read above. Only the first one can be
+			// too old to charge. A status never becomes NULL again, so NULL now means that the lease refused.
+			var resolved bool
+			if err := j.db.QueryRowContext(ctx, `SELECT status IS NOT NULL FROM payment_operations WHERE organizer_id=$1 AND idempotency_key=$2`, org, key).Scan(&resolved); err != nil {
+				return "", uuid.Nil, time.Time{}, "", false, err
+			}
+			inProgress := refuse("payment operation in progress")
+			if resolved {
+				return "", uuid.Nil, time.Time{}, "", false, inProgress
+			}
+			return "", uuid.Nil, time.Time{}, "", false, OperationInProgressError{inProgress, occurredAt}
 		}
 	}
 	return status.String, factID.UUID, occurredAt.UTC().Truncate(time.Microsecond), providerKey, status.Valid, nil

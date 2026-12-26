@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -359,8 +360,12 @@ type refusedCharge struct {
 }
 
 func newRefusedCharge() refusedCharge {
-	c := refusedCharge{org: uuid.New(), order: uuid.New(), buyer: uuid.New()}
-	c.key = "refused-" + c.org.String()
+	org := uuid.New()
+	return newRefusedChargeOf(org, "refused-"+org.String())
+}
+
+func newRefusedChargeOf(org uuid.UUID, key string) refusedCharge {
+	c := refusedCharge{org: org, order: uuid.New(), buyer: uuid.New(), key: key}
 	c.fact = uuid.NewSHA1(uuid.NameSpaceOID, []byte("payment:"+c.org.String()+":"+c.key+":payment.invalid_instrument"))
 	c.body = `{"organizer_id":"` + c.org.String() + `","order_id":"` + c.order.String() + `","buyer_id":"` + c.buyer.String() +
 		`","amount":5600,"currency":"EUR","payment_token":"not-a-token",` + feeFreePlan(5600) + `}`
@@ -514,8 +519,15 @@ func TestASecondAttemptRefusalStaysUnresolved(t *testing.T) {
 // stripeCreate is one create-intent request, in the fields that decide which payment it names.
 type stripeCreate struct{ path, key, paymentMethod string }
 
-// chargeStripe wires the real adapter to a loopback Stripe that gives these answers in order.
+// chargeStripe is a server with the real adapter and the loopback Stripe of loopbackStripe.
 func chargeStripe(t *testing.T, db *sql.DB, answers ...func(http.ResponseWriter)) (http.Handler, *[]stripeCreate) {
+	t.Helper()
+	provider, requests := loopbackStripe(t, answers...)
+	return refundServerWithPSP(t, db, provider), requests
+}
+
+// loopbackStripe wires the real adapter to a loopback Stripe that gives these answers in order.
+func loopbackStripe(t *testing.T, answers ...func(http.ResponseWriter)) (*psp.Stripe, *[]stripeCreate) {
 	t.Helper()
 	requests := &[]stripeCreate{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -527,7 +539,7 @@ func chargeStripe(t *testing.T, db *sql.DB, answers ...func(http.ResponseWriter)
 		answers[len(*requests)-1](w)
 	}))
 	t.Cleanup(srv.Close)
-	return refundServerWithPSP(t, db, psp.NewStripe("sk_test_dummy", srv.URL, srv.Client())), requests
+	return psp.NewStripe("sk_test_dummy", srv.URL, srv.Client()), requests
 }
 
 // noSuchPaymentMethod is a hand-written answer of Stripe for a payment method that does not exist.
@@ -667,6 +679,502 @@ func TestEachCreateSendsTheKeyOfItsFirstRequest(t *testing.T) {
 				t.Errorf("stored key = %+v, want %+v", stored, second)
 			}
 		})
+	}
+}
+
+func chargeJournal(t *testing.T, db *sql.DB) *store.Journal {
+	t.Helper()
+	ring, err := store.NewKeyring("refund-key", []byte("payments-refund-leg-key-0123456"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store.New(db, ring)
+}
+
+// windowServer is a server that sends no create of an operation that is older than window.
+func windowServer(t *testing.T, db *sql.DB, provider psp.PSP, window time.Duration) http.Handler {
+	t.Helper()
+	return New(ServerConfig{Journal: chargeJournal(t, db), Credential: refundCredential, Provider: provider, StatusReplayRetention: window}).Router(nil, true)
+}
+
+// aged is how a test leaves an operation: bound this long ago, with a lease that ended or, for live, that
+// ends in ten minutes. noDigest removes the settlement digest, as in a row from before that column.
+type aged struct {
+	age            time.Duration
+	live, noDigest bool
+}
+
+func (c refusedCharge) setAge(t *testing.T, db *sql.DB, ctx context.Context, a aged) {
+	t.Helper()
+	res, err := db.ExecContext(ctx, `UPDATE payment_operations SET occurred_at=now()-make_interval(secs=>$3),
+		lease_until=now()+CASE WHEN $4 THEN interval '10 minutes' ELSE interval '-1 hour' END,
+		settlement_digest=CASE WHEN $5 THEN NULL ELSE settlement_digest END
+		WHERE organizer_id=$1 AND idempotency_key=$2`, c.org, c.key, a.age.Seconds(), a.live, a.noDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("aged %d operations (%v), want 1", n, err)
+	}
+}
+
+// operationColumns is the complete row by column.
+func (c refusedCharge) operationColumns(t *testing.T, db *sql.DB, ctx context.Context) map[string]any {
+	t.Helper()
+	var row map[string]any
+	if err := json.Unmarshal([]byte(operationRow(t, db, ctx, c.org, c.key)), &row); err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+// assertNewLease requires that only the lease, and the named columns, changed, and that the lease ends later.
+func assertNewLease(t *testing.T, before, after map[string]any, also ...string) {
+	t.Helper()
+	var changed []string
+	for column, value := range after {
+		if value != before[column] {
+			changed = append(changed, column)
+		}
+	}
+	slices.Sort(changed)
+	if want := append([]string{"lease_until"}, also...); !slices.Equal(changed, want) {
+		t.Errorf("changed columns = %v, want %v", changed, want)
+	}
+	var leases [2]time.Time
+	for i, row := range []map[string]any{before, after} {
+		var err error
+		if leases[i], err = time.Parse(time.RFC3339Nano, fmt.Sprint(row["lease_until"])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !leases[1].After(leases[0]) {
+		t.Errorf("lease ends at %v, want later than %v", leases[1], leases[0])
+	}
+}
+
+func (c refusedCharge) journalEntries(t *testing.T, db *sql.DB, ctx context.Context) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM journal_entries WHERE organizer_id=$1`, c.org).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// The two answers of a charge that gets no lease.
+const (
+	windowExpiredBody = `{"code":"charge_window_expired","error":"charge window expired; manual reconciliation required"}`
+	inProgressBody    = `{"error":"payment operation in progress"}`
+)
+
+func assertConflict(t *testing.T, name string, res *httptest.ResponseRecorder, body string) {
+	t.Helper()
+	if got := strings.TrimSpace(res.Body.String()); res.Code != http.StatusConflict || got != body {
+		t.Errorf("%s: answer = %d %s, want 409 %s", name, res.Code, got, body)
+	}
+}
+
+// Stripe can forget an idempotency key when it is 24 hours old. The same create then makes a second
+// PaymentIntent, so an unresolved operation past its window sends nothing: with a stored key or with the
+// raw key of an older build, with a provider reference or without one, and also when the first lookup
+// failed (TKT-703). The refusal is not a payment result, so it records none.
+//
+// Three checks give one answer, so the counters say which one decided: with a lookup and no bind read, it
+// was the check before the bind, which writes nothing.
+func TestAnAgedChargeNeverReachesTheProvider(t *testing.T) {
+	const window, past, inside = 23 * time.Hour, 23*time.Hour + time.Minute, 22 * time.Hour
+	plan, err := store.BuildSettlementEntries(store.SettlementPlan{FaceValue: 5600, TotalAmount: 5600, Currency: "EUR"}, 5600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		old       bool // bound by an older build, with no stored provider key
+		reference bool
+		aged      aged
+		lookup    lookupFake
+		window    time.Duration
+		want      string // the 409 body, or "" when the charge goes out
+		binds     int
+	}{
+		{name: "stored key", aged: aged{age: past}, lookup: lookupSeen, window: window, want: windowExpiredBody},
+		{name: "no stored key and no digest", old: true, aged: aged{age: past, noDigest: true}, lookup: lookupSeen, window: window, want: windowExpiredBody},
+		{name: "reference", reference: true, aged: aged{age: past}, lookup: lookupSeen, window: window, want: windowExpiredBody},
+		{name: "live lease", aged: aged{age: past, live: true}, lookup: lookupSeen, window: window, want: windowExpiredBody},
+		{name: "live lease and reference", reference: true, aged: aged{age: past, live: true}, lookup: lookupSeen, window: window, want: windowExpiredBody},
+
+		{name: "failed lookup", aged: aged{age: past}, lookup: lookupError, window: window, want: windowExpiredBody, binds: 1},
+		{name: "failed lookup, no stored key", old: true, aged: aged{age: past}, lookup: lookupError, window: window, want: windowExpiredBody, binds: 1},
+		{name: "failed lookup, reference", reference: true, aged: aged{age: past}, lookup: lookupError, window: window, want: windowExpiredBody, binds: 1},
+		{name: "failed lookup, no stored key and no digest", old: true, aged: aged{age: past, noDigest: true}, lookup: lookupError, window: window, want: windowExpiredBody, binds: 1},
+		{name: "failed lookup, live lease", aged: aged{age: past, live: true}, lookup: lookupError, window: window, want: windowExpiredBody, binds: 1},
+
+		{name: "inside the window", aged: aged{age: inside}, lookup: lookupSeen, window: window, binds: 1},
+		{name: "inside the window, no stored key", old: true, aged: aged{age: inside}, lookup: lookupSeen, window: window, binds: 1},
+		{name: "no window", aged: aged{age: 25 * time.Hour}, lookup: lookupSeen, binds: 1},
+		{name: "inside the window, live lease", aged: aged{live: true}, lookup: lookupSeen, window: window, want: inProgressBody, binds: 1},
+		{name: "inside the window, failed lookup and live lease", aged: aged{live: true}, lookup: lookupError, window: window, want: inProgressBody, binds: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, ctx := refundDB(t)
+			stripe, requests := loopbackStripe(t, stripeServerError, stripeServerError)
+			provider := &countingPSP{PSP: stripe}
+			c, faked := newRefusedCharge(), newLookupFakeDB(t)
+			h := windowServer(t, faked.db, provider, tc.window)
+			key := store.ChargeKey(c.org, c.key)
+			if tc.old {
+				key = c.key
+				c.insertOldOperation(t, db, ctx)
+			} else {
+				assertInternalError(t, "first charge", postCharge(t, h, c.key, c.body), "payment provider error")
+			}
+			if tc.reference {
+				recorded, err := chargeJournal(t, db).RecordProviderState(ctx, c.org, c.key, store.ProviderResult{PaymentRef: "pi_test", State: "authorized", AuthorizedAmount: 5600})
+				if err != nil || !recorded {
+					t.Fatalf("record the reference: %t, %v", recorded, err)
+				}
+			}
+			c.setAge(t, db, ctx, tc.aged)
+			before, entries := c.operationColumns(t, db, ctx), c.journalEntries(t, db, ctx)
+			calls := provider.authorizeCount()
+			*requests = nil
+
+			faked.arm(tc.lookup)
+			res := postCharge(t, h, c.key, c.body)
+			lookups, binds, _ := faked.disarm()
+
+			if lookups != 1 || binds != tc.binds {
+				t.Errorf("lookups = %d and bind reads = %d, want 1 and %d", lookups, binds, tc.binds)
+			}
+			after := c.operationColumns(t, db, ctx)
+			if after["status"] != nil || after["fact_id"] != nil {
+				t.Errorf("status = %v with fact %v, want no result", after["status"], after["fact_id"])
+			}
+			if n := c.journalEntries(t, db, ctx); n != entries {
+				t.Errorf("journal entries = %d, want %d", n, entries)
+			}
+			var sent []stripeCreate
+			if tc.want == "" {
+				assertInternalError(t, "charge", res, "payment provider error")
+				sent = []stripeCreate{{"POST /v1/payment_intents", key, "not-a-token"}}
+			} else {
+				assertConflict(t, "charge", res, tc.want)
+			}
+			if n := provider.authorizeCount() - calls; n != len(sent) || !slices.Equal(*requests, sent) {
+				t.Errorf("Authorize calls = %d with Stripe requests %v, want %d with %v", n, *requests, len(sent), sent)
+			}
+			switch {
+			case tc.want == "":
+			case tc.binds == 0 || tc.aged.live:
+				if !maps.Equal(after, before) {
+					t.Errorf("operation = %v, want no change of %v", after, before)
+				}
+			case tc.aged.noDigest:
+				// The bind committed before its check. It keeps the digest that it adopted (ADR-048).
+				assertNewLease(t, before, after, "settlement_digest")
+				if want := store.PlanDigest(plan); after["settlement_digest"] != want {
+					t.Errorf("settlement digest = %v, want %s", after["settlement_digest"], want)
+				}
+			default:
+				assertNewLease(t, before, after)
+			}
+		})
+	}
+}
+
+// chargeOf is the body of c with another token, amount or settlement plan.
+func (c refusedCharge) chargeOf(token string, amount int64, plan string) string {
+	return fmt.Sprintf(`{"organizer_id":"%s","order_id":"%s","buyer_id":"%s","amount":%d,"currency":"EUR","payment_token":"%s",%s}`,
+		c.org, c.order, c.buyer, amount, token, plan)
+}
+
+// The age stops only a create. A recorded result, a conflict and a store error keep their answers at each
+// age, and an error of a read is never an answer about the age.
+func TestAnAgedOperationKeepsItsOtherAnswers(t *testing.T) {
+	const (
+		otherRequest = `{"error":"idempotency key reused with different request"}`
+		otherPlan    = `{"error":"idempotency key reused with a different settlement plan"}`
+	)
+	feePlan := `"settlement":{"face_value":5000,"passed_on":600,"absorbed":0,"total_amount":5600,"currency":"EUR",` +
+		`"fees":[{"fee_code":"booking","incidence":"passed_on","amount":600,"currency":"EUR",` +
+		`"parts":[{"payee_id":"` + uuid.NewString() + `","kind":"venue","display_name":"The venue","share_bps":10000}]}]}`
+	for _, tc := range []struct {
+		name           string
+		captured, live bool
+		lookup         lookupFake
+		fail           string // the statement that fails
+		amount         int64
+		plan           string
+		want           string // the 409 body, or "" for the replay of the capture or the 500
+	}{
+		{name: "captured", captured: true, lookup: lookupSeen, amount: 5600},
+		{name: "captured, failed lookup", captured: true, lookup: lookupError, amount: 5600},
+		{name: "another amount", lookup: lookupSeen, amount: 5700, want: otherRequest},
+		{name: "another amount at the bind", lookup: lookupMiss, amount: 5700, want: otherRequest},
+		{name: "another settlement plan", lookup: lookupError, amount: 5600, plan: feePlan, want: otherPlan},
+		{name: "failed bind read", live: true, lookup: lookupError, fail: bindStatement, amount: 5600},
+		{name: "failed read of a refused lease", live: true, lookup: lookupError, fail: leaseStatement, amount: 5600},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, ctx := refundDB(t)
+			c, faked := newRefusedCharge(), newLookupFakeDB(t)
+			provider := &countingPSP{PSP: psp.NewFake()}
+			if !tc.captured {
+				provider.PSP = &failingOncePSP{PSP: provider.PSP}
+			}
+			h := windowServer(t, faked.db, provider, 23*time.Hour)
+			first := postCharge(t, h, c.key, c.chargeOf("fake-ok", 5600, feeFreePlan(5600)))
+			if want := map[bool]int{true: http.StatusOK, false: http.StatusInternalServerError}[tc.captured]; first.Code != want {
+				t.Fatalf("first charge: status=%d body=%s, want %d", first.Code, first.Body.String(), want)
+			}
+			c.setAge(t, db, ctx, aged{age: 25 * time.Hour, live: tc.live})
+			before := c.operationColumns(t, db, ctx)
+
+			plan := tc.plan
+			if plan == "" {
+				plan = feeFreePlan(tc.amount)
+			}
+			faked.arm(tc.lookup, tc.fail)
+			res := postCharge(t, h, c.key, c.chargeOf("fake-ok", tc.amount, plan))
+			_, _, injected := faked.counts()
+			faked.disarm()
+
+			switch {
+			case tc.captured:
+				assertResolvedReplay(t, "charge", res, http.StatusOK, "captured", uuid.MustParse(fmt.Sprint(before["fact_id"])))
+			case tc.fail != "":
+				assertInternalError(t, "charge", res, "internal error")
+				if injected != 1 {
+					t.Errorf("injected failures = %d, want 1", injected)
+				}
+			default:
+				assertConflict(t, "charge", res, tc.want)
+			}
+			if n := provider.authorizeCount(); n != 1 {
+				t.Errorf("Authorize calls = %d, want only the first charge", n)
+			}
+			if after := c.operationColumns(t, db, ctx); !maps.Equal(after, before) {
+				t.Errorf("operation = %v, want no change of %v", after, before)
+			}
+		})
+	}
+}
+
+// lockOperation holds the row, so that a charge waits at the statement that takes the lease.
+func (c refusedCharge) lockOperation(ctx context.Context) func(*sql.Tx) error {
+	return func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `SELECT 1 FROM payment_operations WHERE organizer_id=$1 AND idempotency_key=$2 FOR UPDATE`, c.org, c.key)
+		return err
+	}
+}
+
+// capture records a capture of the operation in tx.
+func (c refusedCharge) capture(ctx context.Context, tx *sql.Tx, fact uuid.UUID) error {
+	_, err := tx.ExecContext(ctx, `UPDATE payment_operations SET status='captured',fact_id=$3,provider_state='captured',authorized_amount=5600,captured_amount=5600,
+		confirmed_captured_amount=5600,confirmed_currency='EUR',provider_state_at=now() WHERE organizer_id=$1 AND idempotency_key=$2`, c.org, c.key, fact)
+	return err
+}
+
+// The bind can wait for a row lock. The clock is read after it, so a charge that waited past its window
+// sends nothing, also when another attempt took the lease in that time.
+func TestAChargeThatWaitsForTheBindReadsTheClockAfterIt(t *testing.T) {
+	const window = time.Hour
+	for _, tc := range []struct {
+		name  string
+		other bool // the holder takes the lease
+	}{
+		{"the bind takes the lease", false},
+		{"another attempt takes the lease", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, ctx := refundDB(t)
+			stripe, requests := loopbackStripe(t, stripeServerError, stripeServerError)
+			provider := &countingPSP{PSP: stripe}
+			c, faked := newRefusedCharge(), newLookupFakeDB(t)
+			h := windowServer(t, faked.db, provider, window)
+			assertInternalError(t, "first charge", postCharge(t, h, c.key, c.body), "payment provider error")
+			c.setAge(t, db, ctx, aged{age: window - 2*time.Second})
+			before, entries := c.operationColumns(t, db, ctx), c.journalEntries(t, db, ctx)
+			occurredAt, err := time.Parse(time.RFC3339Nano, fmt.Sprint(before["occurred_at"]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			deadline := occurredAt.Add(window)
+			*requests = nil
+
+			var leased map[string]any
+			faked.arm(lookupSeen)
+			res, waited := requestBehindALock(t, db, ctx, func() *httptest.ResponseRecorder { return postCharge(t, h, c.key, c.body) },
+				c.lockOperation(ctx), func(tx *sql.Tx) error {
+					if !time.Now().Before(deadline) {
+						t.Error("the charge reached the lock only after the deadline")
+					}
+					time.Sleep(time.Until(deadline) + 50*time.Millisecond)
+					if !tc.other {
+						return tx.Rollback()
+					}
+					var row string
+					if err := tx.QueryRowContext(ctx, `UPDATE payment_operations o SET lease_until=now()+interval '10 minutes'
+						WHERE organizer_id=$1 AND idempotency_key=$2 RETURNING to_jsonb(o)::text`, c.org, c.key).Scan(&row); err != nil {
+						return err
+					}
+					if err := json.Unmarshal([]byte(row), &leased); err != nil {
+						return err
+					}
+					return tx.Commit()
+				})
+			lookups, binds, _ := faked.disarm()
+
+			if !waited {
+				t.Error("the charge did not wait for the operation")
+			}
+			if lookups != 1 || binds != 1 {
+				t.Errorf("lookups = %d and bind reads = %d, want 1 and 1", lookups, binds)
+			}
+			assertConflict(t, "charge", res, windowExpiredBody)
+			if n := provider.authorizeCount() - 1; n != 0 || len(*requests) != 0 {
+				t.Errorf("Authorize calls = %d with Stripe requests %v, want none", n, *requests)
+			}
+			if n := c.journalEntries(t, db, ctx); n != entries {
+				t.Errorf("journal entries = %d, want %d", n, entries)
+			}
+			after := c.operationColumns(t, db, ctx)
+			if tc.other {
+				if !maps.Equal(after, leased) {
+					t.Errorf("operation = %v, want that of the other attempt %v", after, leased)
+				}
+				return
+			}
+			assertNewLease(t, before, after)
+		})
+	}
+}
+
+// chargeDuringACapture sends the charge of an aged operation, whose first lookup fails, and records a
+// capture when the charge waits for the lease. It returns the answer and the captured row.
+func (c refusedCharge) chargeDuringACapture(t *testing.T, db *sql.DB, ctx context.Context, h http.Handler, faked *lookupFakeDB, fact uuid.UUID) (*httptest.ResponseRecorder, map[string]any) {
+	t.Helper()
+	var captured map[string]any
+	res, waited := requestBehindALock(t, db, ctx, func() *httptest.ResponseRecorder { return postCharge(t, h, c.key, c.body) },
+		c.lockOperation(ctx), func(tx *sql.Tx) error {
+			if _, binds, _ := faked.counts(); binds != 1 {
+				t.Errorf("bind reads before the capture = %d, want 1", binds)
+			}
+			if err := c.capture(ctx, tx, fact); err != nil {
+				return err
+			}
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+			captured = c.operationColumns(t, db, ctx)
+			return nil
+		})
+	if !waited {
+		t.Error("the charge did not wait for the operation")
+	}
+	return res, captured
+}
+
+// A result that arrives while the charge waits for the lease refuses that lease too. The operation is then
+// not too old: the next request replays the result.
+func TestAResultThatArrivesDuringTheBindIsNotAnExpiredWindow(t *testing.T) {
+	db, ctx := refundDB(t)
+	stripe, requests := loopbackStripe(t, stripeServerError, stripeServerError)
+	c, faked := newRefusedCharge(), newLookupFakeDB(t)
+	h := windowServer(t, faked.db, stripe, 23*time.Hour)
+	assertInternalError(t, "first charge", postCharge(t, h, c.key, c.body), "payment provider error")
+	c.setAge(t, db, ctx, aged{age: 25 * time.Hour})
+	*requests = nil
+
+	fact := uuid.New()
+	faked.arm(lookupError)
+	res, captured := c.chargeDuringACapture(t, db, ctx, h, faked, fact)
+	faked.disarm()
+
+	assertConflict(t, "charge", res, inProgressBody)
+	if len(*requests) != 0 {
+		t.Errorf("Stripe requests = %v, want none", *requests)
+	}
+	if after := c.operationColumns(t, db, ctx); !maps.Equal(after, captured) {
+		t.Errorf("operation = %v, want the capture %v", after, captured)
+	}
+	assertResolvedReplay(t, "next charge", postCharge(t, h, c.key, c.body), http.StatusOK, "captured", fact)
+	if len(*requests) != 0 {
+		t.Errorf("Stripe requests after the replay = %v, want none", *requests)
+	}
+}
+
+// The read that explains a refused lease must see only the operation of the request. Each neighbour differs
+// from it in the organizer or in the key, sorts before it and has the other state, so its state would
+// change the answer.
+func TestARefusedLeaseReadsOnlyItsOwnOperation(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		captured bool // a capture arrives during the bind; the neighbour is then unresolved
+		otherKey bool // the neighbour has another key, not another organizer
+		want     string
+	}{
+		{"live lease, captured key of another organizer", false, false, windowExpiredBody},
+		{"live lease, another captured key of the organizer", false, true, windowExpiredBody},
+		{"new capture, unresolved key of another organizer", true, false, inProgressBody},
+		{"new capture, another unresolved key of the organizer", true, true, inProgressBody},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, ctx := refundDB(t)
+			stripe, requests := loopbackStripe(t, stripeServerError, stripeServerError)
+			provider := &countingPSP{PSP: stripe}
+			orgs := []string{uuid.NewString(), uuid.NewString()}
+			slices.Sort(orgs)
+			suffix := uuid.NewString()
+			c := newRefusedChargeOf(uuid.MustParse(orgs[1]), "scope-1-"+suffix)
+			neighbour := newRefusedChargeOf(uuid.MustParse(orgs[0]), c.key)
+			if tc.otherKey {
+				neighbour = newRefusedChargeOf(c.org, "scope-0-"+suffix)
+			}
+			neighbour.insertNeighbour(t, db, ctx, !tc.captured)
+			neighbourRow := neighbour.operationColumns(t, db, ctx)
+
+			faked := newLookupFakeDB(t)
+			h := windowServer(t, faked.db, provider, 23*time.Hour)
+			assertInternalError(t, "first charge", postCharge(t, h, c.key, c.body), "payment provider error")
+			c.setAge(t, db, ctx, aged{age: 23*time.Hour + time.Minute, live: !tc.captured})
+			want := c.operationColumns(t, db, ctx)
+			*requests = nil
+
+			var res *httptest.ResponseRecorder
+			faked.arm(lookupError)
+			if tc.captured {
+				res, want = c.chargeDuringACapture(t, db, ctx, h, faked, uuid.New())
+			} else {
+				res = postCharge(t, h, c.key, c.body)
+			}
+			lookups, binds, _ := faked.disarm()
+
+			assertConflict(t, "charge", res, tc.want)
+			if lookups != 1 || binds != 1 {
+				t.Errorf("failed lookups = %d and bind reads = %d, want 1 and 1", lookups, binds)
+			}
+			if n := provider.authorizeCount() - 1; n != 0 || len(*requests) != 0 {
+				t.Errorf("Authorize calls = %d with Stripe requests %v, want none", n, *requests)
+			}
+			if after := c.operationColumns(t, db, ctx); !maps.Equal(after, want) {
+				t.Errorf("operation = %v, want %v", after, want)
+			}
+			if after := neighbour.operationColumns(t, db, ctx); !maps.Equal(after, neighbourRow) {
+				t.Errorf("neighbour = %v, want no change of %v", after, neighbourRow)
+			}
+		})
+	}
+}
+
+// insertNeighbour adds the operation of c in its final state, captured or unresolved.
+func (c refusedCharge) insertNeighbour(t *testing.T, db *sql.DB, ctx context.Context, captured bool) {
+	t.Helper()
+	if _, err := db.ExecContext(ctx, `INSERT INTO payment_operations(organizer_id,idempotency_key,request_fingerprint,order_id,buyer_id,request_amount,request_currency,payment_method_ref,status,fact_id)
+		VALUES($1,$2,'neighbour',$3,$4,5600,'EUR','not-a-token',CASE WHEN $5 THEN 'captured' END,CASE WHEN $5 THEN gen_random_uuid() END)`,
+		c.org, c.key, c.order, c.buyer, captured); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -862,6 +1370,7 @@ const (
 	lookupOff lookupFake = iota
 	lookupMiss
 	lookupError
+	lookupSeen // the lookup runs unchanged, and counts when the database answered it
 )
 
 func (m lookupFake) String() string {
@@ -870,25 +1379,30 @@ func (m lookupFake) String() string {
 		return "lookup miss"
 	case lookupError:
 		return "lookup error"
+	case lookupSeen:
+		return "lookup"
 	}
 	return "off"
 }
 
 // lookupFakeDB is a pool on this package's smoke database whose LookupOperation read can be
-// made to find no row or to fail. It counts the lookups it faked and the BindOperation reads,
-// and records the lookup's arguments. Every other statement runs unchanged.
+// made to find no row or to fail. It counts the lookups and the BindOperation reads, and records
+// the lookup's arguments. It can also make one other read fail, and counts these failures. Every
+// other statement runs unchanged.
 type lookupFakeDB struct {
 	db *sql.DB
 	mu sync.Mutex
 	// guarded by mu
-	mode            lookupFake
-	lookups, binds  int
-	lookupArguments []any
+	mode                     lookupFake
+	fail                     string // a statement with this prefix fails; "" for none
+	lookups, binds, injected int
+	lookupArguments          []any
 }
 
 const (
 	lookupStatement = "SELECT status,fact_id,occurred_at,order_id"
 	bindStatement   = "SELECT request_fingerprint,status,fact_id,occurred_at,lease_until,settlement_digest"
+	leaseStatement  = "SELECT status IS NOT NULL FROM payment_operations" // why BindOperation got no lease
 )
 
 func newLookupFakeDB(t *testing.T) *lookupFakeDB {
@@ -903,10 +1417,18 @@ func newLookupFakeDB(t *testing.T) *lookupFakeDB {
 	return f
 }
 
-func (f *lookupFakeDB) arm(mode lookupFake) {
+// arm starts to count. A statement that starts with fail, when it is given, gets an error.
+func (f *lookupFakeDB) arm(mode lookupFake, fail ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.mode, f.lookups, f.binds, f.lookupArguments = mode, 0, 0, nil
+	f.mode, f.fail, f.lookups, f.binds, f.injected, f.lookupArguments = mode, strings.Join(fail, ""), 0, 0, 0, nil
+}
+
+// counts reads the counters while the fake stays armed.
+func (f *lookupFakeDB) counts() (lookups, binds, injected int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lookups, f.binds, f.injected
 }
 
 func (f *lookupFakeDB) disarm() (lookups, binds int, args []any) {
@@ -926,7 +1448,11 @@ func (f *lookupFakeDB) rewrite(query string, args []driver.NamedValue) (string, 
 	if strings.HasPrefix(query, bindStatement) {
 		f.binds++
 	}
-	if !strings.HasPrefix(query, lookupStatement) {
+	if f.fail != "" && strings.HasPrefix(query, f.fail) {
+		f.injected++
+		return "", errors.New("injected read failure")
+	}
+	if !strings.HasPrefix(query, lookupStatement) || f.mode == lookupSeen {
 		return query, nil
 	}
 	f.lookups++
@@ -939,6 +1465,15 @@ func (f *lookupFakeDB) rewrite(query string, args []driver.NamedValue) (string, 
 	}
 	// The real statement, made to match nothing: Scan then returns sql.ErrNoRows.
 	return query + " AND false", nil
+}
+
+// answered counts a real lookup.
+func (f *lookupFakeDB) answered(query string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mode == lookupSeen && strings.HasPrefix(query, lookupStatement) {
+		f.lookups++
+	}
 }
 
 type lookupFakeConnector struct {
@@ -964,5 +1499,9 @@ func (c lookupFakeConn) QueryContext(ctx context.Context, query string, args []d
 	if err != nil {
 		return nil, err
 	}
-	return c.Conn.QueryContext(ctx, query, args)
+	rows, err := c.Conn.QueryContext(ctx, query, args)
+	if err == nil {
+		c.fake.answered(query)
+	}
+	return rows, err
 }

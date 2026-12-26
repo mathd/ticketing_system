@@ -91,38 +91,44 @@ func TestPSPForKeySelection(t *testing.T) {
 	}
 }
 
-// The env override is a test knob, not a default: unset keeps the provider's own bound,
-// a parseable duration replaces it, and garbage refuses startup like every config error.
+// The window limits a status replay and a repeated charge (TKT-703). With a bounded provider it stays one
+// hour below the key retention, also when the setting names the full retention, as Compose does. A longer
+// value, or "0" (no limit), would let a create go out under a key that the provider can have forgotten, so
+// it refuses startup, like a value that is not a duration.
 func TestStatusReplayRetentionOverride(t *testing.T) {
-	if got, err := statusReplayRetention(24 * time.Hour); err != nil || got != 24*time.Hour {
-		t.Fatalf("unset override must keep the provider bound: got %v, %v", got, err)
-	}
-	t.Setenv("PAYMENTS_STATUS_REPLAY_RETENTION", "1h")
-	if got, err := statusReplayRetention(0); err != nil || got != time.Hour {
-		t.Fatalf("override must win: got %v, %v", got, err)
-	}
-	t.Setenv("PAYMENTS_STATUS_REPLAY_RETENTION", "garbage")
-	if _, err := statusReplayRetention(0); err == nil {
-		t.Fatal("an unparseable retention must refuse startup")
-	}
-	t.Setenv("PAYMENTS_STATUS_REPLAY_RETENTION", "-1h")
-	if _, err := statusReplayRetention(0); err == nil {
-		t.Fatal("a negative retention must refuse startup")
-	}
-	// Against a bounded provider the override may only SHORTEN the window: extending
-	// (or disabling) it would replay idempotency keys the provider already forgot and
-	// mint a second PaymentIntent (ai-review B3).
-	t.Setenv("PAYMENTS_STATUS_REPLAY_RETENTION", "48h")
-	if _, err := statusReplayRetention(24 * time.Hour); err == nil {
-		t.Fatal("extending a bounded provider retention must refuse startup")
-	}
-	t.Setenv("PAYMENTS_STATUS_REPLAY_RETENTION", "0")
-	if _, err := statusReplayRetention(24 * time.Hour); err == nil {
-		t.Fatal("disabling a bounded provider retention must refuse startup")
-	}
-	t.Setenv("PAYMENTS_STATUS_REPLAY_RETENTION", "1h")
-	if got, err := statusReplayRetention(24 * time.Hour); err != nil || got != time.Hour {
-		t.Fatalf("shortening a bounded retention must be allowed: got %v, %v", got, err)
+	const refused = time.Duration(-1)
+	for _, tc := range []struct {
+		name     string
+		provider time.Duration // the key retention of the provider, 0 for the fake
+		setting  string
+		want     time.Duration
+	}{
+		{"Stripe, unset", 24 * time.Hour, "", 23 * time.Hour},
+		{"Stripe, 24h", 24 * time.Hour, "24h", 23 * time.Hour},
+		{"Stripe, 23h30m", 24 * time.Hour, "23h30m", 23 * time.Hour},
+		{"Stripe, 1h", 24 * time.Hour, "1h", time.Hour},
+		{"Stripe, 48h", 24 * time.Hour, "48h", refused},
+		{"Stripe, 0", 24 * time.Hour, "0", refused},
+		{"fake, unset", 0, "", 0},
+		{"fake, 0", 0, "0", 0},
+		{"fake, 24h", 0, "24h", 24 * time.Hour},
+		{"fake, 1h", 0, "1h", time.Hour},
+		{"not a duration", 0, "garbage", refused},
+		{"negative", 0, "-1h", refused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PAYMENTS_STATUS_REPLAY_RETENTION", tc.setting)
+			got, err := statusReplayRetention(tc.provider)
+			if tc.want == refused {
+				if err == nil {
+					t.Fatalf("retention = %v, want a refused startup", got)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("retention = %v, %v; want %v", got, err, tc.want)
+			}
+		})
 	}
 }
 

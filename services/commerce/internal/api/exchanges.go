@@ -38,6 +38,10 @@ import (
 // charged is not settled, rather than settled against money that never moved.
 var ErrUpgradeNeedsInstrument = errors.New("exchange upgrade requires a payment instrument")
 
+// ErrExchangeChargeExpired reports an upgrade whose charge Payments can no longer send (TKT-703). A repeat
+// cannot help, and an earlier attempt can have moved money, so the exchange stays unsettled.
+var ErrExchangeChargeExpired = errors.New("exchange charge can no longer be sent; manual reconciliation required")
+
 // Exchanges (TKT-158, ADR-039). Staff-facing and internal, 404 on a bad token like every
 // other commerce staff operation.
 //
@@ -488,6 +492,10 @@ func (s *Server) completeExchangeFromBasis(w http.ResponseWriter, r *http.Reques
 			write(w, http.StatusConflict, map[string]string{"error": ErrUpgradeNeedsInstrument.Error()})
 			return
 		}
+		if errors.Is(err, ErrExchangeChargeExpired) {
+			write(w, http.StatusConflict, map[string]string{"error": ErrExchangeChargeExpired.Error()})
+			return
+		}
 		if errors.Is(err, refunds.ErrProviderRefundFailed) {
 			write(w, http.StatusUnprocessableEntity, map[string]string{"error": "provider refund failed", "code": "provider_refund_failed"})
 			return
@@ -758,6 +766,9 @@ func (s *Server) settleExchangeDelta(r *http.Request, ex commercestore.Exchange,
 			}, peercred.Payments)
 		if err != nil {
 			return fmt.Errorf("exchange charge: status %d: %w", code, err)
+		}
+		if code == http.StatusConflict && peerevidence.IsChargeWindowExpired(body) {
+			return ErrExchangeChargeExpired
 		}
 		if code != http.StatusOK || !peerevidence.IsChargeCapture(body) {
 			return fmt.Errorf("exchange charge: status %d without a capture", code)

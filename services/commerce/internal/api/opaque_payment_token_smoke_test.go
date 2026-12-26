@@ -441,6 +441,86 @@ func TestA200WithoutACaptureIsPaymentUnknown(t *testing.T) {
 	}
 }
 
+// Payments answers a coded 409 when it can no longer send a charge (TKT-703). A repeat then cannot help, so
+// the buyer gets no advice to repeat: the payment is unknown, the hold stays, and a person must look. A
+// plain 409 is still a charge in progress. The coded body with a 500 is a control of the status test:
+// Payments cannot send it.
+//
+// Recovery can move the order first. Its durable state is then the answer. When the write is lost and the
+// order says nothing more, the 409 still goes out: it says only that the result is uncertain.
+func TestAnExpiredChargeWindowAwaitsReconciliation(t *testing.T) {
+	const (
+		awaiting   = "order awaiting payment reconciliation"
+		inProgress = "payment operation in progress; retry with the same idempotency key"
+	)
+	routes := tokenRefusalRoutes()
+	for _, tc := range []struct {
+		name     string
+		routes   []tokenRefusalRoute
+		answer   http.HandlerFunc
+		atCharge string // SQL that runs while Payments has the charge; $1 is the reservation
+		drop     bool   // the write of payment_unknown changes no row
+		posts    int
+		code     int
+		message  string // the error member of the answer; a 202 has none
+		status   string // the status member of the answer
+		state    string // see refusalState
+	}{
+		{name: "coded 409", routes: routes, answer: answerCharge(http.StatusConflict, expiredWindowBody), posts: 2,
+			code: 409, message: awaiting, status: "payment_unknown", state: "payment_unknown none unknown"},
+		{name: "plain 409", routes: routes, answer: answerCharge(http.StatusConflict, `{"error":"payment operation in progress"}`), posts: 1,
+			code: 409, message: inProgress, status: "payment_in_progress", state: "created none finalizing"},
+		{name: "coded body with a 500", routes: routes, answer: answerCharge(http.StatusInternalServerError, expiredWindowBody), posts: 1,
+			code: 202, status: "payment_unknown", state: "payment_unknown none unknown"},
+		{name: "coded 409, recovery moved the order", routes: routes[:1], answer: answerCharge(http.StatusConflict, expiredWindowBody), posts: 1,
+			atCharge: `UPDATE orders SET status='reconciliation_required' WHERE reservation_id=$1`,
+			code:     409, message: awaiting, status: "reconciliation_required", state: "reconciliation_required none unknown"},
+		{name: "coded 409, the write is lost", routes: routes[:1], answer: answerCharge(http.StatusConflict, expiredWindowBody), posts: 1, drop: true,
+			code: 409, message: awaiting, status: "payment_unknown", state: "created none unknown"},
+	} {
+		for _, route := range tc.routes {
+			t.Run(tc.name+", "+route.name, func(t *testing.T) {
+				db, ctx := exchangeAPIDB(t)
+				call := route.prepare(t, db, ctx)
+				requests := &requestLog{}
+				with := checkoutAnswers{requests: requests, charge: tc.answer}
+				if tc.atCharge != "" {
+					with.atCharge = func() {
+						if _, err := db.ExecContext(ctx, tc.atCharge, call.reservation); err != nil {
+							t.Errorf("the race did not happen: %v", err)
+						}
+					}
+				}
+				if tc.drop {
+					interceptUpdate(t, db, ctx, "orders", `NEW.status='payment_unknown' AND NEW.reservation_id='`+call.reservation.String()+`'`, `RETURN NULL`)
+				}
+				payments, inventory := tokenRefusalStubs(t, with)
+				handler := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok").Router(nil, true)
+
+				key := "expired-window-" + uuid.NewString()
+				for post := 1; post <= tc.posts; post++ {
+					rec := call.post(handler, key)
+					want := map[string]string{"order_id": orderIDFor(t, db, ctx, call.reservation).String(), "status": tc.status}
+					if tc.message != "" {
+						want["error"] = tc.message
+					}
+					var body map[string]string
+					if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != tc.code || !maps.Equal(body, want) {
+						t.Errorf("checkout %d = %d %s, want %d %v", post, rec.Code, rec.Body.String(), tc.code, want)
+					}
+					if got := refusalState(t, db, ctx, call.reservation); got != tc.state {
+						t.Errorf("order after checkout %d = %s, want %s", post, got, tc.state)
+					}
+					assertRequests(t, fmt.Sprintf("checkout %d", post), requests, refusedCheckoutRequests(t, db, ctx, call.reservation, 3))
+				}
+				if releases, confirms := inventory.count("release"), inventory.count("confirm"); releases != 0 || confirms != 0 {
+					t.Errorf("releases = %d and confirms = %d, want 0 and 0", releases, confirms)
+				}
+			})
+		}
+	}
+}
+
 // A token refusal whose release FAILS is not answered 400 (TKT-651, COS-1).
 //
 // The coded 400 tells the storefront that no claim is left, and the storefront then retires
@@ -705,6 +785,16 @@ func refuseWithACode(w http.ResponseWriter, _ *http.Request) {
 func refuseWithoutACode(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusBadRequest)
 	_, _ = w.Write([]byte(`{"error":"invalid payment token"}`))
+}
+
+// expiredWindowBody is the answer of Payments to a charge that it can no longer send (TKT-703).
+const expiredWindowBody = `{"code":"charge_window_expired","error":"charge window expired; manual reconciliation required"}`
+
+func answerCharge(status int, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}
 }
 
 // assertCodedRefusal checks the whole buyer answer for a refused token: it has no order id.

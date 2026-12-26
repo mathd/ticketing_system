@@ -36,7 +36,17 @@ paths:
         '401': {$ref: '#/components/responses/Error'}
         '402': {description: Declined, content: {application/json: {schema: {$ref: '#/components/schemas/ChargeResult'}}}}
         '408': {description: Timeout, content: {application/json: {schema: {$ref: '#/components/schemas/ChargeResult'}}}}
-        '409': {$ref: '#/components/responses/Error'}
+        # ChargeWindowExpired says that this charge can no longer go to the provider, so a repeat does not
+        # help (TKT-703). It is not a payment result: an earlier attempt can have moved money. An Error is a
+        # conflict of this request, for example a charge that is still in progress.
+        '409':
+          description: A conflict, or a charge that can no longer be sent
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: '#/components/schemas/ChargeWindowExpired'}
+                  - {$ref: '#/components/schemas/Error'}
         # The provider answered, but with money that does not match the request — a
         # different captured amount or a different currency (TKT-257). The charge is
         # REFUSED before anything is journalled or settled, and the operation stays bound
@@ -487,6 +497,15 @@ components:
       properties:
         error: {type: string, enum: [invalid payment token]}
         code: {type: string, enum: [invalid_payment_token]}
+    ChargeWindowExpired:
+      # Commerce compares both values exactly and stops its advice to repeat on them. Any other text makes
+      # it treat the 409 as a charge in progress.
+      type: object
+      additionalProperties: false
+      required: [error, code]
+      properties:
+        error: {type: string, enum: [charge window expired; manual reconciliation required]}
+        code: {type: string, enum: [charge_window_expired]}
     PSPCompensation:
       # Provider-neutral compensation identity: the organizer-scoped source operation
       # only. No Stripe references, no amounts (the stored row is the basis).
@@ -596,10 +615,11 @@ components:
         # unresolved operation's caller derives the status-replay deadline from it.
         occurred_at: {type: string, format: date-time}
         # Present when the operation is unresolved, has no persisted provider
-        # reference, and the configured provider bounds same-key replay (Stripe ~24h):
-        # past this instant /internal/psp/status answers 409 — the replay would mint a
-        # NEW PaymentIntent — and the operation is manual reconciliation, not retry
-        # fodder (ADR-032 §Status/replay amendment).
+        # reference, and the replay window is bounded. The window is one hour shorter than
+        # the time that the provider keeps a key (23h with Stripe), or shorter by
+        # configuration (TKT-703). Past this instant /internal/psp/status answers 409, because
+        # the replay could make a NEW PaymentIntent, and the operation is manual
+        # reconciliation, not retry fodder (ADR-032 §Status/replay amendment).
         status_replay_deadline_at: {type: string, format: date-time}
         # Provider-neutral amount evidence (TKT-168, ADR-032 §Provider-neutral evidence
         # reads). Present ONLY for an operation that captured: these say how much money

@@ -24,10 +24,11 @@ type Server struct {
 	journal    *store.Journal
 	credential string
 	psp        psp.PSP
-	// statusReplayRetention bounds same-key status replay for ref-less unresolved
-	// operations — a property of the configured provider (Stripe retains idempotency
-	// keys ~24h; the fake retains forever, expressed as 0 = unbounded). See
-	// statusReplayDeadline (psp.go) and ADR-032 §Status/replay amendment (TKT-115).
+	// statusReplayRetention bounds each repeated create of an unresolved operation: a status
+	// replay without a provider reference (TKT-115), and a charge (TKT-703). It is shorter than
+	// the time that the provider keeps an idempotency key (Stripe 24h). 0 means unbounded, for
+	// the fake, which keeps keys forever. See statusReplayDeadline and chargeExpired (psp.go)
+	// and ADR-032 §Status/replay amendment.
 	statusReplayRetention time.Duration
 }
 
@@ -258,6 +259,14 @@ func writeInvalidPaymentToken(w http.ResponseWriter) {
 	write(w, 400, map[string]string{"error": "invalid payment token", "code": "invalid_payment_token"})
 }
 
+// writeChargeWindowExpired answers a charge that can no longer go to the provider, because the provider can
+// have forgotten its key: the create could then take the money twice (ADR-032, TKT-703). Commerce compares
+// both texts exactly (peerevidence.IsChargeWindowExpired), and the ChargeWindowExpired schema fixes them. It
+// is not a payment result, so nothing records it: an earlier attempt can have moved money.
+func writeChargeWindowExpired(w http.ResponseWriter) {
+	write(w, 409, map[string]string{"error": "charge window expired; manual reconciliation required", "code": "charge_window_expired"})
+}
+
 // writeResolvedCharge answers a charge from its recorded outcome (TKT-618). Both replay
 // points use it: the lookup before plan validation, and the bind after it. A refused token
 // replays the coded 400 of its first answer. For every other outcome the body is the stored
@@ -323,6 +332,12 @@ func (s *Server) charge(w http.ResponseWriter, r *http.Request) {
 			writeResolvedCharge(w, prior.Status, prior.FactID)
 			return
 		}
+		// Before the plan and the bind, so an operation that is too old keeps its lease and its settlement
+		// digest, and an unusable plan does not hide a stop that is permanent (TKT-703).
+		if s.chargeExpired(prior.OccurredAt) {
+			writeChargeWindowExpired(w)
+			return
+		}
 	}
 	// Build the ledger BEFORE anything durable happens — before the provider is
 	// called AND before the operation is bound.
@@ -362,11 +377,25 @@ func (s *Server) charge(w http.ResponseWriter, r *http.Request) {
 		SettlementDigest: store.PlanDigest(plan),
 	})
 	if err != nil {
+		// Another attempt has the lease. "In progress" advises a repeat, which cannot help an operation that
+		// is too old. The first lookup did not stop it: it failed, or the window ended after it.
+		var busy store.OperationInProgressError
+		if errors.As(err, &busy) && s.chargeExpired(busy.OccurredAt) {
+			writeChargeWindowExpired(w)
+			return
+		}
 		refused(w, 409, err)
 		return
 	}
 	if replay {
 		writeResolvedCharge(w, boundStatus, boundID)
+		return
+	}
+	// The check that protects the money. It comes after the bind, which can wait for a row lock, and nothing
+	// may wait between it and the provider call. The bind already committed, so its new lease, and a
+	// settlement digest that it adopted, stay (ADR-032).
+	if s.chargeExpired(occurredAt) {
+		writeChargeWindowExpired(w)
 		return
 	}
 	result, err := s.psp.Authorize(r.Context(), psp.AuthorizeRequest{
