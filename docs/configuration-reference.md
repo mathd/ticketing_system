@@ -65,7 +65,7 @@ The Compose file is the executable authority. Update this table with interpolati
 | `OPENAPI_RESPONSE_VALIDATION_ENABLED` | `true` | Runtime response conformance check; disabling removes that check |
 | `PAYMENTS_DB_PASSWORD` | Required | PostgreSQL role password; applied by init on first boot |
 | `PAYMENTS_INTERNAL_TOKEN` | Required | Payments internal money-operation credential held by Commerce |
-| `PAYMENTS_STATUS_REPLAY_RETENTION` | `24h` | Status-replay window; cannot extend or disable a bounded provider window |
+| `PAYMENTS_STATUS_REPLAY_RETENTION` | `24h` | Window for a status replay and for a repeated charge. With a bounded provider, it is capped at one hour less than the key retention (23h with Stripe), and a value above that retention, or `0`, stops startup. With the fake provider, unset or `0` means no limit |
 | `POSTGRES_PASSWORD` | Required | PostgreSQL role password; applied by init on first boot |
 | `PUBLIC_BASE_URL` | `http://localhost:8080` | External origin for buyer-facing links |
 | `STRIPE_SECRET_KEY` | `fake` | fake/empty selects fake; nonempty sk_test_ selects Stripe; live or malformed keys refuse startup |

@@ -355,6 +355,110 @@ as a payment, so never run these two together:
 Commerce does not know the value either, and it parks a `release_pending` order that carries it. After the upgrade,
 use [the table for a refused token](#refused-payment-token-tkt-661) before you unpark it.
 
+### Charge window expired (TKT-703)
+
+Payments answers 409 `charge window expired; manual reconciliation required`, with the code `charge_window_expired`, when
+an operation has no result and is older than its limit: the configured `PAYMENTS_STATUS_REPLAY_RETENTION`, at most 23 hours with Stripe (a shorter setting stops the charge sooner). After that time, Stripe can have forgotten the
+key, so a new create could take the money twice ([ADR-032](../adr/ADR-032-stripe-behind-the-psp-port.md)). A buyer then gets
+409 `order awaiting payment reconciliation`. An exchange upgrade gets 409
+`exchange charge can no longer be sent; manual reconciliation required`.
+
+**What the 409 means.** This charge can never be sent while the operation has no result and its limit is past. It is a
+statement about now, not about the payment. An attempt that was already at the provider can still record its result, and a
+result has no age limit. Thus read the operation again before each decision.
+
+**The age alone never authorizes a release of the hold, an unwind or another payment.**
+
+#### An order whose charge window expired
+
+1. Stop the automatic repeats. Recovery claims an order only after two quiet minutes, and each repeated checkout starts
+   them again.
+2. Get the organizer and the digest of the key in the Commerce database. This query does not show the key, because a buyer
+   chooses it:
+
+   ```sql
+   SELECT o.id AS order_id, r.organizer_id,
+          encode(sha256(convert_to(o.idempotency_key, 'UTF8')), 'hex') AS key_sha256
+   FROM orders o JOIN reservations r ON r.id = o.reservation_id
+   WHERE o.id = '<order-id>';
+   ```
+
+   Do not use query 1 of [the TKT-586 section](#payment-operation-of-another-order-tkt-586) here: it prints the raw key. If
+   a later step needs the key itself, read it [as hex](#read-a-checkout-key).
+
+   <a name="read-an-expired-operation"></a>
+3. Read the operation in the Payments database:
+
+   ```sql
+   SELECT order_id, status, occurred_at,
+          provider_payment_ref IS NOT NULL AS has_reference, provider_payment_ref,
+          provider_state, request_amount, request_currency,
+          provider_idempotency_key,
+          provider_idempotency_key IS NULL AS sent_the_operation_key
+   FROM payment_operations
+   WHERE organizer_id = '<organizer-id>' AND encode(sha256(convert_to(idempotency_key, 'UTF8')), 'hex') = '<key-sha256>';
+   ```
+
+   `order_id` must be this order. If it is not, use [the TKT-586 section](#payment-operation-of-another-order-tkt-586). The
+   result is the state at this moment only.
+4. Decide from the row:
+
+   | The row | Meaning | Action |
+   |---|---|---|
+   | `status` has a value | A result arrived, maybe late | This section does not apply any more. Use the procedure for a result below. |
+   | `status` is NULL, `has_reference` is `t` | A status call reads the payment at Stripe, at any age. It sends no create. | If the order is not parked, wait for recovery. If it is parked, `unpark-order` can help. First read [what it does](#parked-recovery-orders-tkt-146): a `reconciliation_required` order with a capture is refunded. |
+   | `status` is NULL, `has_reference` is `f` | A status call would have to send the create again, so it answers 409 `status replay window expired; manual reconciliation required` | Recovery parks the order. Do not unpark it while the row stays like this: it parks again. Continue with step 5. |
+
+   **The procedure for a result.** `captured`: read the Commerce order `status` and its parking marker together; the
+   marker alone does not tell what recovery does. An order in `created` or `payment_unknown` goes on to confirmation.
+   An order in `reconciliation_required` (recovery parked it when the status call answered 409) goes to compensation, and
+   a proven capture is **refunded**, also after `unpark-order` clears the marker. Read
+   [what `unpark-order` does](#parked-recovery-orders-tkt-146) and the compensation precautions there before you choose. `invalid_instrument`: use
+   [the table for a refused token](#refused-payment-token-tkt-661). `declined` or `timeout`: no money moved, and recovery
+   releases the hold, after an unpark if the order is parked.
+
+   <a name="find-the-payment-of-an-expired-charge"></a>
+5. Find the payment in the original Stripe account:
+   - **With a reference:** open that PaymentIntent (`pi_…`) directly. Do not search.
+   - **Without a reference:** search by time from `occurred_at`, by amount and by currency. A candidate needs a check of
+     its idempotency key, if the request log shows it. That visibility was not verified.
+   - **The key that Stripe got is not always the key of the order.** Commerce sends Payments an operation key. Payments
+     sends Stripe its own provider key.
+
+     | `provider_idempotency_key` | The key at Stripe | How to compare |
+     |---|---|---|
+     | A value, in any form | Exactly this value. Today it is `psp-charge-v1:` and 64 characters, but another build can have stored another form. A search for the checkout key finds nothing. | Compare the complete text. Do not calculate it again, and do not reject it for its form. |
+     | NULL (bound before migration 0008, or by an older build) | The operation key itself | A buyer can choose it, so do not print or copy it from Payments. Compute the SHA-256 of the key from the log and compare it with `<key-sha256>`. Another organizer can have sent the same raw key, so the amount, the currency and the time must agree too. |
+
+     To compute the digest: `IFS= read -r k; printf %s "$k" | sha256sum`, then paste the key from the log.
+6. **Read the operation and its owner again (step 3) directly before you decide.** If `status` has a value now, go back to
+   step 4.
+7. If money was captured, reconcile by hand and record the evidence. **If the search finds nothing, that proves nothing.**
+   The log can be incomplete, and the age of the operation is not evidence. Do not ask the buyer to pay again while the
+   result is unknown. No command releases this hold.
+
+#### An exchange upgrade whose charge window expired
+
+1. Stop the automatic repeats. Each repeat gets the 409 while the operation has no result and its limit is past. Keep the
+   binding and the target.
+2. Read `settling` in `list-wedged-exchanges`. If it is `YES` and less than five minutes old, wait: a charge can be at the
+   provider now. `unwind-exchange` has the refusal `settlement in flight` for this time. It asks Payments first, so an
+   exchange that has an operation normally gets `indeterminate` or `money moved` also in these five minutes. After five
+   minutes, the marker decides nothing. That is not a permission to unwind.
+3. Read the operation with [the query of step 3 above](#read-an-expired-operation), with
+   [the digest of the exchange charge key](#read-an-exchange-charge-key) and the organizer of the listing. `order_id` is
+   the source order, and `request_amount` is the difference that the upgrade charges. Read it again before each decision.
+
+   | The row | Action |
+   |---|---|
+   | `status` is `captured` | A late result arrived, and the 409 does not apply any more. One repeat of the same exchange request, with the same key and the same payment token, gets this result from the record and can finish the exchange. If it answers `exchange target is unavailable`, use the row `money moved` of [the refusals](#wedged-exchange-operator-unwind). |
+   | `status` is `invalid_instrument`, `declined` or `timeout` | No repeat helps. Read [Stripe refusals](payments.md#stripe-refusals-tkt-687). |
+   | `status` is NULL, with a reference | A repeat still gets the 409, because a charge never uses the reference. Open the PaymentIntent in Stripe. |
+   | `status` is NULL, without a reference | Search in Stripe as in [step 5 above](#find-the-payment-of-an-expired-charge). Stripe got the provider key, not `exchange-charge:<id>`, unless `provider_idempotency_key` is NULL. |
+
+4. The answers of `unwind-exchange` for such an exchange: `indeterminate` while the operation has no capture evidence, and
+   `money moved` when it has. No command finishes or releases an exchange whose operation stays without a result.
+
 ### Knowing a parked order exists (TKT-263)
 
 `list-parked` answers *which*, but only when someone runs it. Four gauges answer *how many* and
@@ -543,8 +647,10 @@ genuinely moved money is still refused, ageing or not.
 
 A marker much older than the window is not "now safe" — it is a settlement that crashed after
 finalize, or one whose charge was refused or declined. Read the timestamp and check payments before
-unwinding. If the operation has no result, a retry of the buyer's request may still complete it. If the
-operation is resolved without a capture (`invalid_instrument`, `declined` or `timeout`), no retry helps:
+unwinding. If the operation has no result, a retry of the buyer's request may still complete it, but only
+inside the configured charge window (`PAYMENTS_STATUS_REPLAY_RETENTION`, at most 23 hours with Stripe). As soon as a
+retry gets the coded 409 `exchange charge can no longer be sent; manual reconciliation required`, stop the retries, also
+with a shorter window, and use [Charge window expired](#charge-window-expired-tkt-703). If the operation is resolved without a capture (`invalid_instrument`, `declined` or `timeout`), no retry helps:
 stop the retries, keep the binding and the target, and read
 [Stripe refusals](payments.md#stripe-refusals-tkt-687).
 
@@ -558,7 +664,7 @@ payments, and an even exchange calls nobody. `possible` means only that a call c
 | Refusal | Meaning | What to do |
 |---|---|---|
 | `money moved` | payments records a provider movement for this exchange | **Stop.** The buyer paid. Compensating them is a product decision, not an unwind — see below. |
-| `settlement in flight` | the exchange passed inventory's finalize within the last five minutes and may be at the provider right now | **Wait and re-run.** Past the window the marker stops vetoing and payments decides; a marker much older than that means a settlement crashed after finalize, so check payments before acting. It can also be a refused or declined charge: see the row `indeterminate`. |
+| `settlement in flight` | the exchange passed inventory's finalize within the last five minutes and may be at the provider right now | **Wait and re-run.** Past the window the marker stops vetoing and payments decides; a marker much older than that means a settlement crashed after finalize, so check payments before acting. The command asks payments first, so an exchange that already has an operation normally gets `indeterminate` or `money moved` instead, also inside the window. It can also be a refused or declined charge: see the row `indeterminate`. |
 | `indeterminate` | payments could not be asked, or gave no clean answer | Fix why payments could not answer, then re-run. **Do not** treat an unanswered question as a no. If payments answers with a resolved operation without a capture, a re-run does not help: stop the retries, keep the binding and the target, and read [Stripe refusals](payments.md#stripe-refusals-tkt-687). |
 | `settled` | the exchange settled; it is not wedged | A settled exchange's remaining obligations belong to the sweep above. If Access refused its switch because a source ticket was already admitted, use [Settled exchange without a ticket switch](#settled-exchange-without-a-ticket-switch-tkt-498). |
 | `not found` | no such organizer/exchange pair | Check the ids against the listing. |

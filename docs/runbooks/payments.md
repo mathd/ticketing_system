@@ -223,12 +223,28 @@ then do step 2 of "Deploy" from the checkout of the target. **With Stripe, use t
    Continue only when the query prints `0`. For any other result, do not start that target: roll forward. An older build
    sends Stripe the raw key for such an operation, and that can create a second PaymentIntent. Do not wait for `0`:
    recovery can finish an order and leave its operation open.
-5. Start the target, from its checkout with no local change:
+5. If the target has no charge window (TKT-703), [read the age](#read-the-age) of the open operations. Its table decides
+   if Commerce can run. This command tells you if the target has the window:
 
    ```bash
-   compose build payments-migrate payments
-   compose up -d --wait payments
+   git grep -q charge_window_expired <target> -- services/payments/internal/api/server.go && echo guarded
    ```
+
+6. Start the target, from its checkout with no local change. Commerce runs during this procedure, so keep this order:
+
+   1. Build the target:
+
+      ```bash
+      compose build payments-migrate payments
+      ```
+
+   2. If the target is not guarded, read the age again. If the deadline is reached, stop Commerce or roll forward, unless
+      the owner accepted the age exposure in writing.
+   3. Start it:
+
+      ```bash
+      compose up -d --wait payments
+      ```
 
 The schema stays at 0008, and the `payments-migrate` of an older target accepts it. Do not run the Down of 0008.
 
@@ -264,7 +280,7 @@ until the last check passes:
      "SELECT count(*) FROM pg_stat_activity WHERE datname='payments' AND backend_type='client backend' AND pid<>pg_backend_pid()"
    ```
 
-4. Count the refused operations:
+4. Check the prerequisites. Count the refused operations:
 
    ```bash
    compose exec -T postgres psql -U postgres -d payments -Atc \
@@ -273,11 +289,94 @@ until the last check passes:
 
    With Stripe, also run the count of open operations with a stored Stripe key, from step 4 of the procedure for
    Payments alone. Each target of this rollback is older than migration 0008.
-5. If each count of step 4 prints `0`, start both targets. If one prints another number, or if step 3 did not print `0`,
-   do not start the older pair. Roll forward.
+
+   If a count is not `0`, or if step 3 did not print `0`, start neither target. Roll forward. The age does not matter then,
+   and an acceptance of the owner does not change this. With the fake provider, start both targets now, with the build of
+   step 5 and then `compose up -d --wait payments commerce`. The age is not read.
+5. With Stripe, [read the age](#read-the-age) and write the deadline down. Then build both targets, each from its own
+   checkout, and start only Payments:
+
+   ```bash
+   compose build payments-migrate payments commerce-migrate commerce
+   compose up -d --wait payments
+   ```
+
+6. Read the age again now, because the build takes time. If the count is `0`, start Commerce with
+   `compose up -d --wait commerce`, and use [the table of the age](#read-the-age) for the deadline. If the count is not `0`,
+   Commerce stays stopped until a roll forward, or until the owner accepts the age exposure in writing.
 
 A refused operation is a permanent record. After the first one, a joint rollback to builds before TKT-661 is not
 possible. With Stripe, a rollback of Payments alone to such a build is not possible either.
+
+## Deployment and rollback with the charge window (TKT-703)
+
+Payments stops an unresolved charge that is older than 23 hours with Stripe, because Stripe can have forgotten its key
+([ADR-032](../adr/ADR-032-stripe-behind-the-psp-port.md)). Such a build is **guarded**.
+
+**Protection starts when the old Payments container has ended and the guarded one serves requests.** The Commerce build and
+the compatible answers protect nothing.
+
+| Commerce | Payments | Answers | Money guard | Advice to the buyer |
+|---|---|---|---|---|
+| New | Guarded | Compatible | **On** | Correct |
+| Older | Guarded | Compatible: Commerce reads the coded 409 as a plain 409, so it releases and settles nothing | **On** | Wrong: checkout says "retry", and an upgrade gets 502 |
+| New | Older | Compatible: the code never comes | **Off** | As before TKT-703 |
+| Older | Older | As before TKT-703 | **Off** | As before TKT-703 |
+
+### Deploy the charge window
+
+Start from a pair with TKT-661 or later. From an older pair, first do [its own order](#deploy). Then:
+
+1. Deploy Payments with step 2 of [Deploy](#deploy). The rule of one Payments process applies. `up` stops the old container
+   before it starts the new one.
+2. Test the container that runs. This must not print 0, and a missing container also gives 0:
+
+   ```bash
+   docker cp "$(compose ps -q payments)":/app - | grep -ac charge_window_expired
+   ```
+
+3. Deploy Commerce. Test it with the same command and `commerce`. Until then, the money is safe, but an old checkout still
+   gives the advice to repeat, and an old upgrade answers 502.
+
+### Roll back past the charge window
+
+**Commerce alone:** the money guard stays. The wrong advice comes back.
+
+**Payments to a build without the guard, with Stripe:** the second create is possible again at once. A provider reference
+does not protect a charge. All rules of [Roll back](#roll-back) stay: stop Payments first, no session on the database, the
+count of refused operations, and the count of open operations with a stored key. Then read the age:
+
+<a name="read-the-age"></a>
+
+```bash
+compose exec -T postgres psql -U postgres -d payments -Atc \
+  "SELECT count(*) FILTER (WHERE occurred_at < now()-interval '23 hours'), min(occurred_at)+interval '23 hours'
+   FROM payment_operations WHERE status IS NULL"
+```
+
+The first value is the count of operations that are already too old. The second one is the **deadline**: from that time on,
+the count is not 0. The query uses the clock of the database.
+
+**Two kinds of condition decide a rollback, and they are separate:**
+
+- **Prerequisites with no exception:** no session on the database, only one Payments process, no refused operation for a
+  target from before TKT-661, and no open operation with a stored key for a target without migration 0008. If one fails, the
+  target does not start. Roll forward. **The owner cannot waive one of these with an acceptance of the age.**
+- **The age**, with Stripe only. Read it only after each prerequisite passed:
+
+| Age result | Payments target | Commerce |
+|---|---|---|
+| The count is not 0: the deadline is reached | Can start, but only while Commerce is stopped | **Stays stopped** (`compose stop commerce`), or roll forward. Only Commerce sends charges, and there is no switch for old ones alone. |
+| The count is 0, with a deadline | Can start | Can run until the deadline. Read the age again directly before you let Commerce send charges. |
+| The count is 0, with no deadline: there is no open operation | Can start | Can run. The deadline is 23 hours after the start of the Payments target, because a new operation can stay open. |
+
+At the deadline, stop Commerce or roll forward. Before it, read the age again: operations can have got their result, and the
+query then gives a later deadline.
+
+**An accepted exposure.** Only the owner can decide that Commerce runs after the deadline. Write the decision, the count and
+the deadline in the incident record: each repeat of an old charge can take the money twice. That is an accepted exposure and
+not a safe state. It covers the age only, and never a prerequisite of
+[ADR-069](../adr/ADR-069-opaque-payment-tokens-and-exchange-upgrade-instruments.md) or TKT-702.
 
 ## Stripe refusals (TKT-687)
 
@@ -307,6 +406,11 @@ only after two quiet minutes, so a client that repeats the checkout more often d
 gets 502 from Commerce. Behind it, Payments answers the same coded 400 for the same token, and 409 for another token. No
 command finishes or releases it, and `unwind-exchange` answers `indeterminate`. Stop the retries, and keep the binding
 and the target. TKT-704 is the ticket for the resolution.
+
+**A charge that is too old.** A 409 with the code `charge_window_expired` is not a refusal of Stripe. Payments sent nothing,
+because Stripe can have forgotten the key of the operation. It says nothing about an earlier attempt, which can have taken
+the money. Use [Charge window expired](order-recovery.md#charge-window-expired-tkt-703) for the order or the exchange.
+Recovery needs two quiet minutes here too, so first stop the repeats.
 
 ## Journal signing key rotation
 

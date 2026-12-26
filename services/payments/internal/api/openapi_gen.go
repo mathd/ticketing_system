@@ -56,6 +56,36 @@ func (e ChargeRefusalError) Valid() bool {
 	}
 }
 
+// Defines values for ChargeWindowExpiredCode.
+const (
+	ChargeWindowExpiredCodeChargeWindowExpired ChargeWindowExpiredCode = "charge_window_expired"
+)
+
+// Valid indicates whether the value is a known member of the ChargeWindowExpiredCode enum.
+func (e ChargeWindowExpiredCode) Valid() bool {
+	switch e {
+	case ChargeWindowExpiredCodeChargeWindowExpired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ChargeWindowExpiredError.
+const (
+	ChargeWindowExpiredManualReconciliationRequired ChargeWindowExpiredError = "charge window expired; manual reconciliation required"
+)
+
+// Valid indicates whether the value is a known member of the ChargeWindowExpiredError enum.
+func (e ChargeWindowExpiredError) Valid() bool {
+	switch e {
+	case ChargeWindowExpiredManualReconciliationRequired:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PSPCompensationResultStatus.
 const (
 	PSPCompensationResultStatusRefunded PSPCompensationResultStatus = "refunded"
@@ -249,6 +279,18 @@ type ChargeResult struct {
 	Sequence  *int64             `json:"sequence,omitempty"`
 	Status    string             `json:"status"`
 }
+
+// ChargeWindowExpired defines model for ChargeWindowExpired.
+type ChargeWindowExpired struct {
+	Code  ChargeWindowExpiredCode  `json:"code"`
+	Error ChargeWindowExpiredError `json:"error"`
+}
+
+// ChargeWindowExpiredCode defines model for ChargeWindowExpired.Code.
+type ChargeWindowExpiredCode string
+
+// ChargeWindowExpiredError defines model for ChargeWindowExpired.Error.
+type ChargeWindowExpiredError string
 
 // Error defines model for Error.
 type Error struct {
@@ -457,6 +499,11 @@ type Charge400JSONResponseBody struct {
 	union json.RawMessage
 }
 
+// Charge409JSONResponseBody defines the 409 response body for Charge for application/json ContentType.
+type Charge409JSONResponseBody struct {
+	union json.RawMessage
+}
+
 // GetOperationParams defines parameters for GetOperation.
 type GetOperationParams struct {
 	OrganizerId    openapi_types.UUID `form:"organizer_id" json:"organizer_id"`
@@ -565,6 +612,68 @@ func (t Charge400JSONResponseBody) MarshalJSON() ([]byte, error) {
 }
 
 func (t *Charge400JSONResponseBody) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsChargeWindowExpired returns the union data inside the Charge409JSONResponseBody as a ChargeWindowExpired
+func (t Charge409JSONResponseBody) AsChargeWindowExpired() (ChargeWindowExpired, error) {
+	var body ChargeWindowExpired
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromChargeWindowExpired overwrites any union data inside the Charge409JSONResponseBody as the provided ChargeWindowExpired
+func (t *Charge409JSONResponseBody) FromChargeWindowExpired(v ChargeWindowExpired) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeChargeWindowExpired performs a merge with any union data inside the Charge409JSONResponseBody, using the provided ChargeWindowExpired
+func (t *Charge409JSONResponseBody) MergeChargeWindowExpired(v ChargeWindowExpired) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsError returns the union data inside the Charge409JSONResponseBody as a Error
+func (t Charge409JSONResponseBody) AsError() (Error, error) {
+	var body Error
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromError overwrites any union data inside the Charge409JSONResponseBody as the provided Error
+func (t *Charge409JSONResponseBody) FromError(v Error) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeError performs a merge with any union data inside the Charge409JSONResponseBody, using the provided Error
+func (t *Charge409JSONResponseBody) MergeError(v Error) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t Charge409JSONResponseBody) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *Charge409JSONResponseBody) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
 	return err
 }

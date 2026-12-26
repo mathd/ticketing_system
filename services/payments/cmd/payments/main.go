@@ -214,29 +214,36 @@ func pspForKey(key string) (psp.PSP, time.Duration, error) {
 	}
 }
 
-// statusReplayRetention resolves the effective retention: the provider's own bound,
-// overridable by PAYMENTS_STATUS_REPLAY_RETENTION (a Go duration). The override exists
-// for the offline stack: the fake never expires keys, so proving the deadline path
-// against real predicates needs an injected bound — never a changed default.
+// providerKeyMargin is the time that Payments stops before a bounded provider can forget an idempotency
+// key (TKT-703). It covers the difference between the database clock and the application clock, and the
+// transport time. A bounded retention must be longer than this margin, because a window of 0 means "no limit".
+const providerKeyMargin = time.Hour
+
+// statusReplayRetention gives the window in which Payments may send the create of an operation again, for a
+// repeated charge and for a status replay. PAYMENTS_STATUS_REPLAY_RETENTION, a Go duration, sets it. Unset
+// means the longest window: the key retention of the provider minus the margin, or no limit for the fake.
 //
-// Against a BOUNDED provider (Stripe) the override may only SHORTEN the window
-// (ai-review B3): lengthening or disabling it would let the status path replay an
-// idempotency key the provider has already forgotten — minting a second PaymentIntent,
-// the one thing the deadline exists to prevent. An unparseable, negative, or
-// bound-extending value refuses startup like every other config error here.
-func statusReplayRetention(fallback time.Duration) (time.Duration, error) {
+// provider is the key retention of the provider, 0 for the fake. With a bounded provider, a value above it
+// or "0" would send a key that the provider can have forgotten, which can take the money twice, so it
+// refuses startup, as does a value that is not a duration (ai-review B3). A value inside the last hour is
+// lowered and not refused: Compose sets the full 24h.
+func statusReplayRetention(provider time.Duration) (time.Duration, error) {
+	longest := max(provider-providerKeyMargin, 0)
 	raw := os.Getenv("PAYMENTS_STATUS_REPLAY_RETENTION")
 	if raw == "" {
-		return fallback, nil
+		return longest, nil
 	}
 	d, err := time.ParseDuration(raw)
 	if err != nil || d < 0 {
 		return 0, fmt.Errorf("PAYMENTS_STATUS_REPLAY_RETENTION unparseable: %q", raw)
 	}
-	if fallback > 0 && (d == 0 || d > fallback) {
-		return 0, fmt.Errorf("PAYMENTS_STATUS_REPLAY_RETENTION %q would extend the provider's %s replay bound; it may only shorten it", raw, fallback)
+	if provider == 0 {
+		return d, nil
 	}
-	return d, nil
+	if d == 0 || d > provider {
+		return 0, fmt.Errorf("PAYMENTS_STATUS_REPLAY_RETENTION %q would extend the provider's %s replay bound; it may only shorten it", raw, provider)
+	}
+	return min(d, longest), nil
 }
 
 // signingConfig builds the journal keyring: the active key stays in the variables it

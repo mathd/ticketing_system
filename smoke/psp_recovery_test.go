@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -227,7 +228,9 @@ func TestRecoveryRefundsCapturedMoneyWithGoneClaim(t *testing.T) {
 // COS3: past the provider's idempotency-key retention (injected as 24h for the fake via
 // PAYMENTS_STATUS_REPLAY_RETENTION), a ref-less unresolved operation's status answers
 // 409 — never a replay that could mint a second PaymentIntent — and the operation
-// lookup exposes the deadline commerce's pre-check reads.
+// lookup exposes the deadline commerce's pre-check reads. The same charge, sent again, gets the
+// coded 409 (TKT-703), while the lease of the first one is live and also after it ends. The
+// operation stays without a result.
 func TestStatusReplayWindowExpiryAnswers409(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -235,9 +238,9 @@ func TestStatusReplayWindowExpiryAnswers409(t *testing.T) {
 	chargeKey := "psp-expiry-smoke-" + uuid.NewString()
 
 	// An auth-hold charge 500s and leaves the operation bound-unresolved, ref-less.
-	code, body := internalJSON(t, http.MethodPost, paymentsURL+"/internal/charges", chargeKey,
-		map[string]any{"order_id": uuid.NewString(), "organizer_id": organizer, "buyer_id": uuid.NewString(),
-			"amount": 1250, "currency": "EUR", "payment_token": "fake-auth-hold", "settlement": feeFreeSettlement(1250)})
+	charge := map[string]any{"order_id": uuid.NewString(), "organizer_id": organizer, "buyer_id": uuid.NewString(),
+		"amount": 1250, "currency": "EUR", "payment_token": "fake-auth-hold", "settlement": feeFreeSettlement(1250)}
+	code, body := internalJSON(t, http.MethodPost, paymentsURL+"/internal/charges", chargeKey, charge)
 	if code != http.StatusInternalServerError {
 		t.Fatalf("auth-hold charge = %d %s, want 500 (bound, unresolved)", code, body)
 	}
@@ -270,6 +273,29 @@ func TestStatusReplayWindowExpiryAnswers409(t *testing.T) {
 		WHERE organizer_id=$1 AND idempotency_key=$2`, organizer, chargeKey)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("backdate operation: %v (rows=%d)", err, tag.RowsAffected())
+	}
+
+	const expired = `{"code":"charge_window_expired","error":"charge window expired; manual reconciliation required"}`
+	code, body = internalJSON(t, http.MethodPost, paymentsURL+"/internal/charges", chargeKey, charge)
+	if code != http.StatusConflict || strings.TrimSpace(string(body)) != expired {
+		t.Errorf("repeated charge with a live lease = %d %s, want 409 %s", code, body, expired)
+	}
+	tag, err = db.Exec(ctx, `UPDATE payment_operations SET lease_until=now()-interval '1 minute'
+		WHERE organizer_id=$1 AND idempotency_key=$2`, organizer, chargeKey)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("end the lease: %v (rows=%d)", err, tag.RowsAffected())
+	}
+	code, body = internalJSON(t, http.MethodPost, paymentsURL+"/internal/charges", chargeKey, charge)
+	if code != http.StatusConflict || strings.TrimSpace(string(body)) != expired {
+		t.Errorf("repeated charge after the lease = %d %s, want 409 %s", code, body, expired)
+	}
+	code, body = internalJSON(t, http.MethodGet, lookupURL, "", nil)
+	var after map[string]json.RawMessage
+	if err := json.Unmarshal(body, &after); err != nil || code != http.StatusOK {
+		t.Fatalf("lookup after the refusals = %d %s: %v", code, body, err)
+	}
+	if string(after["resolved"]) != "false" || after["status"] != nil || after["fact_id"] != nil {
+		t.Errorf("operation after the refusals = %s, want no result", body)
 	}
 
 	statusURL := paymentsURL + "/internal/psp/status?organizer_id=" + organizer + "&idempotency_key=" + chargeKey

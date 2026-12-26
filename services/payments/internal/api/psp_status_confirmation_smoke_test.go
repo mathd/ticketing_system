@@ -423,9 +423,9 @@ func TestAStatusCallDuringAChargeStopsTheRefusal(t *testing.T) {
 	c.assertWarning(t, logs)
 }
 
-// statusBehindALock sends a status request while a transaction holds the operation, and calls finish
-// when that request waits for the row. It reports whether the request waited.
-func statusBehindALock(t *testing.T, db *sql.DB, ctx context.Context, h http.Handler, org uuid.UUID, key string,
+// requestBehindALock sends a request while a transaction holds the operation, and calls finish when that
+// request waits for the row. It reports whether the request waited.
+func requestBehindALock(t *testing.T, db *sql.DB, ctx context.Context, send func() *httptest.ResponseRecorder,
 	hold, finish func(*sql.Tx) error) (*httptest.ResponseRecorder, bool) {
 	t.Helper()
 	tx, err := db.BeginTx(ctx, nil)
@@ -437,13 +437,20 @@ func statusBehindALock(t *testing.T, db *sql.DB, ctx context.Context, h http.Han
 		t.Fatal(err)
 	}
 	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() { done <- statusRequest(t, h, org, key) }()
+	go func() { done <- send() }()
 	(&proofFixture{db: db, ctx: ctx}).waitForLockWaiters(t, 1, done)
 	waited := len(done) == 0
 	if err := finish(tx); err != nil {
 		t.Fatal(err)
 	}
 	return <-done, waited
+}
+
+// statusBehindALock is requestBehindALock for a status request.
+func statusBehindALock(t *testing.T, db *sql.DB, ctx context.Context, h http.Handler, org uuid.UUID, key string,
+	hold, finish func(*sql.Tx) error) (*httptest.ResponseRecorder, bool) {
+	t.Helper()
+	return requestBehindALock(t, db, ctx, func() *httptest.ResponseRecorder { return statusRequest(t, h, org, key) }, hold, finish)
 }
 
 // The operation is resolved while the status call waits to mark it. The call then answers from the

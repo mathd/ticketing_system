@@ -360,10 +360,8 @@ type stubPolicy struct {
 	// unroutedRefundKey makes the refund-leg read of this one refund key answer the 404 of a
 	// route that does not exist.
 	unroutedRefundKey atomic.Value
-	// chargeBody replaces the body of a 200 charge answer.
-	chargeBody atomic.Value
-	// chargeRefused makes payments answer each charge with its recorded token refusal.
-	chargeRefused atomic.Bool
+	// chargeAnswer, an http.HandlerFunc, answers each charge in place of the capture.
+	chargeAnswer atomic.Value
 	// claims is the target claim's real state machine (TKT-255), and it exists because
 	// `finalizeFails` cannot express what TKT-255 has to prove.
 	//
@@ -563,8 +561,8 @@ func exchangeStackFor(t *testing.T, db *sql.DB, f exchangeFixture, policy *stubP
 			// under one key is answered from the record and never reaches the PSP.
 			c.hit("charge-submissions")
 			c.noteChargeToken(bodyField(r, "payment_token"))
-			if policy.chargeRefused.Load() {
-				refuseWithACode(w, r) // before the movement: a refused charge has none
+			if answer, replaced := policy.chargeAnswer.Load().(http.HandlerFunc); replaced {
+				answer(w, r) // before the movement: a charge without a capture has none
 				return
 			}
 			key, order := r.Header.Get("Idempotency-Key"), bodyField(r, "order_id")
@@ -580,11 +578,7 @@ func exchangeStackFor(t *testing.T, db *sql.DB, f exchangeFixture, policy *stubP
 			if c.onCharge != nil {
 				c.onCharge()
 			}
-			body, replaced := policy.chargeBody.Load().(string)
-			if !replaced {
-				body = capturedChargeBody
-			}
-			_, _ = w.Write([]byte(body))
+			_, _ = w.Write([]byte(capturedChargeBody))
 		case strings.HasSuffix(r.URL.Path, "/internal/psp/partial-refund"):
 			c.hit("refund-submissions")
 			if policy.terminalRefund.Load() {
@@ -668,27 +662,39 @@ func exchangeStackFor(t *testing.T, db *sql.DB, f exchangeFixture, policy *stubP
 // An upgrade settles only on a body that says captured (TKT-661). A Payments build that does not
 // know the recorded status of a refused token answers 200 with that status. A recorded refusal ends
 // the charge, so the upgrade stays unsettled on each repeat (TKT-704).
+//
+// An upgrade whose charge can no longer be sent answers a permanent 409, not the 502 that asks for a repeat
+// (TKT-703). A plain 409 and each 500 keep the 502. The coded body with a 500 is a control of the status
+// test: Payments cannot send it.
 func TestAnUpgradeIsNotSettledByA200WithoutACapture(t *testing.T) {
+	const unresolved = "exchange settlement unresolved"
 	for _, tc := range []struct {
-		name   string
-		answer func(*stubPolicy)
+		name    string
+		answer  http.HandlerFunc
+		code    int
+		message string
 	}{
-		{"200 without a capture", func(p *stubPolicy) { p.chargeBody.Store(olderPaymentsRefusalBody) }},
-		{"coded refusal", func(p *stubPolicy) { p.chargeRefused.Store(true) }},
+		{"200 without a capture", answerCharge(http.StatusOK, olderPaymentsRefusalBody), http.StatusBadGateway, unresolved},
+		{"coded refusal", refuseWithACode, http.StatusBadGateway, unresolved},
+		{"coded 409", answerCharge(http.StatusConflict, expiredWindowBody), http.StatusConflict,
+			"exchange charge can no longer be sent; manual reconciliation required"},
+		{"plain 409", answerCharge(http.StatusConflict, `{"error":"payment operation in progress"}`), http.StatusBadGateway, unresolved},
+		{"plain 500", answerCharge(http.StatusInternalServerError, `{"error":"payment provider error"}`), http.StatusBadGateway, unresolved},
+		{"coded body with a 500", answerCharge(http.StatusInternalServerError, expiredWindowBody), http.StatusBadGateway, unresolved},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, ctx := exchangeAPIDB(t)
 			f := seedExchangeSource(t, db, ctx, "no-capture-upgrade-"+uuid.NewString(), 2, 1000)
 			policy := &stubPolicy{}
 			policy.catalogUnit.Store(1500)
-			tc.answer(policy)
+			policy.chargeAnswer.Store(tc.answer)
 			s := exchangeStackFor(t, db, f, policy)
 
 			const key = "no-capture-upgrade-1"
 			for attempt := 1; attempt <= 2; attempt++ {
 				code, out := s.exchange(t, f, key)
-				if code != http.StatusBadGateway || out["error"] != "exchange settlement unresolved" {
-					t.Errorf("attempt %d: status = %d, want 502 exchange settlement unresolved: %v", attempt, code, out)
+				if code != tc.code || out["error"] != tc.message || len(out) != 1 {
+					t.Errorf("attempt %d: status = %d %v, want %d %s", attempt, code, out, tc.code, tc.message)
 				}
 				if n := s.payments.count("charge-submissions"); n != attempt {
 					t.Errorf("charge submissions = %d, want %d", n, attempt)
