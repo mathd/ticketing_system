@@ -742,7 +742,9 @@ the operation key.
 
 - A new operation stores its derived key in `payment_operations.provider_idempotency_key` (migration 0008).
 - Each create for that operation sends the stored value as it is: the first charge, a charge after the lease ends and a
-  status replay. No code derives the key again, so a later change of the form does not change an operation that exists.
+  status replay. Each `BindOperation` call computes a candidate key for its `INSERT`, but a call that finds an existing
+  operation discards it and reads the stored key, or the raw fallback below. Thus a later change of the form does not
+  change an operation that exists.
 - `NULL` means that the operation was bound before migration 0008, or by an older build. Stripe can already have a
   create under the raw key, so each later create sends the raw key too.
 - Nothing fills a `NULL`: no backfill, no default and no later write.
