@@ -112,9 +112,10 @@ a non-claimable status — and it is a fail-closed guard, because clearing the m
 look like a resolution while leaving the order just as unreachable.
 
 **Every unpark is recorded** in `order_recovery_unparks`: the order, when, the operator's stated
-reason, and the pre-unpark attempts, park timestamp and last error — the three values the unpark
-destroys on the order row. The reason is required and cannot be blank; it is the only part of the
-record a later reader cannot reconstruct.
+reason, and the attempts, park timestamp and last error from before the unpark. On the order row, the
+unpark resets the attempts and clears the park timestamp. It keeps `recovery_last_error`, so directly
+after an unpark that text is still the old error, not a new failure. The reason is required and cannot be
+blank; it is the only part of the record a later reader cannot reconstruct.
 
 **Scope of that claim (ADR-021).** This is evidence about an **honest operator**. It is append-only
 by application behaviour, not tamper-evident: anyone holding commerce's database credentials can
@@ -155,13 +156,30 @@ keep the order parked and reconcile by hand.** If the reason is an incomplete or
               AND o.idempotency_key = btrim(o.idempotency_key, E'\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680'
                 '\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000')
             ) AS key_is_exact,
-            s.organizer_id, s.hold_id, s.slot_id, s.quantity, s.total_amount, s.currency, s.status AS reservation_status,
+            s.organizer_id, s.hold_id, s.slot_id, s.ticket_type_id, s.quantity, s.total_amount, s.currency, s.status AS reservation_status,
             encode(sha256(convert_to(s.buyer_id::text, 'UTF8')), 'hex') AS buyer_sha256,
             s.organizer_id <> '00000000-0000-0000-0000-000000000000' AS has_organizer,
             s.buyer_id <> '00000000-0000-0000-0000-000000000000' AS has_buyer,
             EXISTS (SELECT 1 FROM order_facts f WHERE f.organizer_id = s.organizer_id AND f.order_id = i.order_id
-                      AND f.fact_id = i.intent_id AND f.fact_type = 'order.created') AS own_intent
+                      AND f.fact_id = i.intent_id AND f.fact_type = 'order.created') AS own_intent,
+            EXISTS (SELECT 1 FROM order_facts f WHERE f.organizer_id = s.organizer_id AND f.order_id = i.order_id
+                      AND f.fact_type IN ('order.created', 'order.completed', 'order.failed')
+                      AND (f.buyer_id = s.buyer_id AND f.amount = s.total_amount AND f.currency = s.currency
+                        AND f.occurred_at > '0001-01-01 00:00:00+00' AND f.occurred_at < '10000-01-01 00:00:00+00'
+                        AND CASE f.fact_type WHEN 'order.failed' THEN o.status IN ('release_pending', 'reconciliation_required')
+                              WHEN 'order.completed' THEN o.status NOT IN ('release_pending', 'reconciliation_required')
+                              ELSE true END) IS NOT TRUE) AS has_wrong_fact,
+            EXISTS (SELECT 1 FROM completion_outbox e WHERE e.order_id = i.order_id) AS has_completion_event,
+            (s.seat_identities IS NULL OR (t.seats = s.quantity AND t.distinct_seats = s.quantity)) AS seats_are_valid,
+            CASE WHEN s.seat_identities IS NULL THEN 'ga' ELSE t.digest END AS seats
      FROM i LEFT JOIN orders o ON o.id = i.order_id LEFT JOIN reservations s ON s.id = o.reservation_id
+     -- One digest for the set of seats, in any order. NULL seat_identities = general admission.
+     LEFT JOIN LATERAL (
+       SELECT count(*) AS seats, count(DISTINCT d.seat) AS distinct_seats,
+              encode(sha256(convert_to(string_agg(d.seat, ',' ORDER BY d.seat COLLATE "C"), 'UTF8')), 'hex') AS digest
+       FROM (SELECT CASE jsonb_typeof(x.v) WHEN 'string' THEN encode(sha256(convert_to(x.v #>> '{}', 'UTF8')), 'hex') END AS seat
+             FROM jsonb_array_elements(CASE jsonb_typeof(s.seat_identities) WHEN 'array' THEN s.seat_identities ELSE '[]' END) AS x(v)) d
+     ) t ON true
    ), c AS (
      SELECT r.*, CASE
        WHEN order_id IS NULL THEN 'STOP: no order has this id'
@@ -173,6 +191,8 @@ keep the order parked and reconcile by hand.** If the reason is an incomplete or
        WHEN (has_organizer AND has_buyer) IS NOT TRUE THEN 'STOP: the organizer or the buyer is the nil UUID'
        WHEN (currency = 'EUR') IS NOT TRUE THEN 'STOP: the Payments journal does not support this currency'
        WHEN (total_amount > 0 OR own_intent) IS NOT TRUE THEN 'STOP: zero total without its order.created fact'
+       WHEN has_wrong_fact OR has_completion_event THEN 'STOP: a fact or a completion event of this order contradicts the order'
+       WHEN seats_are_valid IS NOT TRUE THEN 'STOP: the seat list of the reservation is not valid'
        WHEN status = 'release_pending' THEN CASE terminal_outcome
          WHEN 'declined' THEN 'release_declined'
          WHEN 'timeout' THEN 'release_timeout'
@@ -191,7 +211,8 @@ keep the order parked and reconcile by hand.** If the reason is an incomplete or
      END AS order_case FROM r
    ), n AS (
      SELECT c.*, order_id || '|' || organizer_id || '|' || hold_id || '|' || slot_id || '|' || quantity
-                 || '|' || key_sha256 || '|' || total_amount || '|' || currency || '|' || buyer_sha256 AS record
+                 || '|' || key_sha256 || '|' || total_amount || '|' || currency || '|' || buyer_sha256
+                 || '|' || ticket_type_id || '|' || seats AS record
      FROM c
    )
    SELECT
@@ -209,7 +230,7 @@ keep the order parked and reconcile by hand.** If the reason is an incomplete or
    FROM n;
    ```
 
-   `order_input` is the input of the next two queries. It has ten parts. Part 9 is a digest of the buyer of the reservation, because the payment must have the same buyer. Part 10 is a check value: a query that gets a changed or cut copy says so and reads nothing.
+   `order_input` is the input of the next two queries. It has twelve parts. Part 9 is a digest of the buyer of the reservation, because the payment must have the same buyer. Part 10 is the ticket type. Part 11 is a digest of the seats of the reservation, or `ga` for general admission: the claim must have the same seats. Part 12 is a check value: a query that gets a changed or cut copy says so and reads nothing.
 3. **The payment**, in the Payments database. Put `order_input` in place of `<order-input>`:
 
    ```sql
@@ -219,7 +240,7 @@ keep the order parked and reconcile by hand.** If the reason is an incomplete or
      SELECT split_part(v, '|', 1)::uuid AS order_id, split_part(v, '|', 2)::uuid AS organizer_id,
             split_part(v, '|', 6) AS key_sha256, split_part(v, '|', 7)::bigint AS amount, split_part(v, '|', 8) AS currency,
             split_part(v, '|', 9) AS buyer_sha256
-     FROM input WHERE v ~ '^[0-9a-f-]{36}(\|[0-9a-f-]{36}){3}\|[0-9]+\|[0-9a-f]{64}\|[0-9]+\|[A-Z]{3}(\|[0-9a-f]{64}){2}$'
+     FROM input WHERE v ~ '^[0-9a-f-]{36}(\|[0-9a-f-]{36}){3}\|[0-9]+\|[0-9a-f]{64}\|[0-9]+\|[A-Z]{3}\|[0-9a-f]{64}\|[0-9a-f-]{36}\|(ga|[0-9a-f]{64})\|[0-9a-f]{64}$'
        AND right(v, 64) = encode(sha256(convert_to(left(v, -65), 'UTF8')), 'hex')
    ), r AS (
      SELECT i.order_id, i.amount, i.currency,
@@ -228,6 +249,29 @@ keep the order parked and reconcile by hand.** If the reason is an incomplete or
             (p.buyer_id <> '00000000-0000-0000-0000-000000000000'
               AND encode(sha256(convert_to(p.buyer_id::text, 'UTF8')), 'hex') = i.buyer_sha256) AS same_buyer,
             starts_with(coalesce(p.provider_payment_ref, ''), 're_') AS has_refund_reference,
+            -- The key that Payments derives for the charge of this organizer and this checkout key. NULL = an older build sent the raw key.
+            p.provider_idempotency_key = 'psp-charge-v1:' || encode(sha256(convert_to(p.organizer_id::text, 'UTF8') || '\x00'::bytea
+              || convert_to(p.idempotency_key, 'UTF8')), 'hex') AS has_own_provider_key,
+            -- The fake provider gives no reference: NULL and an empty text are never shared.
+            EXISTS (SELECT 1 FROM (
+                SELECT idempotency_key AS source_key, provider_payment_ref AS ref FROM payment_operations WHERE organizer_id = i.organizer_id
+                UNION ALL SELECT idempotency_key, provider_charge_ref FROM payment_operations WHERE organizer_id = i.organizer_id
+                UNION ALL SELECT source_idempotency_key, provider_ref FROM payment_compensations WHERE organizer_id = i.organizer_id
+                UNION ALL SELECT source_idempotency_key, provider_ref FROM payment_refund_legs WHERE organizer_id = i.organizer_id
+                UNION ALL SELECT source_idempotency_key, provider_ref FROM payment_refund_leg_abandonments WHERE organizer_id = i.organizer_id
+              ) x WHERE x.source_key <> p.idempotency_key AND x.ref <> ''
+                AND x.ref IN (p.provider_payment_ref, p.provider_charge_ref, f.provider_ref)) AS shares_reference,
+            -- Each payment fact of this order in the journal must be the result of this payment, or its refund.
+            EXISTS (SELECT 1 FROM journal_entries j WHERE j.organizer_id = i.organizer_id
+              AND (j.fact_id IN (p.fact_id, f.fact_id) OR (starts_with(j.fact_type, 'payment.') AND j.payload->>'order_id' = i.order_id::text))
+              AND (j.payload->>'order_id' = i.order_id::text
+                AND encode(sha256(convert_to(j.buyer_id::text, 'UTF8')), 'hex') = i.buyer_sha256
+                AND CASE WHEN j.fact_id = p.fact_id OR j.fact_type = 'payment.authorized'
+                  THEN j.fact_type = CASE WHEN j.fact_id = p.fact_id THEN 'payment.' || p.status WHEN p.status = 'captured' THEN 'payment.authorized' END
+                    AND j.amount = p.request_amount AND j.currency = p.request_currency AND j.occurred_at = p.occurred_at
+                  ELSE j.fact_type = 'payment.refunded' AND coalesce(f.fact_id, j.fact_id) = j.fact_id
+                    AND j.amount = f.amount AND j.currency = f.currency AND j.occurred_at = f.bound_at END
+              ) IS NOT TRUE) AS journal_contradicts,
             (SELECT count(*) FROM payment_operations x
              WHERE x.organizer_id = i.organizer_id AND x.order_id = i.order_id) AS operations_of_order,
             EXISTS (SELECT 1 FROM payment_refund_legs l WHERE l.organizer_id = i.organizer_id
@@ -236,9 +280,15 @@ keep the order parked and reconcile by hand.** If the reason is an incomplete or
                       AND encode(sha256(convert_to(w.source_idempotency_key, 'UTF8')), 'hex') = i.key_sha256) AS has_void,
             CASE WHEN f.kind IS NULL THEN 'none'
                  WHEN (f.amount = p.captured_amount AND f.currency = p.request_currency) IS NOT TRUE THEN 'unexpected'
+                 WHEN (f.bound_at > '0001-01-01 00:00:00+00' AND f.bound_at < '10000-01-01 00:00:00+00') IS NOT TRUE THEN 'unexpected'
+                 WHEN f.provider_ref <> '' AND NOT starts_with(f.provider_ref, 're_') THEN 'unexpected'
+                 -- The key that Payments derives for this refund. It recognizes an earlier attempt at the provider.
+                 WHEN (f.provider_idempotency_key = 'psp-comp-v1:' || encode(sha256(convert_to(f.organizer_id::text, 'UTF8') || '\x00'::bytea
+                         || convert_to(f.source_idempotency_key, 'UTF8') || '\x00'::bytea || convert_to('refund', 'UTF8')), 'hex')) IS NOT TRUE THEN 'unexpected'
                  WHEN f.status IS NULL AND f.fact_id IS NULL AND f.completed_at IS NULL
                       AND f.confirmed_amount IS NULL AND f.confirmed_currency IS NULL THEN 'bound'
                  WHEN f.status = 'refunded' AND f.fact_id <> '00000000-0000-0000-0000-000000000000'
+                      AND f.fact_id <> p.fact_id AND f.completed_at IS NOT NULL
                       AND (f.confirmed_amount IS NULL
                            OR (f.confirmed_amount = f.amount AND f.confirmed_currency = f.currency)) THEN 'completed'
                  ELSE 'unexpected' END AS refund_row,
@@ -257,7 +307,8 @@ keep the order parked and reconcile by hand.** If the reason is an incomplete or
    SELECT
      CASE
        WHEN order_id IS NULL THEN 'STOP: the input is not a complete copy of order_input'
-       WHEN NOT found AND operations_of_order = 0 AND refund_row = 'none' AND NOT has_void AND NOT has_refund_legs THEN 'no_operation'
+       WHEN NOT found AND operations_of_order = 0 AND refund_row = 'none' AND NOT has_void AND NOT has_refund_legs
+            AND NOT journal_contradicts THEN 'no_operation'
        WHEN NOT found THEN 'STOP: no payment has this key, but another record names this order or this key'
        WHEN (owner = order_id AND owner <> '00000000-0000-0000-0000-000000000000') IS NOT TRUE THEN 'STOP: the owner is missing or is another order'
        WHEN same_buyer IS NOT TRUE THEN 'STOP: the buyer of the payment is missing or is another buyer'
@@ -265,12 +316,15 @@ keep the order parked and reconcile by hand.** If the reason is an incomplete or
        WHEN status IS NULL AND NOT no_capture_evidence THEN 'STOP: a capture without a result'
        WHEN status IS NULL THEN 'STOP: the payment has no result'
        WHEN (fact_id <> '00000000-0000-0000-0000-000000000000') IS NOT TRUE THEN 'STOP: the result has no valid fact id'
-       WHEN (occurred_at > '0001-01-01 00:00:00+00' AND occurred_at < 'infinity') IS NOT TRUE THEN 'STOP: the payment has no valid bind time'
+       WHEN (occurred_at > '0001-01-01 00:00:00+00' AND occurred_at < '10000-01-01 00:00:00+00') IS NOT TRUE THEN 'STOP: the payment has no valid bind time'
        WHEN has_refund_reference THEN 'STOP: the provider reference of this charge is a refund'
+       WHEN shares_reference THEN 'STOP: another payment or refund has the same provider reference'
+       WHEN has_own_provider_key IS NOT TRUE THEN 'STOP: the provider key of this payment is old, or is not its own'
        WHEN (request_amount = amount AND request_currency = currency) IS NOT TRUE THEN 'STOP: the payment has another amount or currency'
        WHEN has_refund_legs THEN 'STOP: a later partial refund exists'
        WHEN has_void THEN 'STOP: a payment with a result has a void record'
        WHEN refund_row = 'unexpected' THEN 'STOP: the refund record is not as expected'
+       WHEN journal_contradicts THEN 'STOP: the Payments journal contradicts the payment'
        WHEN status = 'captured' AND capture_proven AND captured_amount > 0 THEN CASE refund_row
          WHEN 'none' THEN 'captured'
          WHEN 'bound' THEN 'refund_bound'
@@ -293,8 +347,9 @@ keep the order parked and reconcile by hand.** If the reason is an incomplete or
      SELECT '<order-input>'::text AS v
    ), i AS (
      SELECT split_part(v, '|', 1)::uuid AS order_id, split_part(v, '|', 2)::uuid AS organizer_id, split_part(v, '|', 3)::uuid AS hold_id,
-            split_part(v, '|', 4)::uuid AS slot_id, split_part(v, '|', 5)::bigint AS quantity
-     FROM input WHERE v ~ '^[0-9a-f-]{36}(\|[0-9a-f-]{36}){3}\|[0-9]+\|[0-9a-f]{64}\|[0-9]+\|[A-Z]{3}(\|[0-9a-f]{64}){2}$'
+            split_part(v, '|', 4)::uuid AS slot_id, split_part(v, '|', 5)::bigint AS quantity,
+            split_part(v, '|', 10)::uuid AS ticket_type_id, split_part(v, '|', 11) AS seats
+     FROM input WHERE v ~ '^[0-9a-f-]{36}(\|[0-9a-f-]{36}){3}\|[0-9]+\|[0-9a-f]{64}\|[0-9]+\|[A-Z]{3}\|[0-9a-f]{64}\|[0-9a-f-]{36}\|(ga|[0-9a-f]{64})\|[0-9a-f]{64}$'
        AND right(v, 64) = encode(sha256(convert_to(left(v, -65), 'UTF8')), 'hex')
    )
    SELECT
@@ -302,8 +357,14 @@ keep the order parked and reconcile by hand.** If the reason is an incomplete or
        WHEN i.order_id IS NULL THEN 'STOP: the input is not a complete copy of order_input'
        WHEN c.id IS NULL THEN 'STOP: the organizer of the order has no claim with this id'
        WHEN (c.claim_kind = 'buyer') IS NOT TRUE THEN 'STOP: not a buyer claim'
-       WHEN (c.pool_id = i.slot_id AND c.quantity = i.quantity) IS NOT TRUE THEN 'STOP: the claim has another pool or quantity than the reservation'
+       WHEN (c.pool_id = i.slot_id AND c.quantity = i.quantity AND c.ticket_type_id = i.ticket_type_id) IS NOT TRUE
+         THEN 'STOP: the claim has another pool, quantity or ticket type than the reservation'
+       WHEN p.slot_id IS NULL THEN 'STOP: the pool of the claim belongs to another organizer'
        WHEN (c.returned_quantity = 0) IS NOT TRUE THEN 'STOP: seats of this claim were given back'
+       WHEN (CASE i.seats WHEN 'ga' THEN t.seats = 0 ELSE t.digest = i.seats END) IS NOT TRUE
+         THEN 'STOP: the claim has other seats than the reservation'
+       WHEN i.seats <> 'ga' AND t.live_seats <> CASE WHEN c.status IN ('released', 'expired') THEN 0 ELSE i.quantity END
+         THEN 'STOP: the live seats of the claim do not agree with its status'
        WHEN c.status = 'held' AND c.expires_at > now() THEN 'held'
        WHEN c.status = 'held' AND c.expires_at <= now() THEN 'gone'
        WHEN c.status IN ('released', 'expired') THEN 'gone'
@@ -312,7 +373,13 @@ keep the order parked and reconcile by hand.** If the reason is an incomplete or
        ELSE 'STOP: unknown claim state'
      END AS claim_case,
      i.order_id, c.expires_at, now() AS read_at
-   FROM input LEFT JOIN i ON true LEFT JOIN claims c ON c.organizer_id = i.organizer_id AND c.id = i.hold_id;
+   FROM input LEFT JOIN i ON true LEFT JOIN claims c ON c.organizer_id = i.organizer_id AND c.id = i.hold_id
+   LEFT JOIN inventory_pools p ON p.slot_id = c.pool_id AND p.organizer_id = c.organizer_id
+   LEFT JOIN LATERAL (
+     SELECT count(*) AS seats, count(*) FILTER (WHERE d.released_at IS NULL) AS live_seats,
+            encode(sha256(convert_to(string_agg(d.seat, ',' ORDER BY d.seat COLLATE "C"), 'UTF8')), 'hex') AS digest
+     FROM (SELECT released_at, encode(sha256(convert_to(seat_identity, 'UTF8')), 'hex') AS seat FROM claim_seats WHERE claim_id = c.id) d
+   ) t ON true;
    ```
 
 **Step 3. Extra conditions.** Each one that applies must also permit the unpark:
@@ -366,6 +433,13 @@ If the claim is already `gone`, a repeat stops before the charge.
 
   Then open the payment at the provider and find out if it is captured or canceled, before you decide about the seat or the money.
 - **`STOP: a payment with a result has a void record`.** Open the payment at the provider and find out if it is captured or canceled, before you decide about the seat or the money.
+- **`STOP: another payment or refund has the same provider reference` or `STOP: the provider key of this payment is old, or is not its own`.** The provider can have one PaymentIntent, or one refund, for two orders. Then a refund here
+  can return the money of another buyer. Or the refund of another buyer can end this order, and this buyer gets nothing. An equal amount proves nothing. Do not trust the result in Payments. First open the PaymentIntent at the provider:
+  [step 3 of the charge-window procedure](#read-an-expired-operation) gives its reference and its key, and [step 5](#find-the-payment-of-an-expired-charge) tells how to find it and how to compare the key.
+  - Make sure that this PaymentIntent belongs to this order. Another organizer can have the same one, and no query here shows that.
+  - Read the refunds of this PaymentIntent. If Payments has a completed refund, but the PaymentIntent has none, this buyer did not get the money back.
+
+  Then reconcile by hand. If you cannot prove which order the payment or the refund belongs to, escalate.
 - **A STOP about a refund:** `the refund record is not as expected`, `a refund without a captured amount`, `a later partial refund exists`, `the provider reference of this charge is a refund`
   or `the provider refused the refund and will refuse it again`. Open the payment at the provider and read its refunds, before you send money again.
 - **`STOP: Payments would change or refuse the stored checkout key`.** The key is empty, is longer than 200 bytes, or starts or ends with whitespace. Payments trims a key, so recovery can act on the payment of another order.
@@ -373,16 +447,32 @@ If the claim is already `gone`, a repeat stops before the charge.
 - **`STOP: the reservation is already completed or failed`.** `reservation_status` shows which one. Recovery cannot complete this order any more. Read the history of the reservation and of the order, then reconcile by hand.
 - **`STOP: the organizer of the order has no claim with this id`.** This does not prove that the seat is lost. In the Commerce database, run [query 1](#payment-operation-of-another-order-tkt-586) with the order id. Make sure that
   the order id, the organizer and the hold are parts 1, 2 and 3 of `order_input`. Then run [query 3](#payment-operation-of-another-order-tkt-586) with this organizer and this hold. If it gives no row again, escalate: the record of the claim is missing. You know nothing about the seat.
-- **Another STOP about the claim:** `the claim has another pool or quantity than the reservation`, `not a buyer claim`, `seats of this claim were given back` or `unknown claim state`. First read the claim in the Inventory database
-  (organizer and hold are parts 2 and 3 of `order_input`), and compare the pool with part 4 and the quantity with part 5:
+- **`STOP: the claim has other seats than the reservation`, `STOP: the live seats of the claim do not agree with its status` or `STOP: the seat list of the reservation is not valid`.** You do not know which seats are kept for this buyer, so do not promise a seat and do not
+  give one to another buyer. First read the seats that the order names, in the Commerce database. If `seat_identities` is NULL, the order is for general admission. An empty list (`[]`) is a defect:
 
   ```sql
-  SELECT claim_kind, status, pool_id, quantity, returned_quantity, expires_at FROM claims
+  SELECT r.organizer_id, r.hold_id, r.quantity, r.seat_identities
+  FROM orders o JOIN reservations r ON r.id = o.reservation_id WHERE o.id = '<order-id>';
+  ```
+
+  Then read the seats of the claim, in the Inventory database. If a seat has a `released_at`, this claim does not hold it any more, and another claim can have it:
+
+  ```sql
+  SELECT s.seat_identity, s.released_at, c.status FROM claims c JOIN claim_seats s ON s.claim_id = c.id
+  WHERE c.organizer_id = '<organizer-id>' AND c.id = '<hold-id>' ORDER BY s.seat_identity;
+  ```
+
+  Do not change one list to match the other before you know which seats the buyer chose. Then escalate it as a data defect.
+- **Another STOP about the claim:** `the claim has another pool, quantity or ticket type than the reservation`, `the pool of the claim belongs to another organizer`, `not a buyer claim`, `seats of this claim were given back` or `unknown claim state`. First read the claim in the Inventory database
+  (organizer and hold are parts 2 and 3 of `order_input`), and compare the pool with part 4, the quantity with part 5 and the ticket type with part 10:
+
+  ```sql
+  SELECT claim_kind, status, pool_id, quantity, ticket_type_id, returned_quantity, expires_at FROM claims
   WHERE organizer_id = '<organizer-id>' AND id = '<hold-id>';
   ```
 
-  With another pool or quantity, Inventory would sell other seats than the order names. Do not change one to match the other before you know which one the buyer chose. If seats were given back, find the refund or the exchange that did it, before you send money again.
-  For another kind of claim or an unknown state, escalate it as a data defect.
+  With another pool, quantity or ticket type, Inventory would sell something else than the order names. Do not change one to match the other before you know which one the buyer chose. If seats were given back, find the refund or the exchange that did it, before you send money again.
+  For another kind of claim, an unknown state or a pool of another organizer, escalate it as a data defect.
 - **`STOP: the owner is missing or is another order`.** Use [the section about the payment of another order](#payment-operation-of-another-order-tkt-586).
 - **`STOP: the buyer of the payment is missing or is another buyer`.** A data defect. With a missing buyer, the provider can refund the money, and then the Payments journal refuses the fact of the refund, so the order never finishes. With another buyer,
   the records would name two buyers for one order. Run this query in the Payments database. Parts 1, 2 and 6 of `order_input` are the order id, the organizer and the digest of the key:
@@ -400,9 +490,10 @@ If the claim is already `gone`, a repeat stops before the charge.
   ```
 
   Compare each `buyer_sha256` with part 9 of `order_input`, the buyer of the reservation. The `journal` rows show the buyer that Payments recorded for each fact. Then escalate with this result. Do not change a buyer in a record.
-- **Another STOP about the data of the payment:** `the result has no valid fact id`, `the payment has no valid bind time`, `the payment has another amount or currency`, `more than one payment names this order`,
+- **Another STOP about the data of the payment:** `the result has no valid fact id`, `the payment has no valid bind time`, `the payment has another amount or currency`, `more than one payment names this order`, `the Payments journal contradicts the payment`,
   `no payment has this key, but another record names this order or this key` or `the result and the provider evidence contradict, or are unknown`. First run the same query. The `journal` row with the result of the charge (`payment.captured`, `payment.declined`, `payment.timeout` or `payment.invalid_instrument`)
-  has the fact id, the time, the amount and the currency that the `payment` row must have. If no `payment` row has this key, read the compensation records with the query above. Then open the payment at the provider, find out if it is captured or refunded, and escalate.
+  has the fact id, the time, the amount and the currency that the `payment` row must have. If no `payment` row has this key, read the compensation records with the query above.
+  A `payment.refunded` row says that the money already went back, also when no refund record exists. Then open the payment at the provider, find out if it is captured or refunded, and escalate.
 - **`STOP: the order id is the nil UUID`.** A nil id does not identify an order, so nothing proves which order this is or which payment it owns. Escalate it as a data defect.
 - **`STOP: the organizer or the buyer is the nil UUID` or `STOP: the Payments journal does not support this currency`.** The Payments journal refuses a fact with a nil fact id, organizer or buyer, or with a currency that it does not support. Recovery needs such a fact to refund an order,
   to fail it, or to complete a zero total. Escalate it as a data defect. The supported currencies are in `SupportedCurrencies` (`services/payments/internal/store/store.go`), today only `EUR`. When that set changes, change the first query too.
@@ -410,6 +501,21 @@ If the claim is already `gone`, a repeat stops before the charge.
 - **`STOP: this status must not have a terminal_outcome`.** An order parks like this when recovery wanted to release the claim, but the claim was confirmed or the payment belongs to another order. First read `last_error` in `list-parked`: it tells which one.
   Then read the payment and the claim (queries 2 and 3 of [the same section](#payment-operation-of-another-order-tkt-586)). A `confirmed` claim counts as sold, but the outcome says that no payment was captured.
 - **`STOP: release_pending without a known terminal_outcome` or `STOP: recovery cannot claim this status`.** The service of this revision does not write such a record on a parked order. Read the payment and the claim (queries 2 and 3 of the same section), then escalate it as a data defect.
+- **`STOP: a fact or a completion event of this order contradicts the order`.** A fact names another buyer, amount or currency, has an impossible time, or says that the order ended in another way than recovery would end it. Or the order already has a completion event,
+  so Access can already have made its tickets. First read them in the Commerce database, and compare each `buyer_sha256` with the last column:
+
+  ```sql
+  SELECT f.fact_type AS record, f.occurred_at, f.amount, f.currency, encode(sha256(convert_to(f.buyer_id::text, 'UTF8')), 'hex') AS buyer_sha256,
+         r.total_amount, r.currency AS order_currency, o.status, encode(sha256(convert_to(r.buyer_id::text, 'UTF8')), 'hex') AS order_buyer_sha256
+  FROM orders o JOIN reservations r ON r.id = o.reservation_id JOIN order_facts f ON f.order_id = o.id AND f.organizer_id = r.organizer_id
+  WHERE o.id = '<order-id>'
+  UNION ALL
+  SELECT 'completion event', e.created_at, NULL, NULL, NULL, r.total_amount, r.currency, o.status, NULL
+  FROM orders o JOIN reservations r ON r.id = o.reservation_id JOIN completion_outbox e ON e.order_id = o.id
+  WHERE o.id = '<order-id>';
+  ```
+
+  Then read the payment and the claim (queries 2 and 3 of [the same section](#payment-operation-of-another-order-tkt-586)), and escalate it as a data defect. Do not change a fact.
 - **`STOP: zero total without its order.created fact`.** No record shows that checkout promised this sale. Nothing was charged if there is no payment. Read the claim ([query 3](#payment-operation-of-another-order-tkt-586)). A `held` claim expires and gives its seats back without your help.
   A `finalizing` or `confirmed` claim contradicts the missing fact, because checkout writes the fact first.
 - **A `release_…` order with another payment case.** Compare the payment with the provider first. If the claim is `finalizing`, it never expires, keeps its seats, and no command releases it (TKT-700).
