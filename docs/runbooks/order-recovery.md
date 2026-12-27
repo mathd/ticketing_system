@@ -185,8 +185,10 @@ Three examples of the last row:
   reasons: its build is older than TKT-661 (with Stripe, older than TKT-687); there was an earlier attempt under the
   same key; a status call reached the provider step first; the connection to Stripe sent the charge again; or the
   write failed. Recovery asks for the provider status, which normally proves nothing after a refused token, so the
-  order would park again. Its `last_error` normally says `provider status "unknown" proves nothing; retrying` with the
-  fake provider, and `psp status: provider state unresolved; compensation stays bound` with Stripe.
+  order would park again. With the fake provider, its `last_error` normally says
+  `provider status proves nothing; retrying`. A build from before TKT-712 also wrote the outcome in this text, after
+  `provider status`, for example `provider status "unknown"`. With Stripe, `last_error` normally says
+  `psp status: provider state unresolved; compensation stays bound`.
 - The order is `release_pending` with another outcome or none. Recovery finishes with the outcome of the order and does
   not correct it from the operation.
 - The order is `reconciliation_required` and has a `terminal_outcome`, for example because Inventory answered that the
