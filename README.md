@@ -6,14 +6,23 @@ built spec-first with AI-assisted development. See `docs/product/` for the brief
 
 ## Quickstart
 
+Use `make up` for a new stack, or to start the same build again. Every clone uses the same Compose
+project, `ticketing`, so `make up` builds the current checkout on the data that this project kept,
+also when another clone made that data. A start after a change of the checkout, or from another
+clone, can thus be an upgrade or a rollback. **Do not use `make up` for an upgrade or a rollback of
+Payments or Commerce with kept data.** Use the Payments runbook instead, and read both of its
+deployment sections before you start:
+[refused payment tokens](docs/runbooks/payments.md#deployment-and-rollback-with-refused-payment-tokens-tkt-661)
+and [the charge window](docs/runbooks/payments.md#deployment-and-rollback-with-the-charge-window-tkt-703).
+
 ```bash
 make up      # first run generates a local credential (.env), then compose up --build --wait
 ```
 
-`make up` is needed once per clone. No working service credential, database password, HMAC key, or
-signing seed is checked in, so the command generates the required local values in a gitignored
-`.env`. Use `make up` for later starts too. It includes the diagnostic-port overlay needed for
-Grafana and direct local service access. Base `docker compose up` publishes only the gateway.
+No working service credential, database password, HMAC key, or signing seed is checked in, so
+`make up` generates the missing local values in a gitignored `.env`. `make up` includes the
+diagnostic-port overlay needed for Grafana and direct local service access. Base `docker compose up`
+publishes only the gateway.
 
 Then:
 
