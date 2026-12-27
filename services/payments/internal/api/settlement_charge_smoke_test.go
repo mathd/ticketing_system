@@ -53,12 +53,8 @@ func (c *countingPSP) authorizeCount() int {
 func chargeServer(t *testing.T) (http.Handler, *countingPSP) {
 	t.Helper()
 	db, _ := refundDB(t)
-	ring, err := store.NewKeyring("refund-key", []byte("payments-refund-leg-key-0123456"), "")
-	if err != nil {
-		t.Fatal(err)
-	}
 	provider := &countingPSP{PSP: psp.NewFake()}
-	return newTestServerWithPSP(store.New(db, ring), refundCredential, provider).Router(nil, true), provider
+	return refundServerWithPSP(t, db, provider), provider
 }
 
 func postCharge(t *testing.T, h http.Handler, key, body string) *httptest.ResponseRecorder {
@@ -465,11 +461,7 @@ func TestAFailedRefusalWriteIsNotAnAnswer(t *testing.T) {
 	h, _ := chargeServer(t)
 	db, ctx := refundDB(t)
 	c := newRefusedCharge()
-	ring, err := store.NewKeyring("refund-key", []byte("payments-refund-leg-key-0123456"), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := store.New(db, ring).Append(ctx, store.Fact{ID: c.fact, OrganizerID: c.org, Type: "payment.declined", BuyerID: c.buyer,
+	if _, _, err := chargeJournal(t, db).Append(ctx, store.Fact{ID: c.fact, OrganizerID: c.org, Type: "payment.declined", BuyerID: c.buyer,
 		Amount: 5600, Currency: "EUR", Payload: map[string]string{"order_id": c.order.String()}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1193,14 +1185,11 @@ func (p *refusingPSP) Authorize(context.Context, psp.AuthorizeRequest) (psp.Resu
 // operation, so the refusal is not an answer about it, and the next replay says captured.
 func TestACompletionDuringARefusedCallKeepsItsResult(t *testing.T) {
 	db, ctx := refundDB(t)
-	ring, err := store.NewKeyring("refund-key", []byte("payments-refund-leg-key-0123456"), "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	journal := chargeJournal(t, db)
 	c := newRefusedCharge()
 	captured := uuid.NewSHA1(uuid.NameSpaceOID, []byte("payment:"+c.org.String()+":"+c.key+":payment.captured"))
 	h := refundServerWithPSP(t, db, &refusingPSP{during: func() {
-		if err := store.New(db, ring).CompleteOperation(ctx, c.org, c.key, "captured", captured,
+		if err := journal.CompleteOperation(ctx, c.org, c.key, "captured", captured,
 			store.ProviderResult{State: "captured", AuthorizedAmount: 5600, CapturedAmount: 5600}); err != nil {
 			t.Errorf("complete the operation: %v", err)
 		}
@@ -1233,14 +1222,10 @@ func TestACompletionDuringARefusedCallKeepsItsResult(t *testing.T) {
 // charge calls the provider exactly once, and no replay calls it again.
 func TestAResolvedChargeReplaysTheSameAnswerAtTheLookupAndAtTheBind(t *testing.T) {
 	db, ctx := refundDB(t)
-	ring, err := store.NewKeyring("refund-key", []byte("payments-refund-leg-key-0123456"), "")
-	if err != nil {
-		t.Fatal(err)
-	}
 	provider := &countingPSP{PSP: psp.NewFake()}
-	plain := newTestServerWithPSP(store.New(db, ring), refundCredential, provider).Router(nil, true)
+	plain := refundServerWithPSP(t, db, provider)
 	faked := newLookupFakeDB(t)
-	viaBind := newTestServerWithPSP(store.New(faked.db, ring), refundCredential, provider).Router(nil, true)
+	viaBind := refundServerWithPSP(t, faked.db, provider)
 
 	for _, tc := range []struct {
 		token, status string

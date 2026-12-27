@@ -17,7 +17,6 @@ import (
 	"github.com/google/uuid"
 
 	"ticketing/services/payments/internal/psp"
-	"ticketing/services/payments/internal/store"
 )
 
 // TKT-298. Two halves of the status endpoint's confirmation contract, at the tier that
@@ -552,12 +551,8 @@ func TestAStatusCallOnAnUnknownStatusStopsBeforeTheProvider(t *testing.T) {
 func TestAStatusCallThatWaitsPastTheDeadlineSendsNothing(t *testing.T) {
 	const retention = time.Hour
 	db, ctx := refundDB(t)
-	ring, err := store.NewKeyring("refund-key", []byte("payments-refund-leg-key-0123456"), "")
-	if err != nil {
-		t.Fatal(err)
-	}
 	provider := &statusCountingPSP{PSP: psp.NewFake()}
-	h := New(ServerConfig{Journal: store.New(db, ring), Credential: refundCredential, Provider: provider, StatusReplayRetention: retention}).Router(nil, true)
+	h := windowServer(t, db, provider, retention)
 	org, key := uuid.New(), "status-deadline-"+uuid.NewString()
 	seedUnresolvedCharge(t, db, ctx, org, key, "fake-ok", 5600, "EUR")
 	var occurredAt time.Time
@@ -611,9 +606,5 @@ func TestAStatusCallDoesNotDelayTheNextCharge(t *testing.T) {
 // some methods must embed psp.PSP itself and be given a delegate by its own test.
 func refundServerWithPSP(t *testing.T, db *sql.DB, p psp.PSP) http.Handler {
 	t.Helper()
-	ring, err := store.NewKeyring("refund-key", []byte("payments-refund-leg-key-0123456"), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return newTestServerWithPSP(store.New(db, ring), refundCredential, p).Router(nil, true)
+	return newTestServerWithPSP(chargeJournal(t, db), refundCredential, p).Router(nil, true)
 }
