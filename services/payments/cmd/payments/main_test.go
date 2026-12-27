@@ -59,8 +59,8 @@ func TestCommandRegistryInvokesEveryPaymentsCallback(t *testing.T) {
 // fake, and a live key must never be reachable from this testbed (ADR-032).
 //
 // Retention rides the same selection (TKT-115): the fake retains idempotency keys
-// forever (0 = unbounded status replay), Stripe ~24h — the deadline the status endpoint
-// enforces so an expired replay can never mint a second PaymentIntent.
+// forever (0 = unbounded), Stripe ~24h. statusReplayRetention makes the shorter window
+// from it, so an expired replay or charge can never mint a second PaymentIntent.
 func TestPSPForKeySelection(t *testing.T) {
 	for _, key := range []string{"", "fake"} {
 		provider, retention, err := pspForKey(key)

@@ -629,23 +629,12 @@ func TestCompensationMapping(t *testing.T) {
 	// closed as unresolved, because callers release seats and mark orders refunded on
 	// this result (ai-review B1).
 	for _, body := range []string{`{}`, `{"status":"pending","replay":false}`, `{"status":"voided","replay":false}`} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(body))
-		}))
-		c := HTTPClients{Client: srv.Client(), PaymentsURL: srv.URL, Token: "t"}
-		if _, err := c.Refund(context.Background(), org, "k1"); !errors.Is(err, ErrProviderUnresolved) {
+		if _, err := answering(body).Refund(context.Background(), org, "k1"); !errors.Is(err, ErrProviderUnresolved) {
 			t.Fatalf("refund 200 with body %s = %v, want ErrProviderUnresolved", body, err)
 		}
-		srv.Close()
 	}
 	// The cause reaches recovery_last_error, so it does not quote the answer's status.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"card 4242424242424242"}`))
-	}))
-	defer srv.Close()
-	c := HTTPClients{Client: srv.Client(), PaymentsURL: srv.URL, Token: "t"}
+	c := answering(`{"status":"card 4242424242424242"}`)
 	for kind, call := range map[string]func() (CompensationResult, error){
 		"void":   func() (CompensationResult, error) { return c.Void(context.Background(), org, "k1") },
 		"refund": func() (CompensationResult, error) { return c.Refund(context.Background(), org, "k1") },
@@ -678,12 +667,7 @@ func TestCompensationMapping(t *testing.T) {
 func TestLookupOperationParsesDeadline(t *testing.T) {
 	occurred := time.Date(2026, time.July, 22, 12, 0, 0, 0, time.UTC)
 	deadline := occurred.Add(24 * time.Hour)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"resolved":false,"occurred_at":"2026-07-22T12:00:00Z","order_id":"` + operationOrder + `","status_replay_deadline_at":"2026-07-23T12:00:00Z"}`))
-	}))
-	defer srv.Close()
-	c := HTTPClients{Client: srv.Client(), PaymentsURL: srv.URL, Token: "t"}
+	c := answering(`{"resolved":false,"occurred_at":"2026-07-22T12:00:00Z","order_id":"` + operationOrder + `","status_replay_deadline_at":"2026-07-23T12:00:00Z"}`)
 	op, found, err := c.LookupOperation(context.Background(), uuid.New(), uuid.MustParse(operationOrder), "k1")
 	if err != nil || !found {
 		t.Fatalf("lookup: found=%v err=%v", found, err)
@@ -712,14 +696,7 @@ func TestCompensationRejectsTrailingContent(t *testing.T) {
 		`{"status":"refunded"}} {"status":"voided"}`,
 	} {
 		t.Run(body, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write([]byte(body))
-			}))
-			defer srv.Close()
-
-			c := HTTPClients{Client: srv.Client(), PaymentsURL: srv.URL, Token: "t"}
-			got, err := c.Refund(context.Background(), uuid.New(), "key")
+			got, err := answering(body).Refund(context.Background(), uuid.New(), "key")
 			if err == nil {
 				t.Fatalf("Refund accepted a body with trailing content: %+v", got)
 			}
