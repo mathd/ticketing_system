@@ -138,18 +138,19 @@ Payments does not record its refusal. It answers 500, and Commerce keeps the hol
 **A Commerce build with TKT-707 uses the TKT-661 rows, and finishes more orders.** Recovery then also ends an order when
 the provider status gives the recorded refusal. Thus it can finish a parked `reconciliation_required` order that has no
 `terminal_outcome` and a claim that Inventory can release. It needs a Payments build with TKT-661 or later, because the
-status call of a TKT-586 build does not report the refusal. A Commerce build with TKT-661 and without TKT-707 ends an
-order only when the operation read shows the refusal. It retries a `reconciliation_required` order until it parks
-again, so do not unpark that order there. Test the source revision of the Commerce build. The change is in two functions,
-and the build needs both:
+status call of a TKT-586 build does not report the refusal. In a Commerce build with TKT-661 and without TKT-707,
+recovery ends a `created` or `payment_unknown` order that has no `terminal_outcome` as refused only when the operation
+read shows the refusal. It retries a `reconciliation_required` order with a refused operation until the order parks
+again, so do not unpark that order there. Test the source revision of the Commerce build. The change is in two
+functions, and the build needs both:
 
 ```bash
 dir=services/commerce/internal/recovery
-git show <build>:$dir/clients.go | sed -n '/^func consistentStatus/,/^}/p' | grep '^[[:space:]]*case .*"invalid_instrument"'
-git show <build>:$dir/runner.go | sed -n '/) actOnProviderStatus/,/^}/p' | grep '^[[:space:]]*case .*"invalid_instrument"'
+git show <build>:$dir/clients.go | sed -n '/^func consistentStatus/,/^}/p' | grep '^[[:space:]]*case "declined", "timeout", "voided", "invalid_instrument":$'
+git show <build>:$dir/runner.go | sed -n '/) actOnProviderStatus/,/^}/p' | grep '^[[:space:]]*case "declined", "timeout", "invalid_instrument":$'
 ```
 
-Each of the last two commands must print one line. If one of them prints nothing, do not unpark a
+Each of the last two commands must print exactly one line. For any other result, do not unpark a
 `reconciliation_required` order on that build.
 
 The binary has no mark for this change. If you do not know the source revision of the running Commerce, first build and
