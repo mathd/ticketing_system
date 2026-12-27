@@ -16,6 +16,15 @@ host Chrome. `make lint-go` installs the pinned linter into `bin/`.
 
 ## Everyday loop
 
+Use `make up` for a new stack, or to start the same build again. Every clone uses the same Compose
+project, `ticketing`, so `make up` builds the current checkout on the data that this project kept,
+also when another clone made that data. A start after a change of the checkout, or from another
+clone, can thus be an upgrade or a rollback. **Do not use `make up` for an upgrade or a rollback of
+Payments or Commerce with kept data.** Use the Payments runbook instead, and read both of its
+deployment sections before you start:
+[refused payment tokens](runbooks/payments.md#deployment-and-rollback-with-refused-payment-tokens-tkt-661)
+and [the charge window](runbooks/payments.md#deployment-and-rollback-with-the-charge-window-tkt-703).
+
 ```bash
 make deps
 make up
