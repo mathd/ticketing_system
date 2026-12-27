@@ -71,9 +71,8 @@ operator is switching on.
 
 So: **read `last_error` and establish what the order actually needs before unparking one.** If the
 underlying condition has not been fixed, the order burns a fresh budget of ten attempts and parks
-again. If it is a `reconciliation_required` row whose claim may have been confirmed or manually
-repaired, resolve that first — after the owner check, the runner decides on PSP evidence and not on the
-claim.
+again. Then unpark only an order that [the claim rule before an unpark](#claim-rule-before-an-unpark-tkt-710) permits:
+after the owner check, the runner decides on PSP evidence and not on the claim.
 
 **A `last_error` that starts with `lookup payment operation: payments operation read`** means that
 Payments gave no usable answer about the charge. The order keeps its status and its seats, and no
@@ -100,9 +99,9 @@ money moved in that pass. The rest of the text names the cause:
 
 After you correct the cause, read the `status` of the payment operation of each order
 ([query 2](#payment-operation-of-another-order-tkt-586)), because `list-parked` does not show it.
-Then run `unpark-order` for each order, with two exceptions. For
-`the operation has no valid order id`, unpark only through its own procedure. For an order whose
-`terminal_outcome` or payment operation is `invalid_instrument`, use
+Then run `unpark-order` for each order that [the claim rule](#claim-rule-before-an-unpark-tkt-710) permits. Two kinds
+of order need one more check. For `the operation has no valid order id`, unpark only through its own
+procedure. For an order whose `terminal_outcome` or payment operation is `invalid_instrument`, use
 [the table for a refused token](#refused-payment-token-tkt-661) first.
 
 **`unpark-order` refuses three ways, distinguishably**, because during an incident the three call for different
@@ -122,6 +121,261 @@ by application behaviour, not tamper-evident: anyone holding commerce's database
 insert, alter or delete these rows and nothing here detects it. The migration's `Down` refuses while
 evidence exists, which protects against an accidental rollback — not against a writer.
 
+### Claim rule before an unpark (TKT-710)
+
+`unpark-order` does not read the claim or the payment. After an unpark, the runner can refund a payment before it learns that the seat
+is sold. This rule is the only permission to unpark in this runbook. It accepts only records that are complete and agree. It is for the runner of this revision.
+While an older runner can claim the order, see [Deployment and rollback order](#deployment-and-rollback-order).
+
+**Step 1. Stop the automatic repeats** of this checkout. While the order is parked, a repeated checkout does nothing. After the unpark, it can continue the checkout.
+A buyer, or a request that is already on its way, can thus still act after your read. The table says where this can charge the buyer.
+
+**Step 2. Classify the three records.** Each query only reads. It prints one case name, or `STOP:` with the reason. **If a query prints `STOP:` or an error, do not unpark:
+keep the order parked and reconcile by hand.** If the reason is an incomplete or changed copy, run the query of the order again and copy its complete `order_input`. Use `\x on` in `psql`, and always copy a complete value.
+
+1. Make the input of the first query. The command also calculates the id of the `order.created` fact:
+
+   ```bash
+   python3 -c "import sys, uuid; o = uuid.UUID(sys.argv[1]); print(o, uuid.uuid5(uuid.NAMESPACE_OID, f'{o}:order.created'), sep='|')" '<order-id>'
+   ```
+
+2. **The order**, in the Commerce database. Put the output of the command in place of `<commerce-input>`:
+
+   ```sql
+   WITH input AS MATERIALIZED (
+     SELECT '<commerce-input>'::text AS v
+   ), i AS (
+     SELECT split_part(v, '|', 1)::uuid AS order_id, split_part(v, '|', 2)::uuid AS intent_id FROM input
+   ), r AS (
+     SELECT o.id AS order_id, o.status, o.terminal_outcome, o.recovery_parked_at, o.recovery_attempts,
+            coalesce(o.recovery_last_error, '') AS last_error,
+            encode(sha256(convert_to(o.idempotency_key, 'UTF8')), 'hex') AS key_sha256,
+            -- The characters that Go strings.TrimSpace removes: Payments trims each key that it gets.
+            (o.idempotency_key <> '' AND octet_length(convert_to(o.idempotency_key, 'UTF8')) <= 200
+              AND o.idempotency_key = btrim(o.idempotency_key, E'\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680'
+                '\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000')
+            ) AS key_is_exact,
+            s.organizer_id, s.hold_id, s.slot_id, s.quantity, s.total_amount, s.currency, s.status AS reservation_status,
+            s.organizer_id <> '00000000-0000-0000-0000-000000000000' AS has_organizer,
+            s.buyer_id <> '00000000-0000-0000-0000-000000000000' AS has_buyer,
+            EXISTS (SELECT 1 FROM order_facts f WHERE f.organizer_id = s.organizer_id AND f.order_id = i.order_id
+                      AND f.fact_id = i.intent_id AND f.fact_type = 'order.created') AS own_intent
+     FROM i LEFT JOIN orders o ON o.id = i.order_id LEFT JOIN reservations s ON s.id = o.reservation_id
+   ), c AS (
+     SELECT r.*, CASE
+       WHEN order_id IS NULL THEN 'STOP: no order has this id'
+       WHEN order_id = '00000000-0000-0000-0000-000000000000' THEN 'STOP: the order id is the nil UUID'
+       WHEN recovery_parked_at IS NULL THEN 'STOP: the order is not parked'
+       WHEN starts_with(last_error, 'provider_refund_failed') THEN 'STOP: the provider refused the refund and will refuse it again'
+       WHEN key_is_exact IS NOT TRUE THEN 'STOP: Payments would change or refuse the stored checkout key'
+       WHEN (reservation_status IN ('held', 'finalizing', 'unknown')) IS NOT TRUE THEN 'STOP: the reservation is already completed or failed'
+       WHEN (has_organizer AND has_buyer) IS NOT TRUE THEN 'STOP: the organizer or the buyer is the nil UUID'
+       WHEN (currency = 'EUR') IS NOT TRUE THEN 'STOP: the Payments journal does not support this currency'
+       WHEN (total_amount > 0 OR own_intent) IS NOT TRUE THEN 'STOP: zero total without its order.created fact'
+       WHEN status = 'release_pending' THEN CASE terminal_outcome
+         WHEN 'declined' THEN 'release_declined'
+         WHEN 'timeout' THEN 'release_timeout'
+         WHEN 'invalid_instrument' THEN 'release_refused_token'
+         WHEN 'not_attempted' THEN 'release_not_attempted'
+         WHEN 'no_side_effect' THEN 'STOP: a void by recovery or a cancellation at the provider can cause no_side_effect: read the current payment and compensation evidence'
+         ELSE 'STOP: release_pending without a known terminal_outcome' END
+       WHEN terminal_outcome IS NOT NULL THEN 'STOP: this status must not have a terminal_outcome'
+       WHEN status = 'reconciliation_required' THEN 'compensate'
+       WHEN status = 'confirmation_pending' AND total_amount > 0 THEN 'confirm_paid'
+       WHEN status IN ('created', 'payment_unknown') AND total_amount > 0 THEN 'open_paid'
+       WHEN status = 'confirmation_pending' AND total_amount = 0 THEN 'confirm_zero'
+       WHEN status = 'created' AND total_amount = 0 THEN 'zero_promised'
+       WHEN status = 'payment_unknown' AND total_amount = 0 THEN 'zero_unknown'
+       ELSE 'STOP: recovery cannot claim this status'
+     END AS order_case FROM r
+   ), n AS (
+     SELECT c.*, order_id || '|' || organizer_id || '|' || hold_id || '|' || slot_id || '|' || quantity
+                 || '|' || key_sha256 || '|' || total_amount || '|' || currency AS record
+     FROM c
+   )
+   SELECT
+     order_case,
+     CASE
+       WHEN last_error = '' THEN 'none'
+       WHEN starts_with(last_error, 'provider_refund_failed') THEN 'refund refused'
+       WHEN last_error LIKE '%the operation has no valid order id' THEN 'missing owner'
+       WHEN starts_with(last_error, 'lookup payment operation: payments operation read') THEN 'payment read fault'
+       ELSE 'other'
+     END AS last_error_class,
+     CASE WHEN NOT starts_with(order_case, 'STOP') THEN
+       record || '|' || encode(sha256(convert_to(record, 'UTF8')), 'hex') END AS order_input,
+     order_id, status, terminal_outcome, reservation_status, recovery_attempts, recovery_parked_at
+   FROM n;
+   ```
+
+   `order_input` is the input of the next two queries. Its last part is a check value: a query that gets a changed or cut copy says so and reads nothing.
+3. **The payment**, in the Payments database. Put `order_input` in place of `<order-input>`:
+
+   ```sql
+   WITH input AS MATERIALIZED (
+     SELECT '<order-input>'::text AS v
+   ), i AS (
+     SELECT split_part(v, '|', 1)::uuid AS order_id, split_part(v, '|', 2)::uuid AS organizer_id,
+            split_part(v, '|', 6) AS key_sha256, split_part(v, '|', 7)::bigint AS amount, split_part(v, '|', 8) AS currency
+     FROM input WHERE v ~ '^[0-9a-f-]{36}(\|[0-9a-f-]{36}){3}\|[0-9]+\|[0-9a-f]{64}\|[0-9]+\|[A-Z]{3}\|[0-9a-f]{64}$'
+       AND right(v, 64) = encode(sha256(convert_to(left(v, -65), 'UTF8')), 'hex')
+   ), r AS (
+     SELECT i.order_id, i.amount, i.currency,
+            p.idempotency_key IS NOT NULL AS found, p.order_id AS owner, p.status, p.fact_id, p.occurred_at,
+            p.provider_state, p.request_amount, p.request_currency, p.captured_amount,
+            starts_with(coalesce(p.provider_payment_ref, ''), 're_') AS has_refund_reference,
+            (SELECT count(*) FROM payment_operations x
+             WHERE x.organizer_id = i.organizer_id AND x.order_id = i.order_id) AS operations_of_order,
+            EXISTS (SELECT 1 FROM payment_refund_legs l WHERE l.organizer_id = i.organizer_id
+                      AND encode(sha256(convert_to(l.source_idempotency_key, 'UTF8')), 'hex') = i.key_sha256) AS has_refund_legs,
+            EXISTS (SELECT 1 FROM payment_compensations w WHERE w.kind = 'void' AND w.organizer_id = i.organizer_id
+                      AND encode(sha256(convert_to(w.source_idempotency_key, 'UTF8')), 'hex') = i.key_sha256) AS has_void,
+            CASE WHEN f.kind IS NULL THEN 'none'
+                 WHEN (f.amount = p.captured_amount AND f.currency = p.request_currency) IS NOT TRUE THEN 'unexpected'
+                 WHEN f.status IS NULL AND f.fact_id IS NULL AND f.completed_at IS NULL
+                      AND f.confirmed_amount IS NULL AND f.confirmed_currency IS NULL THEN 'bound'
+                 WHEN f.status = 'refunded' AND f.fact_id <> '00000000-0000-0000-0000-000000000000'
+                      AND (f.confirmed_amount IS NULL
+                           OR (f.confirmed_amount = f.amount AND f.confirmed_currency = f.currency)) THEN 'completed'
+                 ELSE 'unexpected' END AS refund_row,
+            (p.provider_state = 'captured' AND p.captured_amount = p.request_amount
+              AND (p.confirmed_captured_amount IS NULL
+                   OR (p.confirmed_captured_amount = p.captured_amount AND p.confirmed_currency = p.request_currency))
+            ) IS TRUE AS capture_proven,
+            (p.provider_state IS DISTINCT FROM 'captured' AND coalesce(p.captured_amount, 0) = 0
+              AND p.confirmed_captured_amount IS NULL) AS no_capture_evidence
+     FROM input LEFT JOIN i ON true
+     LEFT JOIN payment_operations p ON p.organizer_id = i.organizer_id
+       AND encode(sha256(convert_to(p.idempotency_key, 'UTF8')), 'hex') = i.key_sha256
+     LEFT JOIN payment_compensations f ON f.kind = 'refund' AND f.organizer_id = i.organizer_id
+       AND encode(sha256(convert_to(f.source_idempotency_key, 'UTF8')), 'hex') = i.key_sha256
+   )
+   SELECT
+     CASE
+       WHEN order_id IS NULL THEN 'STOP: the input is not a complete copy of order_input'
+       WHEN NOT found AND operations_of_order = 0 AND refund_row = 'none' AND NOT has_void AND NOT has_refund_legs THEN 'no_operation'
+       WHEN NOT found THEN 'STOP: no payment has this key, but another record names this order or this key'
+       WHEN (owner = order_id AND owner <> '00000000-0000-0000-0000-000000000000') IS NOT TRUE THEN 'STOP: the owner is missing or is another order'
+       WHEN (operations_of_order = 1) IS NOT TRUE THEN 'STOP: more than one payment names this order'
+       WHEN status IS NULL AND NOT no_capture_evidence THEN 'STOP: a capture without a result'
+       WHEN status IS NULL THEN 'STOP: the payment has no result'
+       WHEN (fact_id <> '00000000-0000-0000-0000-000000000000') IS NOT TRUE THEN 'STOP: the result has no valid fact id'
+       WHEN (occurred_at > '0001-01-01 00:00:00+00' AND occurred_at < 'infinity') IS NOT TRUE THEN 'STOP: the payment has no valid bind time'
+       WHEN has_refund_reference THEN 'STOP: the provider reference of this charge is a refund'
+       WHEN (request_amount = amount AND request_currency = currency) IS NOT TRUE THEN 'STOP: the payment has another amount or currency'
+       WHEN has_refund_legs THEN 'STOP: a later partial refund exists'
+       WHEN has_void THEN 'STOP: a payment with a result has a void record'
+       WHEN refund_row = 'unexpected' THEN 'STOP: the refund record is not as expected'
+       WHEN status = 'captured' AND capture_proven AND captured_amount > 0 THEN CASE refund_row
+         WHEN 'none' THEN 'captured'
+         WHEN 'bound' THEN 'refund_bound'
+         WHEN 'completed' THEN 'refunded' END
+       WHEN refund_row <> 'none' THEN 'STOP: a refund without a captured amount'
+       WHEN status = 'captured' AND capture_proven THEN 'captured_zero'
+       WHEN status = 'declined' AND provider_state = 'declined' AND no_capture_evidence THEN 'declined'
+       WHEN status = 'timeout' AND provider_state = 'timeout' AND no_capture_evidence THEN 'timeout'
+       WHEN status = 'invalid_instrument' AND provider_state IS NULL AND no_capture_evidence THEN 'refused_token'
+       ELSE 'STOP: the result and the provider evidence contradict, or are unknown'
+     END AS payment_case,
+     order_id, captured_amount, refund_row, has_void
+   FROM r;
+   ```
+
+4. **The claim**, in the Inventory database. Put the same `order_input` in place of `<order-input>`. Run this query last, directly before the unpark:
+
+   ```sql
+   WITH input AS MATERIALIZED (
+     SELECT '<order-input>'::text AS v
+   ), i AS (
+     SELECT split_part(v, '|', 1)::uuid AS order_id, split_part(v, '|', 2)::uuid AS organizer_id, split_part(v, '|', 3)::uuid AS hold_id,
+            split_part(v, '|', 4)::uuid AS slot_id, split_part(v, '|', 5)::bigint AS quantity
+     FROM input WHERE v ~ '^[0-9a-f-]{36}(\|[0-9a-f-]{36}){3}\|[0-9]+\|[0-9a-f]{64}\|[0-9]+\|[A-Z]{3}\|[0-9a-f]{64}$'
+       AND right(v, 64) = encode(sha256(convert_to(left(v, -65), 'UTF8')), 'hex')
+   )
+   SELECT
+     CASE
+       WHEN i.order_id IS NULL THEN 'STOP: the input is not a complete copy of order_input'
+       WHEN c.id IS NULL THEN 'STOP: the organizer of the order has no claim with this id'
+       WHEN (c.claim_kind = 'buyer') IS NOT TRUE THEN 'STOP: not a buyer claim'
+       WHEN (c.pool_id = i.slot_id AND c.quantity = i.quantity) IS NOT TRUE THEN 'STOP: the claim has another pool or quantity than the reservation'
+       WHEN (c.returned_quantity = 0) IS NOT TRUE THEN 'STOP: seats of this claim were given back'
+       WHEN c.status = 'held' AND c.expires_at > now() THEN 'held'
+       WHEN c.status = 'held' AND c.expires_at <= now() THEN 'gone'
+       WHEN c.status IN ('released', 'expired') THEN 'gone'
+       WHEN c.status = 'finalizing' THEN 'finalizing'
+       WHEN c.status = 'confirmed' THEN 'confirmed'
+       ELSE 'STOP: unknown claim state'
+     END AS claim_case,
+     i.order_id, c.expires_at, now() AS read_at
+   FROM input LEFT JOIN i ON true LEFT JOIN claims c ON c.organizer_id = i.organizer_id AND c.id = i.hold_id;
+   ```
+
+**Step 3. Extra conditions.** Each one that applies must also permit the unpark:
+
+- `last_error_class` is `missing owner`: [the procedure for a missing owner](#the-operation-has-no-valid-order-id) is stricter: there, `no_operation` is a stop.
+  `payment read fault`: first correct [the cause](#parked-recovery-orders-tkt-146). `other`: read the complete text in `list-parked`.
+- `order_case` is `release_refused_token` or `payment_case` is `refused_token`: [the table for a refused token](#refused-payment-token-tkt-661).
+
+**Step 4. Find the combination.** Unpark only if the row and the column give an effect, **and you accept each effect in it**. If the cell says "Do not unpark", or the combination is not here:
+**do not unpark, reconcile by hand.**
+
+| | `order_case` | `payment_case` | `held` | `finalizing` | `gone` | `confirmed` |
+|---|---|---|---|---|---|---|
+| 1 | `confirm_zero`, `zero_promised` | `no_operation` | Completes. **If the hold expires first: (b)** | Completes | **Do not unpark** | Completes |
+| 2 | `zero_promised`, `zero_unknown` | `captured_zero` | Completes. **If the hold expires first: (b)** | Completes | **Do not unpark** | Completes |
+| 3 | `confirm_paid`, `open_paid` | `captured` | Completes. **If the hold expires first: refund**, ends as refunded | Completes | **Refund**, ends as refunded | Completes |
+| 4 | `open_paid`, `zero_unknown` | `no_operation` | Releases the seats, fails. (a) | Releases the seats, fails. (a) | Fails | **Do not unpark** |
+| 5 | `open_paid`, `zero_promised`, `zero_unknown` | `declined`, `timeout`, `refused_token` | Releases the seats, fails | the same | Fails | **Do not unpark** |
+| 6 | `release_declined`, `release_timeout` or `release_refused_token` | **the same word**: `declined`, `timeout` or `refused_token` | Releases the seats, fails | the same | Fails | **Do not unpark** |
+| 7 | `release_not_attempted` | `no_operation` | Releases the seats, fails | the same | Fails | **Do not unpark** |
+| 8 | `compensate` | `captured`, `refund_bound` | **Refund**, releases the seats, ends as refunded | the same | **Refund**, ends as refunded | **Do not unpark** |
+| 9 | `compensate` | `refunded` | Releases the seats, ends as refunded. No second refund | the same | Ends as refunded | **Do not unpark** |
+| 10 | `compensate` | `declined`, `timeout`, `refused_token` | Releases the seats, fails | the same | Fails | **Do not unpark** |
+
+(a) **Only for `open_paid`:** a repeated checkout before recovery starts on the order can **charge** the buyer. A capture completes the order. A refusal releases the seats, and the order fails.
+If the charge gives no clear answer, recovery asks the provider. It then completes a captured order, or **voids** an authorization. After a void, a cancellation or a refusal, it releases the seats and the order fails.
+If the claim is already `gone`, a repeat stops before the charge.
+
+(b) Nothing was charged. The order parks as `reconciliation_required`, and no later unpark completes it.
+
+- "Completes", "fails" and "ends as refunded" are final. A charge, a refund, a void and a release of the seats cannot be undone.
+- In rows 3 and 5, a repeated checkout makes no new charge: Payments answers from the recorded result. The repeat can only complete the order (row 3), or release the seats and fail it (row 5).
+- A refund and a void are attempts. Payments can refuse one or give no answer. Then the order retries or parks.
+- **A retry does not undo the attempt.** The attempt can already have changed the status, recorded the outcome, refunded the buyer or released the seats. Do step 2 again before another unpark, and before you change anything by hand.
+- After the tenth failed attempt, the order parks with the status that it has then. Some other parks set `reconciliation_required`. An unpark never completes such an order: it only refunds, or releases and fails.
+
+**Known manual cases.** These orders can be correct, but this rule does not permit an unpark. Keep the order parked, and do this first:
+
+- **`STOP: the payment has no result`.** Nobody knows if money moved. Find the payment at the provider: steps 2 to 7 of [the charge-window procedure](#an-order-whose-charge-window-expired) apply at any age.
+  While the order is parked, only a request that is already on its way can still record a result. If a result arrives, do step 2 again.
+- **`STOP: a capture without a result`.** The buyer has probably paid. Open the payment at the provider and make sure that it is captured and not refunded. Then run the claim query of step 2
+  with the same `order_input`. `gone`: the buyer paid for a seat that is gone. `held`: the seat is kept for this order only until `expires_at`. `finalizing` or `confirmed`: the seat is still kept for this order, so do not give it to another buyer.
+  `STOP:`: you know nothing about the seat, so do not tell the buyer that it is kept.
+- **`STOP: a void by recovery or a cancellation at the provider …`.** The outcome `no_side_effect` does not prove that recovery sent a void, and it does not show the payment of today. Get the organizer and the digest of the key
+  (step 2 of [the charge-window procedure](#an-order-whose-charge-window-expired)). In the Payments database, read the payment ([query 2](#payment-operation-of-another-order-tkt-586)) and its compensation records. No row means that no void and no refund was recorded:
+
+  ```sql
+  SELECT kind, status, status IS NULL AS has_no_result FROM payment_compensations
+  WHERE organizer_id = '<organizer-id>' AND encode(sha256(convert_to(source_idempotency_key, 'UTF8')), 'hex') = '<key-sha256>';
+  ```
+
+  Then open the payment at the provider and find out if it is captured or canceled, before you decide about the seat or the money.
+- **`STOP: a payment with a result has a void record`.** Open the payment at the provider and find out if it is captured or canceled, before you decide about the seat or the money.
+- **`STOP: the refund record is not as expected`.** Open the payment at the provider and read its refunds, before you send money again.
+- **`STOP: Payments would change or refuse the stored checkout key`.** The key is empty, is longer than 200 bytes, or starts or ends with whitespace. Payments trims a key, so recovery can act on the payment of another order.
+  Never edit the key. Read it [as hex](#read-a-checkout-key), remove the whitespace at both ends, and run `printf %s '<trimmed-hex>' | xxd -r -p | sha256sum`. Find the owner of the payment with this digest (query 2), and compare it with this order.
+- **`STOP: the reservation is already completed or failed`.** `reservation_status` shows which one. Recovery cannot complete this order any more. Read the history of the reservation and of the order, then reconcile by hand.
+- **`STOP: the claim has another pool or quantity than the reservation`.** Inventory would sell other seats than the order names. Compare the claim with the reservation: the pool with `slot_id`, and the quantity. Do not change one to match the other before you know which one the buyer chose.
+- **A STOP about the nil UUID, the owner of the payment or the currency.** A payment with a missing or another owner has [its own section](#payment-operation-of-another-order-tkt-586). For a nil order, organizer or buyer, or a currency that is not supported,
+  Payments cannot write the fact that finishes the order. Escalate it as a data defect. The supported currencies are in `SupportedCurrencies` (`services/payments/internal/store/store.go`), today only `EUR`. When that set changes, change the first query too.
+- **`STOP: zero total without its order.created fact`.** No record shows that checkout promised this sale. Nothing was charged if there is no payment. Read the claim ([query 3](#payment-operation-of-another-order-tkt-586)). A `held` claim expires and gives its seats back without your help.
+  A `finalizing` or `confirmed` claim contradicts the missing fact, because checkout writes the fact first.
+- **A `release_…` order with another payment case.** Compare the payment with the provider first. If the claim is `finalizing`, it never expires, keeps its seats, and no command releases it (TKT-700).
+- **A `compensate` order with a `confirmed` claim.** The seat is sold, and an unpark can refund it. First find out if the buyer has the ticket.
+
+**Step 5. Unpark, then look.** If more than two minutes passed since `read_at`, run the claim query again. Check that the three results show the same `order_id`, and use this id in `unpark-order`. A park shows in `list-parked` at once.
+A retry does not show there until the tenth failed attempt: the query of the order then says `STOP: the order is not parked` and shows the present `status`, `recovery_attempts` and `last_error_class`.
+
 ### Refused payment token (TKT-661)
 
 The code that reads this outcome, and the test of each reader, are in [ADR-032](../adr/ADR-032-stripe-behind-the-psp-port.md#payment-outcomes-and-their-readers-tkt-717).
@@ -134,6 +388,7 @@ If Inventory answers that the claim is confirmed, the order parks as `reconcilia
 **Before you unpark such an order, use this table.** It also applies after you correct a lookup fault, and to an order
 that parked before Commerce had this state. `list-parked` gives the status and the `terminal_outcome`. Query 1 of
 [the next section](#payment-operation-of-another-order-tkt-586) gives the organizer.
+[The claim rule](#claim-rule-before-an-unpark-tkt-710) must also permit the unpark.
 
 <a name="read-a-checkout-key"></a>
 
@@ -175,8 +430,8 @@ WHERE organizer_id = '<organizer-id>' AND encode(sha256(convert_to(idempotency_k
 
 | Order | Its own operation | Action |
 |---|---|---|
-| `created`, `payment_unknown` or `reconciliation_required`, no `terminal_outcome` | `invalid_instrument` | Run `unpark-order`. Recovery records the outcome, releases the hold and finishes the order. For `reconciliation_required`, do this only with a Commerce build that has TKT-707 and a Payments build that has TKT-661 or later ([how to test](payments.md#deployment-and-rollback-with-refused-payment-tokens-tkt-661)). |
-| `release_pending`, `terminal_outcome=invalid_instrument` | `invalid_instrument` | Run `unpark-order`. Recovery releases the hold and finishes the order. |
+| `created`, `payment_unknown` or `reconciliation_required`, no `terminal_outcome` | `invalid_instrument` | If the claim rule permits it, run `unpark-order`. Recovery records the outcome, releases the hold and finishes the order. For `reconciliation_required`, do this only with a Commerce build that has TKT-707 and a Payments build that has TKT-661 or later ([how to test](payments.md#deployment-and-rollback-with-refused-payment-tokens-tkt-661)). |
+| `release_pending`, `terminal_outcome=invalid_instrument` | `invalid_instrument` | If the claim rule permits it, run `unpark-order`. Recovery releases the hold and finishes the order. |
 | Any other combination | | Do not unpark. Reconcile by hand. |
 
 Three examples of the last row:
@@ -219,11 +474,11 @@ Before you decide anything, read three things:
    FROM orders o JOIN reservations r ON r.id = o.reservation_id WHERE o.id = '<order-id>';
    ```
 
-2. In the Payments database, the owner and the `status` of the operation. First
+2. In the Payments database, the owner, the `status` and the `provider_state` of the operation. First
    [read the digest of the key](#read-a-checkout-key):
 
    ```sql
-   SELECT order_id, status FROM payment_operations
+   SELECT order_id, status, provider_state FROM payment_operations
    WHERE organizer_id = '<organizer-id>' AND encode(sha256(convert_to(idempotency_key, 'UTF8')), 'hex') = '<key-sha256>';
    ```
 
@@ -271,13 +526,15 @@ answer. The order kept its status and parked after ten attempts. One procedure c
 
 1. Deploy the Payments build that sends the owner.
 2. Run `list-parked`. The candidates are the orders whose `last_error` ends with that text.
-3. For each candidate, read its organizer in the Commerce database (query 1 above), and
+3. For each candidate, read its organizer and its hold in the Commerce database (query 1 above), and
    [the digest of its key](#read-a-checkout-key).
-4. Read the owner and the `status` of the operation in the Payments database (query 2 above).
-5. Run `unpark-order` only when that owner is the order's own id **and** the claim checks of this runbook
-   allow it. If the `status` of the operation or the `terminal_outcome` of the order is
-   `invalid_instrument`, [the table for a refused token](#refused-payment-token-tkt-661) must also allow
-   it. A NULL owner, the nil UUID, the id of another order or a missing row needs a manual reconciliation.
+4. Read the owner and the result of the operation in the Payments database (query 2 above), and the claim in the
+   Inventory database (query 3 above).
+5. A NULL owner, the nil UUID, the id of another order or a missing operation row needs a manual reconciliation. If the
+   owner is the order's own id, run `unpark-order` only when
+   [the claim rule before an unpark](#claim-rule-before-an-unpark-tkt-710) permits it. That rule reads the three records
+   again, directly before the unpark. If the `status` of the operation or the `terminal_outcome` of the order is
+   `invalid_instrument`, [the table for a refused token](#refused-payment-token-tkt-661) must also allow it.
 
 #### Deployment and rollback order
 
@@ -406,16 +663,16 @@ result has no age limit. Thus read the operation again before each decision.
    | The row | Meaning | Action |
    |---|---|---|
    | `status` has a value | A result arrived, maybe late | This section does not apply any more. Use the procedure for a result below. |
-   | `status` is NULL, `has_reference` is `t` | A status call reads the payment at Stripe, at any age. It sends no create. | If the order is not parked, wait for recovery. If it is parked, `unpark-order` can help. First read [what it does](#parked-recovery-orders-tkt-146): a `reconciliation_required` order with a capture is refunded. |
-   | `status` is NULL, `has_reference` is `f` | A status call would have to send the create again, so it answers 409 `status replay window expired; manual reconciliation required` | Recovery parks the order. Do not unpark it while the row stays like this: it parks again. Continue with step 5. |
+   | `status` is NULL, `has_reference` is `t` | A status call reads the payment at Stripe, at any age. It sends no create. | If the order is not parked, wait for recovery. If it is parked, do not unpark it: [the claim rule](#claim-rule-before-an-unpark-tkt-710) refuses a payment without a result. Continue with step 5. |
+   | `status` is NULL, `has_reference` is `f` | A status call would have to send the create again. When the limit is past, it answers 409 `status replay window expired; manual reconciliation required`, but a completed refund or void is answered first, at any age. With the fake provider, `PAYMENTS_STATUS_REPLAY_RETENTION=0` means no limit, not a limit of zero. | If the order is not parked, wait for recovery. An order in `created`, `payment_unknown` or `reconciliation_required` needs the status call. A paid `confirmation_pending` order needs it only after Inventory refused the confirmation. When such an order meets the 409, recovery parks it as `reconciliation_required`. If the order is parked, do not unpark it: [the claim rule](#claim-rule-before-an-unpark-tkt-710) refuses it before and after the limit. Continue with step 5. |
 
    **The procedure for a result.** `captured`: read the Commerce order `status` and its parking marker together; the
    marker alone does not tell what recovery does. An order in `created` or `payment_unknown` goes on to confirmation.
    An order in `reconciliation_required` (recovery parked it when the status call answered 409) goes to compensation, and
-   a proven capture is **refunded**, also after `unpark-order` clears the marker. Read
-   [what `unpark-order` does](#parked-recovery-orders-tkt-146) and the compensation precautions there before you choose. `invalid_instrument`: use
+   a proven capture is submitted for a **refund**. `invalid_instrument`: use
    [the table for a refused token](#refused-payment-token-tkt-661). `declined` or `timeout`: no money moved, and recovery
-   releases the hold, after an unpark if the order is parked.
+   releases the hold. If the order is parked, apply [the claim rule](#claim-rule-before-an-unpark-tkt-710) before
+   `unpark-order`, for each of these results.
 
    <a name="find-the-payment-of-an-expired-charge"></a>
 5. Find the payment in the original Stripe account:
