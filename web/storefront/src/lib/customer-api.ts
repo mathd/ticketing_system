@@ -282,9 +282,9 @@ export async function listCustomerOrders(
 
 // --- claiming a past guest order (TKT-223) ---
 
-export type ClaimResult =
-  | { ok: true; orderId: string }
-  | { ok: false; reason: 'refused' | 'unavailable' | 'throttled' };
+export type ClaimRefusal = 'refused' | 'unavailable' | 'throttled';
+
+export type ClaimResult = { ok: true; orderId: string } | { ok: false; reason: ClaimRefusal };
 
 /**
  * Attach a completed guest order to the signed-in customer.

@@ -115,6 +115,7 @@ describe('the claim bridge', () => {
   it.each([
     [404, 'refused'],
     [400, 'refused'],
+    [429, 'throttled'],
     [503, 'unavailable'],
   ])('returns the buyer to the ticket page with %i -> %s', async (status, reason) => {
     upstream = new Response('{"error":"not found"}', { status });

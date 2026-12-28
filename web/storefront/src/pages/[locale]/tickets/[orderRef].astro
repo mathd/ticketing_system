@@ -1,5 +1,6 @@
 ---
 import Layout from '../../../layouts/Layout.astro';
+import { claimRefusalMessage } from '../../../lib/claim-message';
 import { isLocale, UI_STRINGS } from '../../../lib/locales';
 import { SESSION_COOKIE, sessionStore } from '../../../lib/session';
 import { getTicketBundle, ticketsForDisplay } from '../../../lib/ticket-api';
@@ -47,13 +48,7 @@ const VOID_REASON = { exchanged: t.ticketVoidedExchanged, refunded: t.ticketVoid
 // no assertion. The form carries the order reference — which is already in the URL
 // the buyer is looking at — and the locale.
 const signedIn = Boolean(sessionStore.lookup(Astro.cookies.get(SESSION_COOKIE)?.value ?? ''));
-const claimOutcome = Astro.url.searchParams.get('claim');
-const claimMessage =
-  claimOutcome === 'refused'
-    ? t.claimRefused
-    : claimOutcome === 'unavailable'
-      ? t.claimUnavailable
-      : null;
+const claimMessage = claimRefusalMessage(Astro.url.searchParams.get('claim'), locale);
 
 Astro.response.headers.set('Cache-Control', 'no-store');
 ---

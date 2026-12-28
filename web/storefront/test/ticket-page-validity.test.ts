@@ -48,7 +48,7 @@ const bundle = {
   ],
 };
 
-async function renderTicketPage(locale: string, body: unknown) {
+async function renderTicketPage(locale: string, body: unknown, query = '') {
   vi.stubGlobal('fetch', async () =>
     new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } }));
   const { experimental_AstroContainer } = await import('astro/container');
@@ -57,7 +57,11 @@ async function renderTicketPage(locale: string, body: unknown) {
   // modules, and vite resolves this one at run time.
   const page = '../src/pages/[locale]/tickets/[orderRef].astro';
   const mod = await import(/* @vite-ignore */ page);
-  return container.renderToResponse(mod.default, { params: { locale, orderRef: REF }, routeType: 'page' });
+  return container.renderToResponse(mod.default, {
+    params: { locale, orderRef: REF },
+    routeType: 'page',
+    request: new Request(`http://localhost/${locale}/tickets/${REF}${query}`),
+  });
 }
 
 /** The rendered cards, in page order. */
@@ -121,5 +125,24 @@ describe('ticket page renders the Access verdict (TKT-355)', () => {
     const response = await renderTicketPage('en', withoutVerdict);
     expect(response.status).toBe(503);
     expect(await response.text()).not.toContain('<img');
+  }, RENDER_TIMEOUT);
+});
+
+// The claim bridge returns a refused buyer to this page with a flag. Each flag that it can send
+// needs a message, and any other value in the URL must show none.
+describe('the claim refusal on the ticket page', () => {
+  it.each([
+    ['en', 'refused', 'This order could not be added to your account.'],
+    ['en', 'unavailable', 'That could not be done just now. Try again shortly.'],
+    ['en', 'throttled', 'Too many attempts. Wait a minute and try again.'],
+    ['fr', 'throttled', 'Trop de tentatives. Attendez une minute et réessayez.'],
+    ['en', 'toString', null],
+    ['en', 'other', null],
+  ])('%s ?claim=%s', async (locale, flag, message) => {
+    const response = await renderTicketPage(locale, bundle, `?claim=${flag}`);
+    const html = await response.text();
+    expect(response.status).toBe(200);
+    const alert = /<p class="claim claim--error"[^>]*>([\s\S]*?)<\/p>/.exec(html);
+    expect(alert ? decode(alert[1]).trim() : null).toBe(message);
   }, RENDER_TIMEOUT);
 });
