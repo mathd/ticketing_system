@@ -17,10 +17,10 @@ import (
 	"github.com/google/uuid"
 )
 
-// MaxMailAttempts bounds retries before a message is quarantined. Ten, matching
-// MaxOutboxAttempts: with the same exponential backoff that is roughly forty minutes of
-// trying, which outlasts an ordinary provider blip and is well inside ResetTokenTTL —
-// a message that has not left in an hour is delivering a link that has already expired.
+// MaxMailAttempts bounds retries before a message is quarantined, whatever the cause. The
+// backoff of ten attempts adds up to about 13 minutes, which is well inside ResetTokenTTL.
+// The completion outbox has no such limit for an outage (ADR-016): a late ticket is still
+// useful, and a reset link that left after an hour has already expired.
 const MaxMailAttempts = 10
 
 // OutboundMessage is one claimed row. It carries the recipient and the composed body,

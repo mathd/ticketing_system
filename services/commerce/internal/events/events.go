@@ -4,6 +4,7 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -121,6 +122,15 @@ func (p *JetStream) OrderCompleted(ctx context.Context, data OrderCompletedData)
 	return p.PublishRaw(ctx, SubjectOrderCompleted, id, body)
 }
 
+// ErrMessageRejected marks a publish error that belongs to the message and not to the broker: the server or the
+// stream does not accept a payload of this size, or the subject is invalid. Another publish of the same bytes
+// gives the same refusal. Every other error can end when the broker recovers, so it never carries this mark.
+var ErrMessageRejected = errors.New("the broker rejected the message")
+
+func messageRejected(err error) bool {
+	return errors.Is(err, nats.ErrMaxPayload) || errors.Is(err, nats.ErrBadSubject) || errors.Is(err, jetstream.ErrStreamMessageExceedsMaximum)
+}
+
 // PublishRaw transmits an already-serialized envelope verbatim. The outbox drainer
 // uses this so the frozen bytes committed with the order are what reach the broker;
 // re-marshalling here would reintroduce the retry-dependent payload the outbox exists
@@ -129,6 +139,9 @@ func (p *JetStream) OrderCompleted(ctx context.Context, data OrderCompletedData)
 func (p *JetStream) PublishRaw(ctx context.Context, subject string, eventID uuid.UUID, envelope []byte) error {
 	msg := &nats.Msg{Subject: subject, Data: envelope, Header: nats.Header{"Nats-Msg-Id": []string{eventID.String()}}}
 	if _, err := p.js.PublishMsg(ctx, msg); err != nil {
+		if messageRejected(err) {
+			return fmt.Errorf("publish %s: %w: %w", subject, ErrMessageRejected, err)
+		}
 		return fmt.Errorf("publish %s: %w", subject, err)
 	}
 	return nil

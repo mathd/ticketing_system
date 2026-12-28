@@ -1084,6 +1084,9 @@ func TestMetricsIngested(t *testing.T) {
 // would be worthless if it were: scripts/smoke.sh runs `compose down -v` from an EXIT trap
 // AND pre-cleans before `up`, both scoped to this worktree's project, so Prometheus starts
 // every run with no retained series. A match therefore comes from this run's binary.
+//
+// The three completion_outbox names (ADR-016, amendment of 2026-12-28) need the same proof: their unit test
+// also builds its own meter.
 func TestRecoveryParkedGaugesIngested(t *testing.T) {
 	for _, name := range []string{
 		"commerce_recovery_parked",
@@ -1092,6 +1095,9 @@ func TestRecoveryParkedGaugesIngested(t *testing.T) {
 		"commerce_recovery_parked_oldest_age_seconds",
 		"commerce_recovery_eligible_unparked",
 		"commerce_recovery_eligible_unparked_oldest_age_seconds",
+		"commerce_completion_outbox_owed",
+		"commerce_completion_outbox_dead_lettered",
+		"commerce_completion_outbox_oldest_age_seconds",
 	} {
 		retry(t, 60*time.Second, func() error {
 			query := url.QueryEscape(name + `{service_name="commerce"}`)

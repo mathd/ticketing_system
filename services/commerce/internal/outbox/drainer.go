@@ -108,12 +108,13 @@ func (d *Drainer) DrainOnce(ctx context.Context) int {
 		if err := d.publisher.PublishRaw(ctx, m.Subject, m.EventID, m.Envelope); err != nil {
 			// Return the row with the cause recorded and a backoff applied. Marking it
 			// published here would silently drop the ticket.
-			if relErr := store.ReleaseOutbox(ctx, d.db, m.EventID, m.ClaimID, err); relErr != nil {
+			quarantined, relErr := store.ReleaseOutbox(ctx, d.db, m.EventID, m.ClaimID, err)
+			if relErr != nil {
 				d.log.ErrorContext(ctx, "release completion outbox", "event_id", m.EventID, "err", relErr)
 			}
-			if m.Attempts >= store.MaxOutboxAttempts {
-				// Quarantined: it will never be claimed again, so this is the last
-				// notice anyone gets. A paid order is not being issued.
+			if quarantined {
+				// Nothing claims it again until an operator requeues it. A paid order is not
+				// being issued. The dead_lettered gauge keeps this visible.
 				d.log.ErrorContext(ctx, "owed completion event dead-lettered; ticket not issued",
 					"event_id", m.EventID, "order_id", m.OrderID, "attempts", m.Attempts, "err", err)
 			} else {

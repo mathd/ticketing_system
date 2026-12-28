@@ -6,6 +6,7 @@ package store
 // creating an import cycle through recovery.
 var OutboxDBForTest = outboxDB
 var SeedStuckForTest = seedStuck
+var SeedCompletableForTest = seedCompletable
 
 // SeedZeroStuckForTest is seedZeroStuck for external-package tests (TKT-285).
 var SeedZeroStuckForTest = seedZeroStuck

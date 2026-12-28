@@ -333,12 +333,13 @@ func TestCommandRegistryInvokesEveryCommerceCallback(t *testing.T) {
 		unwindExchange: withArgs("unwind-exchange"), recordRefundOutcome: withArgs("record-refund-outcome"),
 		listSettledUnswitchedExchanges: withArgs("list-settled-unswitched-exchanges"),
 		abandonExchange:                withArgs("abandon-exchange"),
+		requeueDeadLetteredEvents:      withoutArgs("requeue-dead-lettered-events"),
 	}
 	registry := commandRegistry(callbacks)
 	names := []string{
 		"migrate", "healthcheck", "enrol-reseller", "revoke-reseller", "list-resellers",
 		"list-parked", "unpark-order", "list-wedged-exchanges", "unwind-exchange", "record-refund-outcome",
-		"list-settled-unswitched-exchanges", "abandon-exchange",
+		"list-settled-unswitched-exchanges", "abandon-exchange", "requeue-dead-lettered-events",
 	}
 	withArgsCommands := map[string]bool{
 		"enrol-reseller": true, "revoke-reseller": true, "list-resellers": true,

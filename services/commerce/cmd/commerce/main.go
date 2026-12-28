@@ -63,9 +63,10 @@ func main() {
 // has stopped claiming (TKT-146 and TKT-255). record-refund-outcome records an operator's
 // outcome for a failed post-purchase refund (TKT-525). list-settled-unswitched-exchanges lists
 // settled exchanges whose ticket switch never happened, and abandon-exchange abandons one whose
-// source Access admitted (TKT-498).
+// source Access admitted (TKT-498). requeue-dead-lettered-events returns quarantined events to the
+// completion outbox.
 type commandCallbacks struct {
-	migrate                                                      func() error
+	migrate, requeueDeadLetteredEvents                           func() error
 	healthcheck                                                  func() int
 	enrolReseller, revokeReseller, listResellers                 func([]string) error
 	listParked, unparkOrder, listWedgedExchanges, unwindExchange func([]string) error
@@ -82,6 +83,7 @@ func productionCommandCallbacks() commandCallbacks {
 		recordRefundOutcome:            recordRefundOutcome,
 		listSettledUnswitchedExchanges: listSettledUnswitchedExchanges,
 		abandonExchange:                abandonExchange,
+		requeueDeadLetteredEvents:      requeueDeadLetteredEvents,
 	}
 }
 
@@ -104,6 +106,7 @@ func commandRegistry(callbacks commandCallbacks) cmdline.Registry {
 		// TKT-498: settled exchanges whose ticket switch never happened.
 		"list-settled-unswitched-exchanges": cmdline.WithArgs(callbacks.listSettledUnswitchedExchanges),
 		"abandon-exchange":                  cmdline.WithArgs(callbacks.abandonExchange),
+		"requeue-dead-lettered-events":      cmdline.WithoutArgs(callbacks.requeueDeadLetteredEvents),
 	}
 }
 
@@ -526,6 +529,9 @@ func run() error {
 			defer cancel()
 			return commercestore.BackfillCompletionOutbox(bctx, db)
 		}, log)
+	if err := drainer.ObserveMetrics(otel.Meter("ticketing/commerce/outbox")); err != nil {
+		log.WarnContext(ctx, "completion outbox metrics unavailable; the drainer still runs", "err", err)
+	}
 	stopDrainer := start(log, "outbox drainer", drainer.Run)
 
 	// The mail drainer (TKT-226 / ADR-050). Commerce's second outbox and the same

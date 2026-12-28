@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"testing"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
+
+	"ticketing/services/commerce/internal/events"
 )
 
 // These tests assert the invariants ADR-016 §Decision 6 claims. Each one fails on the
@@ -246,7 +249,7 @@ func TestStaleClaimantCannotReleaseOrRetireANewerClaim(t *testing.T) {
 	}
 
 	// D1 finally fails and tries to release. It must not clear D2's lease.
-	if err := ReleaseOutbox(ctx, db, d1.EventID, d1.ClaimID, errors.New("stale publish failed")); err != nil {
+	if _, err := ReleaseOutbox(ctx, db, d1.EventID, d1.ClaimID, errors.New("stale publish failed")); err != nil {
 		t.Fatal(err)
 	}
 	var claim uuid.NullUUID
@@ -275,7 +278,7 @@ func TestStaleClaimantCannotReleaseOrRetireANewerClaim(t *testing.T) {
 	}
 }
 
-// A permanently-failing row must not starve newer orders. Claiming is oldest-first, so
+// A message that the broker rejects must not starve newer orders. Claiming is oldest-first, so
 // without backoff + dead-lettering the poison row is re-selected on every pass forever.
 func TestPoisonRowDoesNotStarveNewerEvents(t *testing.T) {
 	db, ctx := outboxDB(t)
@@ -294,8 +297,12 @@ func TestPoisonRowDoesNotStarveNewerEvents(t *testing.T) {
 			if m.OrderID != poison.OrderID {
 				continue
 			}
-			if err := ReleaseOutbox(ctx, db, m.EventID, m.ClaimID, errors.New("poison")); err != nil {
+			quarantined, err := ReleaseOutbox(ctx, db, m.EventID, m.ClaimID, fmt.Errorf("publish: %w", events.ErrMessageRejected))
+			if err != nil {
 				t.Fatal(err)
+			}
+			if want := m.Attempts >= MaxOutboxAttempts; quarantined != want {
+				t.Fatalf("attempt %d: quarantined = %t, want %t", m.Attempts, quarantined, want)
 			}
 		}
 		// Defeat the backoff so the loop can exhaust attempts promptly.
@@ -309,7 +316,7 @@ func TestPoisonRowDoesNotStarveNewerEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !dead.Valid {
-		t.Fatalf("row failing %d times must be dead-lettered, not retried forever", MaxOutboxAttempts)
+		t.Fatalf("a message rejected %d times must be dead-lettered, not retried forever", MaxOutboxAttempts)
 	}
 
 	// A newer order must now drain despite the poison row being older.

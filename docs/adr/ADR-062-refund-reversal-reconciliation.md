@@ -141,6 +141,10 @@ These are commerce's **first** metrics. The MeterProvider has been live since `o
 had ever registered an instrument. Following access's shape, including its rule: *observability, not
 a gate* — a failure to register gauges is logged and the service still refunds.
 
+> **Amended 2026-12-28.** A parked reversal whose tickets did not exist yet is not a permanent refusal. The publication
+> of the order's owed event reopens it with a new budget
+> ([ADR-016](./ADR-016-checkout-recovery-state-machine.md), amendment of 2026-12-28).
+
 **Unparking is not in scope.** An operator path to resolve or unpark is TKT-146, which already owns
 the identical problem for parked recovery orders. Inventing a second one here would guarantee two.
 

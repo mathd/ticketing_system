@@ -37,6 +37,9 @@ that outcome before it releases the hold.
 Amended by **TKT-712** (2026-12-25, in the TKT-661 amendment below) — a provider status answer is evidence only when
 it states its three flags, for every outcome. A missing or null flag is not false.
 
+Amended by the **code review of 2026-12-28** (§Amendment below) — an outage of the broker never ends the retries of
+an owed event. Only a message that the broker rejects is quarantined, and an operator command returns it to the queue.
+
 Amends [ADR-011](./ADR-011-checkout-journal-protocol.md) — its recovery story only; the protocol is
 unchanged. Also **scopes [ADR-003](./ADR-003-append-only-audit-trail.md)'s "inalterable history"**
 wording (§Decision 7): that phrase describes *application-level append-only behaviour*, not a
@@ -1189,6 +1192,61 @@ recovery resumes. The callers of `answerRecovered` after an ambiguous charge kee
   `TestUnresolvedOperationStatusDecisionTable`, `TestTheReconciliationEntryLookupDecidesBeforeStatus` and
   `TestAnUnresolvedStatusAnswerChangesNothing`. For the three stated flags (TKT-712):
   `TestAnIncompleteStatusAnswerChangesNothing`.
+
+## Amendment (2026-12-28, code review) — an outage never ends the retries of an owed event
+
+### The gap
+
+§Decision 6 makes a completed order owe its event. The drainer stopped after ten failed publishes, whatever the
+cause. The backoff adds up to 766 seconds, so a NATS outage of about 13 minutes moved each owed event to
+`dead_lettered_at`. Nothing claimed that row again: the drainer skips it, and the startup backfill skips each
+order that has a row. The buyer had paid and never got a ticket. `order.exchanged` uses the same table, so a
+settled exchange could lose its ticket switch in the same way. No gauge and no command showed or repaired this.
+
+The limit exists because one bad row must not block newer ones. The backoff already does that: a failed row
+leaves the head of the queue and comes back at most once in five minutes.
+
+### Decision
+
+1. **The cause decides, not the count.** `events.PublishRaw` marks an error with `events.ErrMessageRejected` when the
+   message itself is refused: its payload is larger than the server or the stream accepts, or its subject is
+   invalid. Another publish of the frozen bytes gives the same refusal.
+2. **Only a rejected message is quarantined**, when it has had at least `MaxOutboxAttempts` attempts. The counter
+   includes attempts that failed for another reason.
+3. **Every other failure keeps the row in the queue** with the same backoff, at most five minutes, and no limit. This
+   includes a cause that the code does not know. The wrong answer there costs one publish in five minutes. The
+   wrong quarantine costs a paid order its tickets.
+4. `ReleaseOutbox` reports whether its own statement quarantined the row, and the drainer logs that report. This is
+   the rule of the TKT-322 amendment.
+5. **Three gauges** come from one read: `commerce.completion_outbox.owed`,
+   `commerce.completion_outbox.dead_lettered` and `commerce.completion_outbox.oldest_age_seconds`. As for the other
+   gauges ([ADR-065](./ADR-065-parked-recovery-order-observability.md)), there is no alert rule and no threshold,
+   and they do not change readiness. Migration `0030` adds the partial index that this read uses.
+6. `commerce requeue-dead-lettered-events` returns each quarantined row to the queue with a new attempt count and its
+   original bytes. It is the repair for the rows that the old limit quarantined. Access removes duplicates by event id,
+   so the same event issues tickets only once.
+7. **A publication reopens the ticket reversals of its order.** A buyer can be refunded while the event is still owed.
+   Access then has no tickets to void and answers "not yet", until the reversal has no attempts left and is parked
+   ([ADR-062](./ADR-062-refund-reversal-reconciliation.md) §2). The late event then issues valid tickets for a refunded
+   order. So the statement that marks the event as published also gives each completed refund of the order whose tickets
+   are not void a new attempt budget, due now. The drainer and the inline publication of checkout both use it.
+
+### Rejected
+
+- **A larger attempt limit.** It moves the same loss to a longer outage.
+- **No quarantine.** A rejected message can never go out. The dead-lettered gauge is the signal that a person must act.
+- **An automatic requeue at startup.** A rejected row would then return at each boot, and nobody would look at the cause.
+
+### What it does not claim
+
+- No reversal of a comped order. A staff void that finished before the tickets existed has no worker: a person must send
+  it again. The runbook has the query.
+- No order between the ticket issue and the reversal. The tickets of a refunded order can be valid for the time that the
+  reversal worker needs, as for each refund that arrives before the issue.
+- No deadline. After an outage, an event waits at most five minutes for its next attempt, and then for its place in the
+  queue.
+- The mail outbox keeps its limit ([ADR-050](./ADR-050-transactional-mail-and-password-recovery.md)): a late reset
+  link has already expired.
 
 ## References
 

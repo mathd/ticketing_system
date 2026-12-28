@@ -491,6 +491,67 @@ parked order on its own.
 within a week). They never unpark anything, and they cannot tell you *which* order — that is still
 `list-parked`, and unparking still calls for reading `last_error` first.
 
+## Paid order without tickets: owed completion events
+
+A completed order owes one event to NATS, and Access issues the tickets from it. A settled exchange owes one too, for its
+ticket switch. Commerce keeps the event in `completion_outbox` until NATS accepts it
+([ADR-016](../adr/ADR-016-checkout-recovery-state-machine.md), amendment of 2026-12-28).
+
+| Gauge | Reports |
+|---|---|
+| `commerce.completion_outbox.owed` | Events that Commerce still retries. |
+| `commerce.completion_outbox.dead_lettered` | Events that NATS rejected and that nothing retries. |
+| `commerce.completion_outbox.oldest_age_seconds` | Age of the oldest event of both groups. |
+
+**`owed` stays above zero and the age grows:** NATS does not accept events. Repair NATS or its credentials
+([NATS runbook](nats.md)). Then do nothing: each event goes out within five minutes, plus its time in the queue. An outage
+never moves an event to the dead letters.
+
+**`dead_lettered` is above zero:** a person must act. Read the cause first:
+
+```bash
+compose exec -T postgres psql -U postgres -d commerce -c \
+  "SELECT event_id, order_id, subject, attempts, dead_lettered_at, last_error
+   FROM completion_outbox WHERE published_at IS NULL AND dead_lettered_at IS NOT NULL ORDER BY created_at"
+```
+
+- `last_error` contains `the broker rejected the message`: the payload is too large for the server or the stream, or the
+  subject is invalid. Correct that limit or the code first. If you do not, the event returns to the dead letters.
+- Any other cause: a build from before 2026-12-28 stopped after ten attempts, for example in an outage of about 13
+  minutes. The event is good.
+
+Then return the events to the queue. The command takes every dead-lettered event, and the running service publishes the
+original bytes:
+
+```bash
+docker compose exec commerce /app requeue-dead-lettered-events
+# event=9aab… order=1111… subject=platform.commerce.order.completed last_error=publish …: nats: timeout
+```
+
+It is safe to repeat. A second run finds nothing, and Access issues tickets only once for the same event.
+
+**Run the command one time after the first deployment of this version**, and again after each rollback past it and new
+deployment: an older build stops after ten attempts. It repairs the paid orders that the old limit left without tickets.
+Tell the owner first if the list has events of past performances, because their buyers then get tickets that they can no
+longer use.
+
+**An order that was refunded in the meantime needs no action.** The publication of the event starts the reversal of its
+refund again, and the reversal worker voids the new tickets. Confirm that
+`commerce.refund.reversal.parked` goes down.
+
+**A comped order that staff voided in the meantime needs a person.** No worker repeats a void, so its new tickets are
+valid. After each outage and each requeue, list these voids:
+
+```bash
+compose exec -T postgres psql -U postgres -d commerce -c \
+  "SELECT v.organizer_id, v.order_id, v.created_at, v.actor FROM order_voids v
+   JOIN completion_outbox x ON x.order_id = v.order_id
+   WHERE v.tickets_voided_at IS NULL AND x.published_at IS NOT NULL ORDER BY v.created_at"
+```
+
+Send the void of each listed order again to its endpoint, `POST /internal/orders/{id}/voids` of Commerce, with the staff
+credential. The back office has no form for it. The call continues the first void and does not make a second one.
+
 ## Refund reversal reconciliation
 
 A refund has two obligations beyond the money: the tickets must be **voided** and the seat's

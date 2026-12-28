@@ -55,9 +55,9 @@ type OutboxMessage struct {
 	ClaimID  uuid.UUID
 }
 
-// MaxOutboxAttempts bounds retries before a row is quarantined. Claiming is
-// oldest-first, so an unbounded retry of a permanently-failing row would starve every
-// newer order behind it.
+// MaxOutboxAttempts is the number of attempts after which a message that the broker REJECTS is
+// quarantined. It does not limit any other failure: an outage of the broker must not end the retries of a
+// paid order's event (ADR-016, amendment of 2026-12-28).
 const MaxOutboxAttempts = 10
 
 // completionEnvelope builds the canonical ADR-009 envelope for a completed order.
@@ -290,14 +290,37 @@ func ClaimOutbox(ctx context.Context, db OutboxDB, limit int, lease time.Duratio
 // a row another drainer has since claimed, or it would mask a publication that never
 // happened. Returns false when the claim was lost.
 func MarkPublished(ctx context.Context, db OutboxDB, eventID, claimID uuid.UUID) (bool, error) {
-	result, err := db.ExecContext(ctx, `
-		UPDATE completion_outbox SET published_at=now(),lease_until=NULL,claim_id=NULL,last_error=NULL
-		WHERE event_id=$1 AND claim_id=$2 AND published_at IS NULL`, eventID, claimID)
+	return retireEvent(ctx, db, `event_id=$1 AND claim_id=$2 AND published_at IS NULL`, eventID, claimID)
+}
+
+// retireEvent marks the event that the predicate selects as published. The predicate is a constant of this
+// file. It reports whether it retired one.
+//
+// The same statement reopens the ticket reversals of the order. A refund can complete while the event is
+// still owed. Access then has no tickets to void and answers "not yet" until the reversal has no attempts
+// left and is parked. This event issues those tickets now, so the reversal gets a new budget, or a refunded
+// buyer keeps valid tickets (ADR-016, amendment of 2026-12-28).
+func retireEvent(ctx context.Context, db OutboxDB, predicate string, args ...any) (bool, error) {
+	rows, err := db.QueryContext(ctx, `
+		WITH retired AS (
+			UPDATE completion_outbox SET published_at=now(),lease_until=NULL,claim_id=NULL,last_error=NULL
+			WHERE `+predicate+` RETURNING order_id
+		), reopened AS (
+			UPDATE order_refunds rf SET reversal_parked_at=NULL,reversal_attempts=0,reversal_next_attempt_at=now()
+			FROM retired WHERE rf.order_id=retired.order_id AND rf.status='completed' AND rf.tickets_voided_at IS NULL
+		)
+		SELECT count(*) FROM retired`, args...)
 	if err != nil {
 		return false, err
 	}
-	n, err := result.RowsAffected()
-	return n == 1, err
+	defer func() { _ = rows.Close() }()
+	var retired int
+	for rows.Next() {
+		if err := rows.Scan(&retired); err != nil {
+			return false, err
+		}
+	}
+	return retired == 1, rows.Err()
 }
 
 // FrozenEnvelope returns an order's committed envelope bytes, or ok=false if the event
@@ -328,33 +351,43 @@ func FrozenEnvelope(ctx context.Context, db OutboxDB, orderID uuid.UUID) (uuid.U
 // it only retires a row nobody currently holds: a leased row belongs to a drainer that
 // is publishing it, and letting the request path retire that would mask its outcome.
 func MarkPublishedByOrder(ctx context.Context, db OutboxDB, orderID uuid.UUID) error {
-	_, err := db.ExecContext(ctx, `
-		UPDATE completion_outbox SET published_at=now(),lease_until=NULL,claim_id=NULL,last_error=NULL
-		WHERE order_id=$1 AND published_at IS NULL AND (lease_until IS NULL OR lease_until<=now())`, orderID)
+	_, err := retireEvent(ctx, db, `order_id=$1 AND published_at IS NULL AND (lease_until IS NULL OR lease_until<=now())`, orderID)
 	return err
 }
 
-// ReleaseOutbox returns a message to the claimable set after a failed publish, backing
-// off before it may be retried and quarantining it once attempts are exhausted.
+// ReleaseOutbox returns a message to the claimable set after a failed publish, with a backoff. It
+// quarantines the row only when the broker rejected the message itself (events.ErrMessageRejected) and the
+// attempts are used up. It reports whether this statement quarantined the row.
 //
 // Conditional on claim_id for the same reason as MarkPublished: a stale claimant must
 // not clear the lease of the drainer that superseded it, which would let a third
 // drainer publish concurrently with the second.
 //
-// The backoff is what keeps a poison row from starving the queue: claiming is
+// The backoff is what keeps a failing row from starving the queue: claiming is
 // oldest-first, so an immediately-retryable failure at the head is re-selected every
-// pass forever. After MaxOutboxAttempts the row is dead-lettered — permanently
-// excluded from claiming, still visible to an operator via last_error.
-func ReleaseOutbox(ctx context.Context, db OutboxDB, eventID, claimID uuid.UUID, cause error) error {
-	_, err := db.ExecContext(ctx, `
+// pass forever. So a row whose cause can end is retried without a limit, at most once in 5 minutes. A
+// quarantined row is excluded from claiming until RequeueDeadLettered, and last_error keeps the cause.
+func ReleaseOutbox(ctx context.Context, db OutboxDB, eventID, claimID uuid.UUID, cause error) (bool, error) {
+	rows, err := db.QueryContext(ctx, `
 		UPDATE completion_outbox
 		SET lease_until=NULL,
 		    claim_id=NULL,
 		    last_error=$3,
 		    -- Exponential, capped: 2^attempts seconds up to 5 minutes.
 		    next_attempt_at=now() + least(make_interval(secs => power(2, least(attempts, 8))::double precision), interval '5 minutes'),
-		    dead_lettered_at=CASE WHEN attempts>=$4 THEN now() ELSE NULL END
-		WHERE event_id=$1 AND claim_id=$2 AND published_at IS NULL`,
-		eventID, claimID, cause.Error(), MaxOutboxAttempts)
-	return err
+		    dead_lettered_at=CASE WHEN $5 AND attempts>=$4 THEN now() ELSE NULL END
+		WHERE event_id=$1 AND claim_id=$2 AND published_at IS NULL
+		RETURNING dead_lettered_at IS NOT NULL`,
+		eventID, claimID, cause.Error(), MaxOutboxAttempts, errors.Is(cause, events.ErrMessageRejected))
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+	var quarantined bool
+	for rows.Next() {
+		if err := rows.Scan(&quarantined); err != nil {
+			return false, err
+		}
+	}
+	return quarantined, rows.Err()
 }
