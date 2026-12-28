@@ -1122,3 +1122,20 @@ func TestWrappedChannelRevisionMismatchMapsToTheCodedConflict(t *testing.T) {
 		t.Fatalf("wrapped mismatch body = %s, want code channel_revision_mismatch", rec.Body.String())
 	}
 }
+
+type sqlStateError string
+
+func (e sqlStateError) Error() string    { return "ERROR: SQLSTATE " + string(e) }
+func (e sqlStateError) SQLState() string { return string(e) }
+
+// A NUL character in a text field is the caller's mistake. An unknown database error stays a 500.
+func TestTextThatTheDatabaseCannotStoreIsABadRequest(t *testing.T) {
+	for state, want := range map[string]int{"22021": http.StatusBadRequest, "22P05": http.StatusBadRequest, "53300": http.StatusInternalServerError} {
+		srv := NewServer(newFakeStore(), &fakePublisher{}, slog.New(slog.NewTextHandler(io.Discard, nil)), testInternalToken, testStaffWriteToken)
+		rec := httptest.NewRecorder()
+		srv.writeStoreError(rec, httptest.NewRequest(http.MethodPost, "/venues", nil), fmt.Errorf("insert venue: %w", sqlStateError(state)))
+		if rec.Code != want {
+			t.Errorf("SQLSTATE %s = %d, want %d: %s", state, rec.Code, want, rec.Body.String())
+		}
+	}
+}

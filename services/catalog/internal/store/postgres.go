@@ -60,6 +60,15 @@ func isUniqueViolation(err error) bool {
 	return errors.As(err, &c) && c.SQLState() == "23505"
 }
 
+// IsUnstorableText reports that PostgreSQL refused the text of a value. JSON can carry a NUL character, but a text
+// column (22021) and a jsonb column (22P05) cannot. 22021 is also the answer to a query value that is not UTF-8. Any text field of a request can be the cause, so the
+// API maps the refusal in one place instead of checking each field.
+func IsUnstorableText(err error) bool {
+	type coder interface{ SQLState() string }
+	var c coder
+	return errors.As(err, &c) && (c.SQLState() == "22021" || c.SQLState() == "22P05")
+}
+
 func (p *Postgres) CreateVenue(ctx context.Context, in VenueInput) (Venue, error) {
 	v := Venue{OrganizerID: in.OrganizerID, Name: in.Name, GACapacity: in.GACapacity}
 	err := p.db.QueryRowContext(ctx,

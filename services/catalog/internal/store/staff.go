@@ -194,7 +194,8 @@ func (p *Postgres) lookupStaffCredential(ctx context.Context, identifierKey stri
 		  FROM staff_accounts
 		 WHERE identifier_key = $1`, identifierKey).
 		Scan(&c.Account.ID, &c.Account.OrganizerID, &c.Account.Identifier, &c.Account.Role, &c.PasswordHash)
-	if errors.Is(err, sql.ErrNoRows) {
+	// An identifier that the database cannot store has no account, so it is a wrong credential like any other.
+	if errors.Is(err, sql.ErrNoRows) || IsUnstorableText(err) {
 		return staffCredential{}, ErrNotFound
 	}
 	if err != nil {

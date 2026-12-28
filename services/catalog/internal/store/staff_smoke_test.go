@@ -45,6 +45,9 @@ func TestStaffAccountRoundTripAuthenticates(t *testing.T) {
 	if _, err := st.AuthenticateStaff(ctx, "ada@example.test", "wrong"); !errors.Is(err, ErrStaffCredentialsInvalid) {
 		t.Fatalf("wrong password: want ErrStaffCredentialsInvalid, got %v", err)
 	}
+	if _, err := st.AuthenticateStaff(ctx, "ada\x00@example.test", "correct horse"); !errors.Is(err, ErrStaffCredentialsInvalid) {
+		t.Errorf("an identifier with a NUL character: err = %v, want ErrStaffCredentialsInvalid", err)
+	}
 	if _, err := st.AuthenticateStaff(ctx, "nobody@example.test", "correct horse"); !errors.Is(err, ErrStaffCredentialsInvalid) {
 		t.Fatalf("unknown identifier: want ErrStaffCredentialsInvalid, got %v", err)
 	}

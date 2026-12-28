@@ -720,6 +720,8 @@ func (s *Server) writeStoreError(w http.ResponseWriter, r *http.Request, err err
 		// identity is absent from the current published version. A conflict against
 		// that version, not a missing resource — and never a 500.
 		writeJSON(w, http.StatusConflict, Error{Error: "seat identity is not present in the current published version"})
+	case store.IsUnstorableText(err):
+		writeJSON(w, http.StatusBadRequest, Error{Error: "the request has text that cannot be stored, for example a NUL character"})
 	default:
 		s.log.ErrorContext(r.Context(), "store error", "err", err)
 		writeJSON(w, http.StatusInternalServerError, Error{Error: "internal error"})
