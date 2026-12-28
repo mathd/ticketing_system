@@ -60,11 +60,12 @@ var (
 	// So the marker exists rather than the argument: a settlement that has passed finalize
 	// says so durably, and the unwind refuses while it is outstanding.
 	ErrExchangeSettling = errors.New("a settlement is in flight for this exchange")
-	// ErrExchangeUnwound reports a settlement whose exchange was unwound underneath it.
+	// ErrExchangeUnwound reports an exchange that an operator unwound: a settlement whose exchange was
+	// unwound underneath it, or a request that sends the key of an unwound exchange again.
 	// Returned by CompleteExchangeSettlement instead of the silent no-op a missing row used
 	// to mean, because since this ticket a missing row is reachable and means something
 	// specific — see that function.
-	ErrExchangeUnwound = errors.New("exchange was unwound while its settlement was in flight")
+	ErrExchangeUnwound = errors.New("the exchange was unwound by an operator")
 )
 
 // WedgedExchange is one unsettled exchange as an operator needs to read it.
@@ -94,6 +95,9 @@ type WedgedExchange struct {
 	// and an even exchange calls nobody. Valid only when BasisRecorded.
 	DeltaAmount int64
 	TargetTotal int64
+	// ChargeAttempt is part of the key of an upgrade's charge. Earlier attempts were refused, so
+	// only this one can have moved money.
+	ChargeAttempt int32
 	// PaymentSourceKey is the SOURCE order's checkout idempotency key. A downgrade's refund
 	// leg is addressed by it together with the derived refund key, so the listing carries it
 	// rather than making every caller re-join to `orders`.
@@ -129,7 +133,7 @@ func ListWedgedExchanges(ctx context.Context, db *sql.DB) ([]WedgedExchange, err
 		SELECT x.organizer_id, x.id, x.source_order_id, x.idempotency_key, x.actor, x.reason,
 		       x.currency, x.quantity, x.source_total, x.created_at,
 		       x.basis_at, x.target_hold_id, x.delta_amount, x.target_total, o.idempotency_key,
-		       x.settling_at
+		       x.settling_at, x.charge_attempt
 		FROM order_exchanges x
 		JOIN orders o ON o.id = x.source_order_id
 		WHERE x.settled_at IS NULL
@@ -147,7 +151,7 @@ func ListWedgedExchanges(ctx context.Context, db *sql.DB) ([]WedgedExchange, err
 		var delta, target sql.NullInt64
 		if err := rows.Scan(&w.OrganizerID, &w.ID, &w.SourceOrderID, &w.IdempotencyKey, &w.Actor,
 			&w.Reason, &w.Currency, &w.Quantity, &w.SourceTotal, &w.CreatedAt,
-			&basisAt, &hold, &delta, &target, &w.PaymentSourceKey, &settlingAt); err != nil {
+			&basisAt, &hold, &delta, &target, &w.PaymentSourceKey, &settlingAt, &w.ChargeAttempt); err != nil {
 			return nil, fmt.Errorf("scan wedged exchange: %w", err)
 		}
 		w.BasisRecorded = basisAt.Valid
@@ -176,13 +180,13 @@ func LoadWedgedExchange(ctx context.Context, db *sql.DB, org, exchangeID uuid.UU
 		SELECT x.organizer_id, x.id, x.source_order_id, x.idempotency_key, x.actor, x.reason,
 		       x.currency, x.quantity, x.source_total, x.created_at,
 		       x.basis_at, x.target_hold_id, x.delta_amount, x.target_total, o.idempotency_key,
-		       x.settled_at, x.settling_at
+		       x.settled_at, x.settling_at, x.charge_attempt
 		FROM order_exchanges x
 		JOIN orders o ON o.id = x.source_order_id
 		WHERE x.organizer_id=$1 AND x.id=$2`, org, exchangeID).
 		Scan(&w.OrganizerID, &w.ID, &w.SourceOrderID, &w.IdempotencyKey, &w.Actor, &w.Reason,
 			&w.Currency, &w.Quantity, &w.SourceTotal, &w.CreatedAt,
-			&basisAt, &hold, &delta, &target, &w.PaymentSourceKey, &settledAt, &settlingAt)
+			&basisAt, &hold, &delta, &target, &w.PaymentSourceKey, &settledAt, &settlingAt, &w.ChargeAttempt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return WedgedExchange{}, fmt.Errorf("%w: %s", ErrExchangeNotFound, exchangeID)
 	}
@@ -230,6 +234,51 @@ func MarkExchangeSettling(ctx context.Context, db *sql.DB, org, exchangeID uuid.
 		return fmt.Errorf("%w: %s", ErrExchangeUnwound, exchangeID)
 	}
 	return nil
+}
+
+// AdvanceExchangeCharge starts the attempt after a refused one and returns the current attempt of the exchange. The caller
+// must have proof from Payments that the charge of `refused` has a final refusal. When another request already advanced,
+// it changes nothing and returns that request's attempt, so two requests that saw one refusal share the next key and
+// Payments lets one of them charge.
+func AdvanceExchangeCharge(ctx context.Context, db *sql.DB, org, exchangeID uuid.UUID, refused int32) (int32, error) {
+	var current int32
+	err := db.QueryRowContext(ctx, `
+		UPDATE order_exchanges SET charge_attempt=charge_attempt+1
+		WHERE organizer_id=$1 AND id=$2 AND charge_attempt=$3 AND settled_at IS NULL
+		RETURNING charge_attempt`, org, exchangeID, refused).Scan(&current)
+	if err == nil {
+		return current, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("advance the charge of exchange %s: %w", exchangeID, err)
+	}
+	err = db.QueryRowContext(ctx, `SELECT charge_attempt FROM order_exchanges WHERE organizer_id=$1 AND id=$2`,
+		org, exchangeID).Scan(&current)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, fmt.Errorf("%w: %s", ErrExchangeUnwound, exchangeID)
+	case err != nil:
+		return 0, fmt.Errorf("read the charge attempt of exchange %s: %w", exchangeID, err)
+	case current <= refused:
+		return 0, fmt.Errorf("exchange %s settled on attempt %d, which Payments reports as refused", exchangeID, current)
+	}
+	return current, nil
+}
+
+// UnwoundTargetHold returns the target hold of an exchange that an operator already unwound, or uuid.Nil when it had
+// none. ErrExchangeNotFound means that there is no record of an unwind.
+func UnwoundTargetHold(ctx context.Context, db *sql.DB, org, exchangeID uuid.UUID) (uuid.UUID, error) {
+	var hold uuid.NullUUID
+	err := db.QueryRowContext(ctx, `
+		SELECT pre_target_hold_id FROM order_exchange_unwinds
+		WHERE organizer_id=$1 AND exchange_id=$2 ORDER BY unwound_at DESC LIMIT 1`, org, exchangeID).Scan(&hold)
+	if errors.Is(err, sql.ErrNoRows) {
+		return uuid.Nil, fmt.Errorf("%w: %s", ErrExchangeNotFound, exchangeID)
+	}
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("read the unwind of exchange %s: %w", exchangeID, err)
+	}
+	return hold.UUID, nil
 }
 
 // SettlingGraceWindow bounds how long a settlement-in-flight marker VETOES an unwind
@@ -348,14 +397,16 @@ func UnwindWedgedExchange(ctx context.Context, db *sql.DB, org, exchangeID uuid.
 	// `ErrExchangeUnwindConflict` — "the row changed under a lock" — for a row that never
 	// changed. One clock, and it is the one the write uses.
 	var settlingFresh bool
+	var chargeAttempt int32
 	if err := tx.QueryRowContext(ctx, `
 		SELECT settled_at, basis_at, greatest(settling_at, settling_attempted_at), target_hold_id, delta_amount, target_total,
 		       idempotency_key, actor, currency, source_total,
-		       COALESCE(greatest(settling_at, settling_attempted_at) > now() - $3::interval, false)
+		       COALESCE(greatest(settling_at, settling_attempted_at) > now() - $3::interval, false),
+		       charge_attempt
 		FROM order_exchanges WHERE organizer_id=$1 AND id=$2`,
 		org, exchangeID, SettlingGraceWindow.String()).
 		Scan(&settledAt, &basisAt, &settlingAt, &hold, &delta, &target,
-			&idempotencyKey, &actor, &currency, &sourceTotal, &settlingFresh); err != nil {
+			&idempotencyKey, &actor, &currency, &sourceTotal, &settlingFresh, &chargeAttempt); err != nil {
 		return fmt.Errorf("read exchange %s: %w", exchangeID, err)
 	}
 	if settledAt.Valid {
@@ -389,10 +440,10 @@ func UnwindWedgedExchange(ctx context.Context, db *sql.DB, org, exchangeID uuid.
 		INSERT INTO order_exchange_unwinds
 		  (id, organizer_id, exchange_id, source_order_id, reason, idempotency_key, actor,
 		   pre_delta_amount, pre_target_total, pre_source_total, currency,
-		   pre_basis_recorded, pre_target_hold_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+		   pre_basis_recorded, pre_target_hold_id, pre_charge_attempt)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
 		uuid.New(), org, exchangeID, sourceOrder, reason, idempotencyKey, actor,
-		delta, target, sourceTotal, currency, basisAt.Valid, hold); err != nil {
+		delta, target, sourceTotal, currency, basisAt.Valid, hold, chargeAttempt); err != nil {
 		return fmt.Errorf("record unwind of %s: %w", exchangeID, err)
 	}
 

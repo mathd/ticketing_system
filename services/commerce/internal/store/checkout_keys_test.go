@@ -14,7 +14,8 @@ func TestReservedCheckoutKeysCoverEveryMintedKey(t *testing.T) {
 	organizer := uuid.MustParse("33333333-3333-3333-3333-333333333333")
 	reseller := uuid.MustParse("44444444-4444-4444-4444-444444444444")
 	for _, tc := range []struct{ name, got, want string }{
-		{"exchange charge key", ExchangeChargeKey(exchange), "exchange-charge:22222222-2222-2222-2222-222222222222"},
+		{"exchange charge key", ExchangeChargeKey(exchange, 0), "exchange-charge:22222222-2222-2222-2222-222222222222"},
+		{"exchange charge key of the second attempt", ExchangeChargeKey(exchange, 1), "exchange-charge:22222222-2222-2222-2222-222222222222:1"},
 		{"replacement order key", ReplacementOrderKey(exchange), "exchange:22222222-2222-2222-2222-222222222222"},
 		{"partner order key", PartnerOrderKey(organizer, reseller, "abc"),
 			"partner:33333333-3333-3333-3333-333333333333:44444444-4444-4444-4444-444444444444:" +

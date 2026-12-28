@@ -1,6 +1,9 @@
 package peerevidence
 
-import "testing"
+import (
+	"net/http"
+	"testing"
+)
 
 // Each refused row changes one property of the accepted body.
 func TestChargeRefusal(t *testing.T) {
@@ -84,6 +87,36 @@ func TestChargeCapture(t *testing.T) {
 	} {
 		if got := IsChargeCapture([]byte(tc.body)); got != tc.want {
 			t.Errorf("%s: capture = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Each refused row changes the status, the body or their pair. A wrong refusal lets a second charge start.
+func TestRefusedCharge(t *testing.T) {
+	const (
+		rest  = `"payment_id":"7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11","sequence":7,"replay":false}`
+		token = `{"error":"invalid payment token","code":"invalid_payment_token"}`
+	)
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"declined", http.StatusPaymentRequired, `{"status":"declined",` + rest, "declined"},
+		{"timeout", http.StatusRequestTimeout, `{"status":"timeout",` + rest, "timeout"},
+		{"refused token", http.StatusBadRequest, token, "invalid_instrument"},
+		{"captured with a 402", http.StatusPaymentRequired, `{"status":"captured",` + rest, ""},
+		{"timeout with a 402", http.StatusPaymentRequired, `{"status":"timeout",` + rest, ""},
+		{"declined with a 408", http.StatusRequestTimeout, `{"status":"declined",` + rest, ""},
+		{"declined with a 200", http.StatusOK, `{"status":"declined",` + rest, ""},
+		{"refused token with a 409", http.StatusConflict, token, ""},
+		{"a 402 without a result", http.StatusPaymentRequired, `{"status":"declined"}`, ""},
+		{"a 408 of a proxy", http.StatusRequestTimeout, `timeout`, ""},
+		{"a 400 without a code", http.StatusBadRequest, `{"error":"invalid charge"}`, ""},
+	} {
+		if got := RefusedCharge(tc.status, []byte(tc.body)); got != tc.want {
+			t.Errorf("%s: refusal = %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }

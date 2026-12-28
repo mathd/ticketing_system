@@ -94,6 +94,9 @@ type Exchange struct {
 	TargetTotal      int64
 	DeltaAmount      int64
 	Currency         string
+	// ChargeAttempt is the attempt whose Payments key can hold the upgrade's money (ExchangeChargeKey). Every
+	// earlier attempt was refused.
+	ChargeAttempt int32
 	// Settled is the money half: the delta moved (or was zero) and the replacement order
 	// exists. TicketsExchanged is TKT-166's half. Settled && !TicketsExchanged is
 	// `switch_pending` — the state TKT-158 deliberately ended in.
@@ -264,6 +267,10 @@ func BindOrderExchange(ctx context.Context, db *sql.DB, in ExchangeRequest) (Exc
 		return out, tx.Commit()
 	}
 
+	// Under the order lock that the unwind takes, so an unwind that commits first is visible here.
+	if err := refuseUnwoundExchange(ctx, tx, in.OrganizerID, id); err != nil {
+		return Exchange{}, err
+	}
 	if status != "completed" {
 		return Exchange{}, ErrOrderNotExchangeable
 	}
@@ -312,6 +319,21 @@ func BindOrderExchange(ctx context.Context, db *sql.DB, in ExchangeRequest) (Exc
 	return out, tx.Commit()
 }
 
+// refuseUnwoundExchange returns ErrExchangeUnwound for an exchange id that an operator unwound. The id comes from the
+// idempotency key, so without this rule the same key would create the same exchange again, with the hold that the unwind
+// released or still has to release. That exchange could never settle, or it could lose the hold after the buyer paid.
+func refuseUnwoundExchange(ctx context.Context, q rowQuerier, org, id uuid.UUID) error {
+	var unwound bool
+	if err := q.QueryRowContext(ctx, `
+		SELECT EXISTS(SELECT 1 FROM order_exchange_unwinds WHERE organizer_id=$1 AND exchange_id=$2)`, org, id).Scan(&unwound); err != nil {
+		return err
+	}
+	if unwound {
+		return fmt.Errorf("%w: %s", ErrExchangeUnwound, id)
+	}
+	return nil
+}
+
 func exchangeFingerprint(in ExchangeRequest) string {
 	sum := sha256.Sum256([]byte(in.SourceOrderID.String() + "\x00" + in.TargetTicketTypeID.String() + "\x00" + in.Actor + "\x00" + in.Reason))
 	return hex.EncodeToString(sum[:])
@@ -334,12 +356,12 @@ func lookupExchange(ctx context.Context, q rowQuerier, org, id uuid.UUID) (store
 		SELECT id,source_order_id,replacement_order_id,target_ticket_type_id,request_fingerprint,quantity,
 		       source_total,source_gross_total,target_total,delta_amount,currency,created_at,settled_at,tickets_exchanged_at,capacity_returned_at,
 		       target_hold_id,replacement_reservation_id,basis_at,target_unit_amount,target_slot_id,target_price_snapshot,settling_at,
-		       abandoned_at
+		       abandoned_at,charge_attempt
 		FROM order_exchanges WHERE organizer_id=$1 AND id=$2`, org, id).
 		Scan(&s.exchange.ID, &s.exchange.SourceOrderID, &replacement, &s.exchange.TargetTicketTypeID,
 			&s.fingerprint, &s.exchange.Quantity, &s.exchange.SourceTotal, &s.exchange.SourceGrossTotal, &target, &delta,
 			&s.exchange.Currency, &createdAt, &settled, &switched, &returned, &targetHold, &replacementReservation, &basis,
-			&targetUnit, &targetSlot, &s.exchange.TargetPriceSnapshot, &settling, &abandoned)
+			&targetUnit, &targetSlot, &s.exchange.TargetPriceSnapshot, &settling, &abandoned, &s.exchange.ChargeAttempt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return storedExchange{}, false, nil
 	}
@@ -494,8 +516,12 @@ type ExchangeBasis struct {
 // different one did (ai-review pass 3). A key names one request or it names nothing.
 func LookupExchangeFor(ctx context.Context, db *sql.DB, in ExchangeRequest) (Exchange, bool, error) {
 	stored, found, err := lookupExchange(ctx, db, in.OrganizerID, ExchangeID(in.OrganizerID, in.IdempotencyKey))
-	if err != nil || !found {
-		return Exchange{}, found, err
+	if err != nil {
+		return Exchange{}, false, err
+	}
+	if !found {
+		// Before the caller takes a target hold: inventory would replay the released one.
+		return Exchange{}, false, refuseUnwoundExchange(ctx, db, in.OrganizerID, ExchangeID(in.OrganizerID, in.IdempotencyKey))
 	}
 	if stored.fingerprint != exchangeFingerprint(in) {
 		return Exchange{}, false, ErrExchangeConflict

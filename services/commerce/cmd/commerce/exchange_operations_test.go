@@ -134,6 +134,8 @@ func TestUnwindExchangeRefusesInvalidConfiguration(t *testing.T) {
 		{"PAYMENTS_URL with a query", "PAYMENTS_URL", "http://payments:8080?x=1", unusablePaymentsURLError},
 		{"PAYMENTS_URL with a bare fragment delimiter", "PAYMENTS_URL", "http://payments:8080#", unusablePaymentsURLError},
 		{"PAYMENTS_URL without a host name", "PAYMENTS_URL", "http://:8080", unusablePaymentsURLError},
+		{"INVENTORY_URL empty", "INVENTORY_URL", "", "INVENTORY_URL is required"},
+		{"INTERNAL_SERVICE_TOKEN unset", "INTERNAL_SERVICE_TOKEN", "", "INTERNAL_SERVICE_TOKEN required: no default is shipped, run `make up` once to generate a local credential"},
 		{"DATABASE_URL empty", "DATABASE_URL", "", "DATABASE_URL is required: an empty value would select the shell's PostgreSQL defaults"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

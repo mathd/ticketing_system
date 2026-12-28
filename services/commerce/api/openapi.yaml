@@ -511,6 +511,7 @@ paths:
         # recoverable by retrying. The handler has written it since TKT-158; only the
         # contract was missing, so nothing but the declaration changes here.
         '202': {description: 'Charged; confirmation pending — replay the same key to resume', content: {application/json: {schema: {$ref: '#/components/schemas/ExchangePending'}}}}
+        '402': {description: 'The charge of an upgrade was refused and no money moved. The exchange keeps its price and its target. Send the same request with the same key and another payment token. A request with the same token is a new attempt at the same card, which can now succeed. The buyer pays once in each case.', content: {application/json: {schema: {$ref: '#/components/schemas/ExchangePaymentRefused'}}}}
         '422': {description: Payments definitively refused the provider refund, content: {application/json: {schema: {$ref: '#/components/schemas/ProviderRefundFailed'}}}}
         '400': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
@@ -747,6 +748,13 @@ components:
         Retry-After: {description: Seconds to wait before retrying, schema: {type: string}}
       content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
   schemas:
+    ExchangePaymentRefused:
+      type: object
+      additionalProperties: false
+      required: [error, code]
+      properties:
+        error: {type: string}
+        code: {type: string, enum: [payment_declined, payment_timeout, payment_token_refused]}
     ProviderRefundFailed:
       type: object
       additionalProperties: false

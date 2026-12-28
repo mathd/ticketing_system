@@ -1,6 +1,6 @@
 package exchangeunwind
 
-// The read-only payments evidence client.
+// The read-only payments evidence client, and the inventory client that releases a hold.
 //
 // Deliberately its own type rather than a method set bolted onto `recovery.HTTPClients`:
 // that type carries Void, Refund and the inventory surface, and the whole point of this
@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"ticketing/services/commerce/internal/exactcall"
 	"ticketing/services/commerce/internal/peercred"
 	"ticketing/services/commerce/internal/peerevidence"
 )
@@ -47,10 +48,9 @@ func (p HTTPPayments) reader() peerevidence.Reader {
 // unanswerable question:
 //
 //   - with capture evidence → money moved. Present, also when the operation is unresolved.
-//   - resolved but DECLINED → no money moved, but this unit refuses to call that Absent.
-//     Deciding that a declined operation is safe to unwind means reasoning about provider
-//     semantics from a status string, and the cost of being wrong is a charged buyer's
-//     binding deleted. It answers Indeterminate, and the operator sees why.
+//   - resolved as declined, timeout or invalid_instrument → Refused. It is a final result that
+//     Payments recorded: checkout releases the buyer's seats on it, and a capture never
+//     replaces it (ADR-048 §3f). Each other status has no such rule and stays Indeterminate.
 //   - captured before payments stored the amount → Indeterminate, for the same reason: the
 //     status alone is not capture evidence.
 //   - bound but UNRESOLVED, without capture evidence → payments does not know either.
@@ -66,6 +66,8 @@ func (p HTTPPayments) LookupChargeOperation(ctx context.Context, org, sourceOrde
 		return Absent, nil
 	case op.Captured != nil:
 		return Present, nil
+	case op.Kind == peerevidence.Resolved && (op.Status == "declined" || op.Status == "timeout" || op.Status == "invalid_instrument"):
+		return Refused, nil
 	default:
 		return Indeterminate, fmt.Errorf(
 			"payments answered 200 for %s without capture evidence (resolved=%t status=%q): "+
@@ -97,4 +99,33 @@ func (p HTTPPayments) LookupRefundLeg(ctx context.Context, org uuid.UUID, source
 			"payments holds an uncompleted refund leg for %s (amount=%d): money is bound "+
 				"against this exchange and has not settled", refundKey, leg.Amount.Amount)
 	}
+}
+
+// HTTPInventory releases the target hold of an unwound exchange.
+type HTTPInventory struct {
+	Client       *http.Client
+	InventoryURL string
+	Token        string
+}
+
+func NewHTTPInventory(inventoryURL, token string, timeout time.Duration) HTTPInventory {
+	return HTTPInventory{Client: &http.Client{Timeout: timeout}, InventoryURL: inventoryURL, Token: token}
+}
+
+// ReleaseHold returns the capacity of a hold. Inventory answers 200 for a hold that is already released or expired, so a
+// repeat is harmless. It refuses a confirmed hold.
+func (i HTTPInventory) ReleaseHold(ctx context.Context, org, hold uuid.UUID) error {
+	req := exactcall.Request{Peer: "inventory", Method: http.MethodPost, MaxBody: 64 << 10,
+		URL: fmt.Sprintf("%s/internal/holds/%s/release?organizer_id=%s", i.InventoryURL, hold, org)}
+	if err := peercred.NewTokens(i.Token, "").Authorize(&req, peercred.Internal); err != nil {
+		return err
+	}
+	status, _, err := exactcall.Send(ctx, i.Client, req)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("inventory answered %d to the release of hold %s", status, hold)
+	}
+	return nil
 }

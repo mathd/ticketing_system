@@ -186,15 +186,12 @@ func TestACapturedOperationIsPresence(t *testing.T) {
 // A 200 WITHOUT capture evidence is indeterminate, never absent.
 //
 // Every shape here must refuse: an operation bound but unresolved (payments
-// does not know either), one resolved-but-declined (no money moved, but concluding that
-// from a status string means reasoning about provider semantics, and the cost of being wrong
-// is a charged buyer's binding deleted), a capture recorded before payments stored the
+// does not know either), a capture recorded before payments stored the
 // amount, and a capture of another order under the same key (TKT-586). Refusing is the safe answer for each; the operator is told which they are looking at.
 func TestA200WithoutCaptureEvidenceIsIndeterminate(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"bound but unresolved", boundOperation + `}`},
-		{"resolved and declined", resolvedOperation + `,"status":"declined"}`},
-		{"resolved and refused", resolvedOperation + `,"status":"invalid_instrument"}`},
+		{"resolved without a known status", resolvedOperation + `,"status":"voided"}`},
 		{"captured without its amount", resolvedOperation + `,"status":"captured"}`},
 		{"another order's capture", strings.Replace(capturedOperation, testOrder, "55555555-5555-5555-5555-555555555555", 1)},
 	} {
@@ -215,6 +212,20 @@ func TestA200WithoutCaptureEvidenceIsIndeterminate(t *testing.T) {
 				t.Error("no error returned; the operator needs to be told WHY this refused")
 			}
 		})
+	}
+}
+
+// A recorded refusal proves that no money moved, only for the order that asks.
+func TestARecordedRefusalIsRefused(t *testing.T) {
+	for _, status := range []string{"declined", "timeout", "invalid_instrument"} {
+		body := resolvedOperation + `,"status":"` + status + `"}`
+		if r := requestOf(t, http.StatusOK, body, evidenceReads[0].call); r.evidence != Refused || r.err != nil {
+			t.Errorf("%s: evidence = %v, err = %v, want refused", status, r.evidence, r.err)
+		}
+		other := strings.Replace(body, testOrder, "55555555-5555-5555-5555-555555555555", 1)
+		if r := requestOf(t, http.StatusOK, other, evidenceReads[0].call); r.evidence != Indeterminate || r.err == nil {
+			t.Errorf("%s of another order: evidence = %v, err = %v, want indeterminate with an error", status, r.evidence, r.err)
+		}
 	}
 }
 

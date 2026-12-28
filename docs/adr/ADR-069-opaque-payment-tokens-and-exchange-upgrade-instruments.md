@@ -290,6 +290,7 @@ The cost: when nothing was charged, a hold can stay until an operator reconciles
 
 **An exchange upgrade ends in the same way as after a decline.** A recorded refusal ends its charge key, so the
 exchange stays unsettled on each repeat, and `unwind-exchange` answers `indeterminate`. TKT-704 is the resolution.
+**Resolved on 2026-12-28:** the caller gets a 402 and can send another token ([ADR-039](./ADR-039-exchange-settles-the-difference.md) §3d).
 
 **Only one Payments process runs at a time, in a deployment and in a rollback.** An older process sends a status replay
 without the mark of ADR-032, so its create could follow a recorded refusal. `compose up -d --wait payments` stops the old

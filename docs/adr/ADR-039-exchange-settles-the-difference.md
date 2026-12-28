@@ -13,6 +13,8 @@ was admitted is abandoned by an operator; §6: the abandoned exchange keeps its 
 `config.gates: autonomous`.
 **Amended by TKT-586** (§2, the replacement refunds and the evidence of the abandonment: checkout
 refuses the key alias, and an operation must name its order).
+**Amended on 2026-12-28 (owner decision)** (§3d: a refused upgrade can be paid with another card, or closed; §2 D3: the
+resume of an upgrade reads the money evidence on each attempt).
 
 Builds on [ADR-037](./ADR-037-post-purchase-refund-money-protocol.md) (refund money protocol) and
 [ADR-038](./ADR-038-refund-reversal-ticket-voiding.md) (reversal obligations and their ordering).
@@ -90,10 +92,11 @@ Commerce treats a zero count or a count different from the source quantity as is
 confirmed and returns retryable 503 before money. An access 404, transport error, other non-200
 answer, or malformed response returns 502. An admitted source returns 409 with code
 `source_tickets_already_admitted`. A settled replay does not read admission again. A basis resume
-re-reads admission only when `settling_at` is NULL and the ADR-067 payments evidence rule returns
-`Absent` for this exchange's money leg. `Present`, `Indeterminate`, or an evidence lookup error
-preserves the existing resume path, because refusing could strand a charged buyer. A set
-`settling_at` skips both reads. The marker is best-effort and is not evidence that payments was or
+re-reads admission only when the ADR-067 payments evidence rule proves that no money moved for this
+exchange (`Absent` or `Refused`). `Present`, `Indeterminate`, or an evidence lookup error
+preserves the existing resume path, because refusing could strand a charged buyer. For a downgrade and an even
+exchange, a set `settling_at` skips both reads. For an upgrade it does not (§3d): the charge of an earlier attempt can
+have been refused, and the buyer can have used a source ticket since. The marker is best-effort and is not evidence that payments was or
 was not called. Access's row-locked switch refusal remains the backstop for a scan after the
 admission read. If that race refuses the switch after settlement, the exchange reaches the state
 tracked by TKT-498.
@@ -147,7 +150,7 @@ derived from the organizer and the exchange. The source's admitted tickets and i
 
 | Delta | Money | Recorded on the exchange |
 |---|---|---|
-| Upgrade | Payments refunds exactly the delta against `exchange-charge:<id>`, under the same derived key. | The Payments fact of that refund. |
+| Upgrade | Payments refunds exactly the delta against the charge that captured it (§3d), under the same derived key. | The Payments fact of that refund. |
 | Downgrade | Nothing moves. The settlement's refund leg stays the only provider refund. | The write-off, `-delta_amount`, in the stored currency. |
 | Even | Nothing moves. | Neither. |
 
@@ -366,7 +369,7 @@ there strands a charge, and there is no state to protect that is worth that.
 
 **The resume re-submits the charge, and must.** Commerce cannot know whether the first submission
 reached the provider — that is the whole predicament. What makes the repeat harmless is the
-deterministic key `exchange-charge:<exchange id>`: payments converges it onto the one operation
+deterministic key `exchange-charge:<exchange id>` (with the attempt, §3d): payments converges it onto the one operation
 (ADR-032, `payment_operations`' primary key). The invariant is therefore *one key*, not *one
 submission*, and stating it the other way round would ask commerce to guess that the money already
 moved, which is the guess this whole mechanism exists to remove.
@@ -380,6 +383,48 @@ zero total, zero delta, nil hold reads as an ordinary even exchange settling not
 confirm-failure branch, and the contract did not list it, so the response validator turned it into a
 500 ([ADR-028](./ADR-028-response-drift-fail-closed.md)). The one state a retry can recover from was
 being reported to its caller as an outage. Declared in TKT-167.
+
+### 3d. A refused upgrade can be paid with another card, or closed (2026-12-28)
+
+**The defect.** An exchange had one charge key. Payments keeps the first result of a key for good, so after a declined card
+the same card replayed the refusal and another card got a 409. Commerce answered 502 `unresolved` to both. The one exchange
+row for each source order also blocked a new exchange and a refund, and `unwind-exchange` read a decline as
+`indeterminate`. The order had no way out (TKT-704 has the same defect for a refused payment token).
+
+**The owner decided** that the buyer can try another card, and that an unwind treats a proven refusal as "no money moved".
+
+**Attempts.** The key of the charge now holds the attempt: `exchange-charge:<id>` for attempt 0, and
+`exchange-charge:<id>:<n>` for a later one. The attempt is on the exchange's row (`charge_attempt`, migration 0034). It goes
+up by one only after Payments recorded a final refusal of the current attempt: `declined`, `timeout` or
+`invalid_instrument`. These are the outcomes on which checkout releases a buyer's seats (ADR-016 §Decision 3), and a capture
+never replaces them (ADR-048 §3f).
+
+**The buyer pays once.** At any time only one key can still capture. The keys before it are refused for good, and the keys
+after it are not in use. Requests that run at the same time share the current key, and Payments gives it one result. The
+update compares the attempt that the request saw, so several requests that saw one refusal start one attempt.
+
+**The answer** is 402 with the code `payment_declined`, `payment_timeout` or `payment_token_refused`. The exchange keeps its
+price, its basis and its target. The caller sends the same request, with the same `Idempotency-Key` and another payment
+token. The token is not part of the request fingerprint. The same token again is a new attempt at the same card, and it can
+succeed. So a caller that lost the 402 and repeats its request can charge the buyer, once, for the upgrade that the buyer asked for.
+
+**A lost refusal.** Commerce can stop after Payments recorded the refusal and before it stored the next attempt. Another card
+then gets a 409 from Payments. Commerce reads the evidence of that key. If it is a refusal, Commerce starts the next attempt
+and charges in the same request. Every other evidence keeps the 502: the key can have the buyer's money.
+
+**Before the next charge**, the resume reads the admission of the source again (§2 D3).
+
+**To close the exchange instead**, an operator runs `unwind-exchange`. It now also releases the target hold, because the
+claim of a refused upgrade is healthy and would keep its capacity
+([ADR-067](./ADR-067-wedged-exchange-operator-unwind.md) §7). The source order can then be refunded, or exchanged again with a new
+`Idempotency-Key`.
+
+**Rejected:** *a new exchange for each card* takes a new price and a new hold, and the row blocks it. *Letting Payments accept
+another card under a refused key* changes the meaning of an idempotency key for checkout too.
+
+**Not covered.** An upgrade whose charge has no result, or whose charge window ended (TKT-703), is unchanged. No page sends an
+upgrade token yet. An older Commerce always uses the key of attempt 0, so after a rollback it gets the recorded refusal and
+charges nothing. The rollback of migration 0034 stops while a second attempt exists.
 
 ### 4. The replacement order deliberately owes no issuance event
 

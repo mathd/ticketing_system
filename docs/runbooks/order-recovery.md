@@ -158,8 +158,12 @@ makes it from the exchange id. The listings [`list-wedged-exchanges`](#wedged-ex
 ```sql
 SELECT encode(convert_to(k, 'UTF8'), 'hex') AS key_hex,
        encode(sha256(convert_to(k, 'UTF8')), 'hex') AS key_sha256
-FROM (SELECT 'exchange-charge:' || '<exchange-id>'::uuid AS k) c;
+FROM (SELECT 'exchange-charge:' || id || CASE WHEN charge_attempt > 0 THEN ':' || charge_attempt ELSE '' END AS k
+      FROM order_exchanges WHERE id = '<exchange-id>') c;
 ```
+
+The key holds the charge attempt. Each refused card starts a new one, so this is the only key that can have the buyer's money.
+For an exchange that was unwound, read `exchange_id` and `pre_charge_attempt` from `order_exchange_unwinds`.
 
 In the SQL queries of this runbook, put `key_sha256` in place of `<key-sha256>`. The
 [shell step](#prove-the-provider-failure) needs both values: put `key_hex`, as one line, in place of `<key-hex>`, and
@@ -456,7 +460,7 @@ result has no age limit. Thus read the operation again before each decision.
    | The row | Action |
    |---|---|
    | `status` is `captured` | A late result arrived, and the 409 does not apply any more. One repeat of the same exchange request, with the same key and the same payment token, gets this result from the record and can finish the exchange. If it answers `exchange target is unavailable`, use the row `money moved` of [the refusals](#wedged-exchange-operator-unwind). |
-   | `status` is `invalid_instrument`, `declined` or `timeout` | No repeat helps. Read [Stripe refusals](payments.md#stripe-refusals-tkt-687). |
+   | `status` is `invalid_instrument`, `declined` or `timeout` | No money moved. Use [A refused exchange upgrade](#refused-exchange-upgrade). |
    | `status` is NULL, with a reference | A repeat still gets the 409, because a charge never uses the reference. Open the PaymentIntent in Stripe. |
    | `status` is NULL, without a reference | Search in Stripe as in [step 5 above](#find-the-payment-of-an-expired-charge). Stripe got the provider key, not `exchange-charge:<id>`, unless `provider_idempotency_key` is NULL. |
 
@@ -660,6 +664,15 @@ forever. Its durable `order_exchanges` row then leaves the source order stuck in
 exchange row for the source with no state predicate and refuses the refund. Nothing in the service
 resolves it (TKT-255, [ADR-067](../adr/ADR-067-wedged-exchange-operator-unwind.md)).
 
+<a name="refused-exchange-upgrade"></a>
+
+**A refused exchange upgrade is the second case.** The charge of an upgrade can be refused: the caller got a 402 with
+`payment_declined`, `payment_timeout` or `payment_token_refused`. No money moved, and the exchange waits with its price and its
+target hold. The buyer can pay with another card: send the same exchange request, with the same `Idempotency-Key` and another
+payment token. If the buyer does not want to pay, use `unwind-exchange` below. It releases the target hold, and the source
+order can then be refunded or exchanged again. Until then the target capacity stays taken
+([ADR-039 §3d](../adr/ADR-039-exchange-settles-the-difference.md)).
+
 **Two commands, and the second refuses more often than it acts:**
 
 ```
@@ -667,11 +680,11 @@ commerce list-wedged-exchanges
 commerce unwind-exchange <organizer-id> <exchange-id> "<reason>"
 ```
 
-`unwind-exchange` needs `DATABASE_URL` set to the intended Commerce database, `PAYMENTS_URL`, and
-the dedicated `PAYMENTS_INTERNAL_TOKEN`. The token must have at least 32 bytes and must differ from
+`unwind-exchange` needs `DATABASE_URL` set to the intended Commerce database, `PAYMENTS_URL`, the
+dedicated `PAYMENTS_INTERNAL_TOKEN`, `INVENTORY_URL` and `INTERNAL_SERVICE_TOKEN`. The Payments token must have at least 32 bytes and must differ from
 `INTERNAL_SERVICE_TOKEN`. There is no fallback to the shared token. At startup, before it opens the
-database, the command checks three settings: `PAYMENTS_URL` is an absolute `http` or `https` base URL
-with a host name, no query and no `#`; the token is valid; and `DATABASE_URL` is not empty. It refuses
+database, the command checks the settings: the two URLs are absolute `http` or `https` base URLs
+with a host name, no query and no `#`; the tokens are valid; and `DATABASE_URL` is not empty. It refuses
 immediately if one of them is missing or not valid. It calls Payments only for an
 exchange with a recorded nonzero delta. For an exchange with no recorded basis, or with a zero
 delta, it uses local evidence and makes no Payments request
@@ -698,8 +711,8 @@ service answered.
 **The listing reports CANDIDATES, not confirmed wedges.** Commerce holds no copy of inventory's
 claim state, so it cannot tell a genuinely terminal target claim from an exchange that is in flight
 right now — one is unsettled for a few hundred milliseconds and looks identical. Read the `age`
-column, and **confirm in inventory that the target claim is terminal before unwinding**. The command
-cannot check this for you, and it will happily unwind a healthy exchange.
+column, and **before unwinding, confirm that the target claim is terminal in inventory, or that the charge was refused and the
+buyer does not want to pay**. The command cannot check this for you, and it will happily unwind a healthy exchange.
 
 **`settling=YES` means wait.** The exchange passed inventory's finalize, which is the moment it stops
 being wedged and becomes able to move money, so `unwind-exchange` refuses it — for **five minutes**
@@ -713,36 +726,36 @@ finalize, or one whose charge was refused or declined. Read the timestamp and ch
 unwinding. If the operation has no result, a retry of the buyer's request may still complete it, but only
 inside the configured charge window (`PAYMENTS_STATUS_REPLAY_RETENTION`, at most 23 hours with Stripe). As soon as a
 retry gets the coded 409 `exchange charge can no longer be sent; manual reconciliation required`, stop the retries, also
-with a shorter window, and use [Charge window expired](#charge-window-expired-tkt-703). If the operation is resolved without a capture (`invalid_instrument`, `declined` or `timeout`), no retry helps:
-stop the retries, keep the binding and the target, and read
-[Stripe refusals](payments.md#stripe-refusals-tkt-687).
+with a shorter window, and use [Charge window expired](#charge-window-expired-tkt-703). If the operation is resolved without a capture (`invalid_instrument`, `declined` or `timeout`), use
+[A refused exchange upgrade](#refused-exchange-upgrade).
 
 **What `money=` in the listing means.** `impossible` means no provider call can have been made — the
 basis is persisted *before* the provider is called, so an exchange with no basis never reached
 payments, and an even exchange calls nobody. `possible` means only that a call could have been made;
-`unwind-exchange` then asks payments and refuses if it was.
+`unwind-exchange` then asks payments and refuses if money moved, or if payments does not know.
 
 **The refusals, and where each one sends you:**
 
 | Refusal | Meaning | What to do |
 |---|---|---|
 | `money moved` | payments records a provider movement for this exchange | **Stop.** The buyer paid. Compensating them is a product decision, not an unwind — see below. |
-| `settlement in flight` | the exchange passed inventory's finalize within the last five minutes and may be at the provider right now | **Wait and re-run.** Past the window the marker stops vetoing and payments decides; a marker much older than that means a settlement crashed after finalize, so check payments before acting. The command asks payments first, so an exchange that already has an operation normally gets `indeterminate` or `money moved` instead, also inside the window. It can also be a refused or declined charge: see the row `indeterminate`. |
-| `indeterminate` | payments could not be asked, or gave no clean answer | Fix why payments could not answer, then re-run. **Do not** treat an unanswered question as a no. If payments answers with a resolved operation without a capture, a re-run does not help: stop the retries, keep the binding and the target, and read [Stripe refusals](payments.md#stripe-refusals-tkt-687). |
+| `settlement in flight` | the exchange passed inventory's finalize within the last five minutes and may be at the provider right now | **Wait and re-run.** Past the window the marker stops vetoing and payments decides; a marker much older than that means a settlement crashed after finalize, so check payments before acting. The command asks payments first, so an exchange whose operation has no result or a capture normally gets `indeterminate` or `money moved` instead, also inside the window. |
+| `indeterminate` | payments could not be asked, or gave no clean answer | Fix why payments could not answer, then re-run. **Do not** treat an unanswered question as a no. |
+| `INCOMPLETE: … is unwound, but inventory did not release its target hold` | the exchange is gone and its source order is free, but the target capacity is still taken | Fix why inventory could not answer, then run **the same command** again. It then only releases the hold. If inventory answers 409, the hold is confirmed: an even exchange stopped late. Return that capacity by hand. |
 | `settled` | the exchange settled; it is not wedged | A settled exchange's remaining obligations belong to the sweep above. If Access refused its switch because a source ticket was already admitted, use [Settled exchange without a ticket switch](#settled-exchange-without-a-ticket-switch-tkt-498). |
 | `not found` | no such organizer/exchange pair | Check the ids against the listing. |
 
-**If the exchange has a recorded nonzero delta, the Payments lookup must return the endpoint's exact
-404 before Commerce can unwind:** `{"error":"operation not found"}` for an upgrade, or
-`{"error":"refund leg not found"}` for a downgrade. Commerce refuses an unresolved operation, a
-declined operation, an uncompleted refund leg, and an unavailable or inconclusive answer. This is a
-deliberate under-approximation. A wedge remains visible and reversible, while deleting a charged
+**If the exchange has a recorded nonzero delta, Payments must prove that no money moved before Commerce can unwind.** The
+proof is the endpoint's exact 404, `{"error":"operation not found"}` for an upgrade or
+`{"error":"refund leg not found"}` for a downgrade, or a charge that Payments recorded as `declined`, `timeout` or
+`invalid_instrument`. Commerce refuses an unresolved operation, an uncompleted refund leg, and an unavailable or
+inconclusive answer. This is a deliberate under-approximation. A wedge remains visible and reversible, while deleting a charged
 buyer's binding removes evidence needed for recovery. If the exchange has no recorded basis or its
-delta is zero, Commerce uses local evidence. The command still checks its three settings before it
+delta is zero, Commerce uses local evidence. The command still checks its settings before it
 opens the database.
 
 **`the operation belongs to another order`** in an indeterminate refusal means that Payments stored the
-charge key `exchange-charge:<exchange-id>` for an order that is not the source order. No command finishes
+charge key of the exchange for an order that is not the source order. No command finishes
 this exchange, and a repeat does not help. Read
 [the digest of the exchange charge key](#read-an-exchange-charge-key), not of the source order's key. With
 that digest, compare the owner in Payments with the source order
@@ -754,9 +767,8 @@ has not been decided (ADR-039 §2: an exchange has no safe partial state). If yo
 what the buyer was charged, which is what makes a manual resolution possible at all.
 
 **After a successful unwind** the binding is gone: the source order can be exchanged again **with a
-new idempotency key** (the old one derives the same exchange id) and can be refunded. Inventory is
-untouched — the old target claim stays terminal and the source line's capacity was never released,
-so nothing is oversold.
+new idempotency key** (with the old one, Commerce answers 409 `exchange was unwound`) and can be refunded. The target hold
+is released. The source line's capacity was never released, so nothing is oversold.
 
 Every unwind writes a row to `order_exchange_unwinds` carrying the reason you gave and the state of
 the exchange at the moment it was removed. That table is the only record the exchange ever existed;
@@ -913,7 +925,7 @@ organizer=… exchange=… source_order=… replacement_order=… target_hold=�
   return twice. If the same `payments operation read` or `payments refund-leg read` refusal repeats,
   examine the Payments record before the next retry: a contradictory record does not correct itself.
 - **`the operation belongs to another order` never clears.** Payments stored the charge key
-  `exchange-charge:<exchange-id>` for an order that is not the source order. No command finishes this
+  of the exchange for an order that is not the source order. No command finishes this
   exchange. Read [the digest of the exchange charge key](#read-an-exchange-charge-key), not of the source
   order's key. With that digest, compare the owner in Payments with the source order
   ([query 2](#payment-operation-of-another-order-tkt-586)) and reconcile by hand.

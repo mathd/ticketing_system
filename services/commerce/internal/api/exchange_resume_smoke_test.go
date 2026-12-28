@@ -73,16 +73,14 @@ type stubMoneyEvidence struct {
 	evidence exchangeunwind.MoneyEvidence
 	err      error
 	calls    int
-	// The last arguments, so a test can prove the lookup was asked about the right leg:
+	// The last exchange, so a test can prove the lookup was asked about the right leg:
 	// a downgrade asked with an empty source key reads as Indeterminate in production.
-	lastDelta       int64
-	lastSourceKey   string
-	lastSourceOrder uuid.UUID
+	last commercestore.Exchange
 }
 
-func (s *stubMoneyEvidence) MoneyEvidence(_ context.Context, _, sourceOrder, _ uuid.UUID, delta int64, sourceKey string) (exchangeunwind.MoneyEvidence, error) {
+func (s *stubMoneyEvidence) MoneyEvidence(_ context.Context, ex commercestore.Exchange) (exchangeunwind.MoneyEvidence, error) {
 	s.calls++
-	s.lastDelta, s.lastSourceKey, s.lastSourceOrder = delta, sourceKey, sourceOrder
+	s.last = ex
 	return s.evidence, s.err
 }
 
@@ -360,6 +358,10 @@ type stubPolicy struct {
 	// unroutedRefundKey makes the refund-leg read of this one refund key answer the 404 of a
 	// route that does not exist.
 	unroutedRefundKey atomic.Value
+	// releaseFails makes inventory answer 503 to a release.
+	releaseFails atomic.Bool
+	// ledger, when it is set before the first request, answers the charges and the operation reads.
+	ledger *chargeLedger
 	// chargeAnswer, an http.HandlerFunc, answers each charge in place of the capture.
 	chargeAnswer atomic.Value
 	// claims is the target claim's real state machine (TKT-255), and it exists because
@@ -515,6 +517,19 @@ func exchangeStackFor(t *testing.T, db *sql.DB, f exchangeFixture, policy *stubP
 				return
 			}
 			_, _ = w.Write([]byte(`{"status":"confirmed"}`))
+		case strings.HasSuffix(r.URL.Path, "/release"):
+			c.hit("release")
+			if policy.releaseFails.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if r.Header.Get("X-Internal-Token") != token || r.URL.Query().Get("organizer_id") != f.organizer.String() ||
+				!policy.claims.transition(holdOf(r), "released") {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error":"conflicting terminal state"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":"released"}`))
 		case strings.HasSuffix(r.URL.Path, "/refund-capacity"):
 			// The SOURCE line's capacity coming back — the obligation the exchange sweep
 			// drives (TKT-259). Counted, because "the sweep discharged it" is measured by
@@ -552,6 +567,9 @@ func exchangeStackFor(t *testing.T, db *sql.DB, f exchangeFixture, policy *stubP
 	// keys as well as calls, so "one movement" is measured the way payments measures it.
 	payments := newCountingStub(t, func(c *countingStub, w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if policy.ledger != nil && policy.ledger.serve(w, r) {
+			return
+		}
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/internal/charges"):
 			// Submissions, DISTINCT KEYS, and movements are three different numbers and
@@ -660,8 +678,7 @@ func exchangeStackFor(t *testing.T, db *sql.DB, f exchangeFixture, policy *stubP
 }
 
 // An upgrade settles only on a body that says captured (TKT-661). A Payments build that does not
-// know the recorded status of a refused token answers 200 with that status. A recorded refusal ends
-// the charge, so the upgrade stays unsettled on each repeat (TKT-704).
+// know the recorded status of a refused token answers 200 with that status.
 //
 // An upgrade whose charge can no longer be sent answers a permanent 409, not the 502 that asks for a repeat
 // (TKT-703). A plain 409 and each 500 keep the 502. The coded body with a 500 is a control of the status
@@ -675,7 +692,6 @@ func TestAnUpgradeIsNotSettledByA200WithoutACapture(t *testing.T) {
 		message string
 	}{
 		{"200 without a capture", answerCharge(http.StatusOK, olderPaymentsRefusalBody), http.StatusBadGateway, unresolved},
-		{"coded refusal", refuseWithACode, http.StatusBadGateway, unresolved},
 		{"coded 409", answerCharge(http.StatusConflict, expiredWindowBody), http.StatusConflict,
 			"exchange charge can no longer be sent; manual reconciliation required"},
 		{"plain 409", answerCharge(http.StatusConflict, `{"error":"payment operation in progress"}`), http.StatusBadGateway, unresolved},
@@ -898,7 +914,7 @@ func TestPreProviderBasisResumeRechecksAdmission(t *testing.T) {
 	if s.moneyEvidence.calls != 1 {
 		t.Fatalf("pre-provider resume made %d payments evidence reads, want 1", s.moneyEvidence.calls)
 	}
-	if got := s.moneyEvidence.lastSourceOrder; got != f.order {
+	if got := s.moneyEvidence.last.SourceOrderID; got != f.order {
 		t.Errorf("evidence asked for order %s, want the source order %s", got, f.order)
 	}
 	for _, call := range []struct {
@@ -942,18 +958,18 @@ func TestPreProviderDowngradeResumeAsksEvidenceWithTheSourceKey(t *testing.T) {
 	if code != http.StatusConflict || out["code"] != "source_tickets_already_admitted" {
 		t.Fatalf("pre-provider downgrade resume = %d %v, want admitted-source 409", code, out)
 	}
-	if s.moneyEvidence.lastDelta >= 0 {
-		t.Fatalf("evidence asked about delta %d, want a downgrade (negative)", s.moneyEvidence.lastDelta)
+	if s.moneyEvidence.last.DeltaAmount >= 0 {
+		t.Fatalf("evidence asked about delta %d, want a downgrade (negative)", s.moneyEvidence.last.DeltaAmount)
 	}
-	if got := s.moneyEvidence.lastSourceOrder; got != f.order {
+	if got := s.moneyEvidence.last.SourceOrderID; got != f.order {
 		t.Errorf("evidence asked for order %s, want the source order %s", got, f.order)
 	}
 	var sourceKey string
 	if err := db.QueryRowContext(ctx, `SELECT idempotency_key FROM orders WHERE id=$1`, f.order).Scan(&sourceKey); err != nil {
 		t.Fatal(err)
 	}
-	if sourceKey == "" || s.moneyEvidence.lastSourceKey != sourceKey {
-		t.Fatalf("evidence source key = %q, want the source order's key %q", s.moneyEvidence.lastSourceKey, sourceKey)
+	if sourceKey == "" || s.moneyEvidence.last.PaymentSourceKey != sourceKey {
+		t.Fatalf("evidence source key = %q, want the source order's key %q", s.moneyEvidence.last.PaymentSourceKey, sourceKey)
 	}
 	if got := s.payments.count("refund-submissions"); got != 0 {
 		t.Fatalf("refused downgrade resume submitted %d refund legs, want 0", got)
@@ -993,11 +1009,12 @@ func TestBasisResumeSkipsAdmissionUnlessPaymentsProvesNoMovement(t *testing.T) {
 		{"another order's capture", 1500, "charge-submissions", http.StatusBadGateway, func(t *testing.T, s *exchangeStack, _ *stubPolicy, f exchangeFixture) func() int {
 			evidence := NewMoneyEvidence(exchangeunwind.NewHTTPPayments(s.payments.server.URL, s.token, 5*time.Second))
 			exchange := commercestore.ExchangeID(f.organizer, key)
-			chargeKey := exchangeunwind.ChargeKey(exchange)
+			chargeKey := exchangeunwind.ChargeKey(exchange, 0)
 			ask := func(owner uuid.UUID) (exchangeunwind.MoneyEvidence, error) {
 				s.payments.reset()
 				s.payments.bindCharge(chargeKey, owner.String())
-				return evidence.MoneyEvidence(t.Context(), f.organizer, f.order, exchange, 1000, "")
+				return evidence.MoneyEvidence(t.Context(), commercestore.Exchange{
+					OrganizerID: f.organizer, SourceOrderID: f.order, ID: exchange, DeltaAmount: 1000})
 			}
 			if got, err := ask(f.order); got != exchangeunwind.Present || err != nil {
 				t.Errorf("evidence for the source order = %v, want %v; err = %v", got, exchangeunwind.Present, err)
@@ -1006,7 +1023,8 @@ func TestBasisResumeSkipsAdmissionUnlessPaymentsProvesNoMovement(t *testing.T) {
 				t.Errorf("evidence for another order's capture = %v, want %v; err = %v", got, exchangeunwind.Indeterminate, err)
 			}
 			s.server.moneyEvidence = evidence
-			return func() int { return s.payments.count("operations-reads") - 1 } // less the last ask
+			// Less the last ask, and less the read after the 409: it looks for a refusal of the key.
+			return func() int { return s.payments.count("operations-reads") - 2 }
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1114,13 +1132,19 @@ func countCommerceRows(t *testing.T, ctx context.Context, db *sql.DB, query stri
 // fingerprint and is refused as a conflict, never resumed.
 func (s *exchangeStack) exchange(t *testing.T, f exchangeFixture, key string) (int, map[string]any) {
 	t.Helper()
+	return s.exchangeWith(t, f, key, "pm_exchange_instrument")
+}
+
+// exchangeWith sends the request of exchange with another payment token, which is not part of its fingerprint.
+func (s *exchangeStack) exchangeWith(t *testing.T, f exchangeFixture, key, token string) (int, map[string]any) {
+	t.Helper()
 	// An opaque instrument, supplied because an UPGRADE needs one (TKT-301). Deliberately
 	// not a fakepsp constant: commerce must not know any provider's vocabulary, and the
 	// payments stub these tests drive judges nothing. Downgrade and equal-delta cases carry
 	// it harmlessly — only the upgrade arm reads it.
 	body := fmt.Sprintf(`{"organizer_id":%q,"target_ticket_type_id":%q,
-		"actor":"support@example.test","reason":"wrong ticket type","payment_token":"pm_exchange_instrument"}`,
-		f.organizer, f.targetType)
+		"actor":"support@example.test","reason":"wrong ticket type","payment_token":%q}`,
+		f.organizer, f.targetType, token)
 	req := httptest.NewRequest(http.MethodPost, "/internal/orders/"+f.order.String()+"/exchanges",
 		strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -1189,6 +1213,8 @@ func interruptAfterTheMoneyMoved(t *testing.T, s *exchangeStack, ctx context.Con
 			"the money must actually have moved for the resume to be the thing under test", got)
 	}
 	policy.factsFail.Store(false)
+	// Payments has the capture now, so its evidence says so.
+	s.moneyEvidence.evidence = exchangeunwind.Present
 }
 
 // A non-EUR catalog answer is an UNUSABLE RESOLUTION, refused before pricing.
@@ -1668,7 +1694,8 @@ func TestATerminalTargetClaimBeforeFinalizeWedgesTheExchangeAndIsUnwound(t *test
 	// evidence read is genuinely exercised rather than assumed. The stub answers from what it
 	// actually recorded, and it recorded no charge for this exchange, so payments 404s and
 	// the evidence is a clean absence.
-	svc := exchangeunwind.New(db, exchangeunwind.NewHTTPPayments(s.payments.server.URL, s.token, 5*time.Second))
+	svc := exchangeunwind.New(db, exchangeunwind.NewHTTPPayments(s.payments.server.URL, s.token, 5*time.Second),
+		exchangeunwind.NewHTTPInventory(s.inventory.server.URL, s.token, 5*time.Second))
 	exchangeID := commercestore.ExchangeID(f.organizer, key)
 	_, evidence, err := svc.Unwind(ctx, f.organizer, exchangeID, "target claim released; order stuck")
 	if err != nil {
@@ -1825,7 +1852,8 @@ func TestAnExchangeChargedThenReleasedIsWedgedWithTheBuyerPaid(t *testing.T) {
 	// serves /internal/operations from what it actually recorded, and it recorded a captured
 	// charge under `exchange-charge:<id>` earlier in this very test. A stub that 404'd
 	// everything would produce a refusal-shaped pass for an implementation that never asked.
-	svc := exchangeunwind.New(db, exchangeunwind.NewHTTPPayments(s.payments.server.URL, s.token, 5*time.Second))
+	svc := exchangeunwind.New(db, exchangeunwind.NewHTTPPayments(s.payments.server.URL, s.token, 5*time.Second),
+		exchangeunwind.NewHTTPInventory(s.inventory.server.URL, s.token, 5*time.Second))
 	exchangeID := commercestore.ExchangeID(f.organizer, key)
 	_, evidence, err := svc.Unwind(ctx, f.organizer, exchangeID, "operator tried to unwind a charged exchange")
 	if err == nil {
@@ -1921,7 +1949,8 @@ func TestADowngradeReleasedAfterItsRefundLegIsRefusedByTheUnwind(t *testing.T) {
 		t.Fatalf("the retry answered %d %v, want 409", code, out)
 	}
 
-	svc := exchangeunwind.New(db, exchangeunwind.NewHTTPPayments(s.payments.server.URL, s.token, 5*time.Second))
+	svc := exchangeunwind.New(db, exchangeunwind.NewHTTPPayments(s.payments.server.URL, s.token, 5*time.Second),
+		exchangeunwind.NewHTTPInventory(s.inventory.server.URL, s.token, 5*time.Second))
 	exchangeID := commercestore.ExchangeID(f.organizer, key)
 	_, evidence, err := svc.Unwind(ctx, f.organizer, exchangeID, "operator tried to unwind a refunded downgrade")
 	if err == nil {
@@ -2043,78 +2072,42 @@ func settlingMarkerAt(t *testing.T, db *sql.DB, ctx context.Context, org uuid.UU
 	return at
 }
 
-// After an unwind, a retry under the SAME key binds a NEW exchange rather than resuming the
-// deleted one — and that is the correct outcome, not a gap (TKT-255, ai-review pass 3).
+// After an unwind, the same key is refused, and a new key makes a new exchange.
 //
-// This test exists because a first version of it asserted the opposite and was wrong. It
-// expected the retry to hit `MarkExchangeSettling`'s ErrExchangeUnwound hard stop. It does
-// not: the resume branch is gated on `found && BasisRecorded && !Settled`
-// (api/exchanges.go:142), and once the row is deleted `found` is FALSE. So the request falls
-// through to the forward path and binds a fresh exchange, which is exactly what COS 1
-// promises — the source order is free for a corrected attempt. The buyer ends up charged for
-// a real, recorded exchange with its own row, replacement order and `order.exchanged` event.
-//
-// Worth pinning precisely because the shape looks alarming: a 200 and a charge after an
-// unwind reads like the money-after-deletion defect until you check WHICH exchange was
-// charged. The assertion is that a durable row exists for it.
-//
-// The narrow window `ErrExchangeUnwound` still guards is a single in-flight request whose row
-// is deleted between its own read and its mark — reachable, not constructible through this
-// HTTP surface, and covered at the store tier by
-// TestMarkingSettlingReportsAnExchangeThatWasUnwound.
-func TestAfterAnUnwindTheSameKeyBindsANewExchange(t *testing.T) {
+// The exchange id comes from the key, so the same key would create the same exchange again. Inventory would also replay
+// the same hold, which the unwind released, so that exchange could never settle, and a second unwind would be refused:
+// the source order would be blocked for good. An earlier version of this test expected a new exchange here. It passed
+// because the stub of inventory gives a new hold for each call.
+func TestAfterAnUnwindTheSameKeyIsRefusedAndANewKeyWorks(t *testing.T) {
 	db, ctx := exchangeAPIDB(t)
-	f := seedExchangeSource(t, db, ctx, "unwound-midflight-src", 2, 1000)
+	f := seedExchangeSource(t, db, ctx, "unwound-key-src", 2, 1000)
 	policy := &stubPolicy{}
-	policy.catalogUnit.Store(1500) // delta +1000
+	policy.catalogUnit.Store(1500)
+	policy.finalizeFails.Store(true)
 	s := exchangeStackFor(t, db, f, policy)
-	const key = "unwound-midflight"
-
-	interruptAfterTheMoneyMoved(t, s, ctx, f, policy, key)
-	exchangeID := commercestore.ExchangeID(f.organizer, key)
-
-	// The interrupted attempt got past finalize, so it marked itself settling and the unwind
-	// is refused until that marker ages out. Aged here rather than shortening the window,
-	// which is derived from obs.ClientTimeout and must not be tuned for a test.
-	if _, err := db.ExecContext(ctx,
-		`UPDATE order_exchanges SET settling_at=now()-$2::interval,settling_attempted_at=now()-$2::interval WHERE organizer_id=$1 AND id=$3`,
-		f.organizer, (commercestore.SettlingGraceWindow + time.Minute).String(), exchangeID); err != nil {
-		t.Fatal(err)
+	const key = "unwound-key"
+	if code, _ := s.exchange(t, f, key); code != http.StatusConflict {
+		t.Fatalf("first attempt = %d, want 409", code)
 	}
-	if err := commercestore.UnwindWedgedExchange(ctx, db, f.organizer, exchangeID,
-		"operator abandoned it", false); err != nil {
+	exchangeID := commercestore.ExchangeID(f.organizer, key)
+	if err := commercestore.UnwindWedgedExchange(ctx, db, f.organizer, exchangeID, "operator abandoned it", false); err != nil {
 		t.Fatalf("unwind: %v", err)
 	}
-	if s.exchangeRowExists(t, ctx, f.organizer, key) {
-		t.Fatal("the unwind did not delete the row, so the rest of this test proves nothing")
-	}
+	t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM order_exchange_unwinds WHERE exchange_id=$1`, exchangeID) })
+	policy.finalizeFails.Store(false)
+	s.inventory.reset()
 
 	code, out := s.exchange(t, f, key)
-	if code != http.StatusOK {
-		t.Fatalf("the retry answered %d %v, want 200 — after an unwind the source order is free "+
-			"and a fresh exchange under the same key is a NEW exchange, not a resume", code, out)
+	if message, _ := out["error"].(string); code != http.StatusConflict || !strings.Contains(message, "new Idempotency-Key") {
+		t.Errorf("the same key = %d %v, want 409 that asks for a new key", code, out)
 	}
-
-	// THE POINT: whatever money moved, a durable row records what it was for. The failure
-	// this guards against is a charge against a binding that no longer exists.
-	settled, basis, _, _, _ := s.exchangeRow(t, ctx, f.organizer, key)
-	if !settled || !basis {
-		t.Errorf("settled=%t basis=%t, want both true — the retry charged the buyer, so there "+
-			"must be a settled exchange row saying what that charge bought", settled, basis)
+	if n := s.inventory.count("holds"); n != 0 {
+		t.Errorf("the refused request took %d hold(s), want 0", n)
 	}
-	if replay, _ := out["replay"].(bool); replay {
-		t.Error("the response reported replay=true for an exchange that was bound fresh; an " +
-			"operator reconciling this would be told they are looking at a resume of the " +
-			"exchange that was unwound")
+	if s.exchangeRowExists(t, ctx, f.organizer, key) || s.payments.count("charge-submissions") != 0 {
+		t.Error("the refused request made an exchange or a charge")
 	}
-	// And the unwind evidence still stands beside it, so the history is legible: one exchange
-	// abandoned, one bound afterwards under the same buyer-facing key.
-	var unwinds int
-	if err := db.QueryRowContext(ctx,
-		`SELECT count(*) FROM order_exchange_unwinds WHERE exchange_id=$1`, exchangeID).Scan(&unwinds); err != nil {
-		t.Fatal(err)
-	}
-	if unwinds != 1 {
-		t.Errorf("unwind evidence rows = %d, want 1", unwinds)
+	if code, out := s.exchange(t, f, key+"-new"); code != http.StatusOK {
+		t.Errorf("a new key = %d %v, want 200", code, out)
 	}
 }

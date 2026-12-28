@@ -65,7 +65,7 @@ func wedged(delta int64, basis bool) store.WedgedExchange {
 // — which would refuse every downgrade whose source order carries an unrelated refund leg.
 func TestAnUpgradeIsAskedAboutAtTheOperationsEndpoint(t *testing.T) {
 	p := &recordingPayments{chargeEvidence: Absent, refundEvidence: Present}
-	s := New(nil, p)
+	s := New(nil, p, nil)
 
 	got, err := s.Evidence(context.Background(), wedged(+1000, true))
 	if err != nil {
@@ -91,6 +91,19 @@ func TestAnUpgradeIsAskedAboutAtTheOperationsEndpoint(t *testing.T) {
 	}
 }
 
+// After a refused charge, the money can only be under the key of the next attempt.
+func TestAnUpgradeIsAskedAboutItsCurrentAttempt(t *testing.T) {
+	p := &recordingPayments{chargeEvidence: Absent}
+	w := wedged(+1000, true)
+	w.ChargeAttempt = 3
+	if _, err := New(nil, p, nil).Evidence(context.Background(), w); err != nil {
+		t.Fatal(err)
+	}
+	if want := "exchange-charge:22222222-2222-2222-2222-222222222222:3"; len(p.chargeCalls) != 1 || p.chargeCalls[0] != want {
+		t.Errorf("charge lookups = %v, want exactly [%s]", p.chargeCalls, want)
+	}
+}
+
 // A downgrade is asked about at the REFUND-LEG endpoint, with both keys, and the operations
 // endpoint is not consulted.
 //
@@ -102,7 +115,7 @@ func TestAnUpgradeIsAskedAboutAtTheOperationsEndpoint(t *testing.T) {
 // stops recording calls.
 func TestADowngradeIsAskedAboutAtTheRefundLegEndpointWithBothKeys(t *testing.T) {
 	p := &recordingPayments{chargeEvidence: Absent, refundEvidence: Present}
-	s := New(nil, p)
+	s := New(nil, p, nil)
 
 	got, err := s.Evidence(context.Background(), wedged(-1000, true))
 	if err != nil {
@@ -131,7 +144,7 @@ func TestADowngradeIsAskedAboutAtTheRefundLegEndpointWithBothKeys(t *testing.T) 
 // An even exchange calls nobody, because settleExchangeDelta calls nobody.
 func TestAnEvenExchangeAsksPaymentsNothing(t *testing.T) {
 	p := &recordingPayments{chargeEvidence: Present, refundEvidence: Present}
-	s := New(nil, p)
+	s := New(nil, p, nil)
 
 	got, err := s.Evidence(context.Background(), wedged(0, true))
 	if err != nil {
@@ -156,7 +169,7 @@ func TestAnEvenExchangeAsksPaymentsNothing(t *testing.T) {
 // silently making a network call during an incident.
 func TestAnExchangeWithNoBasisAsksPaymentsNothing(t *testing.T) {
 	p := &recordingPayments{chargeEvidence: Present, refundEvidence: Present}
-	s := New(nil, p)
+	s := New(nil, p, nil)
 
 	got, err := s.Evidence(context.Background(), wedged(0, false))
 	if err != nil {
@@ -181,7 +194,7 @@ func TestAnExchangeWithNoBasisAsksPaymentsNothing(t *testing.T) {
 // the basis makes a provider call for a row that provably never had one.
 func TestTheBasisCheckPrecedesTheSignSwitch(t *testing.T) {
 	p := &recordingPayments{chargeEvidence: Present, refundEvidence: Present}
-	s := New(nil, p)
+	s := New(nil, p, nil)
 
 	w := wedged(+1000, false) // a positive delta the row never legitimately holds
 	got, err := s.Evidence(context.Background(), w)
@@ -202,7 +215,7 @@ func TestTheBasisCheckPrecedesTheSignSwitch(t *testing.T) {
 // not be reached" is what this whole mechanism turns on.
 func TestAPaymentsErrorIsIndeterminateNeverAbsent(t *testing.T) {
 	p := &recordingPayments{chargeEvidence: Indeterminate, chargeErr: errors.New("connection refused")}
-	s := New(nil, p)
+	s := New(nil, p, nil)
 
 	got, err := s.Evidence(context.Background(), wedged(+1000, true))
 	if err == nil {
@@ -222,8 +235,10 @@ func TestTheZeroEvidenceValueRefuses(t *testing.T) {
 			"by construction: a future branch that falls through without deciding has to refuse, "+
 			"not permit", m)
 	}
-	if Absent == Indeterminate || Present == Indeterminate {
-		t.Fatal("the three outcomes must be distinct")
+	for evidence, want := range map[MoneyEvidence]bool{Indeterminate: false, Present: false, Absent: true, Refused: true, 99: false} {
+		if got := evidence.NoMoneyMoved(); got != want {
+			t.Errorf("%s proves that no money moved = %t, want %t", evidence, got, want)
+		}
 	}
 }
 
@@ -231,8 +246,11 @@ func TestTheZeroEvidenceValueRefuses(t *testing.T) {
 // asks payments about an operation that does not exist and reads its absence as safety.
 func TestTheDerivedKeysMatchTheSettlementPath(t *testing.T) {
 	id := uuid.MustParse("22222222-2222-2222-2222-222222222222")
-	if got, want := ChargeKey(id), "exchange-charge:22222222-2222-2222-2222-222222222222"; got != want {
+	if got, want := ChargeKey(id, 0), "exchange-charge:22222222-2222-2222-2222-222222222222"; got != want {
 		t.Errorf("ChargeKey = %q, want %q (api/exchanges.go charges under it)", got, want)
+	}
+	if got, want := ChargeKey(id, 2), "exchange-charge:22222222-2222-2222-2222-222222222222:2"; got != want {
+		t.Errorf("ChargeKey of attempt 2 = %q, want %q", got, want)
 	}
 	if got, want := RefundKey(id), "exchange-refund:22222222-2222-2222-2222-222222222222"; got != want {
 		t.Errorf("RefundKey = %q, want %q (api/exchanges.go builds \"exchange-refund:\"+ex.ID)", got, want)

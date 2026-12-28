@@ -68,10 +68,12 @@ type SettledExchange struct {
 	// SourceGrossTotal is what the buyer paid for the source (face plus retained fees).
 	SourceTotal, SourceGrossTotal int64
 	TargetTotal, DeltaAmount      int64
-	Currency                      string
-	Settled                       bool
-	SettledAt                     time.Time
-	TicketsExchanged              bool
+	// ChargeAttempt is the attempt that captured an upgrade's delta (ExchangeChargeKey).
+	ChargeAttempt    int32
+	Currency         string
+	Settled          bool
+	SettledAt        time.Time
+	TicketsExchanged bool
 	// PaymentSourceKey is the source order's checkout key, the key payments bound its charge
 	// under. ReplacementPaymentKey is the replacement order's (`exchange:<id>`).
 	PaymentSourceKey      string
@@ -113,7 +115,7 @@ type SettledExchange struct {
 // order whose reservation is elsewhere reads as absent too, so no field of another organizer's
 // order reaches the caller.
 const settledExchangeSelect = `
-	SELECT x.organizer_id, x.id, x.source_order_id, x.replacement_order_id, x.replacement_reservation_id,
+	SELECT x.organizer_id, x.id, x.charge_attempt, x.source_order_id, x.replacement_order_id, x.replacement_reservation_id,
 	       x.target_hold_id, x.quantity, x.source_total, x.source_gross_total, x.target_total,
 	       x.delta_amount, x.currency, x.settled_at, x.tickets_exchanged_at,
 	       x.abandonment_started_at, x.abandonment_operator_name, x.abandonment_session_user,
@@ -146,7 +148,7 @@ func scanSettledExchange(s rowScanner) (SettledExchange, error) {
 	var operator, sessionUser, reason, failedRef sql.NullString
 	var refundFact uuid.NullUUID
 	var writtenOff sql.NullInt64
-	if err := s.Scan(&e.OrganizerID, &e.ID, &e.SourceOrderID, &replacementOrder, &replacementReservation,
+	if err := s.Scan(&e.OrganizerID, &e.ID, &e.ChargeAttempt, &e.SourceOrderID, &replacementOrder, &replacementReservation,
 		&targetHold, &e.Quantity, &e.SourceTotal, &e.SourceGrossTotal, &targetTotal,
 		&delta, &e.Currency, &settledAt, &switchedAt,
 		&startedAt, &operator, &sessionUser,

@@ -406,10 +406,9 @@ as a missing payment method.
 causes are in [the table for a refused token](order-recovery.md#refused-payment-token-tkt-661). Recovery claims an order
 only after two quiet minutes, so a client that repeats the checkout more often delays it.
 
-**A refused exchange upgrade.** The exchange stays unsettled and keeps its target hold, as after a decline. Each repeat
-gets 502 from Commerce. Behind it, Payments answers the same coded 400 for the same token, and 409 for another token. No
-command finishes or releases it, and `unwind-exchange` answers `indeterminate`. Stop the retries, and keep the binding
-and the target. TKT-704 is the ticket for the resolution.
+**A refused exchange upgrade.** Commerce answers 402 `payment_token_refused`, and the exchange waits with its target hold, as
+after a decline. The buyer can pay with another card, or an operator closes the exchange. See
+[A refused exchange upgrade](order-recovery.md#refused-exchange-upgrade).
 
 **A charge that is too old.** A 409 with the code `charge_window_expired` is not a refusal of Stripe. Payments sent nothing,
 because Stripe can have forgotten the key of the operation. It says nothing about an earlier attempt, which can have taken

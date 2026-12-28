@@ -147,6 +147,27 @@ func (e ExchangeStatus) Valid() bool {
 	}
 }
 
+// Defines values for ExchangePaymentRefusedCode.
+const (
+	PaymentDeclined     ExchangePaymentRefusedCode = "payment_declined"
+	PaymentTimeout      ExchangePaymentRefusedCode = "payment_timeout"
+	PaymentTokenRefused ExchangePaymentRefusedCode = "payment_token_refused"
+)
+
+// Valid indicates whether the value is a known member of the ExchangePaymentRefusedCode enum.
+func (e ExchangePaymentRefusedCode) Valid() bool {
+	switch e {
+	case PaymentDeclined:
+		return true
+	case PaymentTimeout:
+		return true
+	case PaymentTokenRefused:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ExchangePendingStatus.
 const (
 	ConfirmationPending ExchangePendingStatus = "confirmation_pending"
@@ -496,6 +517,15 @@ type ExchangeCreate struct {
 	Reason             string             `json:"reason"`
 	TargetTicketTypeId openapi_types.UUID `json:"target_ticket_type_id"`
 }
+
+// ExchangePaymentRefused defines model for ExchangePaymentRefused.
+type ExchangePaymentRefused struct {
+	Code  ExchangePaymentRefusedCode `json:"code"`
+	Error string                     `json:"error"`
+}
+
+// ExchangePaymentRefusedCode defines model for ExchangePaymentRefused.Code.
+type ExchangePaymentRefusedCode string
 
 // ExchangePending defines model for ExchangePending.
 type ExchangePending struct {

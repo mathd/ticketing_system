@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/sha256"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -18,9 +19,15 @@ const (
 	PartnerOrderKeyPrefix     = "partner:"
 )
 
-// ExchangeChargeKey is the Payments key of an exchange's upgrade charge.
-func ExchangeChargeKey(exchangeID uuid.UUID) string {
-	return ExchangeChargeKeyPrefix + exchangeID.String()
+// ExchangeChargeKey is the Payments key of one attempt at an exchange's upgrade charge. Attempt 0 has the key without a
+// number, because exchanges from before migration 0034 use it. Read the attempt from the exchange's row: a key of another
+// attempt names a refused charge, or no charge.
+func ExchangeChargeKey(exchangeID uuid.UUID, attempt int32) string {
+	key := ExchangeChargeKeyPrefix + exchangeID.String()
+	if attempt > 0 {
+		key += ":" + strconv.Itoa(int(attempt))
+	}
+	return key
 }
 
 // ReplacementOrderKey is the idempotency key of an exchange's replacement order.

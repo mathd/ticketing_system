@@ -261,7 +261,7 @@ func (s *Service) proveAdmission(ctx context.Context, e store.SettledExchange) e
 func (s *Service) verifyDeltaEvidence(ctx context.Context, e store.SettledExchange) error {
 	switch {
 	case e.DeltaAmount > 0:
-		key := exchangeunwind.ChargeKey(e.ID)
+		key := exchangeunwind.ChargeKey(e.ID, e.ChargeAttempt)
 		op, err := s.payments.ChargeOperation(ctx, e.OrganizerID, e.SourceOrderID, key)
 		if err != nil {
 			return err
@@ -402,14 +402,14 @@ func (s *Service) reload(ctx context.Context, e store.SettledExchange, cause err
 	return Result{Exchange: cur}, cause
 }
 
-// refundDelta refunds an upgrade's delta against `exchange-charge:<id>` under the derived
+// refundDelta refunds an upgrade's delta against the charge that captured it, under the derived
 // refund key, and returns payments' refund fact.
 //
 // The leg is read first. Payments' binder returns an existing leg before it rechecks the
 // amount and currency, so a found leg must already match before the POST replays it. Payments'
 // leg-absence answer permits the first bind.
 func (s *Service) refundDelta(ctx context.Context, e store.SettledExchange, receipt uuid.UUID) (uuid.UUID, error) {
-	chargeKey, refundKey := exchangeunwind.ChargeKey(e.ID), receipt.String()
+	chargeKey, refundKey := exchangeunwind.ChargeKey(e.ID, e.ChargeAttempt), receipt.String()
 	leg, err := s.payments.RefundLeg(ctx, e.OrganizerID, chargeKey, refundKey)
 	if err != nil {
 		return uuid.Nil, err

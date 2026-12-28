@@ -136,6 +136,23 @@ func TestAbandonAnUpgradeRefundsTheDeltaReturnsTheTargetAndJournals(t *testing.T
 	}
 }
 
+// The delta of an upgrade that was refused once is under the key of the second attempt. The fake payments refuse every
+// other key.
+func TestAbandonRefundsTheAttemptThatCaptured(t *testing.T) {
+	db, ctx := abandonDB(t)
+	f := seed(t, db, ctx, upgradeUnit)
+	f.ChargeAttempt = 1
+	if _, err := db.ExecContext(ctx, `UPDATE order_exchanges SET charge_attempt=1 WHERE id=$1`, f.Exchange); err != nil {
+		t.Fatal(err)
+	}
+	w := newWorld(t, f)
+	mustAbandon(t, db, ctx, w)
+	assertTerminal(t, db, ctx, w)
+	if w.movements != 1 {
+		t.Errorf("refund movements = %d, want 1", w.movements)
+	}
+}
+
 // The downgrade and even branches run end to end in the running stack
 // (smoke/exchange_abandonment_test.go), which asserts their payments reads, write-off and journal
 // payload. This tier keeps the upgrade's call order and the refusal and retry cases.

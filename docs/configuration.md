@@ -180,7 +180,8 @@ The Commerce operator commands `record-refund-outcome`, `unwind-exchange` and `a
 call payments with this credential. Each command reads it with the validator payments uses. The
 value must have at least 32 bytes and must differ from `INTERNAL_SERVICE_TOKEN`, and there is no
 fallback to the shared token. Each command checks the credential before it opens the database
-(TKT-595). For their setup, see the [order recovery runbook](runbooks/order-recovery.md).
+(TKT-595). `unwind-exchange` and `abandon-exchange` also call inventory, with `INVENTORY_URL` and
+`INTERNAL_SERVICE_TOKEN`. For their setup, see the [order recovery runbook](runbooks/order-recovery.md).
 
 This is a reduction, not a solution: compromising commerce still reaches payments. For the
 Payments boundary, per-caller credentials or mTLS is the remaining production control. The shared

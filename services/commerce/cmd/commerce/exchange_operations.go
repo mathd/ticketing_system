@@ -8,6 +8,9 @@ package main
 // Nothing in the service resolves it — migration 0010 records deliberately that an exchange
 // has no cancelled state, which is what makes the row permanent.
 //
+// The same command closes an upgrade whose charge was refused and whose buyer does not want to
+// pay with another card. Its target claim is healthy, so the command releases it.
+//
 // CLI subcommands rather than an HTTP surface, following the same reasoning as
 // `list-parked`/`unpark-order` above: unwinding is a deliberate operator act taken during an
 // incident, and a command that must work during an incident should not depend on the service
@@ -95,9 +98,9 @@ func listWedgedExchanges(args []string) error {
 		"terminal target claim from an exchange that is simply in flight right now — read the age "+
 		"column, and confirm the claim is terminal in inventory BEFORE unwinding. `money=possible` "+
 		"means only that a provider call could have been made; `unwind-exchange` asks payments and "+
-		"refuses if it was. `settling=YES` means the exchange passed finalize and may be moving "+
-		"money right now — it CANNOT be unwound, and a marker more than a few minutes old means a "+
-		"settlement crashed after finalize rather than that it is safe to remove.\n", len(wedged))
+		"refuses if money moved. `settling=YES` means the exchange passed finalize and may be moving "+
+		"money right now — it CANNOT be unwound for a few minutes after the last attempt, and an older marker means "+
+		"that a settlement crashed after finalize or that the charge was refused.\n", len(wedged))
 	return nil
 }
 
@@ -143,14 +146,22 @@ func unwindExchange(args []string) error {
 		return errors.New("a reason is required: it is the only part of the record a later reader cannot reconstruct")
 	}
 	// Every setting is checked before the database is opened, because the no-basis and zero-delta
-	// branches change Commerce without a payments request. The order is the one
-	// record-refund-outcome uses: URL, token, DSN.
+	// branches change Commerce without a payments request, and the release of the target comes last.
+	// The order is the one record-refund-outcome uses: URL, token, DSN.
 	paymentsURL, err := serviceBaseURL("PAYMENTS_URL")
 	if err != nil {
 		return err
 	}
 	// The dedicated credential, never the shared one (TKT-595): payments refuses the shared token.
 	token, err := runtimecfg.PaymentsTokenFromEnv()
+	if err != nil {
+		return err
+	}
+	inventoryURL, err := serviceBaseURL("INVENTORY_URL")
+	if err != nil {
+		return err
+	}
+	internalToken, err := runtimecfg.InternalTokenFromEnv()
 	if err != nil {
 		return err
 	}
@@ -167,13 +178,18 @@ func unwindExchange(args []string) error {
 	}
 	defer func() { _ = db.Close() }()
 
-	svc := exchangeunwind.New(db, exchangeunwind.NewHTTPPayments(paymentsURL, token, paymentsEvidenceTimeout))
+	svc := exchangeunwind.New(db, exchangeunwind.NewHTTPPayments(paymentsURL, token, paymentsEvidenceTimeout),
+		exchangeunwind.NewHTTPInventory(inventoryURL, internalToken, paymentsEvidenceTimeout))
 	w, evidence, err := svc.Unwind(ctx, org, exchangeID, args[2])
 	if err != nil {
 		// The refusals are reported distinguishably because they send an operator to
 		// different places. Money-moved is a buyer to compensate; indeterminate is a
 		// payments to fix and a command to re-run; settled is a misreading of the listing.
 		switch {
+		case errors.Is(err, exchangeunwind.ErrTargetNotReleased):
+			fmt.Fprintf(os.Stderr, "INCOMPLETE: exchange %s is unwound, but inventory did not release its target hold %s, "+
+				"so that capacity stays taken. Fix the reason and run the same command again: it then only "+
+				"releases the hold.\n", exchangeID, w.TargetHoldID)
 		case errors.Is(err, store.ErrExchangeMoneyMoved):
 			fmt.Fprintf(os.Stderr, "REFUSED: payments records a provider movement for exchange %s "+
 				"(delta %d %s). The buyer's money moved and this command does not compensate it. "+
@@ -193,9 +209,13 @@ func unwindExchange(args []string) error {
 		}
 		return err
 	}
+	if w.SourceOrderID == uuid.Nil {
+		fmt.Fprintf(os.Stderr, "exchange %s was already unwound. Its target hold is released.\n", exchangeID)
+		return nil
+	}
 	fmt.Fprintf(os.Stderr, "exchange %s unwound (money evidence: %s). The binding is gone: the source "+
-		"order %s can be exchanged again with a NEW idempotency key, and can be refunded. This did "+
-		"not touch inventory — the old target claim stays terminal, and the source line's capacity "+
-		"was never released, so nothing is oversold.\n", exchangeID, evidence, w.SourceOrderID)
+		"order %s can be exchanged again with a NEW idempotency key, and can be refunded. The target hold "+
+		"is released, and the source line's capacity was never released, so nothing is oversold.\n",
+		exchangeID, evidence, w.SourceOrderID)
 	return nil
 }

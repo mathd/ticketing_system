@@ -74,10 +74,11 @@ type fixture struct {
 	TargetTotal, TargetGross, Delta            int64
 	SourceKey, ReplacementKey                  string
 	Quantity                                   int32
+	ChargeAttempt                              int32
 }
 
 func (f fixture) receipt() uuid.UUID         { return store.ExchangeAbandonmentRefundID(f.Org, f.Exchange) }
-func (f fixture) chargeKey() string          { return exchangeunwind.ChargeKey(f.Exchange) }
+func (f fixture) chargeKey() string          { return exchangeunwind.ChargeKey(f.Exchange, f.ChargeAttempt) }
 func (f fixture) downgradeRefundKey() string { return exchangeunwind.RefundKey(f.Exchange) }
 func (f fixture) factID() uuid.UUID          { return store.ExchangeAbandonedFactID(f.Org, f.Exchange) }
 func (f fixture) attribution() store.AbandonmentAttribution {

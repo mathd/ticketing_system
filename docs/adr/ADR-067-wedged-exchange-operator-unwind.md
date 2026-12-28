@@ -24,6 +24,9 @@ evidence endpoints through the strict reader of
 endpoint's exact 404 body is absence, and a redirect is refused. The command checks its three
 settings before it opens the database.
 
+**Amended on 2026-12-28 (owner decision)** — *§3, §7 and the operational section.* A charge that Payments recorded as
+refused proves that no money moved, so it permits the unwind. The unwind now releases the target hold.
+
 Closes the gap [ADR-039](./ADR-039-exchange-settles-the-difference.md) leaves open and that
 TKT-167's adversarial review found and pinned. Inherits ADR-039's exchange lifecycle,
 [ADR-021](./ADR-021-ticket-lifecycle-trail-integrity.md)'s adversary language,
@@ -88,7 +91,7 @@ money in **different tables reached by different endpoints**:
 
 | Delta | What settlement did | Where the evidence lives |
 |---|---|---|
-| `> 0` | charged `exchange-charge:<id>` | `GET /internal/operations` |
+| `> 0` | charged `exchange-charge:<id>`, with the attempt (ADR-039 §3d) | `GET /internal/operations` |
 | `< 0` | refunded through `exchange-refund:<id>` | `GET /internal/refund-legs` |
 | `= 0` | called nobody at all | nothing to read |
 | no basis | never reached payments (the basis precedes the provider call) | nothing to read |
@@ -116,7 +119,7 @@ Commerce uses local evidence after the configuration checks.
 A 404 is absence only with the exact body of its endpoint: `{"error":"operation not found"}` for a
 charge and `{"error":"refund leg not found"}` for a refund leg. The client does not follow a
 redirect, so the target gets no request and no credential. A 404 with any other body, a redirect,
-an incomplete answer and an answer that Payments cannot write are inconclusive. A charge without
+an incomplete answer and an answer that Payments cannot write are inconclusive. An unresolved charge without
 capture evidence and a bound refund leg are also inconclusive.
 
 `unwind-exchange` refuses a `PAYMENTS_URL` that is not an absolute base URL, a Payments credential
@@ -129,10 +132,12 @@ The `MoneyEvidence` zero value is `Indeterminate` deliberately: a caller that fo
 a future branch that falls through, refuses rather than permits. The guard fails closed by
 construction rather than by discipline.
 
-A resolved-but-declined operation moved no money and is nonetheless refused. That is a deliberate
-under-approximation: concluding it is safe means reasoning about provider semantics from a status
-string, and the cost of being wrong is a charged buyer's binding deleted. The consequence — a wedge
-that stays wedged — is visible and reversible; the alternative is not.
+**Amended on 2026-12-28: a recorded refusal permits the unwind.** This section first refused a declined operation, because a
+wrong conclusion deletes a charged buyer's binding. But that made each refused upgrade permanent
+([ADR-039](./ADR-039-exchange-settles-the-difference.md) §3d), and the conclusion is not new: on `declined`, `timeout` and
+`invalid_instrument`, checkout already releases the buyer's seats, and Payments never replaces them with a capture
+(ADR-048 §3f). The evidence has its own value, `Refused`. A resolved operation with any other status and no capture evidence
+stays inconclusive. Commerce reads the key of the current charge attempt. Each earlier attempt was refused.
 
 ### 4. A delete, not a tombstone column
 
@@ -239,6 +244,24 @@ different instructions. The blank reason is refused before a transaction opens; 
 `settled_at IS NULL` and the same settling window as defence in depth, and a zero-row result aborts rather than committing
 evidence for an intervention that did not happen.
 
+### 7. The unwind releases the target hold (2026-12-28)
+
+A wedged exchange has a terminal target claim, so the first version did not touch inventory. The claim of a refused upgrade is
+`finalizing`. It does not expire, so without a release its capacity stays taken for good.
+
+The release comes after the transaction that removes the exchange, not before it. Only that transaction excludes a settlement
+in flight, which still needs the hold. If inventory does not answer, the command reports that the exchange is unwound and the
+hold is not released. The same command, run again, finds the record of the unwind and only releases the hold. Inventory accepts
+a repeated release, also of an expired hold. It refuses a confirmed hold: an even exchange can have confirmed its target before
+it stopped, and that capacity still needs a person.
+
+**The key of an unwound exchange is spent.** The exchange id comes from the idempotency key, so the same key would create the same
+exchange again, and inventory would replay the same hold. That exchange could never settle, because its hold is released, and a second
+unwind is refused, because one exchange has one unwind record. The source order would be blocked for good. In a short race, the pending
+release could also take the hold after the buyer paid. So Commerce refuses an id that has an unwind record, with a 409 that asks for
+a new key: before it takes a target hold, and again under the lock of the source order. An older Commerce in a rolling deployment
+does not have this check.
+
 ## Consequences
 
 ### What this does not cover, deliberately
@@ -297,7 +320,7 @@ with `runtimecfg.PaymentsTokenFromEnv`, the validator payments uses: at least 32
 from `INTERNAL_SERVICE_TOKEN`, and no fallback to the shared token. Payments refuses the shared
 token, so the fallback could only send a credential that payments rejects. The command checks
 `PAYMENTS_URL` (an absolute `http` or `https` base URL, with no query and no fragment), the token
-and `DATABASE_URL` (not empty) at startup, before it opens the database, because its no-basis and
+(since 2026-12-28 also `INVENTORY_URL` and `INTERNAL_SERVICE_TOKEN`, for the release of §7) and `DATABASE_URL` (not empty) at startup, before it opens the database, because its no-basis and
 zero-delta branches change Commerce without a payments request. The command calls
 Payments only for an exchange with a recorded nonzero delta. For a missing basis or a zero delta, it
 uses local evidence (`Service.Evidence` in `services/commerce/internal/exchangeunwind/service.go`),

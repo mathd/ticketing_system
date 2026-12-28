@@ -476,6 +476,11 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        ExchangePaymentRefused: {
+            error: string;
+            /** @enum {string} */
+            code: "payment_declined" | "payment_timeout" | "payment_token_refused";
+        };
         ProviderRefundFailed: {
             /** @enum {string} */
             error: "provider refund failed";
@@ -1704,6 +1709,15 @@ export interface operations {
                 };
             };
             400: components["responses"]["Error"];
+            /** @description The charge of an upgrade was refused and no money moved. The exchange keeps its price and its target. Send the same request with the same key and another payment token. A request with the same token is a new attempt at the same card, which can now succeed. The buyer pays once in each case. */
+            402: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExchangePaymentRefused"];
+                };
+            };
             404: components["responses"]["Error"];
             /** @description Source tickets have already been admitted */
             409: {

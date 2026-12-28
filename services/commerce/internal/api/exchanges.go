@@ -42,6 +42,24 @@ var ErrUpgradeNeedsInstrument = errors.New("exchange upgrade requires a payment 
 // cannot help, and an earlier attempt can have moved money, so the exchange stays unsettled.
 var ErrExchangeChargeExpired = errors.New("exchange charge can no longer be sent; manual reconciliation required")
 
+// exchangeChargeRefused is an upgrade whose charge Payments recorded as refused. No money moved, and the exchange keeps its
+// basis and its target. The same request with another payment token tries again (ADR-039 §3d).
+type exchangeChargeRefused struct{ outcome string }
+
+func (e exchangeChargeRefused) Error() string { return "exchange charge refused: " + e.outcome }
+
+// code is the machine-readable reason, from the ExchangePaymentRefused schema.
+func (e exchangeChargeRefused) code() string {
+	switch e.outcome {
+	case "declined":
+		return "payment_declined"
+	case "timeout":
+		return "payment_timeout"
+	default:
+		return "payment_token_refused"
+	}
+}
+
 // Exchanges (TKT-158, ADR-039). Staff-facing and internal, 404 on a bad token like every
 // other commerce staff operation.
 //
@@ -78,6 +96,8 @@ func exchangeProblem(err error) (int, string) {
 		return http.StatusConflict, "only a completed, unreversed order can be exchanged"
 	case errors.Is(err, commercestore.ErrExchangeConflict):
 		return http.StatusConflict, "exchange conflicts with an existing request"
+	case errors.Is(err, commercestore.ErrExchangeUnwound):
+		return http.StatusConflict, "exchange was unwound; a new exchange needs a new Idempotency-Key"
 	case errors.Is(err, commercestore.ErrExchangeCurrencyMismatch):
 		return http.StatusConflict, "exchange target is priced in a different currency"
 	case errors.Is(err, sql.ErrNoRows):
@@ -181,18 +201,22 @@ func (s *Server) exchangeOrder(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// settling_at is best-effort, so NULL alone does not prove the provider was never
-		// called. Re-read admission only when payments gives the unwind's definitive Absent
-		// answer for this basis's money leg. Present, Indeterminate, and errors must resume
+		// called. Re-read admission only when payments proves that no money moved for this
+		// basis. Present, Indeterminate, and errors must resume
 		// as before because a refusal could strand a charged buyer.
+		//
+		// An upgrade asks also after an earlier attempt: its charge can have been refused, and the buyer
+		// can have used a source ticket since. Money that moves now would buy a switch that Access
+		// refuses. An even exchange must not ask, because its evidence is always Absent and an earlier
+		// attempt can already have confirmed the target.
 		//
 		// After the bind, not before it: a downgrade's evidence is keyed on the source
 		// order's PaymentSourceKey, which the looked-up row does not carry. Asked with an
 		// empty key, payments answers 400, the unwind reads that as Indeterminate, and the
 		// re-read could never run for a downgrade.
-		if !existing.Settling && s.moneyEvidence != nil {
-			evidence, evidenceErr := s.moneyEvidence.MoneyEvidence(r.Context(), ex.OrganizerID,
-				ex.SourceOrderID, ex.ID, ex.DeltaAmount, ex.PaymentSourceKey)
-			if evidenceErr == nil && evidence == exchangeunwind.Absent &&
+		if (!existing.Settling || ex.DeltaAmount > 0) && s.moneyEvidence != nil {
+			evidence, evidenceErr := s.moneyEvidence.MoneyEvidence(r.Context(), ex)
+			if evidenceErr == nil && evidence.NoMoneyMoved() &&
 				!s.checkSourceAdmission(w, r, ex.SourceOrderID, ex.OrganizerID, ex.Quantity) {
 				return
 			}
@@ -404,7 +428,7 @@ func (s *Server) checkSourceAdmission(w http.ResponseWriter, r *http.Request, or
 //
 //   - finalize/confirm: inventory answers a transition to a state the claim already holds
 //     as satisfied rather than as a conflict;
-//   - the delta: keyed `exchange-charge:<id>` / `exchange-refund:<id>`, so payments converges
+//   - the delta: keyed by the exchange and, for a charge, by its attempt, so payments converges
 //     a repeat onto the one provider operation — and delta 0 calls nobody at all;
 //   - the facts: deterministic ids + ON CONFLICT DO NOTHING, occurred_at from the row's
 //     stored created_at rather than the clock (ADR-037 §5), so a replay rebuilds
@@ -469,10 +493,8 @@ func (s *Server) completeExchangeFromBasis(w http.ResponseWriter, r *http.Reques
 	// money was for. That is the precise outcome this whole mechanism exists to prevent, so
 	// it is a HARD STOP before the provider rather than a log line.
 	//
-	// 409, and the target claim is deliberately left finalized: the operator has already
-	// decided this exchange is abandoned, and releasing the claim here would hand back
-	// capacity on their behalf from a request that lost a race. The unwind evidence records
-	// what happened; TKT-146's shape applies if that capacity needs returning.
+	// 409, and this request does not release the target claim: the unwind does that itself, after
+	// it removed the exchange (ADR-067 §7).
 	if err := commercestore.MarkExchangeSettling(r.Context(), s.db, ex.OrganizerID, ex.ID); err != nil {
 		if errors.Is(err, commercestore.ErrExchangeUnwound) {
 			slog.Default().WarnContext(r.Context(), "exchange unwound while settling",
@@ -490,6 +512,15 @@ func (s *Server) completeExchangeFromBasis(w http.ResponseWriter, r *http.Reques
 		// a permanent-refusal signal.
 		if errors.Is(err, ErrUpgradeNeedsInstrument) {
 			write(w, http.StatusConflict, map[string]string{"error": ErrUpgradeNeedsInstrument.Error()})
+			return
+		}
+		var refused exchangeChargeRefused
+		if errors.As(err, &refused) {
+			write(w, http.StatusPaymentRequired, map[string]string{"error": "the exchange payment was refused; no money moved", "code": refused.code()})
+			return
+		}
+		if errors.Is(err, commercestore.ErrExchangeUnwound) {
+			write(w, http.StatusConflict, map[string]string{"error": "exchange was unwound"})
 			return
 		}
 		if errors.Is(err, ErrExchangeChargeExpired) {
@@ -755,25 +786,7 @@ func (s *Server) settleExchangeDelta(r *http.Request, ex commercestore.Exchange,
 			return fmt.Errorf("%w (exchange %s, delta %d %s)",
 				ErrUpgradeNeedsInstrument, ex.ID, delta, ex.Currency)
 		}
-		code, body, err := s.call(r.Context(), http.MethodPost, s.paymentsURL+"/internal/charges",
-			exchangeunwind.ChargeKey(ex.ID), map[string]any{
-				"order_id": ex.SourceOrderID, "organizer_id": ex.OrganizerID, "buyer_id": ex.BuyerID,
-				"amount": delta, "currency": ex.Currency, "payment_token": paymentToken,
-				"settlement": map[string]any{
-					"face_value": delta, "passed_on": 0, "absorbed": 0,
-					"total_amount": delta, "currency": ex.Currency, "fees": []any{},
-				},
-			}, peercred.Payments)
-		if err != nil {
-			return fmt.Errorf("exchange charge: status %d: %w", code, err)
-		}
-		if code == http.StatusConflict && peerevidence.IsChargeWindowExpired(body) {
-			return ErrExchangeChargeExpired
-		}
-		if code != http.StatusOK || !peerevidence.IsChargeCapture(body) {
-			return fmt.Errorf("exchange charge: status %d without a capture", code)
-		}
-		return nil
+		return s.chargeExchangeDelta(r.Context(), ex, delta, paymentToken)
 	default:
 		code, body, err := s.call(r.Context(), http.MethodPost, s.paymentsURL+"/internal/psp/partial-refund", "",
 			map[string]any{
@@ -789,6 +802,59 @@ func (s *Server) settleExchangeDelta(r *http.Request, ex commercestore.Exchange,
 			return fmt.Errorf("exchange refund leg: status %d: %w", code, err)
 		}
 		return nil
+	}
+}
+
+// chargeExchangeDelta charges the difference of an upgrade under the key of the current attempt.
+//
+// A refusal ends that key for good, so it starts the next attempt and the next request can bring another card. Money can
+// move only once: the next key is used only after Payments recorded a final refusal of the previous one, and all requests
+// for one attempt share one key.
+func (s *Server) chargeExchangeDelta(ctx context.Context, ex commercestore.Exchange, delta int64, paymentToken string) error {
+	for retried := false; ; retried = true {
+		code, body, err := s.call(ctx, http.MethodPost, s.paymentsURL+"/internal/charges",
+			exchangeunwind.ChargeKey(ex.ID, ex.ChargeAttempt), map[string]any{
+				"order_id": ex.SourceOrderID, "organizer_id": ex.OrganizerID, "buyer_id": ex.BuyerID,
+				"amount": delta, "currency": ex.Currency, "payment_token": paymentToken,
+				"settlement": map[string]any{
+					"face_value": delta, "passed_on": 0, "absorbed": 0,
+					"total_amount": delta, "currency": ex.Currency, "fees": []any{},
+				},
+			}, peercred.Payments)
+		if err != nil {
+			return fmt.Errorf("exchange charge: status %d: %w", code, err)
+		}
+		if code == http.StatusOK && peerevidence.IsChargeCapture(body) {
+			return nil
+		}
+		if code == http.StatusConflict && peerevidence.IsChargeWindowExpired(body) {
+			return ErrExchangeChargeExpired
+		}
+		if outcome := peerevidence.RefusedCharge(code, body); outcome != "" {
+			// Best effort: when this write fails, the next request finds the refusal below.
+			if _, err := commercestore.AdvanceExchangeCharge(ctx, s.db, ex.OrganizerID, ex.ID, ex.ChargeAttempt); err != nil {
+				slog.Default().WarnContext(ctx, "start the next exchange charge attempt", "exchange_id", ex.ID, "err", err)
+			}
+			return exchangeChargeRefused{outcome}
+		}
+		// ex.ChargeAttempt is always the attempt that this pass charged, so the evidence is about that key and not
+		// about an earlier one. An old refusal must not start an attempt after a key that captured.
+		//
+		// Payments answers 409 when this key belongs to another card. If that card was refused, an earlier request
+		// stopped before it started the next attempt, or another request has started it since.
+		if code != http.StatusConflict || retried || s.moneyEvidence == nil {
+			return fmt.Errorf("exchange charge: status %d without a capture", code)
+		}
+		evidence, err := s.moneyEvidence.MoneyEvidence(ctx, ex)
+		if err != nil {
+			return fmt.Errorf("exchange charge: status %d without a capture: %w", code, err)
+		}
+		if evidence != exchangeunwind.Refused {
+			return fmt.Errorf("exchange charge: status %d without a capture (evidence %s)", code, evidence)
+		}
+		if ex.ChargeAttempt, err = commercestore.AdvanceExchangeCharge(ctx, s.db, ex.OrganizerID, ex.ID, ex.ChargeAttempt); err != nil {
+			return err
+		}
 	}
 }
 

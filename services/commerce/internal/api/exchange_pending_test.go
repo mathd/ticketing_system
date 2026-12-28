@@ -70,6 +70,27 @@ func TestTheExchangeOperationDeclaresItsConfirmationPending(t *testing.T) {
 	}
 }
 
+// The 402 of a refused upgrade, with each code that the handler writes. Undeclared, it would be a 500 (ADR-028).
+func TestTheExchangeOperationDeclaresTheRefusedPayment(t *testing.T) {
+	doc, err := openapi3.NewLoader().LoadFromData(apispec.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := doc.Paths.Find("/internal/orders/{id}/exchanges").Post.Responses.Status(http.StatusPaymentRequired)
+	if response == nil {
+		t.Fatal("exchangeOrder does not declare 402")
+	}
+	schema := response.Value.Content.Get("application/json").Schema.Value
+	for _, outcome := range []string{"declined", "timeout", "invalid_instrument"} {
+		if err := schema.VisitJSON(map[string]any{"error": "e", "code": exchangeChargeRefused{outcome}.code()}); err != nil {
+			t.Errorf("%s: %v", outcome, err)
+		}
+	}
+	if err := schema.VisitJSON(map[string]any{"error": "e", "code": "other"}); err == nil {
+		t.Error("the 402 schema accepts an unknown code")
+	}
+}
+
 func TestTheExchangeOperationDeclaresAdmissionRefusalAndDependencyStatuses(t *testing.T) {
 	doc, err := openapi3.NewLoader().LoadFromData(apispec.Spec)
 	if err != nil {
