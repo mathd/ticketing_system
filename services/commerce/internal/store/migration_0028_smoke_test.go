@@ -367,8 +367,9 @@ func TestMigration0028DownLocksBeforeItChecksHistory(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	db, provider := schemaDB(t, ctx)
-	if _, err := provider.Up(ctx); err != nil {
-		t.Fatalf("apply all migrations: %v", err)
+	// 0028 is the newest here: the Down of a later migration can take the same table lock first.
+	if _, err := provider.UpTo(ctx, 28); err != nil {
+		t.Fatalf("apply migrations through 0028: %v", err)
 	}
 	f := seedAbandonable(t, db, ctx, abandonSeedOpts{})
 	writer, err := db.BeginTx(ctx, nil)

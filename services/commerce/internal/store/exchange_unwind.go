@@ -207,38 +207,27 @@ func LoadWedgedExchange(ctx context.Context, db *sql.DB, org, exchangeID uuid.UU
 // instant the exchange either is wedged (finalize refuses) or has not started; after it, an
 // unwind must not delete the row.
 //
-// Idempotent and never cleared. A repeat sets the same marker again, which a resume does on
-// every retry. Nothing reclaims it, deliberately: a settlement that crashed after finalize
-// leaves an exchange a retry can still complete, and an operator who unwound it silently
-// would be doing exactly what this marker exists to prevent. A stale marker is a state a
-// human should look at, and the listing shows it.
+// It writes two times, because two readers need different ones (ADR-067, amendment of 2026-12-28).
+// `settling_at` keeps the FIRST attempt: an operator who reads the listing must see how long the exchange has been
+// stuck. `settling_attempted_at` moves on EVERY attempt: the unwind refuses while an attempt may be at the
+// provider, and a retry an hour after the first one is as dangerous as the first one was.
 //
-// Best-effort by design at the call site — a failure to mark must not fail an exchange that
-// is otherwise fine, because the marker protects against a concurrent operator command, not
-// against losing money. The caller logs and continues.
+// Nothing clears either, deliberately: a settlement that crashed after finalize leaves an exchange a retry can
+// still complete.
+//
+// No row means that an unwind won the race and deleted the exchange between finalize and the provider. The caller
+// must know, because it is then not protected.
 func MarkExchangeSettling(ctx context.Context, db *sql.DB, org, exchangeID uuid.UUID) error {
 	result, err := db.ExecContext(ctx, `
-		UPDATE order_exchanges SET settling_at=now()
-		WHERE organizer_id=$1 AND id=$2 AND settling_at IS NULL`, org, exchangeID)
+		UPDATE order_exchanges SET settling_at=COALESCE(settling_at,now()), settling_attempted_at=now()
+		WHERE organizer_id=$1 AND id=$2`, org, exchangeID)
 	if err != nil {
 		return fmt.Errorf("mark exchange %s settling: %w", exchangeID, err)
 	}
-	// ZERO ROWS HAS TWO MEANINGS and only one of them is benign (ai-review pass 2).
-	// Already-marked is the ordinary case — a resume marks on every retry. But the row
-	// being GONE means an unwind won the race and deleted it while this settlement was
-	// between finalize and the provider, and reporting that as a successful mark tells the
-	// caller it is protected when it is not. The caller cannot undo the finalize, but it can
-	// be told, and its log line is the only notice anyone gets.
-	if n, _ := result.RowsAffected(); n == 0 {
-		var exists bool
-		if err := db.QueryRowContext(ctx, `
-			SELECT EXISTS (SELECT 1 FROM order_exchanges WHERE organizer_id=$1 AND id=$2)`,
-			org, exchangeID).Scan(&exists); err != nil {
-			return fmt.Errorf("confirm exchange %s still exists: %w", exchangeID, err)
-		}
-		if !exists {
-			return fmt.Errorf("%w: %s", ErrExchangeUnwound, exchangeID)
-		}
+	if n, err := result.RowsAffected(); err != nil {
+		return fmt.Errorf("mark exchange %s settling: %w", exchangeID, err)
+	} else if n == 0 {
+		return fmt.Errorf("%w: %s", ErrExchangeUnwound, exchangeID)
 	}
 	return nil
 }
@@ -246,8 +235,10 @@ func MarkExchangeSettling(ctx context.Context, db *sql.DB, org, exchangeID uuid.
 // SettlingGraceWindow bounds how long a settlement-in-flight marker VETOES an unwind
 // (ai-review pass 2 [high]).
 //
-// The marker must not be a permanent veto, and the first version of it was. `settling_at` is
-// write-once and nothing clears it, so a settlement that failed definitively — payments
+// The window starts at the LAST attempt (`settling_attempted_at`). A row that an older binary marked has only
+// `settling_at`, so the check takes the later of the two.
+//
+// The marker must not be a permanent veto, and the first version of it was. Nothing clears it, so a settlement that failed definitively — payments
 // refusing, or unreachable for long enough that the caller gave up — left the marker set
 // forever and the source order permanently un-unwindable. That is the WEDGE THIS TICKET
 // EXISTS TO FIX, reintroduced by the guard added to protect it, and it would have been worse
@@ -358,9 +349,9 @@ func UnwindWedgedExchange(ctx context.Context, db *sql.DB, org, exchangeID uuid.
 	// changed. One clock, and it is the one the write uses.
 	var settlingFresh bool
 	if err := tx.QueryRowContext(ctx, `
-		SELECT settled_at, basis_at, settling_at, target_hold_id, delta_amount, target_total,
+		SELECT settled_at, basis_at, greatest(settling_at, settling_attempted_at), target_hold_id, delta_amount, target_total,
 		       idempotency_key, actor, currency, source_total,
-		       settling_at IS NOT NULL AND settling_at > now() - $3::interval
+		       COALESCE(greatest(settling_at, settling_attempted_at) > now() - $3::interval, false)
 		FROM order_exchanges WHERE organizer_id=$1 AND id=$2`,
 		org, exchangeID, SettlingGraceWindow.String()).
 		Scan(&settledAt, &basisAt, &settlingAt, &hold, &delta, &target,
@@ -408,7 +399,7 @@ func UnwindWedgedExchange(ctx context.Context, db *sql.DB, org, exchangeID uuid.
 	result, err := tx.ExecContext(ctx, `
 		DELETE FROM order_exchanges
 		WHERE organizer_id=$1 AND id=$2 AND settled_at IS NULL
-		  AND (settling_at IS NULL OR settling_at <= now() - $3::interval)`,
+		  AND COALESCE(greatest(settling_at, settling_attempted_at) <= now() - $3::interval, true)`,
 		org, exchangeID, SettlingGraceWindow.String())
 	if err != nil {
 		return fmt.Errorf("unwind exchange %s: %w", exchangeID, err)

@@ -204,6 +204,12 @@ Two changes close it, and the ordering argument explains why neither alone was e
    `MarkExchangeSettling` also reports the case where its update matched no row **because the row is
    gone** — an unwind won the race — rather than reporting a successful mark. Its caller cannot undo
    the finalize, but its log line is the only notice anyone gets.
+   **Amended 2026-12-28: the window starts at the last attempt.** `settling_at` was write-once, so it dated the
+   *first* attempt. A retry more than five minutes later had no protection: an unwind could delete the exchange while
+   that retry charged the buyer. `MarkExchangeSettling` now also writes `settling_attempted_at` (migration 0032) on
+   every attempt, and the unwind uses the later of the two times, in its read and in its `DELETE`. `settling_at` keeps
+   the first attempt, which is what the listing shows. During a rolling deployment, a late retry of an older binary
+   still has no protection, because that binary writes `settling_at` only.
 2. **`CompleteExchangeSettlement` distinguishes the two meanings of a missing row.** *"No basis yet"*
    stays a no-op — that is TKT-158's contract, and settlement cannot precede the basis. *"No row"*
    now consults the unwind evidence and returns `ErrExchangeUnwound`, which is the second reason
@@ -230,7 +236,7 @@ that was never made, and reporting it for one that is merely mid-settlement send
 a buyer who is about to be settled normally — *"wait and re-run"* and *"stop and compensate"* are
 different instructions. The blank reason is refused before a transaction opens; the state is re-read
 **under the lock** rather than trusted from the caller's earlier read; the `DELETE` carries
-`settled_at IS NULL AND settling_at IS NULL` as defence in depth, and a zero-row result aborts rather than committing
+`settled_at IS NULL` and the same settling window as defence in depth, and a zero-row result aborts rather than committing
 evidence for an intervention that did not happen.
 
 ## Consequences

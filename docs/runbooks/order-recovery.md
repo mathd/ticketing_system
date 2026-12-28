@@ -443,8 +443,9 @@ result has no age limit. Thus read the operation again before each decision.
 
 1. Stop the automatic repeats. Each repeat gets the 409 while the operation has no result and its limit is past. Keep the
    binding and the target.
-2. Read `settling` in `list-wedged-exchanges`. If it is `YES` and less than five minutes old, wait: a charge can be at the
-   provider now. `unwind-exchange` has the refusal `settlement in flight` for this time. It asks Payments first, so an
+2. Read `settling` in `list-wedged-exchanges`. If it is `YES` and the last attempt is less than five minutes old, wait: a
+   charge can be at the provider now. The listing shows the first attempt only. `unwind-exchange` has the refusal
+   `settlement in flight`, with the time of the last attempt, for this time. It asks Payments first, so an
    exchange that has an operation normally gets `indeterminate` or `money moved` also in these five minutes. After five
    minutes, the marker decides nothing. That is not a permission to unwind.
 3. Read the operation with [the query of step 3 above](#read-an-expired-operation), with
@@ -555,11 +556,11 @@ own operation, so check the exchange's `capacity_returned_at` to see recorded ex
 Since TKT-163 a background runner in commerce drives them to completion. **No operator action is
 needed for the ordinary case**, and replaying the refund by hand is no longer the recovery path.
 
-Reading the state of an outstanding reversal:
 The void of a comped order owes the same two obligations, and the same runner drives it. Its rows are in `order_voids`,
 with the same `reversal_*` columns, and the gauges count them with the refunds. For a void, use the query below with
 `order_voids` and without the `status` line. In the log line, `operation_id` is the id of the void.
 
+Reading the state of an outstanding reversal:
 
 ```sql
 -- outstanding obligations, newest first
@@ -695,7 +696,8 @@ cannot check this for you, and it will happily unwind a healthy exchange.
 
 **`settling=YES` means wait.** The exchange passed inventory's finalize, which is the moment it stops
 being wedged and becomes able to move money, so `unwind-exchange` refuses it — for **five minutes**
-from the timestamp shown. After that the marker stops vetoing and payments' own records decide, which
+from the last attempt. The listing shows the FIRST attempt, so the exchange can be refused although that time is long
+past; the refusal names the last one. After that the marker stops vetoing and payments' own records decide, which
 is what keeps a settlement that failed outright from stranding the order forever. An exchange that
 genuinely moved money is still refused, ageing or not.
 

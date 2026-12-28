@@ -2077,7 +2077,7 @@ func TestAfterAnUnwindTheSameKeyBindsANewExchange(t *testing.T) {
 	// is refused until that marker ages out. Aged here rather than shortening the window,
 	// which is derived from obs.ClientTimeout and must not be tuned for a test.
 	if _, err := db.ExecContext(ctx,
-		`UPDATE order_exchanges SET settling_at=now()-$2::interval WHERE organizer_id=$1 AND id=$3`,
+		`UPDATE order_exchanges SET settling_at=now()-$2::interval,settling_attempted_at=now()-$2::interval WHERE organizer_id=$1 AND id=$3`,
 		f.organizer, (commercestore.SettlingGraceWindow + time.Minute).String(), exchangeID); err != nil {
 		t.Fatal(err)
 	}

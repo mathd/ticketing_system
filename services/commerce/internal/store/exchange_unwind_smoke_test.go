@@ -840,7 +840,7 @@ func TestAStaleSettlingMarkerNoLongerVetoesTheUnwind(t *testing.T) {
 
 	// Age it past the window, the way a settlement that failed hours ago would be.
 	if _, err := db.ExecContext(ctx,
-		`UPDATE order_exchanges SET settling_at=now()-$2::interval WHERE id=$1`,
+		`UPDATE order_exchanges SET settling_at=now()-$2::interval,settling_attempted_at=now()-$2::interval WHERE id=$1`,
 		ex.ID, (SettlingGraceWindow + time.Minute).String()); err != nil {
 		t.Fatal(err)
 	}
@@ -870,7 +870,7 @@ func TestAStaleSettlingMarkerStillRefusesWhenMoneyMoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx,
-		`UPDATE order_exchanges SET settling_at=now()-$2::interval WHERE id=$1`,
+		`UPDATE order_exchanges SET settling_at=now()-$2::interval,settling_attempted_at=now()-$2::interval WHERE id=$1`,
 		ex.ID, (SettlingGraceWindow + time.Minute).String()); err != nil {
 		t.Fatal(err)
 	}
@@ -941,7 +941,7 @@ func TestTheFreshnessCheckAndTheDeleteUseTheSameClock(t *testing.T) {
 	// One second past the window: unambiguously stale to the database, and close enough to
 	// the boundary that a second clock would have to agree to within a second.
 	if _, err := db.ExecContext(ctx,
-		`UPDATE order_exchanges SET settling_at=now()-$2::interval WHERE id=$1`,
+		`UPDATE order_exchanges SET settling_at=now()-$2::interval,settling_attempted_at=now()-$2::interval WHERE id=$1`,
 		ex.ID, (SettlingGraceWindow + time.Second).String()); err != nil {
 		t.Fatal(err)
 	}
@@ -958,5 +958,78 @@ func TestTheFreshnessCheckAndTheDeleteUseTheSameClock(t *testing.T) {
 	}
 	if n := exchangeRowCount(t, db, ctx, c.OrderID); n != 0 {
 		t.Errorf("order_exchanges rows = %d, want 0", n)
+	}
+}
+
+// A retry is as dangerous as the first attempt, however long ago the first one was. The marker of the first attempt
+// is far outside the window here, and only the new attempt can refuse the unwind.
+func TestUnwindRefusesARetryLongAfterTheFirstAttempt(t *testing.T) {
+	db, ctx := outboxDB(t)
+	c, ex := seedWedged(t, db, ctx, "settling-retry")
+	withBasis(t, db, ctx, c, ex, +1000)
+	if err := MarkExchangeSettling(ctx, db, c.OrganizerID, ex.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE order_exchanges SET settling_at=now()-interval '1 hour',settling_attempted_at=now()-interval '1 hour' WHERE id=$1`, ex.ID); err != nil {
+		t.Fatal(err)
+	}
+	first := settlingMarker(t, db, ctx, ex.ID)
+	if err := MarkExchangeSettling(ctx, db, c.OrganizerID, ex.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "a perfectly good reason", false); !errors.Is(err, ErrExchangeSettling) {
+		t.Errorf("err = %v, want ErrExchangeSettling: the retry may be at the provider", err)
+	}
+	if got := settlingMarker(t, db, ctx, ex.ID); !got.Equal(first) {
+		t.Errorf("the first attempt moved from %s to %s", first, got)
+	}
+}
+
+// A binary from before migration 0032 writes only settling_at.
+func TestUnwindRefusesAnAttemptThatAnOlderBinaryMarked(t *testing.T) {
+	db, ctx := outboxDB(t)
+	c, ex := seedWedged(t, db, ctx, "settling-older")
+	withBasis(t, db, ctx, c, ex, +1000)
+	if _, err := db.ExecContext(ctx, `UPDATE order_exchanges SET settling_at=now() WHERE id=$1`, ex.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "a perfectly good reason", false); !errors.Is(err, ErrExchangeSettling) {
+		t.Errorf("err = %v, want ErrExchangeSettling", err)
+	}
+}
+
+// The retry marks its attempt after the unwind has read the row and before it deletes it. The mark holds the row
+// lock while the unwind runs, so this order is forced: the unwind's read sees the old marker, and its delete waits.
+func TestAnAttemptThatRacesTheUnwindKeepsTheExchange(t *testing.T) {
+	db, ctx := outboxDB(t)
+	c, ex := seedWedged(t, db, ctx, "settling-race")
+	withBasis(t, db, ctx, c, ex, +1000)
+	if _, err := db.ExecContext(ctx, `UPDATE order_exchanges SET settling_at=now()-interval '1 hour',settling_attempted_at=now()-interval '1 hour' WHERE id=$1`, ex.ID); err != nil {
+		t.Fatal(err)
+	}
+	retry, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = retry.Rollback() }()
+	var pid int
+	if err := retry.QueryRowContext(ctx, `UPDATE order_exchanges SET settling_attempted_at=now() WHERE id=$1 RETURNING pg_backend_pid()`, ex.ID).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "a perfectly good reason", false) }()
+	for waiting := false; !waiting; time.Sleep(10 * time.Millisecond) {
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := retry.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrExchangeUnwindConflict) {
+		t.Errorf("err = %v, want ErrExchangeUnwindConflict", err)
+	}
+	if rows, evidence := exchangeRowCount(t, db, ctx, c.OrderID), unwindRowCount(t, db, ctx, ex.ID); rows != 1 || evidence != 0 {
+		t.Errorf("exchange rows = %d, unwind records = %d, want 1 and 0", rows, evidence)
 	}
 }
