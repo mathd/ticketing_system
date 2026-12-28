@@ -20,7 +20,8 @@
 # close`, or the label auto-create each makes this script fail, at the step that names the
 # broken behaviour.
 set -Eeuo pipefail
-cd /home/mathieu/sources/ticketing_system
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+cd "$(dirname "$SELF")/.."
 export GH_REPO=mathd/ticketing_system GH_TOKEN="$(gh auth token)"
 # Per-workflow AND per-process, so the two halves of `all` cannot see each other's issues.
 export LABEL="tkt213-selftest-$$-${1:-x}"
@@ -44,7 +45,7 @@ case "$WORKFLOW" in
     rc=0
     for w in hermetic security; do
       echo "=================== $w.yaml ==================="
-      bash "$0" "$w" || rc=1
+      bash "$SELF" "$w" || rc=1
     done
     exit "$rc"
     ;;
