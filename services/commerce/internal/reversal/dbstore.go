@@ -20,8 +20,8 @@ func (d DBStore) Claim(ctx context.Context, limit int, lease time.Duration) ([]s
 	return store.ClaimOutstandingReversals(ctx, d.DB, limit, lease)
 }
 
-func (d DBStore) Release(ctx context.Context, org, refundID, claimID uuid.UUID, voidedAtClaim, capacityAtClaim bool, cause string) error {
-	return store.ReleaseReversalClaim(ctx, d.DB, org, refundID, claimID, voidedAtClaim, capacityAtClaim, cause)
+func (d DBStore) Release(ctx context.Context, org, refundID, claimID uuid.UUID, voidedAtClaim, capacityAtClaim, refused bool, cause string) error {
+	return store.ReleaseReversalClaim(ctx, d.DB, org, refundID, claimID, voidedAtClaim, capacityAtClaim, refused, cause)
 }
 
 func (d DBStore) Finish(ctx context.Context, org, refundID, claimID uuid.UUID) error {
@@ -40,8 +40,8 @@ func (d DBStore) ClaimVoids(ctx context.Context, limit int, lease time.Duration)
 	return store.ClaimOutstandingVoids(ctx, d.DB, limit, lease)
 }
 
-func (d DBStore) ReleaseVoid(ctx context.Context, org, voidID, claimID uuid.UUID, voidedAtClaim, capacityAtClaim bool, cause string) error {
-	return store.ReleaseVoidClaim(ctx, d.DB, org, voidID, claimID, voidedAtClaim, capacityAtClaim, cause)
+func (d DBStore) ReleaseVoid(ctx context.Context, org, voidID, claimID uuid.UUID, voidedAtClaim, capacityAtClaim, refused bool, cause string) error {
+	return store.ReleaseVoidClaim(ctx, d.DB, org, voidID, claimID, voidedAtClaim, capacityAtClaim, refused, cause)
 }
 
 func (d DBStore) FinishVoid(ctx context.Context, org, voidID, claimID uuid.UUID) error {

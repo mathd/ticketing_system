@@ -156,6 +156,9 @@ undischargeable shape nobody has enumerated is recognised by **making no progres
 predicate that would be wrong in both directions and would drift from inventory's rule with every
 change to it. A bounded budget spent by observation covers refusals nobody has thought of.
 
+> **Amended 2026-12-28.** Only a refusal parks an exchange. A failed call keeps it in the queue, as for refunds
+> ([ADR-062](./ADR-062-refund-reversal-reconciliation.md) §2).
+
 Saying which half transfers matters more than it looks. Restating the seated rationale here would
 have produced an ADR that is fluent, plausible, and wrong about its own system — and it is exactly
 what copying the neighbouring document would have produced.

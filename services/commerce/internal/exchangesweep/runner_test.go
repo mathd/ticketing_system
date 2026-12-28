@@ -22,6 +22,7 @@ type call struct {
 	org, id    uuid.UUID
 	progressed bool
 	cause      string
+	refused    bool
 }
 
 type fakeStore struct {
@@ -55,13 +56,13 @@ func (f *fakeStore) Claim(_ context.Context, _ int, _ time.Duration) ([]store.Cl
 
 // Release mirrors the real signature: it is told what the claimant OBSERVED at claim time
 // and decides progress itself, against the row as it stands now.
-func (f *fakeStore) Release(ctx context.Context, org, id, _ uuid.UUID, switchedAtClaim, capacityAtClaim bool, cause string) error {
+func (f *fakeStore) Release(ctx context.Context, org, id, _ uuid.UUID, switchedAtClaim, capacityAtClaim, refused bool, cause string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	row := f.rows[id]
 	progressed := (row.TicketsExchanged && !switchedAtClaim) || (row.CapacityReturned && !capacityAtClaim)
-	f.released = append(f.released, call{org: org, id: id, progressed: progressed, cause: cause})
+	f.released = append(f.released, call{org: org, id: id, progressed: progressed, refused: refused, cause: cause})
 	return nil
 }
 
@@ -425,5 +426,19 @@ func TestAShutdownDuringADriveStillEndsTheClaim(t *testing.T) {
 				t.Errorf("finished = %v, released = %v", st.finished, st.released)
 			}
 		})
+	}
+}
+
+// Only the store parks a row, and only for a refusal, so the runner must pass on what the drive heard.
+func TestTheRunnerReportsARefusal(t *testing.T) {
+	for _, refused := range []bool{true, false} {
+		c := outstanding(uuid.New(), true, false, 0)
+		after := c.Exchange
+		after.ReversalRefused = refused
+		st := storeWith([]store.ClaimedExchangeReversal{c}, nil)
+		runner(st, &fakeDischarger{after: map[uuid.UUID]store.ExchangeSwitch{c.Exchange.ID: after}}).RunOnce(context.Background())
+		if len(st.released) != 1 || st.released[0].refused != refused {
+			t.Errorf("refused = %t: released %+v", refused, st.released)
+		}
 	}
 }

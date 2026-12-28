@@ -62,8 +62,8 @@ func ClaimOutstandingVoids(ctx context.Context, db OutboxDB, limit int, lease ti
 	return out, rows.Err()
 }
 
-func ReleaseVoidClaim(ctx context.Context, db OutboxDB, org, voidID, claimID uuid.UUID, voidedAtClaim, capacityAtClaim bool, cause string) error {
-	return voidReversals.release(ctx, db, org, voidID, claimID, voidedAtClaim, capacityAtClaim, cause)
+func ReleaseVoidClaim(ctx context.Context, db OutboxDB, org, voidID, claimID uuid.UUID, voidedAtClaim, capacityAtClaim, refused bool, cause string) error {
+	return voidReversals.release(ctx, db, org, voidID, claimID, voidedAtClaim, capacityAtClaim, refused, cause)
 }
 
 func FinishVoidClaim(ctx context.Context, db OutboxDB, org, voidID, claimID uuid.UUID) error {

@@ -20,8 +20,8 @@ func (d DBStore) Claim(ctx context.Context, limit int, lease time.Duration) ([]s
 	return store.ClaimOutstandingExchangeReversals(ctx, d.DB, limit, lease)
 }
 
-func (d DBStore) Release(ctx context.Context, org, exchangeID, claimID uuid.UUID, switchedAtClaim, capacityAtClaim bool, cause string) error {
-	return store.ReleaseExchangeReversalClaim(ctx, d.DB, org, exchangeID, claimID, switchedAtClaim, capacityAtClaim, cause)
+func (d DBStore) Release(ctx context.Context, org, exchangeID, claimID uuid.UUID, switchedAtClaim, capacityAtClaim, refused bool, cause string) error {
+	return store.ReleaseExchangeReversalClaim(ctx, d.DB, org, exchangeID, claimID, switchedAtClaim, capacityAtClaim, refused, cause)
 }
 
 func (d DBStore) Finish(ctx context.Context, org, exchangeID, claimID uuid.UUID) error {

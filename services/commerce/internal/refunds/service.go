@@ -31,6 +31,7 @@ import (
 	"ticketing/services/commerce/internal/accessadmission"
 	"ticketing/services/commerce/internal/peercred"
 	commercestore "ticketing/services/commerce/internal/store"
+	"ticketing/services/commerce/internal/worklease"
 )
 
 // Caller performs a service-to-service HTTP call. A function rather than an interface so
@@ -189,7 +190,7 @@ func (s *Service) DriveReversal(ctx context.Context, refund commercestore.Refund
 			return commercestore.MarkRefundCapacityReturned(ctx, s.db, refund.OrganizerID, refund.ID)
 		},
 	})
-	refund.TicketsVoided, refund.CapacityReturned = rev.TicketsVoided, rev.CapacityReturned
+	refund.TicketsVoided, refund.CapacityReturned, refund.ReversalRefused = rev.TicketsVoided, rev.CapacityReturned, rev.Refused
 	return refund
 }
 
@@ -215,6 +216,7 @@ type reversal struct {
 
 	TicketsVoided    bool
 	CapacityReturned bool
+	Refused          bool
 
 	// markVoided and markReturned persist each discharged obligation. Passed in
 	// rather than switched on a type: the driver must not know which table it is
@@ -299,6 +301,7 @@ func (s *Service) discharge(ctx context.Context, rev reversal, which obligation)
 		slog.Default().WarnContext(ctx, "reversal obligation not discharged; left outstanding",
 			"operation_id", rev.OperationID, "order_id", rev.OrderID, "obligation", which,
 			"status", code, "err", err)
+		rev.Refused = err == nil && worklease.Refused(code)
 		return rev
 	}
 
@@ -336,7 +339,7 @@ func (s *Service) DriveVoid(ctx context.Context, v commercestore.OrderVoid) comm
 			return commercestore.MarkVoidCapacityReturned(ctx, s.db, v.OrganizerID, v.ID)
 		},
 	})
-	v.TicketsVoided, v.CapacityReturned = rev.TicketsVoided, rev.CapacityReturned
+	v.TicketsVoided, v.CapacityReturned, v.ReversalRefused = rev.TicketsVoided, rev.CapacityReturned, rev.Refused
 	return v
 }
 

@@ -28,6 +28,7 @@ import (
 
 	"ticketing/services/commerce/internal/peercred"
 	commercestore "ticketing/services/commerce/internal/store"
+	"ticketing/services/commerce/internal/worklease"
 )
 
 // Caller performs a service-to-service HTTP call. A function rather than an interface so
@@ -77,6 +78,7 @@ func (s *Service) DriveExchange(ctx context.Context, ex commercestore.ExchangeSw
 	if err != nil || code != http.StatusOK {
 		slog.Default().WarnContext(ctx, "exchange capacity not returned; left outstanding",
 			"exchange_id", ex.ID, "hold_id", ex.SourceHoldID, "status", code, "err", err)
+		ex.ReversalRefused = err == nil && worklease.Refused(code)
 		return ex
 	}
 	if err := commercestore.MarkExchangeCapacityReturned(ctx, s.db, ex.OrganizerID, ex.ID); err != nil {

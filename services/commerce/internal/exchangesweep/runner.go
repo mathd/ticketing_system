@@ -55,7 +55,7 @@ type Store interface {
 	// not hold a monopoly on discharging an exchange — the callback drives the same
 	// obligation whenever access redelivers — so a verdict computed from its own
 	// before/after would be wrong exactly when a concurrent callback helped.
-	Release(ctx context.Context, org, exchangeID, claimID uuid.UUID, switchedAtClaim, capacityAtClaim bool, cause string) error
+	Release(ctx context.Context, org, exchangeID, claimID uuid.UUID, switchedAtClaim, capacityAtClaim, refused bool, cause string) error
 	Finish(ctx context.Context, org, exchangeID, claimID uuid.UUID) error
 	Abandon(ctx context.Context, org, exchangeID, claimID uuid.UUID) error
 	Backlog(ctx context.Context) (store.ExchangeReversalBacklog, error)
@@ -213,7 +213,7 @@ func (r *Runner) drive(ctx context.Context, c store.ClaimedExchangeReversal) boo
 		cause = "awaiting access switch confirmation"
 	}
 	if err := r.store.Release(ctx, c.Exchange.OrganizerID, c.Exchange.ID, c.ClaimID,
-		c.Exchange.TicketsExchanged, c.Exchange.CapacityReturned, cause); err != nil {
+		c.Exchange.TicketsExchanged, c.Exchange.CapacityReturned, after.ReversalRefused, cause); err != nil {
 		r.log.ErrorContext(ctx, "release exchange claim", "exchange_id", c.Exchange.ID, "err", err)
 	}
 	return false

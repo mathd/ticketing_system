@@ -289,7 +289,7 @@ func TestTheAttemptIsChargedByTheReleaseNotTheClaim(t *testing.T) {
 			"spends budget on work a crash may never perform", c.Attempts)
 	}
 
-	if err := ReleaseReversalClaim(ctx, db, s.OrganizerID, s.ID, c.ClaimID, false, false,
+	if err := ReleaseReversalClaim(ctx, db, s.OrganizerID, s.ID, c.ClaimID, false, false, true,
 		"ticket voiding outstanding"); err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +390,7 @@ func TestReleaseIsFencedByTheClaimToken(t *testing.T) {
 	if !ok {
 		t.Fatal("not claimable")
 	}
-	if err := ReleaseReversalClaim(ctx, db, s.OrganizerID, s.ID, uuid.New(), false, false, "a stale claimant"); err != nil {
+	if err := ReleaseReversalClaim(ctx, db, s.OrganizerID, s.ID, uuid.New(), false, false, true, "a stale claimant"); err != nil {
 		t.Fatal(err)
 	}
 	var claim uuid.NullUUID
@@ -417,7 +417,7 @@ func TestAReversalThatNeverProgressesParks(t *testing.T) {
 	if !ok {
 		t.Fatal("not claimable")
 	}
-	if err := ReleaseReversalClaim(ctx, db, s.OrganizerID, s.ID, c.ClaimID, true, false, "capacity return outstanding"); err != nil {
+	if err := ReleaseReversalClaim(ctx, db, s.OrganizerID, s.ID, c.ClaimID, true, false, true, "capacity return outstanding"); err != nil {
 		t.Fatal(err)
 	}
 	var parked sql.NullTime
@@ -460,7 +460,7 @@ func TestProgressResetsTheAttemptBudgetAndClearsTheBackoff(t *testing.T) {
 		s.OrganizerID, s.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := ReleaseReversalClaim(ctx, db, s.OrganizerID, s.ID, c.ClaimID, false, false, "capacity return outstanding"); err != nil {
+	if err := ReleaseReversalClaim(ctx, db, s.OrganizerID, s.ID, c.ClaimID, false, false, true, "capacity return outstanding"); err != nil {
 		t.Fatal(err)
 	}
 	var attempts int
@@ -511,7 +511,7 @@ func TestAReversalCompletedBySomeoneElseIsNotParked(t *testing.T) {
 		WHERE organizer_id=$1 AND id=$2`, s.OrganizerID, s.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := ReleaseReversalClaim(ctx, db, s.OrganizerID, s.ID, c.ClaimID, false, false,
+	if err := ReleaseReversalClaim(ctx, db, s.OrganizerID, s.ID, c.ClaimID, false, false, true,
 		"ticket voiding outstanding"); err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +561,7 @@ func TestAConcurrentlyCompletedReversalDoesNotTripTheRollbackGuard(t *testing.T)
 		WHERE organizer_id=$1 AND id=$2`, s.OrganizerID, s.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := ReleaseReversalClaim(ctx, db, s.OrganizerID, s.ID, c.ClaimID, false, false,
+	if err := ReleaseReversalClaim(ctx, db, s.OrganizerID, s.ID, c.ClaimID, false, false, true,
 		"ticket voiding outstanding"); err != nil {
 		t.Fatal(err)
 	}

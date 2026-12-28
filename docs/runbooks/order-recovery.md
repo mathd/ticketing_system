@@ -177,9 +177,10 @@ WHERE organizer_id = '<organizer-id>' AND encode(sha256(convert_to(idempotency_k
 |---|---|---|
 | `created`, `payment_unknown` or `reconciliation_required`, no `terminal_outcome` | `invalid_instrument` | Run `unpark-order`. Recovery records the outcome, releases the hold and finishes the order. For `reconciliation_required`, do this only with a Commerce build that has TKT-707 and a Payments build that has TKT-661 or later ([how to test](payments.md#deployment-and-rollback-with-refused-payment-tokens-tkt-661)). |
 | `release_pending`, `terminal_outcome=invalid_instrument` | `invalid_instrument` | Run `unpark-order`. Recovery releases the hold and finishes the order. |
+| `reconciliation_required`, with a `terminal_outcome` | `invalid_instrument` | First make sure that Inventory can release the claim, because a confirmed claim parks the order again. Then run `unpark-order`. Recovery records the current answer, releases the hold and finishes the order. This needs a Commerce build with migration 0031 or later. |
 | Any other combination | | Do not unpark. Reconcile by hand. |
 
-Three examples of the last row:
+Examples of the last row:
 
 - The operation has no result (`status` is NULL). Payments refused the token but did not record it, for one of these
   reasons: its build is older than TKT-661 (with Stripe, older than TKT-687); there was an earlier attempt under the
@@ -191,9 +192,9 @@ Three examples of the last row:
   `psp status: provider state unresolved; compensation stays bound`.
 - The order is `release_pending` with another outcome or none. Recovery finishes with the outcome of the order and does
   not correct it from the operation.
-- The order is `reconciliation_required` and has a `terminal_outcome`, for example because Inventory answered that the
-  claim is confirmed. Recovery cannot record an outcome again. After ten attempts with the same refusal, the order parks
-  again with the `last_error` `record terminal outcome: order changed state during recovery`.
+- The order is `reconciliation_required` with a `terminal_outcome`, and the Commerce build is older than migration 0031.
+  Recovery cannot record an outcome again. After ten attempts the order parks again with the `last_error`
+  `record terminal outcome: order changed state during recovery`.
 
 If the operation has another owner or no owner, use the next section.
 
@@ -538,7 +539,7 @@ longer use.
 
 **An order that was refunded or voided in the meantime needs no action.** The publication of the event starts the
 reversal of its refund, or the void of a comped order, again. The reversal worker then voids the new tickets. Confirm
-that `commerce.refund.reversal.parked` goes down.
+that `commerce.refund.reversal.outstanding` goes down.
 
 ## Refund reversal reconciliation
 
@@ -577,18 +578,24 @@ ORDER BY created_at DESC;
 |---|---|
 | `voided=f`, attempts rising, `parked_at` null | Ticket voiding is outstanding. Read the downstream status in the Commerce WARN `reversal obligation not discharged` for this `operation_id`. `503`: Access has not issued the tickets yet; status `0` with an error: Access is unreachable. Both retry on backoff; nothing to do. `409`: an exchange shortage (TKT-527) or refund-ID reuse; retries cannot succeed, and the row parks. |
 | `voided=t`, `capacity_back=f`, `parked_at` null | The tickets no longer admit; the seat has not come back. Under-selling, which is the safe direction. Retrying. |
-| `parked_at` set | **The runner has given up** after `reversal_attempts` reached 10 without progress. `reversal_last_error` says which half kept failing. This needs a human. |
+| `parked_at` set | **The other service refused**, and `reversal_attempts` is 10 or more. `reversal_last_error` says which half. The runner has stopped, so this needs a human. |
 | Both timestamps set | Complete. The row is no longer claimed or scanned. |
 
-**A parked row is almost always a seated partial return.** Inventory refuses to return part of a
+**A parked refund is almost always a seated partial return.** Inventory refuses to return part of a
 seated claim — nothing associates an issued ticket with a seat identity, so no subset of seats can be
 derived (TKT-164) — and no number of retries changes that. The buyer has their money and the tickets
 are void; only the seat is stuck. Unparking has no operator command yet (TKT-146, which owns the same
 gap for parked recovery orders).
 
-**Attempts reset on progress.** An outage of any length costs one attempt per pass while nothing
-moves, and the first discharged obligation restores the full budget — so a long outage does not park
-refunds that are recovering.
+**A parked void is different.** A void is always for the whole order, so read `tickets_voided_at` first. If it is empty,
+the tickets still admit. Find the refusal in the Commerce WARN, correct its cause, and send the void again to
+`POST /internal/orders/{id}/voids` of Commerce with the staff credential. The back office has no form for it. The call
+continues the first void and does not make a second one. For a parked refund, send the refund again with its own key.
+
+**An outage does not park a row.** While Access or Inventory is down, each attempt makes the next wait longer, up to five
+minutes, and the row stays in the queue. Only a refusal after ten attempts parks it. A build older than migration 0033
+also parked rows in an outage. The migration makes all parked rows due again, so after its deployment `parked` drops and
+the refused ones come back at their next attempt.
 
 Metrics (commerce's first): `commerce.refund.reversal.outstanding`,
 `commerce.refund.reversal.parked`, `commerce.refund.reversal.oldest_age_seconds`. Sustained nonzero

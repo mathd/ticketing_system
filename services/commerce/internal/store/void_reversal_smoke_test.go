@@ -192,7 +192,7 @@ func TestVoidClaimWritesChangeOnlyTheClaimedVoid(t *testing.T) {
 	type write func(db store.OutboxDB, ctx context.Context, org, id, claim uuid.UUID) error
 	writes := map[string]write{
 		"release": func(db store.OutboxDB, ctx context.Context, org, id, claim uuid.UUID) error {
-			return store.ReleaseVoidClaim(ctx, db, org, id, claim, false, false, "ticket voiding outstanding")
+			return store.ReleaseVoidClaim(ctx, db, org, id, claim, false, false, true, "ticket voiding outstanding")
 		},
 		"finish": func(db store.OutboxDB, ctx context.Context, org, id, claim uuid.UUID) error {
 			return store.FinishVoidClaim(ctx, db, org, id, claim)
@@ -241,8 +241,8 @@ func TestVoidClaimWritesChangeOnlyTheClaimedVoid(t *testing.T) {
 	}
 }
 
-// A void that never advances parks after its budget and is then visible in the gauge.
-func TestAVoidThatNeverAdvancesParksAndIsCounted(t *testing.T) {
+// A void that is refused on every attempt parks after its budget and is then visible in the gauge.
+func TestARefusedVoidParksAndIsCounted(t *testing.T) {
 	db, ctx := store.OutboxDBForTest(t)
 	before, err := store.ReadReversalBacklog(ctx, db)
 	if err != nil {
@@ -262,7 +262,7 @@ func TestAVoidThatNeverAdvancesParksAndIsCounted(t *testing.T) {
 		if !ok {
 			t.Fatalf("attempt %d: the void was not claimed", attempt)
 		}
-		if err := store.ReleaseVoidClaim(ctx, db, v.OrganizerID, v.ID, c.ClaimID, false, false, "ticket voiding outstanding"); err != nil {
+		if err := store.ReleaseVoidClaim(ctx, db, v.OrganizerID, v.ID, c.ClaimID, false, false, true, "ticket voiding outstanding"); err != nil {
 			t.Fatal(err)
 		}
 		setVoid(t, db, ctx, v.ID, `reversal_next_attempt_at=now()`)
@@ -283,7 +283,63 @@ func TestAVoidThatNeverAdvancesParksAndIsCounted(t *testing.T) {
 	if err := store.MarkVoidCapacityReturned(ctx, db, v.OrganizerID, v.ID); err != nil {
 		t.Fatal(err)
 	}
-	if after, err := store.ReadReversalBacklog(ctx, db); err != nil || after != before {
+	if after, err := store.ReadReversalBacklog(ctx, db); err != nil || after.Outstanding != before.Outstanding || after.Parked != before.Parked {
 		t.Errorf("backlog after the void is done = %+v, %v, want %+v", after, err, before)
+	}
+}
+
+// The three queues have one rule: any number of failed calls keeps the row, and after the budget the first refusal parks
+// it. The outage here has more attempts than the budget.
+func TestAnOutageNeverParksAReversal(t *testing.T) {
+	db, ctx := store.OutboxDBForTest(t)
+	queues := map[string]struct {
+		table   string
+		seed    func(t *testing.T) (org, id uuid.UUID)
+		release func(org, id, claim uuid.UUID, refused bool) error
+	}{
+		"refund": {"order_refunds", func(t *testing.T) (uuid.UUID, uuid.UUID) {
+			c, _ := store.SeedCompletedForTest(t, db, ctx, "outage-"+uuid.NewString(), 2, 1250)
+			return c.OrganizerID, refundWaitingForTickets(t, db, ctx, c.OrderID, 0)
+		}, func(org, id, claim uuid.UUID, refused bool) error {
+			return store.ReleaseReversalClaim(ctx, db, org, id, claim, false, false, refused, "ticket voiding outstanding")
+		}},
+		"void": {"order_voids", func(t *testing.T) (uuid.UUID, uuid.UUID) {
+			v := bindVoid(t, db, ctx)
+			return v.OrganizerID, v.ID
+		}, func(org, id, claim uuid.UUID, refused bool) error {
+			return store.ReleaseVoidClaim(ctx, db, org, id, claim, false, false, refused, "ticket voiding outstanding")
+		}},
+		"exchange": {"order_exchanges", func(t *testing.T) (uuid.UUID, uuid.UUID) {
+			return store.SeedSwitchedExchangeForTest(t, db, ctx)
+		}, func(org, id, claim uuid.UUID, refused bool) error {
+			return store.ReleaseExchangeReversalClaim(ctx, db, org, id, claim, true, false, refused, "capacity return outstanding")
+		}},
+	}
+	for name, q := range queues {
+		t.Run(name, func(t *testing.T) {
+			org, id := q.seed(t)
+			attempt := func(refused bool) (attempts int, parked, wait bool) {
+				claim := uuid.New()
+				if _, err := db.ExecContext(ctx, `UPDATE `+q.table+` SET reversal_claim_id=$3,reversal_lease_until=now()+interval '1 minute' WHERE organizer_id=$1 AND id=$2`, org, id, claim); err != nil {
+					t.Fatal(err)
+				}
+				if err := q.release(org, id, claim, refused); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.QueryRowContext(ctx, `SELECT reversal_attempts,reversal_parked_at IS NOT NULL,reversal_next_attempt_at BETWEEN now() AND now()+interval '5 minutes' FROM `+q.table+` WHERE organizer_id=$1 AND id=$2`, org, id).
+					Scan(&attempts, &parked, &wait); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			for i := 1; i <= store.MaxReversalAttempts+3; i++ {
+				if attempts, parked, wait := attempt(false); attempts != i || parked || !wait {
+					t.Fatalf("failed call %d: attempts=%d parked=%t next within 5 minutes=%t, want %d, false, true", i, attempts, parked, wait, i)
+				}
+			}
+			if _, parked, _ := attempt(true); !parked {
+				t.Error("a refusal after the budget did not park the row")
+			}
+		})
 	}
 }

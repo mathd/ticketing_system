@@ -42,14 +42,14 @@ type Store interface {
 	// against the row as it stands. It does not take a `progressed bool`: this runner does
 	// not hold a monopoly on discharging a reversal, so a verdict computed from its own
 	// before/after would be wrong exactly when a concurrent replay helped.
-	Release(ctx context.Context, org, refundID, claimID uuid.UUID, voidedAtClaim, capacityAtClaim bool, cause string) error
+	Release(ctx context.Context, org, refundID, claimID uuid.UUID, voidedAtClaim, capacityAtClaim, refused bool, cause string) error
 	Finish(ctx context.Context, org, refundID, claimID uuid.UUID) error
 	Abandon(ctx context.Context, org, refundID, claimID uuid.UUID) error
 	Backlog(ctx context.Context) (store.ReversalBacklog, error)
 
 	// The same four operations for comped-order voids, which owe the same two obligations.
 	ClaimVoids(ctx context.Context, limit int, lease time.Duration) ([]store.ClaimedVoid, error)
-	ReleaseVoid(ctx context.Context, org, voidID, claimID uuid.UUID, voidedAtClaim, capacityAtClaim bool, cause string) error
+	ReleaseVoid(ctx context.Context, org, voidID, claimID uuid.UUID, voidedAtClaim, capacityAtClaim, refused bool, cause string) error
 	FinishVoid(ctx context.Context, org, voidID, claimID uuid.UUID) error
 	AbandonVoid(ctx context.Context, org, voidID, claimID uuid.UUID) error
 }
@@ -172,7 +172,7 @@ func (r *Runner) drive(ctx context.Context, c store.ClaimedReversal) bool {
 		},
 		func(ctx context.Context, cause string) error {
 			return r.store.Release(ctx, c.Refund.OrganizerID, c.Refund.ID, c.ClaimID,
-				c.Refund.TicketsVoided, c.Refund.CapacityReturned, cause)
+				c.Refund.TicketsVoided, c.Refund.CapacityReturned, after.ReversalRefused, cause)
 		})
 }
 
@@ -184,7 +184,7 @@ func (r *Runner) driveVoid(ctx context.Context, c store.ClaimedVoid) bool {
 		},
 		func(ctx context.Context, cause string) error {
 			return r.store.ReleaseVoid(ctx, c.Void.OrganizerID, c.Void.ID, c.ClaimID,
-				c.Void.TicketsVoided, c.Void.CapacityReturned, cause)
+				c.Void.TicketsVoided, c.Void.CapacityReturned, after.ReversalRefused, cause)
 		})
 }
 

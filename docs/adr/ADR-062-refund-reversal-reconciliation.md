@@ -114,6 +114,20 @@ lease with a claim token fencing every later write, exponential backoff capped a
 > service to adopt a lifecycle whose invariants were argued from Commerce's rows, and nobody has that
 > evidence yet.
 
+> **Amended 2026-12-28: only a refusal parks a row.** The budget counted every failed attempt, so it also counted an
+> outage. Ten attempts take about 13 minutes. An Access outage longer than that parked every refund that waited for it,
+> its tickets stayed valid, and nothing tried again. §3 does not prevent that, because a downstream that is down gives no
+> progress.
+>
+> A row now parks only when the downstream *refuses* it (a 4xx answer other than 408 and 429) and the budget is used up.
+> A failed call, a 5xx, a 408 or a 429 still charges an attempt, because the attempts set the backoff, but the row stays
+> in the queue and is tried at least every five minutes while the worker keeps up. The refusal is still observed and not
+> predicted. The rule is the same for refunds, voids and exchanges ([ADR-063](./ADR-063-exchange-reversal-reconciliation.md)).
+> Migration 0033 gives each row that was already parked one more attempt: a refused one parks again at once.
+>
+> The cost: a row whose downstream answers 503 for ever is never parked. `outstanding` and `oldest_age_seconds` show it,
+> `parked` does not. The known case is the void of an exchange replacement whose abandonment has started.
+
 ### 3. Attempts reset on progress — which is what makes a bound safe
 
 A bounded budget and an outage of unknown length are only compatible because **a pass that
@@ -212,10 +226,14 @@ until someone sent the void again.
 money fact, and a void is not one: ADR-040).
 
 **Still true:** the void of an exchange replacement whose abandonment has started can never finish, because its tickets
-are never issued. It parks, as a refund does.
+are never issued. Access answers 503 for it, so it stays outstanding (§2, amendment).
 
 The runner also ends its claim when a shutdown interrupts the drive. Before, that write used the cancelled context and
-failed, so the row stayed leased for the full lease. The exchange sweep (ADR-063) had the same defect.
+failed, so the row stayed leased for the full lease. The exchange sweep (ADR-063) had the same defect. The interrupted
+attempt is charged, which can only make the next backoff longer.
+
+One worker drains both queues, one after the other. If Access hangs until the client timeout, the voids that are due
+delay the next pass of the refunds.
 
 ## Consequences
 

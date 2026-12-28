@@ -23,6 +23,7 @@ type call struct {
 	refund     store.Refund
 	progressed bool
 	cause      string
+	refused    bool
 }
 
 type fakeStore struct {
@@ -46,9 +47,9 @@ type fakeStore struct {
 }
 
 type releasedVoid struct {
-	id               uuid.UUID
-	voided, returned bool
-	cause            string
+	id                        uuid.UUID
+	voided, returned, refused bool
+	cause                     string
 }
 
 func (f *fakeStore) ClaimVoids(context.Context, int, time.Duration) ([]store.ClaimedVoid, error) {
@@ -60,8 +61,8 @@ func (f *fakeStore) ClaimVoids(context.Context, int, time.Duration) ([]store.Cla
 	return b, nil
 }
 
-func (f *fakeStore) ReleaseVoid(_ context.Context, _, voidID, _ uuid.UUID, voided, returned bool, cause string) error {
-	f.releasedVoids = append(f.releasedVoids, releasedVoid{voidID, voided, returned, cause})
+func (f *fakeStore) ReleaseVoid(_ context.Context, _, voidID, _ uuid.UUID, voided, returned, refused bool, cause string) error {
+	f.releasedVoids = append(f.releasedVoids, releasedVoid{voidID, voided, returned, refused, cause})
 	return nil
 }
 
@@ -96,13 +97,13 @@ func (f *fakeStore) Claim(_ context.Context, _ int, _ time.Duration) ([]store.Cl
 // against the row as it stands now, not against the claimant's after-value — so a test can
 // exercise the case that motivated it: someone else discharged an obligation while this
 // claimant's own call failed.
-func (f *fakeStore) Release(ctx context.Context, _, refundID, _ uuid.UUID, voidedAtClaim, capacityAtClaim bool, cause string) error {
+func (f *fakeStore) Release(ctx context.Context, _, refundID, _ uuid.UUID, voidedAtClaim, capacityAtClaim, refused bool, cause string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	row := f.rows[refundID]
 	progressed := (row.TicketsVoided && !voidedAtClaim) || (row.CapacityReturned && !capacityAtClaim)
-	f.released = append(f.released, call{refund: store.Refund{ID: refundID}, progressed: progressed, cause: cause})
+	f.released = append(f.released, call{refund: store.Refund{ID: refundID}, progressed: progressed, refused: refused, cause: cause})
 	return nil
 }
 
@@ -453,7 +454,7 @@ func (e *endlessStore) Claim(_ context.Context, limit int, _ time.Duration) ([]s
 	return batch, nil
 }
 
-func (e *endlessStore) Release(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool, bool, string) error {
+func (e *endlessStore) Release(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool, bool, bool, string) error {
 	return nil
 }
 func (e *endlessStore) Finish(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error  { return nil }
@@ -597,6 +598,7 @@ func TestVoidsAreFinishedOrReleasedByWhatTheDriveAchieved(t *testing.T) {
 	done, partly := complete.Void, half.Void
 	done.TicketsVoided, done.CapacityReturned = true, true
 	partly.TicketsVoided = true
+	partly.ReversalRefused = true
 	st := storeWith(nil, nil)
 	st.voidBatches = [][]store.ClaimedVoid{{complete, half, none}}
 	rev := &fakeReverser{voids: map[uuid.UUID]store.OrderVoid{done.ID: done, partly.ID: partly}}
@@ -608,7 +610,7 @@ func TestVoidsAreFinishedOrReleasedByWhatTheDriveAchieved(t *testing.T) {
 		t.Errorf("finished voids = %v, want only %v", st.finishedVoids, done.ID)
 	}
 	// The flags are the ones seen AT CLAIM TIME: the store compares them with the row to find progress.
-	want := []releasedVoid{{half.Void.ID, false, false, "capacity return outstanding"}, {none.Void.ID, false, false, "ticket voiding outstanding"}}
+	want := []releasedVoid{{half.Void.ID, false, false, true, "capacity return outstanding"}, {none.Void.ID, false, false, false, "ticket voiding outstanding"}}
 	if !slices.Equal(st.releasedVoids, want) {
 		t.Errorf("released voids = %+v, want %+v", st.releasedVoids, want)
 	}
@@ -646,5 +648,19 @@ func TestAShutdownDuringADriveStillEndsTheClaim(t *testing.T) {
 				t.Errorf("finished = %v, released = %v", st.finished, st.released)
 			}
 		})
+	}
+}
+
+// Only the store parks a row, and only for a refusal, so the runner must pass on what the drive heard.
+func TestTheRunnerReportsARefusal(t *testing.T) {
+	for _, refused := range []bool{true, false} {
+		c := outstanding(uuid.New(), false, false, 0)
+		after := c.Refund
+		after.ReversalRefused = refused
+		st := storeWith([]store.ClaimedReversal{c}, nil)
+		runner(st, &fakeReverser{after: map[uuid.UUID]store.Refund{c.Refund.ID: after}}).RunOnce(context.Background())
+		if len(st.released) != 1 || st.released[0].refused != refused {
+			t.Errorf("refused = %t: released %+v", refused, st.released)
+		}
 	}
 }

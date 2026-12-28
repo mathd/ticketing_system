@@ -49,12 +49,15 @@ var ErrExchangeReplacementVoidAbandoned = fmt.Errorf("%w: its exchange is being 
 // PaymentFactID. A caller cannot accidentally report money from a void because
 // there is no field to read it from.
 type OrderVoid struct {
-	ID          uuid.UUID
-	OrderID     uuid.UUID
-	OrganizerID uuid.UUID
-	Quantity    int32
-	Actor       string
-	Reason      string
+	// ReversalRefused reports that the last downstream call of a drive was answered with a refusal. It
+	// is the answer of one drive and is not stored.
+	ReversalRefused bool
+	ID              uuid.UUID
+	OrderID         uuid.UUID
+	OrganizerID     uuid.UUID
+	Quantity        int32
+	Actor           string
+	Reason          string
 	// TicketsVoided and CapacityReturned are independent in STORAGE and ordered in
 	// EXECUTION (ADR-038 §1) — the same split order_refunds carries. A void whose
 	// tickets are void but whose seat has not come back is a real, visible state.

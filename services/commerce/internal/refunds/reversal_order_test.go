@@ -223,3 +223,35 @@ func TestVoidIdentityIsStableAndDistinctFromARefund(t *testing.T) {
 		t.Fatal("a void id must never equal a refund id — they share a downstream namespace")
 	}
 }
+
+// The worker parks a row only for a refusal, so each drive must say which kind of failure it met, on each leg.
+func TestADriveReportsWhetherTheDownstreamRefused(t *testing.T) {
+	for _, tc := range []struct {
+		leg     string
+		status  int
+		voided  bool
+		refused bool
+	}{
+		{"tickets", http.StatusConflict, false, true},
+		{"tickets", http.StatusServiceUnavailable, false, false},
+		{"capacity", http.StatusConflict, true, true},
+		{"capacity", http.StatusBadGateway, true, false},
+	} {
+		rec := &legRecorder{fail: map[string]int{tc.leg: tc.status}}
+		s, v := newVoidUnderTest(t, rec)
+		v.TicketsVoided = tc.voided
+		if got := s.DriveVoid(context.Background(), v); got.ReversalRefused != tc.refused {
+			t.Errorf("void, %s answered %d: refused = %t, want %t", tc.leg, tc.status, got.ReversalRefused, tc.refused)
+		}
+		refund := commercestore.Refund{ID: v.ID, OrderID: v.OrderID, OrganizerID: v.OrganizerID, HoldID: v.HoldID, Quantity: 2, TicketsVoided: tc.voided}
+		if got := s.DriveReversal(context.Background(), refund); got.ReversalRefused != tc.refused {
+			t.Errorf("refund, %s answered %d: refused = %t, want %t", tc.leg, tc.status, got.ReversalRefused, tc.refused)
+		}
+	}
+	unreachable := New(nil, func(context.Context, string, string, string, any, peercred.Kind) (int, []byte, error) {
+		return http.StatusConflict, nil, errors.New("connection reset")
+	}, nil, "http://payments", "http://access", "http://inventory")
+	if got := unreachable.DriveVoid(context.Background(), commercestore.OrderVoid{ID: uuid.New(), HoldID: uuid.New(), Quantity: 1}); got.ReversalRefused {
+		t.Error("a failed call was reported as a refusal")
+	}
+}

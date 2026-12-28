@@ -727,3 +727,11 @@ func TestDuplicateHandBackRacingShutdownFallsBackToDetachedContext(t *testing.T)
 			refused, handBacks)
 	}
 }
+
+func TestOnlyAFourHundredAnswerAboutTheRowIsARefusal(t *testing.T) {
+	for status, want := range map[int]bool{0: false, 200: false, 302: false, 399: false, 400: true, 404: true, 408: false, 409: true, 422: true, 429: false, 499: true, 500: false, 503: false} {
+		if got := Refused(status); got != want {
+			t.Errorf("Refused(%d) = %t, want %t", status, got, want)
+		}
+	}
+}

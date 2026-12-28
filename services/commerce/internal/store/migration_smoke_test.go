@@ -1327,3 +1327,38 @@ func TestVoidReconciliationMigration(t *testing.T) {
 		t.Errorf("Down without evidence: %v", err)
 	}
 }
+
+// 0033 makes a parked reversal due again and keeps its attempts, so that a refused one parks at its next attempt.
+func TestParkedReversalsGetOneMoreAttempt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	db, provider := schemaDB(t, ctx)
+	if _, err := provider.UpTo(ctx, 32); err != nil {
+		t.Fatal(err)
+	}
+	past, later := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	refund := completedRefund(t, db, ctx, "parked", func(s *refundSeed) { s.ParkedAt, s.NextAttemptAt, s.Attempts = &past, &later, 10 })
+	waiting := completedRefund(t, db, ctx, "waiting", func(s *refundSeed) { s.NextAttemptAt, s.Attempts = &later, 3 })
+	exchange := settledExchange(t, db, ctx, "parked-x", func(s *exchangeSeed) {
+		s.SwitchedAt, s.ParkedAt, s.NextAttemptAt, s.Attempts = &past, &past, &later, 10
+	})
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		table    string
+		id       uuid.UUID
+		attempts int
+		due      bool
+	}{{"order_refunds", refund.ID, 10, true}, {"order_refunds", waiting.ID, 3, false}, {"order_exchanges", exchange.ID, 10, true}} {
+		var attempts int
+		var parked, due bool
+		if err := db.QueryRowContext(ctx, `SELECT reversal_attempts,reversal_parked_at IS NOT NULL,reversal_next_attempt_at<=now() FROM `+tc.table+` WHERE id=$1`, tc.id).
+			Scan(&attempts, &parked, &due); err != nil {
+			t.Fatal(err)
+		}
+		if attempts != tc.attempts || parked || due != tc.due {
+			t.Errorf("%s: attempts=%d parked=%t due=%t, want %d, false, %t", tc.table, attempts, parked, due, tc.attempts, tc.due)
+		}
+	}
+}

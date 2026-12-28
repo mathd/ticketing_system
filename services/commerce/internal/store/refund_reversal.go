@@ -17,7 +17,8 @@ import (
 // same reasoning ADR-040 gave for not merging the cancellation runner into
 // internal/recovery: different eligibility, different terminal states.
 
-// MaxReversalAttempts bounds attempts before a refund's reversal is parked.
+// MaxReversalAttempts is how many attempts a reversal gets before a REFUSAL parks it. A failed call never
+// parks it (worklease.Refused), so an outage of any length only spreads the attempts.
 //
 // A bound is required because some obligations can NEVER be discharged: inventory refuses
 // a partial return of a seated claim (TKT-164), and commerce cannot predict that refusal —
@@ -25,9 +26,8 @@ import (
 // `claims.returned_quantity`, neither of which commerce can read. So the refusal is
 // observed rather than predicted, and this is the budget that observation spends.
 //
-// The bound is safe only because attempts RESET on progress (see ClaimedReversal.Progressed
-// and ReleaseReversalClaim): without that, a long access outage would retire a row that was
-// about to recover, reintroducing the exact failure this ticket closes.
+// Attempts also RESET on progress (see ReleaseReversalClaim), so a row that recovers gets the
+// full budget for its second obligation.
 const MaxReversalAttempts = 10
 
 // reversalQueue is the table that owes the two obligations: a refund or a comped-order void. Both tables have the
@@ -46,8 +46,8 @@ func (q reversalQueue) sql(statement string) string {
 	return strings.ReplaceAll(statement, string(refundReversals), string(q))
 }
 
-func ReleaseReversalClaim(ctx context.Context, db OutboxDB, org, refundID, claimID uuid.UUID, voidedAtClaim, capacityAtClaim bool, cause string) error {
-	return refundReversals.release(ctx, db, org, refundID, claimID, voidedAtClaim, capacityAtClaim, cause)
+func ReleaseReversalClaim(ctx context.Context, db OutboxDB, org, refundID, claimID uuid.UUID, voidedAtClaim, capacityAtClaim, refused bool, cause string) error {
+	return refundReversals.release(ctx, db, org, refundID, claimID, voidedAtClaim, capacityAtClaim, refused, cause)
 }
 
 func FinishReversalClaim(ctx context.Context, db OutboxDB, org, refundID, claimID uuid.UUID) error {
@@ -228,11 +228,10 @@ func ClaimOutstandingReversals(ctx context.Context, db OutboxDB, limit int, leas
 // Parking is additionally guarded on the row still being outstanding: a row that became
 // fully discharged between the drive and this write must not be parked at all.
 //
-// Progress resets the attempt budget. That is the whole reason a bound is safe: an access
-// outage of any length costs at most one attempt per pass while nothing moves, and the first
-// discharged obligation restores the budget in full. Parking is reserved for a row that
-// makes no progress at all — which is what a permanently refused obligation looks like from
-// commerce, since it cannot see WHY inventory refused.
+// Progress resets the attempt budget. A failed call charges an attempt too, because the attempts set the
+// backoff, but it cannot park the row: `refused` must be true for that (ADR-062 §2, amendment of 2026-12-28).
+// Before, an access outage of about 13 minutes parked every refund that waited for it. Parking is reserved for
+// a row that the downstream refuses, because commerce cannot see WHY it refused.
 //
 // A progressed row is NOT made instantly claimable (own finding S1). `RunOnce` drains in a
 // loop, so `next_attempt_at = now()` would let the same row be re-claimed within the same
@@ -243,7 +242,7 @@ func ClaimOutstandingReversals(ctx context.Context, db OutboxDB, limit int, leas
 // The backoff expression is `orders`' (recovery.go), deliberately: two runners in one service
 // with different backoff curves is an operational surprise for no benefit.
 func (q reversalQueue) release(ctx context.Context, db OutboxDB, org, id, claimID uuid.UUID,
-	voidedAtClaim, capacityAtClaim bool, cause string) error {
+	voidedAtClaim, capacityAtClaim, refused bool, cause string) error {
 	_, err := db.ExecContext(ctx, q.sql(`
 		UPDATE order_refunds SET
 		    reversal_lease_until=NULL,
@@ -269,7 +268,7 @@ func (q reversalQueue) release(ctx context.Context, db OutboxDB, org, id, claimI
 		        ELSE least(make_interval(secs => power(2, least(order_refunds.reversal_attempts+1, 8))::double precision), interval '5 minutes')
 		    END,
 		    reversal_parked_at=CASE
-		        WHEN NOT observed.progressed AND observed.still_outstanding
+		        WHEN $9::boolean AND NOT observed.progressed AND observed.still_outstanding
 		             AND order_refunds.reversal_attempts+1>=$5 THEN now()
 		        ELSE NULL
 		    END
@@ -295,7 +294,8 @@ func (q reversalQueue) release(ctx context.Context, db OutboxDB, org, id, claimI
 		/* $5 */ MaxReversalAttempts,
 		/* $6 */ progressedFloorSeconds,
 		/* $7 */ voidedAtClaim,
-		/* $8 */ capacityAtClaim)
+		/* $8 */ capacityAtClaim,
+		/* $9 */ refused)
 	return err
 }
 

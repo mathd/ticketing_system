@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 )
 
@@ -73,6 +74,13 @@ func HandBackUndriven[T any](claims []T, abandon func(context.Context, T) error,
 	}
 	log.InfoContext(ctx, fmt.Sprintf("released undriven %s claims on shutdown", name),
 		"released", released, "of", len(claims))
+}
+
+// Refused reports whether a downstream answered that it will not do the work. Only a refusal can park a row
+// (ADR-062 §2, amendment of 2026-12-28). A failed call, a 5xx, a timeout (408) and a rate limit (429) say nothing about
+// the row, so an outage of any length keeps it in the queue.
+func Refused(status int) bool {
+	return status >= 400 && status < 500 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests
 }
 
 // WriteContext is the context for the write that ends a drive. A shutdown can be what failed the drive, and a write

@@ -661,6 +661,9 @@ func MarkExchangeCapacityReturned(ctx context.Context, db *sql.DB, org, exchange
 // ExchangeSwitch is what the tickets-switched callback needs: which hold gives capacity
 // back, how much, and what has already been discharged.
 type ExchangeSwitch struct {
+	// ReversalRefused reports that the last downstream call of a drive was answered with a refusal. It
+	// is the answer of one drive and is not stored.
+	ReversalRefused  bool
 	ID, OrganizerID  uuid.UUID
 	SourceHoldID     uuid.UUID
 	Quantity         int32

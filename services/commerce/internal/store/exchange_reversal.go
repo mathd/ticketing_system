@@ -24,7 +24,8 @@ import (
 // (ADR-038 §1). So it drives the CAPACITY half of a switched exchange; an exchange still
 // awaiting its switch is claimed, observed, counted and released — visible, never completed.
 
-// MaxExchangeReversalAttempts bounds attempts before an exchange obligation is parked.
+// MaxExchangeReversalAttempts is how many attempts an exchange obligation gets before a REFUSAL parks it. A failed
+// call never parks it (worklease.Refused).
 //
 // The bound exists for ADR-062 §2's GENERAL reason — a permanently refused shape nobody has
 // enumerated is recognised by making no progress, never by a predicate that would drift from
@@ -33,8 +34,7 @@ import (
 // only and TKT-158 refuses a seated source outright, so that case is essentially unreachable
 // here (ADR-063 says which of ADR-062's reasoning transfers).
 //
-// The bound is safe only because attempts RESET on progress, exactly as on the refund side:
-// without that, a long inventory outage would retire a row that was about to recover.
+// Attempts also RESET on progress, exactly as on the refund side.
 const MaxExchangeReversalAttempts = 10
 
 // ClaimedExchangeReversal is one leased exchange whose obligation is still owed. It carries
@@ -245,7 +245,7 @@ func ClaimOutstandingExchangeReversals(ctx context.Context, db OutboxDB, limit i
 // The rule in one sentence: a budget and an error describe what this row ASKED a downstream
 // and how that went. A row that asked nobody has neither.
 func ReleaseExchangeReversalClaim(ctx context.Context, db OutboxDB, org, exchangeID, claimID uuid.UUID,
-	switchedAtClaim, capacityAtClaim bool, cause string) error {
+	switchedAtClaim, capacityAtClaim, refused bool, cause string) error {
 	_, err := db.ExecContext(ctx, `
 		UPDATE order_exchanges SET
 		    reversal_lease_until=NULL,
@@ -282,7 +282,7 @@ func ReleaseExchangeReversalClaim(ctx context.Context, db OutboxDB, org, exchang
 		        ELSE least(make_interval(secs => power(2, least(order_exchanges.reversal_attempts+1, 8))::double precision), interval '5 minutes')
 		    END,
 		    reversal_parked_at=CASE
-		        WHEN NOT observed.progressed AND observed.still_outstanding
+		        WHEN $10::boolean AND NOT observed.progressed AND observed.still_outstanding
 		             AND NOT observed.awaiting_switch
 		             AND order_exchanges.reversal_attempts+1>=$5 THEN now()
 		        ELSE NULL
@@ -316,7 +316,8 @@ func ReleaseExchangeReversalClaim(ctx context.Context, db OutboxDB, org, exchang
 		/* $6 */ progressedFloorSeconds,
 		/* $7 */ switchedAtClaim,
 		/* $8 */ capacityAtClaim,
-		/* $9 */ awaitingSwitchFloorSeconds)
+		/* $9 */ awaitingSwitchFloorSeconds,
+		/* $10 */ refused)
 	return err
 }
 

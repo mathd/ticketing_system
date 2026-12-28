@@ -53,15 +53,18 @@ type RefundRequest struct {
 
 // Refund is a durable refund attempt.
 type Refund struct {
-	ID          uuid.UUID
-	OrderID     uuid.UUID
-	OrganizerID uuid.UUID
-	Quantity    int32
-	UnitAmount  int64
-	Amount      int64
-	Currency    string
-	Status      string
-	Completed   bool
+	// ReversalRefused reports that the last downstream call of a drive was answered with a refusal. It
+	// is the answer of one drive and is not stored.
+	ReversalRefused bool
+	ID              uuid.UUID
+	OrderID         uuid.UUID
+	OrganizerID     uuid.UUID
+	Quantity        int32
+	UnitAmount      int64
+	Amount          int64
+	Currency        string
+	Status          string
+	Completed       bool
 	// TicketsVoided reports whether the ticket-voiding half of the reversal has been
 	// discharged (TKT-157). Money and reversal are tracked separately on purpose: a
 	// refund whose money moved but whose tickets are still valid is a real state, and

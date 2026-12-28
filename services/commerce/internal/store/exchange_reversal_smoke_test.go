@@ -295,7 +295,7 @@ func TestProgressReadsEachColumnAgainstItsOwnClaimTimeObservation(t *testing.T) 
 	}
 
 	if err := ReleaseExchangeReversalClaim(ctx, db, s.OrganizerID, s.ID, c.ClaimID,
-		c.Exchange.TicketsExchanged /* $7 = true */, c.Exchange.CapacityReturned /* $8 = false */, "capacity return outstanding"); err != nil {
+		c.Exchange.TicketsExchanged /* $7 = true */, c.Exchange.CapacityReturned /* $8 = false */, true, "capacity return outstanding"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -328,7 +328,7 @@ func TestProgressOnTheCapacityAloneResetsTheBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := ReleaseExchangeReversalClaim(ctx, db, s.OrganizerID, s.ID, c.ClaimID,
-		c.Exchange.TicketsExchanged, c.Exchange.CapacityReturned, "capacity return outstanding"); err != nil {
+		c.Exchange.TicketsExchanged, c.Exchange.CapacityReturned, true, "capacity return outstanding"); err != nil {
 		t.Fatal(err)
 	}
 	got := readExchange(t, db, ctx, s.OrganizerID, s.ID)
@@ -357,7 +357,7 @@ func TestAnExchangeThatNeverProgressesParks(t *testing.T) {
 		t.Fatal("not claimed")
 	}
 	if err := ReleaseExchangeReversalClaim(ctx, db, s.OrganizerID, s.ID, c.ClaimID,
-		c.Exchange.TicketsExchanged, c.Exchange.CapacityReturned, "capacity return outstanding"); err != nil {
+		c.Exchange.TicketsExchanged, c.Exchange.CapacityReturned, true, "capacity return outstanding"); err != nil {
 		t.Fatal(err)
 	}
 	got := readExchange(t, db, ctx, s.OrganizerID, s.ID)
@@ -421,7 +421,7 @@ func TestReleaseIsFencedByTheFullCompositeKey(t *testing.T) {
 	mine, theirs, claim := exchangePairSharingAClaim(t, db, ctx, "fence-release")
 
 	if err := ReleaseExchangeReversalClaim(ctx, db, mine.OrganizerID, mine.ID, claim,
-		true, false, "capacity return outstanding"); err != nil {
+		true, false, true, "capacity return outstanding"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -768,7 +768,7 @@ func TestOnceAccessConfirmsTheSwitchTheRowBecomesActionable(t *testing.T) {
 	}
 	// A real capacity failure — and THIS one charges, because it asked inventory.
 	if err := ReleaseExchangeReversalClaim(ctx, db, s.OrganizerID, s.ID, c.ClaimID,
-		c.Exchange.TicketsExchanged, c.Exchange.CapacityReturned, "capacity return outstanding"); err != nil {
+		c.Exchange.TicketsExchanged, c.Exchange.CapacityReturned, true, "capacity return outstanding"); err != nil {
 		t.Fatal(err)
 	}
 	got := readExchange(t, db, ctx, s.OrganizerID, s.ID)
