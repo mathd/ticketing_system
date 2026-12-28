@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -194,6 +195,19 @@ func ticketCommerciallyVoid(ctx context.Context, tx *sql.Tx, ticketID uuid.UUID)
 		SELECT EXISTS(SELECT 1 FROM lifecycle_events WHERE ticket_id=$1 AND event_type IN ('refunded','exchanged'))`,
 		ticketID).Scan(&exists)
 	return exists, err
+}
+
+// ticketVoidedAt returns when a refund or an exchange first voided the ticket, or nil when none did. It is the
+// server time of the lifecycle event.
+func ticketVoidedAt(ctx context.Context, tx *sql.Tx, ticketID uuid.UUID) (*time.Time, error) {
+	var at sql.NullTime
+	err := tx.QueryRowContext(ctx, `
+		SELECT min(occurred_at) FROM lifecycle_events WHERE ticket_id=$1 AND event_type IN ('refunded','exchanged')`,
+		ticketID).Scan(&at)
+	if err != nil || !at.Valid {
+		return nil, err
+	}
+	return &at.Time, nil
 }
 
 // ticketExchanged reports whether a ticket was voided by an exchange. Read on the caller's

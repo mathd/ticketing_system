@@ -240,7 +240,8 @@ func (p *Postgres) ReconcileAdmission(ctx context.Context, in ReconcileOccurrenc
 		// Pass reconciliation records factual entry/exit only — never
 		// `redeemed`, never `duplicate_admit` (ADR-025 §D2). Policy conflicts
 		// are derived and revisable: re-evaluated with the new fact included,
-		// alarmed conservatively through the raise/withdraw class.
+		// alarmed conservatively through the raise/withdraw class. That includes
+		// the entry of a refunded or exchanged pass (voided_entry).
 		occurredAt, appendErr := p.appendLifecycle(ctx, tx, appendInput{
 			TicketID: in.TicketID, OrderID: id.OrderID, OrganizerID: id.OrganizerID, SlotID: id.SlotID,
 			EventID: in.OccurrenceID, Type: string(direction), OccurredAt: in.OccurredAt,

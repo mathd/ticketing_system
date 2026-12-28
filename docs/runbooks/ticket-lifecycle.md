@@ -93,7 +93,8 @@ access knows nothing about is `single` — today's semantics, never fail-open**.
 **Derived pass-policy conflicts — the only phrasing to quote.** Pass reconciliation records
 factual `entry`/`exit` only; it never mints `duplicate_admit` (that type is scoped to single-entry
 tickets). A policy conflict — a `requires_exit` re-entry without a prior exit, an entry beyond
-`max_entries` — is a **derived projection re-evaluated as late cross-device events arrive, ordered
+`max_entries`, an entry on a pass that a refund or an exchange already voided (`voided_entry`) — is a
+**derived projection re-evaluated as late cross-device events arrive, ordered
 by claimed device time, which is not attested**. It is alarmed conservatively on
 `platform.access.admission-policy-conflict.alarm` (schema 1) as raise/withdraw pairs sharing one
 `conflict_id`, and it is **revisable: an alarm can be withdrawn, an appended event cannot**. The

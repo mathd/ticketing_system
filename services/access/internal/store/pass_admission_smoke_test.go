@@ -727,6 +727,70 @@ func TestScanCountsDuplicateAdmitTowardAllowance(t *testing.T) {
 	}
 }
 
+// A pass that a refund or an exchange voided, and that entered on an offline scanner after that, owes ONE alarm, in
+// the revisable class and not in the immutable one (ADR-025 §D2, amendment of 2026-12-28). An entry from before the
+// void owes none, although the scanner sends it later. A replay and an exit owe nothing more.
+func TestPassReconcileVoidedEntryRaisesOneRevisableAlarm(t *testing.T) {
+	voids := map[string]func(*testing.T, context.Context, *Postgres, seeded){
+		"refunded": func(t *testing.T, ctx context.Context, st *Postgres, s seeded) {
+			if _, err := st.RefundOrderTickets(ctx, s.id.OrganizerID, s.id.OrderID, uuid.New(), 1); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"exchanged": func(t *testing.T, ctx context.Context, st *Postgres, s seeded) {
+			if err := st.SwitchExchange(ctx, SwitchExchangeInput{
+				EventID: uuid.New(), ExchangeID: uuid.New(), SourceOrderID: s.id.OrderID, OrganizerID: s.id.OrganizerID,
+				Tickets: replacementTickets(uuid.New(), s.id.OrganizerID, s.id.SlotID, 1),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, void := range voids {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			db := migratedDB(t, ctx)
+			st := New(db, testConfig(t))
+			s := issueAndSeed(t, ctx, st, ReEntryPolicy{Mode: "multi"})
+			void(t, ctx, st, s)
+			var voidedAt time.Time
+			if err := db.QueryRowContext(ctx, `SELECT occurred_at FROM lifecycle_events WHERE ticket_id=$1 AND event_type=$2`,
+				s.ticketID, name).Scan(&voidedAt); err != nil {
+				t.Fatal(err)
+			}
+			send := func(occ uuid.UUID, at time.Time, direction AdmissionEventType) {
+				t.Helper()
+				in := s.reconcileInput(occ, at)
+				in.Type = direction
+				if _, err := st.ReconcileAdmission(ctx, in); err != nil {
+					t.Fatal(err)
+				}
+			}
+			send(uuid.New(), voidedAt.Add(-time.Minute), AdmissionEntry)
+			if got := policyAlarms(t, ctx, db, s.ticketID); len(got) != 0 {
+				t.Fatalf("an entry from before the void raised %+v", got)
+			}
+			occ := uuid.New()
+			send(occ, voidedAt.Add(time.Minute), AdmissionEntry)
+			send(occ, voidedAt.Add(time.Minute), AdmissionEntry)
+			send(uuid.New(), voidedAt.Add(2*time.Minute), AdmissionExit)
+
+			alarms := policyAlarms(t, ctx, db, s.ticketID)
+			if len(alarms) != 1 || alarms[0]["rule"] != "voided_entry" || alarms[0]["status"] != "raised" ||
+				alarms[0]["occurrence_id"] != occ.String() || alarms[0]["revisable"] != true {
+				t.Fatalf("alarms = %+v, want one raised voided_entry for %s", alarms, occ)
+			}
+			if got := countEvents(t, ctx, db, s.ticketID, "entry"); got != 2 {
+				t.Errorf("entry events = %d, want 2: the record keeps what happened", got)
+			}
+			if n := countRows(t, ctx, db, `SELECT count(*) FROM lifecycle_integrity_alarm_outbox WHERE subject=$1`, SubjectAdmissionConflictAlarm); n != 0 {
+				t.Errorf("%d immutable conflict alarms, want 0", n)
+			}
+		})
+	}
+}
+
 // C (TKT-269) — branch (c): a REFUNDED pass ticket. Pass reconciliation records
 // factual entry/exit only and never mints conflict events (ADR-025 §D2), and
 // that holds whether or not the ticket is refunded.

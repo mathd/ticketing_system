@@ -345,7 +345,11 @@ func (p *Postgres) evaluatePolicyAlarms(ctx context.Context, tx *sql.Tx, ticketI
 	if err != nil {
 		return err
 	}
-	derived := DerivePolicyConflicts(policy, facts)
+	voidedAt, err := ticketVoidedAt(ctx, tx, ticketID)
+	if err != nil {
+		return err
+	}
+	derived := DerivePolicyConflicts(policy, facts, voidedAt)
 
 	rows, err := tx.QueryContext(ctx, `SELECT rule,occurrence_id,status,version FROM pass_policy_conflicts WHERE ticket_id=$1 FOR UPDATE`, ticketID)
 	if err != nil {

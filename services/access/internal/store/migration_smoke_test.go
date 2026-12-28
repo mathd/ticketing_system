@@ -303,6 +303,7 @@ func TestRedeemedLifecycleMigrationPreservesHistory(t *testing.T) {
 		t.Fatal("upgraded lifecycle history is no longer immutable")
 	}
 	current, target, err := provider.GetVersions(ctx)
+	// 0015 widened a CHECK of the conflict projection for voided_entry, so history is unchanged.
 	// 0014 added scanner_local_decisions (TKT-271): a scanner's recorded refusal
 	// is kept beside, never inside, the lifecycle history, so history and
 	// canonical bytes are unchanged. Pinned rather than derived so adding a
@@ -310,7 +311,7 @@ func TestRedeemedLifecycleMigrationPreservesHistory(t *testing.T) {
 	// seat identities; 0012 added integrity-alarm reason codes;
 	// 0011 added redelivery_requests and redelivery_attempts; 0010 created
 	// tickets_organizer_feed_idx.)
-	if err != nil || current != 14 || target != 14 {
+	if err != nil || current != 15 || target != 15 {
 		t.Fatalf("migration versions current=%d target=%d err=%v", current, target, err)
 	}
 
@@ -835,5 +836,50 @@ func TestPassPolicyMigrationRepresentativeVolume(t *testing.T) {
 	t.Logf("migration 0006: %v for %d quarantine rows (%s) on %s", elapsed, rows, tableSize, version)
 	if elapsed > 15*time.Second {
 		t.Logf("WARNING: above the 15s engineering target — ship only with the reduced margin explicitly accepted")
+	}
+}
+
+// Migration 0015 adds the voided_entry rule and keeps the old ones. Its rollback stops while a voided_entry row
+// exists, because the old CHECK cannot hold it.
+func TestVoidedEntryConflictMigration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	db, provider := schemaDB(t, ctx)
+	insert := func(rule string) error {
+		_, err := db.ExecContext(ctx, `INSERT INTO pass_policy_conflicts(ticket_id,organizer_id,slot_id,rule,occurrence_id,status,version)
+			VALUES($1,$2,$3,$4,$5,'raised',1)`, uuid.New(), uuid.New(), uuid.New(), rule, uuid.New())
+		return err
+	}
+	if _, err := provider.UpTo(ctx, 14); err != nil {
+		t.Fatal(err)
+	}
+	if err := insert("voided_entry"); err == nil {
+		t.Fatal("version 14 accepted voided_entry, so this test proves nothing")
+	}
+	if err := insert("exit_required"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.UpTo(ctx, 15); err != nil {
+		t.Fatalf("migration 0015: %v", err)
+	}
+	for _, rule := range []string{"voided_entry", "entry_limit_reached", "exit_required"} {
+		if err := insert(rule); err != nil {
+			t.Errorf("rule %s: %v", rule, err)
+		}
+	}
+	if err := insert("vibes"); err == nil {
+		t.Error("an unknown rule was accepted")
+	}
+	if _, err := provider.Down(ctx); err == nil {
+		t.Fatal("the rollback succeeded while a voided_entry row exists")
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM pass_policy_conflicts WHERE rule='voided_entry'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.Down(ctx); err != nil {
+		t.Fatalf("rollback without voided_entry rows: %v", err)
+	}
+	if err := insert("voided_entry"); err == nil {
+		t.Error("the rollback kept voided_entry")
 	}
 }

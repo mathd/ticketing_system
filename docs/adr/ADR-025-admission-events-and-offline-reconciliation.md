@@ -6,6 +6,9 @@ Date: 2026-07-16
 
 Accepted (TKT-73, plan gate 2026-07-16)
 
+**§D2 amended on 2026-12-28 (owner decision)** — an entry on a voided pass raises a revisable alarm. See the end
+of §D2.
+
 This is a **modelling decision**, not an implementation. Nothing here ships code: the migration
 sketch and the occurrence-identity protocol below are **binding constraints on the follow-up
 tickets** that implement them, recorded here so the decision cannot drift when they land. The
@@ -157,6 +160,23 @@ conflicts. Together every physical admission that Access learns about is represe
    Scope, per [ADR-021](./ADR-021-ticket-lifecycle-trail-integrity.md): the union is
    **honest-writer consistency, not tamper-evidence**. A writer with database access can
    insert or delete quarantine rows at will, and nothing here constrains that.
+
+   **Voided passes (amendment of 2026-12-28).** An offline scanner cannot always know that a refund or an
+   exchange voided a pass, so it can admit the holder. Before this amendment, reconciliation recorded that
+   entry and told nobody, although the same event on a single-entry ticket raises an alarm. An entry at or
+   after the void is now a third derived conflict, `voided_entry`, next to `entry_limit_reached` and
+   `exit_required`.
+
+   - It uses the raise and withdraw alarm of the policy conflicts, not the immutable admission-conflict alarm.
+     Pass reconciliation still mints no conflict event.
+   - It compares the claimed device time with the server time of the `refunded` or `exchanged` event. An entry
+     from before the void was correct, and it raises nothing, also when the scanner sends it later. A device
+     clock that is slow can thus hide a voided entry, and a clock that is fast can raise a false alarm.
+   - One entry has one conflict at most. On a voided pass, the entry limit and the exit rule do not matter.
+   - Nothing un-voids a ticket today, so no current event withdraws this conflict. The class stays revisable for
+     the day that a correction exists.
+   - An entry that was reconciled before this change raises its alarm only at the next fact of that pass. During
+     a rolling deployment, an older Access can withdraw the alarm, and the next evaluation raises it again.
 3. **Occurrence identity.** Every physical gate decision gets a gate-generated UUIDv4
    **occurrence id**, durably persisted by the scanner before the gate opens or the request is
    sent. Transport retries reuse it; a distinct physical decision gets a new one. The lifecycle

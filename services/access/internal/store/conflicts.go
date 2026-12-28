@@ -34,6 +34,10 @@ type PolicyConflictRule string
 const (
 	ConflictEntryLimitReached PolicyConflictRule = "entry_limit_reached"
 	ConflictExitRequired      PolicyConflictRule = "exit_required"
+	// ConflictVoidedEntry is an entry at or after the refund or the exchange that voided the pass. A live gate
+	// refuses that entry, so it normally comes from an offline scanner. The entry time is the time that the
+	// device claims, so a fast clock can also put an earlier live entry here.
+	ConflictVoidedEntry PolicyConflictRule = "voided_entry"
 )
 
 // PolicyConflict identifies one derived conflict: the rule plus the offending
@@ -84,7 +88,11 @@ func orderFacts(facts []AdmissionFact) []AdmissionFact {
 // scratch (ADR-025 §D2: derived, revisable, re-evaluated as late events
 // arrive). Pure — the same facts always derive the same set, so re-evaluation
 // is idempotent by construction.
-func DerivePolicyConflicts(policy ReEntryPolicy, facts []AdmissionFact) []PolicyConflict {
+//
+// voidedAt is when a refund or an exchange first voided the ticket, or nil. An entry
+// before it was correct when it happened, also when the scanner sends it later. An entry
+// has one conflict at most: on a voided pass, its limit and its exit rule do not matter.
+func DerivePolicyConflicts(policy ReEntryPolicy, facts []AdmissionFact, voidedAt *time.Time) []PolicyConflict {
 	if !policy.IsPass() {
 		return nil
 	}
@@ -98,7 +106,9 @@ func DerivePolicyConflicts(policy ReEntryPolicy, facts []AdmissionFact) []Policy
 			continue
 		case f.Undirected, f.Type == AdmissionEntry:
 			entries++
-			if policy.Mode == "count_limited" && policy.MaxEntries != nil && entries > int(*policy.MaxEntries) {
+			if voidedAt != nil && !f.OccurredAt.Before(*voidedAt) {
+				conflicts = append(conflicts, PolicyConflict{Rule: ConflictVoidedEntry, OccurrenceID: f.OccurrenceID})
+			} else if policy.Mode == "count_limited" && policy.MaxEntries != nil && entries > int(*policy.MaxEntries) {
 				conflicts = append(conflicts, PolicyConflict{Rule: ConflictEntryLimitReached, OccurrenceID: f.OccurrenceID})
 			} else if policy.RequiresExit && inside && !f.Undirected {
 				conflicts = append(conflicts, PolicyConflict{Rule: ConflictExitRequired, OccurrenceID: f.OccurrenceID})
