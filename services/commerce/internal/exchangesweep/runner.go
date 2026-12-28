@@ -179,6 +179,8 @@ func (r *Runner) RunOnce(ctx context.Context) int {
 // reports whether the exchange is now COMPLETE.
 func (r *Runner) drive(ctx context.Context, c store.ClaimedExchangeReversal) bool {
 	after := r.discharger.DriveExchange(ctx, c.Exchange)
+	ctx, cancel := worklease.WriteContext(ctx)
+	defer cancel()
 
 	if after.TicketsExchanged && after.CapacityReturned {
 		if err := r.store.Finish(ctx, after.OrganizerID, after.ID, c.ClaimID); err != nil {

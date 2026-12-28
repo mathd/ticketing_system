@@ -90,7 +90,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-059 | [Every credential has a length floor, and the journal's is not the same number](ADR-059-credential-length-floor.md) | Accepted |
 | ADR-060 | [A public reservation may not name a sales channel](ADR-060-public-reservation-channel-entitlement.md) | Accepted |
 | ADR-061 | [How best-available seats are selected](ADR-061-best-available-seat-selection.md) | Accepted |
-| ADR-062 | [Outstanding refund reversals are reconciled by a leased runner, and a missing ACCESS_URL fails readiness](ADR-062-refund-reversal-reconciliation.md) | Accepted; missing ACCESS_URL fails readiness; §4 amended by ADR-016 (2026-12-28) |
+| ADR-062 | [Outstanding refund reversals are reconciled by a leased runner, and a missing ACCESS_URL fails readiness](ADR-062-refund-reversal-reconciliation.md) | Accepted; missing ACCESS_URL fails readiness; §4 amended by ADR-016 (2026-12-28); §7 of 2026-12-28 adds comped-order voids |
 | ADR-063 | [Outstanding exchange obligations are swept by a second leased runner, and the sweep never invents the switch](ADR-063-exchange-reversal-reconciliation.md) | Accepted |
 | ADR-064 | [Presale unlock codes](ADR-064-presale-unlock-codes.md) | Accepted |
 | ADR-065 | [Parked recovery orders are a gauge, not an alarm](ADR-065-parked-recovery-order-observability.md) | Accepted |

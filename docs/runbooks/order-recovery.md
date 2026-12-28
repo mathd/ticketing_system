@@ -535,22 +535,9 @@ deployment: an older build stops after ten attempts. It repairs the paid orders 
 Tell the owner first if the list has events of past performances, because their buyers then get tickets that they can no
 longer use.
 
-**An order that was refunded in the meantime needs no action.** The publication of the event starts the reversal of its
-refund again, and the reversal worker voids the new tickets. Confirm that
-`commerce.refund.reversal.parked` goes down.
-
-**A comped order that staff voided in the meantime needs a person.** No worker repeats a void, so its new tickets are
-valid. After each outage and each requeue, list these voids:
-
-```bash
-compose exec -T postgres psql -U postgres -d commerce -c \
-  "SELECT v.organizer_id, v.order_id, v.created_at, v.actor FROM order_voids v
-   JOIN completion_outbox x ON x.order_id = v.order_id
-   WHERE v.tickets_voided_at IS NULL AND x.published_at IS NOT NULL ORDER BY v.created_at"
-```
-
-Send the void of each listed order again to its endpoint, `POST /internal/orders/{id}/voids` of Commerce, with the staff
-credential. The back office has no form for it. The call continues the first void and does not make a second one.
+**An order that was refunded or voided in the meantime needs no action.** The publication of the event starts the
+reversal of its refund, or the void of a comped order, again. The reversal worker then voids the new tickets. Confirm
+that `commerce.refund.reversal.parked` goes down.
 
 ## Refund reversal reconciliation
 
@@ -569,6 +556,10 @@ Since TKT-163 a background runner in commerce drives them to completion. **No op
 needed for the ordinary case**, and replaying the refund by hand is no longer the recovery path.
 
 Reading the state of an outstanding reversal:
+The void of a comped order owes the same two obligations, and the same runner drives it. Its rows are in `order_voids`,
+with the same `reversal_*` columns, and the gauges count them with the refunds. For a void, use the query below with
+`order_voids` and without the `status` line. In the log line, `operation_id` is the id of the void.
+
 
 ```sql
 -- outstanding obligations, newest first

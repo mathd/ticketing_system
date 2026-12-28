@@ -206,6 +206,12 @@ type workerLeaseConfig struct {
 	exchange     time.Duration
 }
 
+// refundUnit is the API's refund unit as the cancellation and reversal workers use it.
+type refundUnit interface {
+	bulkrefund.Refunder
+	reversal.Reverser
+}
+
 type workerDependencies struct {
 	recoveryStore     recovery.Store
 	recoveryPayments  recovery.Payments
@@ -213,7 +219,7 @@ type workerDependencies struct {
 	recoveryJournal   recovery.Journal
 	recoveryCompleter recovery.Completer
 	cancellationStore bulkrefund.Store
-	refunds           bulkrefund.Refunder
+	refunds           refundUnit
 	reversalStore     reversal.Store
 	exchangeStore     exchangesweep.Store
 	exchanges         exchangesweep.Discharger

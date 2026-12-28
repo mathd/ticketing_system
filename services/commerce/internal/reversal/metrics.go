@@ -24,7 +24,7 @@ import (
 // stop taking traffic because a reconciliation gauge cannot be read.
 func (r *Runner) ObserveMetrics(meter metric.Meter) error {
 	outstanding, err := meter.Int64ObservableGauge("commerce.refund.reversal.outstanding",
-		metric.WithDescription("Completed refunds whose tickets are not voided or whose capacity is not returned, parked included. Nonzero is normal and transient; sustained nonzero means a downstream is not recovering."))
+		metric.WithDescription("Completed refunds and comped-order voids whose tickets are not voided or whose capacity is not returned, parked included. Nonzero is normal and transient; sustained nonzero means a downstream is not recovering."))
 	if err != nil {
 		return err
 	}

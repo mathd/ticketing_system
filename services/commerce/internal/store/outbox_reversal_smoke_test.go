@@ -124,3 +124,46 @@ func TestALostClaimReopensNoReversal(t *testing.T) {
 		t.Errorf("reversal = %+v, want no change of %+v", got, before)
 	}
 }
+
+// The same for a comped-order void. A void has no other column that says that it is complete, so the only
+// condition is that its tickets are not void yet.
+func TestPublishingALateEventReopensItsVoid(t *testing.T) {
+	db, ctx := store.OutboxDBForTest(t)
+	parkedVoid := func(key string, voided bool) (order, void uuid.UUID) {
+		order, _, _ = owe(t, db, ctx, key+uuid.NewString())
+		void = uuid.New()
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO order_voids(organizer_id,id,order_id,request_fingerprint,quantity,actor,reason,
+				reversal_attempts,reversal_parked_at,reversal_next_attempt_at,tickets_voided_at)
+			SELECT r.organizer_id,$2,o.id,'fingerprint',r.quantity,'staff','outage',$3,now(),now()+interval '4 minutes',CASE WHEN $4 THEN now() END
+			FROM orders o JOIN reservations r ON r.id=o.reservation_id WHERE o.id=$1`, order, void, store.MaxReversalAttempts, voided); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM order_voids WHERE id=$1`, void) })
+		return order, void
+	}
+	parked := func(void uuid.UUID) (attempts int, isParked, due bool) {
+		if err := db.QueryRowContext(ctx, `SELECT reversal_attempts,reversal_parked_at IS NOT NULL,reversal_next_attempt_at<=now() FROM order_voids WHERE id=$1`, void).
+			Scan(&attempts, &isParked, &due); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	order, waiting := parkedVoid("late-void", false)
+	orderDone, ticketsVoid := parkedVoid("late-void-done", true)
+	_, foreign := parkedVoid("late-void-other", false)
+
+	for _, id := range []uuid.UUID{order, orderDone} {
+		if err := store.MarkPublishedByOrder(ctx, db, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if attempts, isParked, due := parked(waiting); attempts != 0 || isParked || !due {
+		t.Errorf("void that waits for tickets: attempts=%d parked=%t due=%t, want 0, false, true", attempts, isParked, due)
+	}
+	for what, id := range map[string]uuid.UUID{"tickets already void": ticketsVoid, "another order": foreign} {
+		if attempts, isParked, due := parked(id); attempts != store.MaxReversalAttempts || !isParked || due {
+			t.Errorf("void with %s: attempts=%d parked=%t due=%t, want no change", what, attempts, isParked, due)
+		}
+	}
+}

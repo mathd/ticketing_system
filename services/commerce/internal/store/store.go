@@ -296,9 +296,9 @@ func MarkPublished(ctx context.Context, db OutboxDB, eventID, claimID uuid.UUID)
 // retireEvent marks the event that the predicate selects as published. The predicate is a constant of this
 // file. It reports whether it retired one.
 //
-// The same statement reopens the ticket reversals of the order. A refund can complete while the event is
-// still owed. Access then has no tickets to void and answers "not yet" until the reversal has no attempts
-// left and is parked. This event issues those tickets now, so the reversal gets a new budget, or a refunded
+// The same statement reopens the ticket reversals of the order. A refund or a comped-order void can complete
+// while the event is still owed. Access then has no tickets to void and answers "not yet" until the reversal has no attempts
+// left and is parked. This event issues those tickets now, so the reversal gets a new budget, or the
 // buyer keeps valid tickets (ADR-016, amendment of 2026-12-28).
 func retireEvent(ctx context.Context, db OutboxDB, predicate string, args ...any) (bool, error) {
 	rows, err := db.QueryContext(ctx, `
@@ -308,6 +308,9 @@ func retireEvent(ctx context.Context, db OutboxDB, predicate string, args ...any
 		), reopened AS (
 			UPDATE order_refunds rf SET reversal_parked_at=NULL,reversal_attempts=0,reversal_next_attempt_at=now()
 			FROM retired WHERE rf.order_id=retired.order_id AND rf.status='completed' AND rf.tickets_voided_at IS NULL
+		), reopened_voids AS (
+			UPDATE order_voids v SET reversal_parked_at=NULL,reversal_attempts=0,reversal_next_attempt_at=now()
+			FROM retired WHERE v.order_id=retired.order_id AND v.tickets_voided_at IS NULL
 		)
 		SELECT count(*) FROM retired`, args...)
 	if err != nil {

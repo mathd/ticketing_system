@@ -1288,3 +1288,42 @@ func seedV4OrderForOrganizer(t *testing.T, ctx context.Context, db *sql.DB, org 
 	}
 	return orderID
 }
+
+// 0031 makes a void that was already outstanding due at once, and refuses a rollback that would forget why a void
+// parked or how often it failed.
+func TestVoidReconciliationMigration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	db, provider := schemaDB(t, ctx)
+	if _, err := provider.UpTo(ctx, 30); err != nil {
+		t.Fatal(err)
+	}
+	order := seedV4Order(t, ctx, db, "completed")
+	void := uuid.New()
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO order_voids(organizer_id,id,order_id,request_fingerprint,quantity,actor,reason)
+		SELECT r.organizer_id,$2,o.id,'fingerprint',r.quantity,'staff','comp' FROM orders o JOIN reservations r ON r.id=o.reservation_id WHERE o.id=$1`, order, void); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.UpTo(ctx, 31); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := ClaimOutstandingVoids(ctx, db, 10, time.Minute)
+	if err != nil || len(claimed) != 1 || claimed[0].Void.ID != void {
+		t.Fatalf("claimed %+v, %v, want the void from before the migration", claimed, err)
+	}
+	for _, evidence := range []string{`reversal_parked_at=now()`, `reversal_attempts=1`, `reversal_last_error='ticket voiding outstanding'`} {
+		if _, err := db.ExecContext(ctx, `UPDATE order_voids SET `+evidence); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := provider.DownTo(ctx, 30); err == nil || !strings.Contains(err.Error(), "cannot roll back 0031") {
+			t.Errorf("Down with %s: error = %v, want a refusal", evidence, err)
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE order_voids SET reversal_parked_at=NULL,reversal_attempts=0,reversal_last_error=NULL`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := provider.DownTo(ctx, 30); err != nil {
+		t.Errorf("Down without evidence: %v", err)
+	}
+}

@@ -55,14 +55,20 @@ func (f *fakeStore) Claim(_ context.Context, _ int, _ time.Duration) ([]store.Cl
 
 // Release mirrors the real signature: it is told what the claimant OBSERVED at claim time
 // and decides progress itself, against the row as it stands now.
-func (f *fakeStore) Release(_ context.Context, org, id, _ uuid.UUID, switchedAtClaim, capacityAtClaim bool, cause string) error {
+func (f *fakeStore) Release(ctx context.Context, org, id, _ uuid.UUID, switchedAtClaim, capacityAtClaim bool, cause string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	row := f.rows[id]
 	progressed := (row.TicketsExchanged && !switchedAtClaim) || (row.CapacityReturned && !capacityAtClaim)
 	f.released = append(f.released, call{org: org, id: id, progressed: progressed, cause: cause})
 	return nil
 }
 
-func (f *fakeStore) Finish(_ context.Context, _, id, _ uuid.UUID) error {
+func (f *fakeStore) Finish(ctx context.Context, _, id, _ uuid.UUID) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.finished = append(f.finished, id)
 	return nil
 }
@@ -393,5 +399,31 @@ func TestAShortBatchEndsThePass(t *testing.T) {
 	runner(st, &fakeDischarger{}).RunOnce(context.Background())
 	if st.claims != 1 {
 		t.Fatalf("claims = %d, want 1: a batch shorter than the limit is the end of the queue", st.claims)
+	}
+}
+
+type cancellingDischarger struct {
+	cancel   context.CancelFunc
+	complete bool
+}
+
+func (d cancellingDischarger) DriveExchange(_ context.Context, in store.ExchangeSwitch) store.ExchangeSwitch {
+	d.cancel()
+	in.TicketsExchanged, in.CapacityReturned = true, d.complete
+	return in
+}
+
+// A shutdown that lands during a drive cancels the context of the write that ends it. The lease must still go, or
+// the exchange waits for the full lease.
+func TestAShutdownDuringADriveStillEndsTheClaim(t *testing.T) {
+	for name, complete := range map[string]bool{"finished": true, "released": false} {
+		t.Run(name, func(t *testing.T) {
+			st := storeWith([]store.ClaimedExchangeReversal{outstanding(uuid.New(), true, false, 0)}, nil)
+			ctx, cancel := context.WithCancel(context.Background())
+			runner(st, cancellingDischarger{cancel, complete}).RunOnce(ctx)
+			if finished, released := len(st.finished) == 1, len(st.released) == 1; finished != complete || released == complete {
+				t.Errorf("finished = %v, released = %v", st.finished, st.released)
+			}
+		})
 	}
 }

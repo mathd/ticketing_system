@@ -1239,8 +1239,8 @@ leaves the head of the queue and comes back at most once in five minutes.
 
 ### What it does not claim
 
-- No reversal of a comped order. A staff void that finished before the tickets existed has no worker: a person must send
-  it again. The runbook has the query.
+- ~~No reversal of a comped order.~~ Closed the same day: the reversal worker now drives voids, and the publication
+  reopens them like refunds ([ADR-062](./ADR-062-refund-reversal-reconciliation.md) §7).
 - No order between the ticket issue and the reversal. The tickets of a refunded order can be valid for the time that the
   reversal worker needs, as for each refund that arrives before the issue.
 - No deadline. After an outage, an event waits at most five minutes for its next attempt, and then for its place in the

@@ -3,6 +3,7 @@ package reversal
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -38,6 +39,43 @@ type fakeStore struct {
 	// caller's. A test that only counts abandons cannot tell them apart.
 	abandonedLive []bool
 	claimErr      error
+
+	voidBatches                   [][]store.ClaimedVoid
+	releasedVoids                 []releasedVoid
+	finishedVoids, abandonedVoids []uuid.UUID
+}
+
+type releasedVoid struct {
+	id               uuid.UUID
+	voided, returned bool
+	cause            string
+}
+
+func (f *fakeStore) ClaimVoids(context.Context, int, time.Duration) ([]store.ClaimedVoid, error) {
+	if len(f.voidBatches) == 0 {
+		return nil, nil
+	}
+	b := f.voidBatches[0]
+	f.voidBatches = f.voidBatches[1:]
+	return b, nil
+}
+
+func (f *fakeStore) ReleaseVoid(_ context.Context, _, voidID, _ uuid.UUID, voided, returned bool, cause string) error {
+	f.releasedVoids = append(f.releasedVoids, releasedVoid{voidID, voided, returned, cause})
+	return nil
+}
+
+func (f *fakeStore) FinishVoid(_ context.Context, _, voidID, _ uuid.UUID) error {
+	f.finishedVoids = append(f.finishedVoids, voidID)
+	return nil
+}
+
+func (f *fakeStore) AbandonVoid(ctx context.Context, _, voidID, _ uuid.UUID) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f.abandonedVoids = append(f.abandonedVoids, voidID)
+	return nil
 }
 
 func (f *fakeStore) Claim(_ context.Context, _ int, _ time.Duration) ([]store.ClaimedReversal, error) {
@@ -58,14 +96,20 @@ func (f *fakeStore) Claim(_ context.Context, _ int, _ time.Duration) ([]store.Cl
 // against the row as it stands now, not against the claimant's after-value — so a test can
 // exercise the case that motivated it: someone else discharged an obligation while this
 // claimant's own call failed.
-func (f *fakeStore) Release(_ context.Context, _, refundID, _ uuid.UUID, voidedAtClaim, capacityAtClaim bool, cause string) error {
+func (f *fakeStore) Release(ctx context.Context, _, refundID, _ uuid.UUID, voidedAtClaim, capacityAtClaim bool, cause string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	row := f.rows[refundID]
 	progressed := (row.TicketsVoided && !voidedAtClaim) || (row.CapacityReturned && !capacityAtClaim)
 	f.released = append(f.released, call{refund: store.Refund{ID: refundID}, progressed: progressed, cause: cause})
 	return nil
 }
 
-func (f *fakeStore) Finish(_ context.Context, _, refundID, _ uuid.UUID) error {
+func (f *fakeStore) Finish(ctx context.Context, _, refundID, _ uuid.UUID) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.finished = append(f.finished, refundID)
 	return nil
 }
@@ -93,6 +137,14 @@ func (f *fakeStore) Backlog(context.Context) (store.ReversalBacklog, error) {
 type fakeReverser struct {
 	after map[uuid.UUID]store.Refund
 	seen  []store.Refund
+	voids map[uuid.UUID]store.OrderVoid
+}
+
+func (f *fakeReverser) DriveVoid(_ context.Context, in store.OrderVoid) store.OrderVoid {
+	if out, ok := f.voids[in.ID]; ok {
+		return out
+	}
+	return in
 }
 
 func (f *fakeReverser) DriveReversal(_ context.Context, in store.Refund) store.Refund {
@@ -383,7 +435,14 @@ func TestARefundIsDrivenAtMostOncePerPass(t *testing.T) {
 // runs out of batches. This is the shape that made an unbounded drain a memory defect
 // (ai-review pass 3): a loop with no bound never returns, so its per-pass dedup set grows for
 // the life of the process and the ticker never fires again.
-type endlessStore struct{ claims int }
+type endlessStore struct {
+	Store
+	claims int
+}
+
+func (e *endlessStore) ClaimVoids(context.Context, int, time.Duration) ([]store.ClaimedVoid, error) {
+	return nil, nil
+}
 
 func (e *endlessStore) Claim(_ context.Context, limit int, _ time.Duration) ([]store.ClaimedReversal, error) {
 	e.claims++
@@ -524,4 +583,68 @@ type reverserFunc func(context.Context, store.Refund) store.Refund
 
 func (f reverserFunc) DriveReversal(ctx context.Context, in store.Refund) store.Refund {
 	return f(ctx, in)
+}
+
+func (f reverserFunc) DriveVoid(_ context.Context, in store.OrderVoid) store.OrderVoid { return in }
+
+// A void owes the same two obligations as a refund and gets the same three answers. The refund queue must not see
+// any of them.
+func TestVoidsAreFinishedOrReleasedByWhatTheDriveAchieved(t *testing.T) {
+	claimed := func(voided bool) store.ClaimedVoid {
+		return store.ClaimedVoid{ClaimID: uuid.New(), Void: store.OrderVoid{ID: uuid.New(), OrganizerID: uuid.New(), TicketsVoided: voided}}
+	}
+	complete, half, none := claimed(false), claimed(false), claimed(false)
+	done, partly := complete.Void, half.Void
+	done.TicketsVoided, done.CapacityReturned = true, true
+	partly.TicketsVoided = true
+	st := storeWith(nil, nil)
+	st.voidBatches = [][]store.ClaimedVoid{{complete, half, none}}
+	rev := &fakeReverser{voids: map[uuid.UUID]store.OrderVoid{done.ID: done, partly.ID: partly}}
+
+	if got := runner(st, rev).RunOnce(context.Background()); got != 1 {
+		t.Errorf("resolved = %d, want 1", got)
+	}
+	if len(st.finishedVoids) != 1 || st.finishedVoids[0] != done.ID {
+		t.Errorf("finished voids = %v, want only %v", st.finishedVoids, done.ID)
+	}
+	// The flags are the ones seen AT CLAIM TIME: the store compares them with the row to find progress.
+	want := []releasedVoid{{half.Void.ID, false, false, "capacity return outstanding"}, {none.Void.ID, false, false, "ticket voiding outstanding"}}
+	if !slices.Equal(st.releasedVoids, want) {
+		t.Errorf("released voids = %+v, want %+v", st.releasedVoids, want)
+	}
+	if len(st.finished)+len(st.released)+len(st.abandoned) != 0 {
+		t.Errorf("a void changed the refund queue: finished %v, released %v, abandoned %v", st.finished, st.released, st.abandoned)
+	}
+}
+
+func TestAShutdownHandsAnUndrivenVoidBack(t *testing.T) {
+	c := store.ClaimedVoid{ClaimID: uuid.New(), Void: store.OrderVoid{ID: uuid.New(), OrganizerID: uuid.New()}}
+	st := storeWith(nil, nil)
+	st.voidBatches = [][]store.ClaimedVoid{{c}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	runner(st, &fakeReverser{}).RunOnce(ctx)
+	if len(st.abandonedVoids) != 1 || st.abandonedVoids[0] != c.Void.ID {
+		t.Errorf("abandoned voids = %v, want %v", st.abandonedVoids, c.Void.ID)
+	}
+}
+
+// A shutdown that lands during a drive cancels the context of the write that ends it. The lease must still go, or
+// the row waits for the full lease, which is about 17 minutes at the defaults.
+func TestAShutdownDuringADriveStillEndsTheClaim(t *testing.T) {
+	for name, complete := range map[string]bool{"finished": true, "released": false} {
+		t.Run(name, func(t *testing.T) {
+			id := uuid.New()
+			st := storeWith([]store.ClaimedReversal{outstanding(id, false, false, 0)}, nil)
+			ctx, cancel := context.WithCancel(context.Background())
+			New(st, reverserFunc(func(_ context.Context, in store.Refund) store.Refund {
+				cancel()
+				in.TicketsVoided, in.CapacityReturned = complete, complete
+				return in
+			}), time.Minute, 8, time.Minute, nil).RunOnce(ctx)
+			if finished, released := len(st.finished) == 1, len(st.released) == 1; finished != complete || released == complete {
+				t.Errorf("finished = %v, released = %v", st.finished, st.released)
+			}
+		})
+	}
 }

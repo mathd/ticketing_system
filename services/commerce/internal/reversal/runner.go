@@ -46,16 +46,23 @@ type Store interface {
 	Finish(ctx context.Context, org, refundID, claimID uuid.UUID) error
 	Abandon(ctx context.Context, org, refundID, claimID uuid.UUID) error
 	Backlog(ctx context.Context) (store.ReversalBacklog, error)
+
+	// The same four operations for comped-order voids, which owe the same two obligations.
+	ClaimVoids(ctx context.Context, limit int, lease time.Duration) ([]store.ClaimedVoid, error)
+	ReleaseVoid(ctx context.Context, org, voidID, claimID uuid.UUID, voidedAtClaim, capacityAtClaim bool, cause string) error
+	FinishVoid(ctx context.Context, org, voidID, claimID uuid.UUID) error
+	AbandonVoid(ctx context.Context, org, voidID, claimID uuid.UUID) error
 }
 
-// Reverser is the shared reversal unit (internal/refunds). Only the one method: this
-// runner must never be able to move money, and a port that cannot express a refund is a
+// Reverser is the shared reversal unit (internal/refunds). Neither method moves money: this
+// runner must never be able to, and a port that cannot express a refund is a
 // stronger guarantee of that than a comment saying it does not.
 type Reverser interface {
 	DriveReversal(ctx context.Context, refund store.Refund) store.Refund
+	DriveVoid(ctx context.Context, void store.OrderVoid) store.OrderVoid
 }
 
-// MaxCallsPerRefund is the longest external-call chain one refund can drive: the access
+// MaxCallsPerRefund is the longest external-call chain one refund or void can drive: the access
 // void, then the inventory capacity return. LeaseFor derives from it, so the lease and the
 // chain grow together rather than drifting apart.
 const MaxCallsPerRefund = 2
@@ -71,7 +78,7 @@ func LeaseFor(batch int, callTimeout time.Duration) (time.Duration, error) {
 	return worklease.ForBatch(batch, MaxCallsPerRefund, callTimeout, 60*time.Second)
 }
 
-// Runner reconciles outstanding refund reversals.
+// Runner reconciles the outstanding reversals of refunds and comped-order voids.
 type Runner struct {
 	store    Store
 	reverser Reverser
@@ -127,33 +134,68 @@ const MaxBatchesPerPass = 64
 // The lifecycle — bounded batching, one drive per refund per pass, per-row cancellation,
 // and the detached hand-back of an undriven suffix — lives in `worklease.Drain`, which
 // carries the reasoning for each of those. What stays here is the part that is reversal's:
-// which refund a claim is, and what `drive` does with it.
+// which row a claim is, and what `settle` does with it. Voids have their own queue and use the
+// same steps.
 func (r *Runner) RunOnce(ctx context.Context) int {
-	return worklease.Drain(ctx, worklease.Adapter[store.ClaimedReversal, uuid.UUID]{
-		Claim: r.store.Claim,
-		Key: func(c store.ClaimedReversal) uuid.UUID {
-			return c.Refund.ID
-		},
+	refunds := drain(ctx, r, worklease.Adapter[store.ClaimedReversal, uuid.UUID]{
+		Claim:   r.store.Claim,
+		Key:     func(c store.ClaimedReversal) uuid.UUID { return c.Refund.ID },
 		Process: r.drive,
 		Abandon: func(ctx context.Context, c store.ClaimedReversal) error {
 			return r.store.Abandon(ctx, c.Refund.OrganizerID, c.Refund.ID, c.ClaimID)
 		},
-		Batch:             r.batch,
-		Lease:             r.lease,
-		MaxBatchesPerPass: MaxBatchesPerPass,
-		Log:               r.log,
-		Name:              "reversal",
+		Name: "reversal",
 	})
+	voids := drain(ctx, r, worklease.Adapter[store.ClaimedVoid, uuid.UUID]{
+		Claim:   r.store.ClaimVoids,
+		Key:     func(c store.ClaimedVoid) uuid.UUID { return c.Void.ID },
+		Process: r.driveVoid,
+		Abandon: func(ctx context.Context, c store.ClaimedVoid) error {
+			return r.store.AbandonVoid(ctx, c.Void.OrganizerID, c.Void.ID, c.ClaimID)
+		},
+		Name: "void",
+	})
+	return refunds + voids
 }
 
-// drive discharges what it can of one refund's reversal and records the outcome. It
-// reports whether the reversal is now COMPLETE.
+// drain runs one queue with this runner's limits.
+func drain[T any](ctx context.Context, r *Runner, queue worklease.Adapter[T, uuid.UUID]) int {
+	queue.Batch, queue.Lease, queue.MaxBatchesPerPass, queue.Log = r.batch, r.lease, MaxBatchesPerPass, r.log
+	return worklease.Drain(ctx, queue)
+}
+
 func (r *Runner) drive(ctx context.Context, c store.ClaimedReversal) bool {
 	after := r.reverser.DriveReversal(ctx, c.Refund)
+	return r.settle(ctx, "refund_id", c.Refund.ID, after.TicketsVoided, after.CapacityReturned,
+		func(ctx context.Context) error {
+			return r.store.Finish(ctx, c.Refund.OrganizerID, c.Refund.ID, c.ClaimID)
+		},
+		func(ctx context.Context, cause string) error {
+			return r.store.Release(ctx, c.Refund.OrganizerID, c.Refund.ID, c.ClaimID,
+				c.Refund.TicketsVoided, c.Refund.CapacityReturned, cause)
+		})
+}
 
-	if after.TicketsVoided && after.CapacityReturned {
-		if err := r.store.Finish(ctx, after.OrganizerID, after.ID, c.ClaimID); err != nil {
-			r.log.ErrorContext(ctx, "finish reversal claim", "refund_id", after.ID, "err", err)
+func (r *Runner) driveVoid(ctx context.Context, c store.ClaimedVoid) bool {
+	after := r.reverser.DriveVoid(ctx, c.Void)
+	return r.settle(ctx, "void_id", c.Void.ID, after.TicketsVoided, after.CapacityReturned,
+		func(ctx context.Context) error {
+			return r.store.FinishVoid(ctx, c.Void.OrganizerID, c.Void.ID, c.ClaimID)
+		},
+		func(ctx context.Context, cause string) error {
+			return r.store.ReleaseVoid(ctx, c.Void.OrganizerID, c.Void.ID, c.ClaimID,
+				c.Void.TicketsVoided, c.Void.CapacityReturned, cause)
+		})
+}
+
+// settle records what one drive achieved. It reports whether the reversal is now COMPLETE.
+func (r *Runner) settle(ctx context.Context, idName string, id uuid.UUID, voided, returned bool,
+	finish func(context.Context) error, release func(ctx context.Context, cause string) error) bool {
+	ctx, cancel := worklease.WriteContext(ctx)
+	defer cancel()
+	if voided && returned {
+		if err := finish(ctx); err != nil {
+			r.log.ErrorContext(ctx, "finish reversal claim", idName, id, "err", err)
 		}
 		return true
 	}
@@ -170,12 +212,11 @@ func (r *Runner) drive(ctx context.Context, c store.ClaimedReversal) bool {
 	// `claims.returned_quantity` in ITS database — so a permanently undischargeable
 	// obligation is recognised by making no progress, never by predicting the refusal.
 	cause := "ticket voiding outstanding"
-	if after.TicketsVoided {
+	if voided {
 		cause = "capacity return outstanding"
 	}
-	if err := r.store.Release(ctx, c.Refund.OrganizerID, c.Refund.ID, c.ClaimID,
-		c.Refund.TicketsVoided, c.Refund.CapacityReturned, cause); err != nil {
-		r.log.ErrorContext(ctx, "release reversal claim", "refund_id", c.Refund.ID, "err", err)
+	if err := release(ctx, cause); err != nil {
+		r.log.ErrorContext(ctx, "release reversal claim", idName, id, "err", err)
 	}
 	return false
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,6 +29,34 @@ import (
 // and ReleaseReversalClaim): without that, a long access outage would retire a row that was
 // about to recover, reintroducing the exact failure this ticket closes.
 const MaxReversalAttempts = 10
+
+// reversalQueue is the table that owes the two obligations: a refund or a comped-order void. Both tables have the
+// same reversal_* columns and the same two progress columns (migrations 0021 and 0031), so the lease, the backoff
+// and the parking rule are one set of statements. Only the claim differs, because each table has its own
+// eligibility.
+type reversalQueue string
+
+const (
+	refundReversals reversalQueue = "order_refunds"
+	voidReversals   reversalQueue = "order_voids"
+)
+
+// sql gives a statement that is written for order_refunds the queue's own table.
+func (q reversalQueue) sql(statement string) string {
+	return strings.ReplaceAll(statement, string(refundReversals), string(q))
+}
+
+func ReleaseReversalClaim(ctx context.Context, db OutboxDB, org, refundID, claimID uuid.UUID, voidedAtClaim, capacityAtClaim bool, cause string) error {
+	return refundReversals.release(ctx, db, org, refundID, claimID, voidedAtClaim, capacityAtClaim, cause)
+}
+
+func FinishReversalClaim(ctx context.Context, db OutboxDB, org, refundID, claimID uuid.UUID) error {
+	return refundReversals.finish(ctx, db, org, refundID, claimID)
+}
+
+func AbandonReversalClaim(ctx context.Context, db OutboxDB, org, refundID, claimID uuid.UUID) error {
+	return refundReversals.abandon(ctx, db, org, refundID, claimID)
+}
 
 // ClaimedReversal is one leased refund whose reversal is still owed. It carries the
 // identifiers DriveReversal needs — including HoldID, which lives on the reservation and is
@@ -181,7 +210,7 @@ func ClaimOutstandingReversals(ctx context.Context, db OutboxDB, limit int, leas
 	return out, rows.Err()
 }
 
-// ReleaseReversalClaim returns a still-outstanding refund to the claimable set, backing off
+// release returns a still-outstanding reversal to the claimable set, backing off
 // and parking it once attempts are exhausted. Conditional on the claim id **and the full
 // composite key**, so a claimant whose lease lapsed mid-drive cannot disturb its successor
 // and cannot reach another organizer's row.
@@ -213,9 +242,9 @@ func ClaimOutstandingReversals(ctx context.Context, db OutboxDB, limit int, leas
 //
 // The backoff expression is `orders`' (recovery.go), deliberately: two runners in one service
 // with different backoff curves is an operational surprise for no benefit.
-func ReleaseReversalClaim(ctx context.Context, db OutboxDB, org, refundID, claimID uuid.UUID,
+func (q reversalQueue) release(ctx context.Context, db OutboxDB, org, id, claimID uuid.UUID,
 	voidedAtClaim, capacityAtClaim bool, cause string) error {
-	_, err := db.ExecContext(ctx, `
+	_, err := db.ExecContext(ctx, q.sql(`
 		UPDATE order_refunds SET
 		    reversal_lease_until=NULL,
 		    reversal_claim_id=NULL,
@@ -258,9 +287,9 @@ func ReleaseReversalClaim(ctx context.Context, db OutboxDB, org, refundID, claim
 		    FROM order_refunds WHERE organizer_id=$1 AND id=$2
 		) AS observed
 		WHERE order_refunds.organizer_id=$1 AND order_refunds.id=$2
-		  AND order_refunds.reversal_claim_id=$3`,
+		  AND order_refunds.reversal_claim_id=$3`),
 		/* $1 */ org,
-		/* $2 */ refundID,
+		/* $2 */ id,
 		/* $3 */ claimID,
 		/* $4 */ cause,
 		/* $5 */ MaxReversalAttempts,
@@ -278,24 +307,24 @@ func ReleaseReversalClaim(ctx context.Context, db OutboxDB, org, refundID, claim
 // should not wait out a whole interval.
 const progressedFloorSeconds = 5.0
 
-// FinishReversalClaim releases the lease of a refund whose reversal is now COMPLETE. It
+// finish releases the lease of a row whose reversal is now COMPLETE. It
 // clears the backoff and the error rather than leaving the last transient failure's text on
 // a discharged row, where it would read as an unresolved problem.
 //
 // Conditional on the claim id for the same fencing reason as the release path.
-func FinishReversalClaim(ctx context.Context, db OutboxDB, org, refundID, claimID uuid.UUID) error {
-	_, err := db.ExecContext(ctx, `
+func (q reversalQueue) finish(ctx context.Context, db OutboxDB, org, id, claimID uuid.UUID) error {
+	_, err := db.ExecContext(ctx, q.sql(`
 		UPDATE order_refunds
 		SET reversal_lease_until=NULL,
 		    reversal_claim_id=NULL,
 		    reversal_attempts=0,
 		    reversal_last_error=NULL,
 		    reversal_next_attempt_at=now()
-		WHERE organizer_id=$1 AND id=$2 AND reversal_claim_id=$3`, org, refundID, claimID)
+		WHERE organizer_id=$1 AND id=$2 AND reversal_claim_id=$3`), org, id, claimID)
 	return err
 }
 
-// AbandonReversalClaim hands back a claim the pass never drove — a shutdown mid-batch — so
+// abandon hands back a claim the pass never drove — a shutdown mid-batch — so
 // the next pass or the next boot picks it up immediately rather than waiting out the lease.
 //
 // It does not touch `reversal_attempts`: since ai-review F4 nothing is charged at claim
@@ -308,19 +337,20 @@ func FinishReversalClaim(ctx context.Context, db OutboxDB, org, refundID, claimI
 //
 // Conditional on the full composite key and the claim id, so a lease that lapsed and was
 // re-claimed by a successor mid-shutdown is left alone.
-func AbandonReversalClaim(ctx context.Context, db OutboxDB, org, refundID, claimID uuid.UUID) error {
-	_, err := db.ExecContext(ctx, `
+func (q reversalQueue) abandon(ctx context.Context, db OutboxDB, org, id, claimID uuid.UUID) error {
+	_, err := db.ExecContext(ctx, q.sql(`
 		UPDATE order_refunds
 		SET reversal_lease_until=NULL,
 		    reversal_claim_id=NULL
-		WHERE organizer_id=$1 AND id=$2 AND reversal_claim_id=$3`, org, refundID, claimID)
+		WHERE organizer_id=$1 AND id=$2 AND reversal_claim_id=$3`), org, id, claimID)
 	return err
 }
 
 // ReversalBacklog is what an operator (and the gauges) read to know whether the reconciler
 // is keeping up, and whether anything has given up.
 type ReversalBacklog struct {
-	// Outstanding counts completed refunds still owing an obligation, parked or not.
+	// Outstanding counts completed refunds and comped-order voids still owing an obligation,
+	// parked or not.
 	Outstanding int64
 	// Parked counts those that spent their attempt budget and now await a human. This is
 	// the number that makes parking honest: it converts "retries forever" into "stopped,
@@ -340,9 +370,14 @@ func ReadReversalBacklog(ctx context.Context, db *sql.DB) (ReversalBacklog, erro
 		SELECT count(*),
 		       count(*) FILTER (WHERE reversal_parked_at IS NOT NULL),
 		       coalesce(max(extract(epoch FROM now()-created_at))::bigint, 0)
-		FROM order_refunds
-		WHERE status='completed'
-		  AND (tickets_voided_at IS NULL OR capacity_returned_at IS NULL)`).
+		FROM (
+			SELECT reversal_parked_at, created_at FROM order_refunds
+			WHERE status='completed'
+			  AND (tickets_voided_at IS NULL OR capacity_returned_at IS NULL)
+			UNION ALL
+			SELECT reversal_parked_at, created_at FROM order_voids
+			WHERE tickets_voided_at IS NULL OR capacity_returned_at IS NULL
+		) AS owed`).
 		Scan(&b.Outstanding, &b.Parked, &b.OldestAgeSeconds)
 	return b, err
 }

@@ -35,3 +35,19 @@ func (d DBStore) Abandon(ctx context.Context, org, refundID, claimID uuid.UUID) 
 func (d DBStore) Backlog(ctx context.Context) (store.ReversalBacklog, error) {
 	return store.ReadReversalBacklog(ctx, d.DB)
 }
+
+func (d DBStore) ClaimVoids(ctx context.Context, limit int, lease time.Duration) ([]store.ClaimedVoid, error) {
+	return store.ClaimOutstandingVoids(ctx, d.DB, limit, lease)
+}
+
+func (d DBStore) ReleaseVoid(ctx context.Context, org, voidID, claimID uuid.UUID, voidedAtClaim, capacityAtClaim bool, cause string) error {
+	return store.ReleaseVoidClaim(ctx, d.DB, org, voidID, claimID, voidedAtClaim, capacityAtClaim, cause)
+}
+
+func (d DBStore) FinishVoid(ctx context.Context, org, voidID, claimID uuid.UUID) error {
+	return store.FinishVoidClaim(ctx, d.DB, org, voidID, claimID)
+}
+
+func (d DBStore) AbandonVoid(ctx context.Context, org, voidID, claimID uuid.UUID) error {
+	return store.AbandonVoidClaim(ctx, d.DB, org, voidID, claimID)
+}

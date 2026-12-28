@@ -75,6 +75,16 @@ func HandBackUndriven[T any](claims []T, abandon func(context.Context, T) error,
 		"released", released, "of", len(claims))
 }
 
+// WriteContext is the context for the write that ends a drive. A shutdown can be what failed the drive, and a write
+// on that cancelled context fails too, which leaves the row leased for the full lease. In that case the write gets
+// a fresh context with the same limit as HandBackUndriven.
+func WriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx.Err() == nil {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+}
+
 func Drain[T any, K comparable](ctx context.Context, a Adapter[T, K]) int {
 	log := a.Log
 	if log == nil {

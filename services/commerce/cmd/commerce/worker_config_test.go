@@ -50,10 +50,16 @@ func (r *cancellationClaimRecorder) CompleteRuns(context.Context) (int, error) {
 type reversalClaimRecorder struct {
 	reversal.Store
 	claimObservation
+	voids claimObservation
 }
 
 func (r *reversalClaimRecorder) Claim(_ context.Context, batch int, lease time.Duration) ([]store.ClaimedReversal, error) {
 	r.claimObservation = claimObservation{batch: batch, lease: lease, calls: r.calls + 1}
+	return nil, nil
+}
+
+func (r *reversalClaimRecorder) ClaimVoids(_ context.Context, batch int, lease time.Duration) ([]store.ClaimedVoid, error) {
+	r.voids = claimObservation{batch: batch, lease: lease, calls: r.voids.calls + 1}
 	return nil, nil
 }
 
@@ -100,11 +106,12 @@ func TestProductionWorkerConstructionPassesEachClaimItsBatchAndLease(t *testing.
 		"recovery":     {batch: 2, lease: 144 * time.Second, calls: 1},
 		"cancellation": {batch: 3, lease: 225 * time.Second, calls: 1},
 		"reversal":     {batch: 4, lease: 148 * time.Second, calls: 1},
+		"voids":        {batch: 4, lease: 148 * time.Second, calls: 1},
 		"exchange":     {batch: 5, lease: 115 * time.Second, calls: 1},
 	}
 	got := map[string]claimObservation{
 		"recovery": recoveryStore.claimObservation, "cancellation": cancellationStore.claimObservation,
-		"reversal": reversalStore.claimObservation, "exchange": exchangeStore.claimObservation,
+		"reversal": reversalStore.claimObservation, "voids": reversalStore.voids, "exchange": exchangeStore.claimObservation,
 	}
 	for name, expected := range want {
 		if got[name] != expected {

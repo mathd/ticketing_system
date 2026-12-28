@@ -190,6 +190,33 @@ callers multiply. Freeing the seat while the ticket still admits is the one orde
 Safe to add: `capacity_returned_at` has exactly one writer in commerce, downstream of
 `DriveReversal`'s guard, so no existing row can violate the constraint.
 
+### 7. Comped-order voids use the same runner (amendment of 2026-12-28)
+
+A void (TKT-171, ADR-040) owes the same two obligations as a refund, in the same order. Nothing retried it: if Access
+was down when staff voided a comped order, the API answered 200 with `tickets_voided: false`, and the tickets admitted
+until someone sent the void again.
+
+- Migration 0031 gives `order_voids` the `reversal_*` columns of 0021. A void that is outstanding at that moment is due
+  at once.
+- The runner drains the refunds and then the voids, with the same batch, lease, backoff, budget and parking rule. The
+  release, finish and abandon statements are one set for both tables (`store.reversalQueue`), so a correction cannot
+  reach only one of them.
+- The claim is separate, because a void has no `status`. It joins the source reservation of the same organizer before it
+  takes the lease (TKT-267). It does not have the derived column of ADR-070: the only writer checks the organizer, so a
+  long run of malformed rows has no producer.
+- The three gauges count both. Their names do not change.
+- A late publication of the order's event also reopens its void
+  ([ADR-016](./ADR-016-checkout-recovery-state-machine.md), amendment of 2026-12-28).
+
+**Rejected:** a separate runner (a fifth copy of one lifecycle), and one table for refunds and voids (a refund row is a
+money fact, and a void is not one: ADR-040).
+
+**Still true:** the void of an exchange replacement whose abandonment has started can never finish, because its tickets
+are never issued. It parks, as a refund does.
+
+The runner also ends its claim when a shutdown interrupts the drive. Before, that write used the cancelled context and
+failed, so the row stayed leased for the full lease. The exchange sweep (ADR-063) had the same defect.
+
 ## Consequences
 
 ### What this does not cover, deliberately
@@ -228,7 +255,8 @@ Safe to add: `capacity_returned_at` has exactly one writer in commerce, downstre
   directly with the same credential; ADR-071 §3 gives that argument and names the two conditions
   that would reopen it, so cite it rather than re-run it.
 - **Comped (zero-price) orders** get no reversal at all, because there is no money leg to refund
-  against — ADR-040 recorded this and it is untouched.
+  against — ADR-040 recorded this and it is untouched. *Superseded: TKT-171 gave them a void, and §7 gives
+  the void this runner.*
 
 ### Integrity language — name the adversary (ADR-021)
 

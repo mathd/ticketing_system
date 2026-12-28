@@ -731,15 +731,9 @@ func (r *Runner) releaseAndFail(ctx context.Context, s store.StuckOrder) error {
 }
 
 func (r *Runner) fail(ctx context.Context, s store.StuckOrder, cause error) {
-	// Shutdown can be what failed the drive: a cancelled context reaches here, and
-	// reusing it would fail this write too — leaving the current order's claim leased
-	// for the FULL lease (batch×calls×timeout, ~17 min at defaults) on every restart.
-	// Same fresh-bounded-context rule as releaseUndriven (ai-review B5).
-	if ctx.Err() != nil {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-	}
+	// Shutdown can be what failed the drive (ai-review B5).
+	ctx, cancel := worklease.WriteContext(ctx)
+	defer cancel()
 	parked, err := r.store.ReleaseStuckOrder(ctx, s.OrderID, s.ClaimID, cause)
 	switch {
 	case errors.Is(err, store.ErrRecoveryConflict):
