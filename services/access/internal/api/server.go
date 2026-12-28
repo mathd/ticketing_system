@@ -407,7 +407,7 @@ func parseOccurrence(occurrenceID, occurredAt string) (uuid.UUID, time.Time, err
 
 // scannerDeviceHeader carries an enrolled gate device's token (ai-review S1).
 //
-// Distinct from X-Internal-Token, which every service holds and which the
+// Distinct from X-Internal-Token, which the services share and which the
 // scanner — a static SPA served to phones — must never be given. Distinct from
 // the staff write tokens too: this credential admits and reconciles at a door,
 // which is nobody else's authority.

@@ -28,15 +28,7 @@ func TestCommerceHoldsOnlyTheOrganizerAssertionPublicKey(t *testing.T) {
 	if seed == "" {
 		t.Fatal("SMOKE_CATALOG_ORGANIZER_ASSERTION_SEED is not set: scripts/stack-env.sh exports it")
 	}
-	var envList []string
-	if err := json.Unmarshal([]byte(inspect(t, fmt.Sprintf("%s-commerce-1", project), "{{json .Config.Env}}")), &envList); err != nil {
-		t.Fatalf("decode commerce container env: %v", err)
-	}
-	env := map[string]string{}
-	for _, kv := range envList {
-		k, v, _ := strings.Cut(kv, "=")
-		env[k] = v
-	}
+	env := containerEnv(t, "commerce")
 	if !strings.HasPrefix(env["COMMERCE_ORGANIZER_ASSERTION_PUBLIC_KEYS"], "catalog-org/") {
 		t.Fatalf("commerce has no organizer-assertion public keyring; it cannot verify the staff operations")
 	}
@@ -49,4 +41,36 @@ func TestCommerceHoldsOnlyTheOrganizerAssertionPublicKey(t *testing.T) {
 			t.Errorf("commerce's environment variable %s contains catalog's organizer-assertion signing seed", name)
 		}
 	}
+}
+
+// Payments opens its surface with its own credential. The shared token opens the internal surfaces of the other
+// services, so a compromised Payments must not hold it, under any name.
+func TestPaymentsDoesNotHoldTheSharedInternalToken(t *testing.T) {
+	shared := os.Getenv("INTERNAL_SERVICE_TOKEN")
+	if shared == "" {
+		t.Fatal("INTERNAL_SERVICE_TOKEN is not set: scripts/stack-env.sh exports it")
+	}
+	if containerEnv(t, "commerce")["INTERNAL_SERVICE_TOKEN"] != shared {
+		t.Fatal("commerce does not hold the shared token of this stack, so its absence from payments proves nothing")
+	}
+	for name, value := range containerEnv(t, "payments") {
+		if name == "INTERNAL_SERVICE_TOKEN" || strings.Contains(value, shared) {
+			t.Errorf("payments' environment variable %s holds the shared internal token", name)
+		}
+	}
+}
+
+// containerEnv is the environment that the running container of a service received.
+func containerEnv(t *testing.T, service string) map[string]string {
+	t.Helper()
+	var list []string
+	if err := json.Unmarshal([]byte(inspect(t, fmt.Sprintf("%s-%s-1", project, service), "{{json .Config.Env}}")), &list); err != nil {
+		t.Fatalf("decode %s container env: %v", service, err)
+	}
+	env := map[string]string{}
+	for _, kv := range list {
+		k, v, _ := strings.Cut(kv, "=")
+		env[k] = v
+	}
+	return env
 }

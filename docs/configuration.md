@@ -170,11 +170,11 @@ the active key.
 ## Payments has its own internal credential
 
 `PAYMENTS_INTERNAL_TOKEN` opens payments' internal surface — every charge, void, refund
-and partial refund. It is **not** `INTERNAL_SERVICE_TOKEN`, which every service holds:
+and partial refund. It is **not** `INTERNAL_SERVICE_TOKEN`, which the other Go services hold:
 before ai-review S8 a compromise of any one service yielded the whole platform's money
 surface. Commerce is payments' only caller and holds both; it refuses to start when any
-two of its four credentials are equal, and payments refuses to start when its own equals
-the shared one.
+two of its four credentials are equal. The Compose stack does not give the shared token to payments,
+which has no use for it. If a deployment gives it anyway, payments refuses to start when the two are equal.
 
 The Commerce operator commands `record-refund-outcome`, `unwind-exchange` and `abandon-exchange`
 call payments with this credential. Each command reads it with the validator payments uses. The

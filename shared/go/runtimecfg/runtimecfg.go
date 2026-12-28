@@ -286,7 +286,7 @@ func OptionalCredential(envVar, allowedSentinel string) (string, error) {
 // PaymentsTokenEnv is the credential that opens the payments service's internal
 // surface — every charge, void, refund and partial refund.
 //
-// Split from INTERNAL_SERVICE_TOKEN by ai-review S8. That one value is held by
+// Split from INTERNAL_SERVICE_TOKEN by ai-review S8. That one value was held by
 // all five services from one Compose anchor, so a compromise anywhere — a service
 // process, a smoke-suite config, a shell history — yielded the whole platform's
 // MONEY surface with no per-organizer scoping. The staff write tokens (TKT-191,

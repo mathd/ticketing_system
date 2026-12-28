@@ -458,7 +458,7 @@ func port() string {
 
 func run() error {
 	// Payments has its OWN credential (ai-review S8). It used to authenticate on
-	// INTERNAL_SERVICE_TOKEN, the one value every service holds — so a compromise
+	// INTERNAL_SERVICE_TOKEN, the one value every other service holds — so a compromise
 	// of any of them opened charge, void, refund and partial refund. Commerce is
 	// the only caller and holds both; nothing else needs to reach this surface.
 	internalToken, err := runtimecfg.PaymentsTokenFromEnv()

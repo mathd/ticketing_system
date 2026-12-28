@@ -25,27 +25,32 @@ x-go-deps: &go-deps
   nats-init:
     condition: service_completed_successfully
 
+# What every Go service needs. It holds no credential: Payments takes this map without the shared
+# internal token, which opens the internal surfaces of the other services.
+x-go-runtime-env: &go-runtime-env
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
+  # fast export cadence so telemetry is queryable within seconds (smoke)
+  OTEL_METRIC_EXPORT_INTERVAL: "5000"
+  OTEL_BSP_SCHEDULE_DELAY: "1000"
+  OTEL_BLRP_SCHEDULE_DELAY: "1000"
+  HTTP_READ_HEADER_TIMEOUT: ${HTTP_READ_HEADER_TIMEOUT:-5s}
+  HTTP_READ_TIMEOUT: ${HTTP_READ_TIMEOUT:-15s}
+  HTTP_WRITE_TIMEOUT: ${HTTP_WRITE_TIMEOUT:-30s}
+  HTTP_IDLE_TIMEOUT: ${HTTP_IDLE_TIMEOUT:-60s}
+  DB_MAX_OPEN_CONNS: ${DB_MAX_OPEN_CONNS:-25}
+  DB_MAX_IDLE_CONNS: ${DB_MAX_IDLE_CONNS:-10}
+  DB_CONN_MAX_LIFETIME: ${DB_CONN_MAX_LIFETIME:-30m}
+  DB_CONN_MAX_IDLE_TIME: ${DB_CONN_MAX_IDLE_TIME:-5m}
+  # ADR-028 runtime enforcement (TKT-125). Default on: dev, CI and the smoke
+  # gate keep the guarantee without configuring anything.
+  OPENAPI_RESPONSE_VALIDATION_ENABLED: ${OPENAPI_RESPONSE_VALIDATION_ENABLED:-true}
+
 x-go-service: &go-service
   restart: unless-stopped
   environment: &go-env
+    <<: *go-runtime-env
     # No default credential ships in the repo (TKT-83): `make up` generates one.
     INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?no default is shipped - run 'make up' once to generate a local credential}
-    OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
-    # fast export cadence so telemetry is queryable within seconds (smoke)
-    OTEL_METRIC_EXPORT_INTERVAL: "5000"
-    OTEL_BSP_SCHEDULE_DELAY: "1000"
-    OTEL_BLRP_SCHEDULE_DELAY: "1000"
-    HTTP_READ_HEADER_TIMEOUT: ${HTTP_READ_HEADER_TIMEOUT:-5s}
-    HTTP_READ_TIMEOUT: ${HTTP_READ_TIMEOUT:-15s}
-    HTTP_WRITE_TIMEOUT: ${HTTP_WRITE_TIMEOUT:-30s}
-    HTTP_IDLE_TIMEOUT: ${HTTP_IDLE_TIMEOUT:-60s}
-    DB_MAX_OPEN_CONNS: ${DB_MAX_OPEN_CONNS:-25}
-    DB_MAX_IDLE_CONNS: ${DB_MAX_IDLE_CONNS:-10}
-    DB_CONN_MAX_LIFETIME: ${DB_CONN_MAX_LIFETIME:-30m}
-    DB_CONN_MAX_IDLE_TIME: ${DB_CONN_MAX_IDLE_TIME:-5m}
-    # ADR-028 runtime enforcement (TKT-125). Default on: dev, CI and the smoke
-    # gate keep the guarantee without configuring anything.
-    OPENAPI_RESPONSE_VALIDATION_ENABLED: ${OPENAPI_RESPONSE_VALIDATION_ENABLED:-true}
   # Merged into each service's own depends_on (which adds its migrate job).
   # A plain `depends_on:` override would replace this map wholesale, not extend
   # it — hence the anchor.
@@ -219,7 +224,7 @@ services:
       NATS_URL: nats://catalog:${NATS_CATALOG_PASSWORD:?no default is shipped - run 'make up' once to generate a local credential}@nats:4222
       # TKT-191: the credential catalog checks on every unsafe contract operation.
       # Held by catalog and the back office and nothing else — deliberately NOT in
-      # the shared &go-env anchor, which every service inherits.
+      # the shared &go-env anchor, which every Go service except payments inherits.
       CATALOG_STAFF_WRITE_TOKEN: ${CATALOG_STAFF_WRITE_TOKEN:?no default is shipped - run 'make up' once to generate a local credential}
       # TKT-245, TKT-287: the Ed25519 seed catalog SIGNS organizer assertions
       # with. Held by catalog alone — the back office receives minted assertions
@@ -339,10 +344,10 @@ services:
         condition: service_completed_successfully
     build: { context: ., dockerfile: build/go.Dockerfile, args: { PKG: ticketing/services/payments/cmd/payments } }
     environment:
-      <<: *go-env
+      <<: *go-runtime-env
       DATABASE_URL: postgres://payments:${PAYMENTS_DB_PASSWORD}@postgres:5432/payments
       # Payments authenticates its internal surface on THIS, not on the shared
-      # INTERNAL_SERVICE_TOKEN every service holds (ai-review S8). Commerce is the
+      # INTERNAL_SERVICE_TOKEN (ai-review S8), which it does not receive. Commerce is the
       # only caller and holds both; nothing else needs the money surface.
       PAYMENTS_INTERNAL_TOKEN: ${PAYMENTS_INTERNAL_TOKEN:?no default is shipped - run 'make up' once to generate a local credential}
       JOURNAL_KEY_ID: local-v1
