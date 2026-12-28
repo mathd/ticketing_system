@@ -92,13 +92,9 @@ See [Restoring `claim_history` (TKT-295)](runbooks/inventory.md).
 
 See [Seat-pin reconciliation (TKT-112)](runbooks/inventory.md).
 
-## Orphan-prevention correction wave (TKT-183)
+## Pools without ordering data
 
-See [Orphan-prevention correction wave (TKT-183)](runbooks/inventory.md).
-
-## Best-available ordering correction wave (TKT-258)
-
-See [Best-available ordering correction wave (TKT-258)](runbooks/inventory.md).
+See [Pools without ordering data](runbooks/inventory.md#pools-without-ordering-data).
 
 ## Parked recovery orders (TKT-146)
 

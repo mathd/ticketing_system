@@ -109,19 +109,6 @@ func TestWireGoldenPerformancePublishedSchema5OrphanPrevention(t *testing.T) {
 	assertGolden(t, want, body)
 }
 
-// The backfill re-emission is byte-identical to the live publish EXCEPT for the
-// envelope id — that difference is load-bearing (TKT-96: sharing the live id
-// would let access's dedup swallow the re-emission), so it gets its own golden.
-func TestWireGoldenPerformancePublishedBackfill(t *testing.T) {
-	perf := goldPerformance()
-	body, err := performancePublishedEnvelopeWithID(perf, goldOccurred, BackfillEventID(perf))
-	if err != nil {
-		t.Fatal(err)
-	}
-	const want = `{"id":"69cf4f07-9df9-5055-870b-4ad3d87aaf65","type":"platform.catalog.performance.published","occurred_at":"2026-07-20T12:34:56.123456789Z","schema":2,"data":{"performance_id":"11111111-1111-4111-8111-111111111111","event_id":"22222222-2222-4222-8222-222222222222","organizer_id":"33333333-3333-4333-8333-333333333333","kind":"performance","capacity":250,"re_entry":{"mode":"single","requires_exit":false}}}`
-	assertGolden(t, want, body)
-}
-
 func TestWireGoldenPerformanceArchivedSchema2(t *testing.T) {
 	perf := goldPerformance()
 	archived := goldOccurred

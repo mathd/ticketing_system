@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Staff-triggered redelivery, end to end (TKT-203, ADR-068).
@@ -21,6 +23,15 @@ import (
 // `delivered` lifecycle event and its delivery_attempts row together, and a resend is
 // defined entirely in terms of what that path already left behind. Hand-inserted
 // lifecycle rows would also be read as tampering by the verifier this gate runs.
+
+func accessConn(t *testing.T, ctx context.Context) *pgx.Conn {
+	t.Helper()
+	conn, err := pgx.Connect(ctx, dsn("access", "access"))
+	if err != nil {
+		t.Fatalf("connect access db: %v", err)
+	}
+	return conn
+}
 
 // redeliver posts one resend with a given credential, DIRECT to access — the route is
 // under /internal/, which the gateway edge-denies by construction (ADR-002).

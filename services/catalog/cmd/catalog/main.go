@@ -47,22 +47,17 @@ func main() {
 }
 
 // subcommands are the one-shot modes (the registry shape services/access and
-// services/inventory use). migrate is the out-of-band migration job (ADR-022);
-// reemit-policies restores access projections for older publications. The two
-// correction commands restore inventory projections on already-published slots.
+// services/inventory use). migrate is the out-of-band migration job (ADR-022).
 type commandCallbacks struct {
-	migrate                                                             func() error
-	healthcheck                                                         func() int
-	reemitPolicies, reemitOrphanPrevention, reemitBestAvailableOrdering func([]string) error
-	provisionStaff, validateRules                                       func([]string) error
+	migrate                       func() error
+	healthcheck                   func() int
+	provisionStaff, validateRules func([]string) error
 }
 
 func productionCommandCallbacks() commandCallbacks {
 	return commandCallbacks{
 		migrate: migrate, healthcheck: healthcheck,
-		reemitPolicies: reemitPolicies, reemitOrphanPrevention: reemitOrphanPrevention,
-		reemitBestAvailableOrdering: reemitBestAvailableOrdering,
-		provisionStaff:              provisionStaffCommand, validateRules: validateRulesCommand,
+		provisionStaff: provisionStaffCommand, validateRules: validateRulesCommand,
 	}
 }
 
@@ -72,13 +67,10 @@ func execute(args []string, callbacks commandCallbacks, serve func() error) cmdl
 
 func commandRegistry(callbacks commandCallbacks) cmdline.Registry {
 	return cmdline.Registry{
-		"migrate":                        cmdline.WithoutArgs(callbacks.migrate),
-		"healthcheck":                    cmdline.ExitStatus(callbacks.healthcheck),
-		"reemit-policies":                cmdline.WithArgs(callbacks.reemitPolicies),
-		"reemit-orphan-prevention":       cmdline.WithArgs(callbacks.reemitOrphanPrevention),
-		"reemit-best-available-ordering": cmdline.WithArgs(callbacks.reemitBestAvailableOrdering),
-		"provision-staff":                cmdline.WithArgs(callbacks.provisionStaff),
-		"validate-rules":                 cmdline.WithArgs(callbacks.validateRules),
+		"migrate":         cmdline.WithoutArgs(callbacks.migrate),
+		"healthcheck":     cmdline.ExitStatus(callbacks.healthcheck),
+		"provision-staff": cmdline.WithArgs(callbacks.provisionStaff),
+		"validate-rules":  cmdline.WithArgs(callbacks.validateRules),
 	}
 }
 

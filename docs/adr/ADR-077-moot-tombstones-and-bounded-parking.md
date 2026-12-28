@@ -11,6 +11,11 @@ Amended by **TKT-326** (2026-10-11, §Amendment below) — the park bound does n
 that `reprocess-quarantine` applies in-process, and the manual re-drive publishes with
 `platform-admin`.
 
+Amended on 2026-12-28 (owner decision) — the three catalog re-emit commands are deleted
+([ADR-041](./ADR-041-orphan-seat-arbitration.md)). The text below about them is history. No code emits a second
+publication for a slot under a new event id now, so item 8 under "What Is Not Claimed" is closed for new events. The stream can still hold
+the events that the commands sent, so a slot can still have two publications.
+
 ## Context
 
 Inventory consumes four catalog offering subjects: `performance.published`, `archived`, `closed`

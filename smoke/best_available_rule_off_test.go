@@ -9,8 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os/exec"
-	"strings"
 	"testing"
 	"time"
 
@@ -169,60 +167,5 @@ func TestRuleOffPublicationSupportsBestAvailableAndKeepsOrphanRuleOff(t *testing
 	}
 	if enabled {
 		t.Fatal("named-seat claim changed the rule-off pool flag")
-	}
-}
-
-func TestRuleOffCorrectionAddsOrderingToExistingPool(t *testing.T) {
-	slotID, _, ticketID := createRuleOffSeatedPerformance(t, 1, 4)
-	conn := inventoryConnection(t)
-	awaitOrderingProjection(t, slotID, conn)
-	if _, err := conn.Exec(t.Context(), `DELETE FROM seat_claim_adjacency WHERE pool_id=$1`, slotID); err != nil {
-		t.Fatalf("delete legacy pool adjacency: %v", err)
-	}
-	if code, body := postBestAvailable(t, "before-correction-"+slotID, map[string]any{
-		"organizer_id": organizerID, "slot_id": slotID, "seat_count": 2,
-		"ticket_type_id": ticketID, "unit_amount": 5000, "currency": "EUR",
-	}); code != http.StatusConflict || !strings.Contains(string(body), "best_available_unsupported") {
-		t.Fatalf("legacy pool best-available = %d %s, want best_available_unsupported", code, body)
-	}
-
-	runBestAvailableOrderingCorrection(t)
-	awaitOrderingProjection(t, slotID, conn)
-	assertExactOrderingProjection(t, slotID, conn, []string{
-		"Stalls/A/1", "Stalls/A/2", "Stalls/A/3", "Stalls/A/4",
-	})
-	var enabled bool
-	if err := conn.QueryRow(t.Context(), `SELECT orphan_prevention_enabled FROM inventory_pools WHERE slot_id=$1`, slotID).Scan(&enabled); err != nil {
-		t.Fatal(err)
-	}
-	if enabled {
-		t.Fatal("correction enabled orphan prevention on a rule-off pool")
-	}
-	code, body := postBestAvailable(t, "after-correction-"+slotID, map[string]any{
-		"organizer_id": organizerID, "slot_id": slotID, "seat_count": 2,
-		"ticket_type_id": ticketID, "unit_amount": 5000, "currency": "EUR",
-	})
-	if code != http.StatusCreated {
-		t.Fatalf("best-available after correction = %d %s, want 201", code, body)
-	}
-	var result struct {
-		Seats []string `json:"seats"`
-	}
-	if err := json.Unmarshal(body, &result); err != nil {
-		t.Fatalf("decode corrected best-available response: %v (%s)", err, body)
-	}
-	if fmt.Sprint(result.Seats) != fmt.Sprint([]string{"Stalls/A/1", "Stalls/A/2"}) {
-		t.Fatalf("best-available after correction chose %v, want the first repaired run", result.Seats)
-	}
-}
-
-func runBestAvailableOrderingCorrection(t *testing.T) {
-	t.Helper()
-	out, err := exec.Command("docker", "run", "--rm", "--network", project+"_default",
-		"-e", "DATABASE_URL="+containerDSN("catalog", "catalog"),
-		"-e", "NATS_URL="+containerNATSURL("catalog"),
-		project+"-catalog", "reemit-best-available-ordering").CombinedOutput()
-	if err != nil {
-		t.Fatalf("reemit-best-available-ordering failed: %v: %s", err, out)
 	}
 }

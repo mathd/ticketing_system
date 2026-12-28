@@ -229,6 +229,14 @@ operator to stop looking. Per ADR-021, name the adversary even for a non-securit
 this is honest-writer/deployment consistency, and a catalog writer can change bindings or
 forge candidates at will.
 
+**Amended on 2026-12-28 (owner decision): the wave commands are deleted.** `reemit-orphan-prevention`,
+`reemit-policies` (TKT-96) and `reemit-best-available-ordering` (TKT-258) repaired slots that were published before
+those tickets. No database that must stay has such slots. The commands were also not safe to keep: a publication that
+is sent again carries the venue's current capacity, not the capacity at the publication, and inventory applies it to a
+pool that has no claims and no claim history. Inventory still accepts a second publication of a pool, because the
+stream keeps the events that the commands sent. A repair that is necessary later needs a new design that cannot change
+the capacity.
+
 ## Consequences
 
 - **Positive.** No cross-service call on the claim path. No stale projection, by

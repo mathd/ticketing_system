@@ -2,11 +2,6 @@ package main
 
 import (
 	"testing"
-	"time"
-
-	"github.com/google/uuid"
-
-	"ticketing/services/catalog/internal/store"
 )
 
 func TestCommandRegistryInvokesEveryCatalogCallback(t *testing.T) {
@@ -24,17 +19,13 @@ func TestCommandRegistryInvokesEveryCatalogCallback(t *testing.T) {
 	}
 	callbacks := commandCallbacks{
 		migrate: withoutArgs("migrate"), healthcheck: func() int { invoked = "healthcheck"; return 7 },
-		reemitPolicies: withArgs("reemit-policies"), reemitOrphanPrevention: withArgs("reemit-orphan-prevention"),
-		reemitBestAvailableOrdering: withArgs("reemit-best-available-ordering"),
-		provisionStaff:              withArgs("provision-staff"), validateRules: withArgs("validate-rules"),
+		provisionStaff: withArgs("provision-staff"), validateRules: withArgs("validate-rules"),
 	}
 	registry := commandRegistry(callbacks)
 	names := []string{
-		"migrate", "healthcheck", "reemit-policies", "reemit-orphan-prevention", "reemit-best-available-ordering",
-		"provision-staff", "validate-rules",
+		"migrate", "healthcheck", "provision-staff", "validate-rules",
 	}
 	withArgsCommands := map[string]bool{
-		"reemit-policies": true, "reemit-orphan-prevention": true, "reemit-best-available-ordering": true,
 		"provision-staff": true, "validate-rules": true,
 	}
 	if len(registry) != len(names) {
@@ -72,24 +63,3 @@ func TestCommandRegistryInvokesEveryCatalogCallback(t *testing.T) {
 		})
 	}
 }
-
-func perfRow(mode string) store.Performance {
-	pubAt := time.Date(2026, 9, 1, 20, 0, 0, 0, time.UTC)
-	return store.Performance{
-		ID: uuid.New(), EventID: uuid.New(), OrganizerID: uuid.New(),
-		Kind: store.KindPerformance, Capacity: 250, PublishedAt: &pubAt,
-		ReEntry: store.ReEntryPolicy{Mode: mode},
-	}
-}
-
-// policyRow is the policies command's candidate row. The re-entry mode
-// changes with i, so a runner that rebuilds or drops the policy fails the
-// published-row check.
-func policyRow(i int) store.Performance {
-	modes := []string{"multi", "count_limited", "single"}
-	return perfRow(modes[i%len(modes)])
-}
-
-// TKT-617: the policy runner's list query, publisher, cursor, stop, count,
-// output, error wrapping and cancellation, through the runner the CLI calls.
-func TestReemitPoliciesRunner(t *testing.T) { testReemitRunner(t, policiesCommand) }

@@ -123,7 +123,6 @@ type SeatMapPublishedData struct {
 // use a fake and the smoke stack the real stream.
 type Publisher interface {
 	PerformancePublished(ctx context.Context, p store.Performance) error
-	PerformancePublishedBackfill(ctx context.Context, p store.Performance) error
 	PerformanceArchived(ctx context.Context, p store.Performance) error
 	SlotClosed(ctx context.Context, p store.Performance) error
 	SlotReopened(ctx context.Context, p store.Performance) error
@@ -184,85 +183,6 @@ func (p *JetStream) SeatMapPublished(ctx context.Context, m store.SeatMap) error
 	return nil
 }
 
-// backfillEpoch namespaces the re-emission id (TKT-96). It is a FIXED string,
-// never a timestamp or counter, so re-running the backfill produces the same id
-// for a slot and dedups to a no-op on the second run (COS-2). A future
-// correction wave that must re-emit again with a fresh identity bumps this
-// constant — the deliberate, reviewable escape hatch.
-const backfillEpoch = "reentry-backfill-1"
-
-// BackfillEventID derives the re-emission's envelope id for an already-published
-// slot (TKT-96). It MUST differ from EventID(perf): access's projector dedups on
-// the envelope id via consumed_events ON CONFLICT DO NOTHING, so re-emitting
-// under the live id would be swallowed and the re_entry backfill would silently
-// do nothing (ADR-017 §1: the id is a dedup key, not a schema concern — the
-// payload rides the unchanged (type,schema) 2/3). The ":backfill:" segment sits
-// in a fixed position so the derivation can never collide with the live EventID
-// domain; the id stays deterministic on (slot, published_at) so re-runs converge.
-func BackfillEventID(perf store.Performance) string { return backfillEventUUID(perf).String() }
-
-func backfillEventUUID(perf store.Performance) uuid.UUID {
-	key := SubjectPerformancePublished + ":backfill:" + backfillEpoch + ":" + perf.ID.String()
-	if perf.PublishedAt != nil {
-		key += ":" + perf.PublishedAt.UTC().Format(time.RFC3339Nano)
-	}
-	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(key))
-}
-
-// orphanPreventionEpoch namespaces the TKT-183 correction wave's identity. Fixed, like
-// backfillEpoch, so re-running converges instead of multiplying events (ADR-041).
-//
-// backfillEpoch is deliberately NOT bumped for this: that would change reemit-policies'
-// identity for every ungrouped slot — a different wave, a different candidate set — and
-// the id it produced might already sit in a consumer's consumed_events from an earlier
-// re_entry backfill, where a replay is a silent no-op. A new wave gets a new namespace.
-const orphanPreventionEpoch = "orphan-prevention-schema5-1"
-
-// OrphanPreventionCorrectionEventID derives the correction wave's envelope id for an
-// already-published slot (TKT-183). It MUST differ from both EventID (inventory consumed
-// that one as schema 4) and BackfillEventID (access consumed that one, and
-// reemit-policies may reuse it) — a correction under a consumed id is dropped by
-// ON CONFLICT DO NOTHING and repairs nothing, silently.
-//
-// published_at is in the key so an unpublish/republish is a distinct publication and
-// stays correctable.
-func OrphanPreventionCorrectionEventID(perf store.Performance) string {
-	key := SubjectPerformancePublished + ":orphan-prevention:" + orphanPreventionEpoch + ":" + perf.ID.String()
-	if perf.PublishedAt != nil {
-		key += ":" + perf.PublishedAt.UTC().Format(time.RFC3339Nano)
-	}
-	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(key)).String()
-}
-
-// PerformancePublishedOrphanCorrection re-emits a published slot's publication under the
-// correction identity (TKT-183). The payload is whatever the live builder produces for
-// the slot today — which, for a slot bound to a rule-enabled version, is schema 5.
-func (p *JetStream) PerformancePublishedOrphanCorrection(ctx context.Context, perf store.Performance) error {
-	return p.publishPerformancePublished(ctx, perf, OrphanPreventionCorrectionEventID(perf))
-}
-
-// The namespace is versioned because inventory permanently records consumed event ids.
-// If a wave reaches an old inventory consumer before the fleet is upgraded, that
-// consumer can ack this id without repairing the pool; a later wave must use a new id.
-const bestAvailableOrderingEpoch = "best-available-ordering-schema4-1"
-
-// BestAvailableOrderingCorrectionEventID gives the rule-off ordering repair its own
-// deterministic identity. It must not reuse the live or rule-on correction id.
-func BestAvailableOrderingCorrectionEventID(perf store.Performance) string {
-	key := SubjectPerformancePublished + ":best-available-ordering:" + bestAvailableOrderingEpoch + ":" + perf.ID.String()
-	if perf.PublishedAt != nil {
-		key += ":" + perf.PublishedAt.UTC().Format(time.RFC3339Nano)
-	}
-	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(key)).String()
-}
-
-// PerformancePublishedBestAvailableOrderingCorrection re-emits the live schema-4
-// publication with a fresh identity so inventory can add ordering data to an existing
-// rule-off pool.
-func (p *JetStream) PerformancePublishedBestAvailableOrderingCorrection(ctx context.Context, perf store.Performance) error {
-	return p.publishPerformancePublished(ctx, perf, BestAvailableOrderingCorrectionEventID(perf))
-}
-
 func ArchivedEventID(perf store.Performance) string { return archivedEventUUID(perf).String() }
 
 func archivedEventUUID(perf store.Performance) uuid.UUID {
@@ -303,65 +223,28 @@ func eventUUID(perf store.Performance) uuid.UUID {
 }
 
 func (p *JetStream) PerformancePublished(ctx context.Context, perf store.Performance) error {
-	return p.publishPerformancePublished(ctx, perf, EventID(perf))
-}
-
-// PerformancePublishedBackfill re-emits an already-published slot's publication
-// under a DISTINCT deterministic id (TKT-96), so access re-projects its current
-// re_entry policy for slots published before the field existed. The payload is
-// byte-for-byte the live-publish payload (same schema fork, same re_entry
-// population) — only the envelope id and Nats-Msg-Id differ, which is what makes
-// the re-emission escape dedup while staying additive-without-bump (ADR-017 §1).
-func (p *JetStream) PerformancePublishedBackfill(ctx context.Context, perf store.Performance) error {
-	return p.publishPerformancePublished(ctx, perf, BackfillEventID(perf))
-}
-
-func (p *JetStream) publishPerformancePublished(ctx context.Context, perf store.Performance, id string) error {
 	occurred := time.Now().UTC()
 	if perf.PublishedAt != nil {
 		occurred = *perf.PublishedAt
 	}
-	body, err := performancePublishedEnvelopeWithID(perf, occurred, id)
+	body, err := performancePublishedEnvelope(perf, occurred)
 	if err != nil {
 		return err
 	}
 	msg := &nats.Msg{Subject: SubjectPerformancePublished, Data: body}
-	msg.Header = nats.Header{"Nats-Msg-Id": []string{id}}
+	msg.Header = nats.Header{"Nats-Msg-Id": []string{EventID(perf)}}
 	if _, err := p.js.PublishMsg(ctx, msg); err != nil {
 		return fmt.Errorf("publish %s: %w", SubjectPerformancePublished, err)
 	}
 	return nil
 }
 
-// performancePublishedEnvelope marshals the live-publish envelope, deriving the
-// id from EventID. The backfill path shares the body via
-// performancePublishedEnvelopeWithID so the schema fork and re_entry population
-// can never drift between the two.
-//
-// RETAINED DELIBERATELY despite having no production caller — publishing goes
-// through publishPerformancePublished, which calls the WithID form directly. This
-// is the seam the wire-compat golden tests hold (wire_compat_test.go), and those
-// literals are what make the live-publish envelope byte-stable across changes
-// (ADR-017). Inlining it into its sibling would leave the golden test asserting
-// bytes no named function produces, which weakens the proof without failing
-// anything. A cleanup pass that deletes by "no production caller" gets this one
-// wrong: for a golden seam the test IS the caller that matters.
+// performancePublishedEnvelope marshals the publication envelope. The golden tests hold its bytes
+// (wire_compat_test.go, ADR-017).
 func performancePublishedEnvelope(perf store.Performance, occurred time.Time) ([]byte, error) {
-	return performancePublishedEnvelopeWithID(perf, occurred, EventID(perf))
-}
-
-func performancePublishedEnvelopeWithID(perf store.Performance, occurred time.Time, id string) ([]byte, error) {
 	capacityGroupID, sharedCapacity, err := festivalCapacity(perf)
 	if err != nil {
 		return nil, err
-	}
-	// The id arrives as a string because that is what the exported EventID
-	// family returns and what callers pass. The envelope holds a uuid.UUID
-	// (ADR-033), so it converts here -- once, returning an error rather than
-	// panicking, since a publish path is no place for a MustParse.
-	envelopeID, err := uuid.Parse(id)
-	if err != nil {
-		return nil, fmt.Errorf("envelope id %q is not a uuid: %w", id, err)
 	}
 	// Schema is chosen from the payload's own shape (ADR-017 §4): 2 = plain GA,
 	// 3 = grouped festival, 4 = seated (TKT-103). Seated and grouped are mutually
@@ -391,7 +274,7 @@ func performancePublishedEnvelopeWithID(perf store.Performance, occurred time.Ti
 		schema = 3
 	}
 	body, err := json.Marshal(domainevent.Envelope[PerformancePublishedData]{
-		ID:         envelopeID,
+		ID:         eventUUID(perf),
 		Type:       SubjectPerformancePublished,
 		OccurredAt: occurred,
 		Schema:     schema,

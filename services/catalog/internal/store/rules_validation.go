@@ -106,9 +106,7 @@ type RuleCurrencyMismatch struct {
 // grows without bound as rules retire, and a report full of unfixable rows
 // teaches operators to ignore the fixable ones beside it.
 //
-// One-shot operator read, not a hot path (ADR-019): no index is added for it,
-// following ListOrphanPreventionCandidates (postgres.go:803) and
-// ListPublishedUngroupedPerformances (postgres.go:844). The ORDER BY is total
+// One-shot operator read, not a hot path (ADR-019): no index is added for it. The ORDER BY is total
 // (id is the primary key) so two runs over unchanged data produce identical
 // reports and an operator can diff them.
 func ruleCurrencyMismatchQuery(table, feeCodeExpr string) string {

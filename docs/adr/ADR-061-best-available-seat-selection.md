@@ -220,6 +220,7 @@ every rule-enabled pool inside ADR-008's 30-second migration bound is the smalle
 
 Repair runs through ADR-041's correction-wave machinery: re-emit, and inventory upgrades the
 pool. Rule-on pools use schema 5. TKT-258 adds a separate rule-off wave that re-emits schema 4.
+(The commands of both waves were deleted on 2026-12-28; see the amendment in ADR-041.)
 Some rule-off maps cannot produce an inventory projection even though catalog permits their
 publication: labels that differ only by trailing whitespace, and maps larger than
 inventory's 8 MiB read limit. Maps with no seats were a third case. Catalog refuses to

@@ -331,11 +331,11 @@ func (p *Postgres) getPerformanceTx(ctx context.Context, tx *sql.Tx, id uuid.UUI
 	return p.getPerformanceFrom(ctx, tx, id)
 }
 
-// performanceColumns is the projection shared by every full-row Performance read
-// (single-row get and the backfill's list). Both hydrate through scanPerformance,
-// so the publication-time Capacity/SharedCapacity snapshot the backfill re-emits
-// is byte-identical to what live publish emitted (TKT-96 COS-3 premise). The
-// column ORDER is load-bearing — it must match scanPerformance's Scan targets.
+// performanceColumns is the projection of a full-row Performance read. scanPerformance
+// hydrates it. The capacity is
+// the venue's (or the festival's) CURRENT value, not a snapshot of the publication:
+// an event built from this row later than the publication can carry another capacity.
+// The column ORDER is load-bearing — it must match scanPerformance's Scan targets.
 const performanceColumns = `p.id, p.organizer_id, p.event_id, p.venue_id, p.kind, p.starts_at,
 	        p.operating_date, p.opens_at, p.closes_at, p.timezone,
 	        p.re_entry_mode, p.max_entries, p.requires_exit,
@@ -358,8 +358,7 @@ type rowScanner interface {
 }
 
 // scanPerformance hydrates one performanceColumns row into a Performance and its
-// two owed-event timestamps. Sole hydration path for full rows, so the get and
-// list callers can never drift on how a row becomes a Performance.
+// two owed-event timestamps. Sole hydration path for full rows.
 func scanPerformance(s rowScanner) (Performance, *sql.NullTime, *sql.NullTime, error) {
 	var perf Performance
 	var (
@@ -421,133 +420,6 @@ func (p *Postgres) getPerformanceFrom(ctx context.Context, q rowQueryer, id uuid
 		return Performance{}, nil, nil, fmt.Errorf("get performance: %w", err)
 	}
 	return perf, emittedPtr, archiveEmittedPtr, nil
-}
-
-// ListOrphanPreventionCandidates returns fully-hydrated published performances bound to
-// a seat-map version with the rule ON (TKT-183), keyset-paginated by id.
-//
-// The predicate has no "already corrected" column, deliberately. Correction state would
-// be a second source of truth about something only inventory can actually confirm, and a
-// catalog row reading "corrected" while inventory's pool has no projection is worse than
-// no row at all. Convergence comes from the identity instead: a re-run re-emits the SAME
-// deterministic id, which inventory's consumed_events and JetStream's dedup window
-// absorb as no-ops. So this stays a full reconciliation that is safe to re-run — and
-// that is what closes ADR-041's rolling-deployment race, since a slot published at
-// schema 4 by an undrained old replica is simply picked up by the next run.
-//
-// Archived slots are excluded: the wave repairs the rule setting of live inventory, and
-// an archived pool has none to repair.
-//
-// One-shot operator read, not a hot path (ADR-019): no index is added for it.
-func (p *Postgres) ListOrphanPreventionCandidates(ctx context.Context, after *uuid.UUID, limit int) ([]Performance, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	args := []any{limit}
-	cursor := ""
-	if after != nil {
-		cursor = "AND p.id > $2"
-		args = append(args, *after)
-	}
-	rows, err := p.db.QueryContext(ctx,
-		`SELECT `+performanceColumns+` `+performanceFrom+`
-		 WHERE p.status = 'published' AND p.seat_map_id IS NOT NULL
-		   AND sm.orphan_prevention_enabled `+cursor+`
-		 ORDER BY p.id LIMIT $1`, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list orphan prevention candidates: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var out []Performance
-	for rows.Next() {
-		perf, _, _, scanErr := scanPerformance(rows)
-		if scanErr != nil {
-			return nil, fmt.Errorf("scan performance: %w", scanErr)
-		}
-		out = append(out, perf)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate performances: %w", err)
-	}
-	return out, nil
-}
-
-// ListBestAvailableOrderingCandidates returns published seated performances whose bound
-// map has orphan prevention off. Re-emitting them adds ordering metadata without changing
-// the pool's rule setting (TKT-258).
-func (p *Postgres) ListBestAvailableOrderingCandidates(ctx context.Context, after *uuid.UUID, limit int) ([]Performance, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	args := []any{limit}
-	cursor := ""
-	if after != nil {
-		cursor = "AND p.id > $2"
-		args = append(args, *after)
-	}
-	rows, err := p.db.QueryContext(ctx,
-		`SELECT `+performanceColumns+` `+performanceFrom+`
-		 WHERE p.status = 'published' AND p.seat_map_id IS NOT NULL
-		   AND NOT sm.orphan_prevention_enabled `+cursor+`
-		 ORDER BY p.id LIMIT $1`, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list best-available ordering candidates: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var out []Performance
-	for rows.Next() {
-		perf, _, _, scanErr := scanPerformance(rows)
-		if scanErr != nil {
-			return nil, fmt.Errorf("scan performance: %w", scanErr)
-		}
-		out = append(out, perf)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate performances: %w", err)
-	}
-	return out, nil
-}
-
-// ListPublishedUngroupedPerformances returns fully-hydrated published, ungrouped
-// performances for the re_entry re-emission backfill (TKT-96), keyset-paginated
-// by id (cursor is exclusive; nil starts at the beginning). Grouped festival-day
-// members (capacity_group_id NOT NULL) are excluded in the predicate, not
-// post-filtered: re-emitting them would assert festival-shared capacity from a
-// per-member backfill, the aggregate-ownership inversion ADR-018 rule 2 prevents.
-//
-// This is a one-shot operator backfill, not a hot read path (ADR-019): a
-// sequential scan over published slots is acceptable and no index is added for
-// it. The id keyset only bounds the batch; ordering, not index-backing, is its job.
-func (p *Postgres) ListPublishedUngroupedPerformances(ctx context.Context, after *uuid.UUID, limit int) ([]Performance, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	args := []any{limit}
-	cursor := ""
-	if after != nil {
-		cursor = "AND p.id > $2"
-		args = append(args, *after)
-	}
-	rows, err := p.db.QueryContext(ctx,
-		`SELECT `+performanceColumns+` `+performanceFrom+`
-		 WHERE p.status = 'published' AND p.capacity_group_id IS NULL `+cursor+`
-		 ORDER BY p.id LIMIT $1`, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list published ungrouped performances: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var out []Performance
-	for rows.Next() {
-		perf, _, _, scanErr := scanPerformance(rows)
-		if scanErr != nil {
-			return nil, fmt.Errorf("scan performance: %w", scanErr)
-		}
-		out = append(out, perf)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate performances: %w", err)
-	}
-	return out, nil
 }
 
 func (p *Postgres) GetPublishedPerformance(ctx context.Context, id uuid.UUID) (Performance, error) {

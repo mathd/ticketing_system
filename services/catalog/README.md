@@ -15,8 +15,6 @@ internal routes when changing access.
 
 For prices, fees and splits, [rule ranking](internal/store/rule_rank.go) compares candidates.
 Each selector still decides eligibility and how many rules to return.
-For publication repairs, [the CLI page loop](cmd/catalog/reemit_pages.go) advances its cursor
-only after publishing the entire page. A retry starts from the beginning.
 
 A performance publication goes to **both** Inventory and Access. Check the
 [event consumers](../../docs/contracts.md#domain-events) and [wire fixtures](internal/events/wire_compat_test.go).
