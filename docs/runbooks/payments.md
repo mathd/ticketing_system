@@ -247,7 +247,9 @@ then do step 2 of "Deploy" from the checkout of the target. **With Stripe, use t
       compose up -d --wait payments
       ```
 
-The schema stays at 0008, and the `payments-migrate` of an older target accepts it. Do not run the Down of 0008.
+The schema stays at its newest version, and the `payments-migrate` of an older target accepts it. Do not run the Down
+of 0008 or 0009. A target without migration 0009 records no settlement plan and no fact for a capture that a status
+call proves. After the next deployment, [settle those captures](#captures-without-a-journal-fact).
 
 A rollback from TKT-687 to TKT-661 keeps the recorded refusals: that build answers them from the record. The old
 behaviour comes back: a missing Stripe payment method parks the order, and the Stripe client follows redirects. With the
@@ -412,6 +414,42 @@ and the target. TKT-704 is the ticket for the resolution.
 because Stripe can have forgotten the key of the operation. It says nothing about an earlier attempt, which can have taken
 the money. Use [Charge window expired](order-recovery.md#charge-window-expired-tkt-703) for the order or the exchange.
 Recovery needs two quiet minutes here too, so first stop the repeats.
+
+## Captures without a journal fact
+
+A provider can capture a payment and lose the answer. A later status call then proves the capture, and Payments writes
+its journal facts and its settlement ([ADR-048](../adr/ADR-048-settlement-ledger.md) §3f). It cannot do this for an
+operation that a build without migration 0009 bound, because that operation has no stored settlement plan. The buyer has
+the tickets or a refund, but the money is in no fact and no settlement line.
+
+**Detect.** Run this one time after the first deployment with migration 0009, and after each rollback past it and new
+deployment:
+
+```bash
+docker compose exec payments /app list-unjournaled-captures
+# organizer=4b1e… order=21fa… amount=5600 currency=EUR occurred_at=2026-12-01T09:30:00Z repair=none idempotency_key="…"
+```
+
+The command only reads. It prints `no unjournaled captures` when there is nothing to do. New lines after that point are a
+defect. Payments also writes one error for each such status call: `captured money has no journal fact and no settlement`.
+
+**What the list does not show.** Payments does not know a capture that no status call and no charge retry resolved.
+
+**Act on `repair=settle-recovered-captures`.** An older build ran after a rollback and stored only the evidence. The row
+has all that its record needs. This command writes the facts and the settlement of each such row, calls no provider, and
+prints the lines that stay. It is safe to repeat:
+
+```bash
+docker compose exec payments /app settle-recovered-captures
+```
+
+**Act on `repair=none`.** No command repairs these lines.
+
+- Do not append a `payment.captured` fact through `/internal/facts`: the database refuses a capture without a settlement.
+- Do not insert ledger rows by hand: they are append-only, and a wrong attribution is permanent.
+- Compare each line with the provider's record. Give the list to the owner, who decides how to account for the money.
+- If a line is inside the charge window and its order is still open, a repeated checkout under the same key writes the
+  complete record. Do not start one for that purpose: the buyer must do it.
 
 ## Journal signing key rotation
 

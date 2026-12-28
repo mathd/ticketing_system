@@ -5,7 +5,8 @@ Date: 2026-08-05
 ## Status
 
 Accepted (TKT-217; decision taken under the owner-waived gates of that run, recorded on the
-ticket). Final deliverable of the TKT-6 epic.
+ticket). Final deliverable of the TKT-6 epic. Amended by §3f (code review of 2026-12-28): status
+resolution also writes the capture record.
 
 *Consumes [ADR-047](./ADR-047-payees-and-split-schedules.md) and
 [ADR-046](./ADR-046-fee-rules-representation.md); amends neither.*
@@ -162,6 +163,63 @@ Two boundaries worth stating. A **NULL** digest is a row bound before the column
 nothing to compare and nothing to recover it from, so such a retry is adopted rather than refused —
 the behaviour that preceded the check, and no worse. And an expired lease carrying the **same** plan
 still succeeds: the rule must not turn a recoverable operation into a stuck one.
+
+### 3f. One writer records a capture, and the plan is stored with the operation
+
+*Added 2026-12-28, after the code review of that day. It corrects one premise of §2.*
+
+**The gap.** §2 says that `payment.captured` is appended in exactly one place, and concludes that the
+ledger is complete. The first part was true. The conclusion was not. When a provider captures and the
+answer is lost, `GET /internal/psp/status` proves the capture, and Commerce completes the order from
+it ([ADR-016](./ADR-016-checkout-recovery-state-machine.md) §Decision 3). That path stored provider
+evidence on the operation and nothing else. The buyer paid and got tickets, and the journal and the
+ledger had no line for the money. The deferred triggers cannot see this state: they constrain a
+captured fact, and here no fact exists. Payments also could not repair it later, because the operation
+kept a digest of the plan and not the plan.
+
+**Decision.**
+
+1. `BindOperation` stores the resolved settlement entries in `payment_operations.settlement_plan`
+   (migration `0009`), beside their digest. The first stored plan wins. A retry fills an empty column
+   only, after the digest check of §3e. The digest does not cover a payee's name, so the ledger keeps
+   the name of the first bind.
+2. `Journal.CompleteCapture` is the only writer of a capture. In one transaction it locks the operation,
+   appends `payment.authorized` and `payment.captured`, writes the ledger lines and resolves the
+   operation. The charge path and status resolution both call it.
+3. It takes the identity, the money, the time and the plan from the locked row, never from its caller.
+   So both paths build the same facts, and the second one is a replay by fact id (§2).
+4. It changes nothing when the operation is missing, has another result, or holds provider evidence that
+   a capture must not replace (`declined`, `timeout` or `voided`). The charge path answers 500, and
+   status resolution answers from the stored evidence and writes one error to the log.
+5. `BuildSettlementEntries` refuses a plan with two lines of one fee for one payee, before the provider is
+   called. The ledger's unique key would refuse it after the capture (§3b), and no retry could then succeed.
+
+Status resolution of a capture therefore resolves the operation. A later status call and a later charge
+answer from the record and do not call the provider.
+
+**An operation with no stored plan.** An operation that an older build bound has no plan. Payments then
+cannot attribute the money, and it does not guess. Status resolution stores the evidence and answers
+`captured`, as before, because Commerce needs that answer to give the buyer tickets or a refund. It also
+writes one error to the log. `payments list-unjournaled-captures` lists each such operation, including
+those from before this amendment. If a charge with the same plan is repeated within the charge window
+([ADR-032](./ADR-032-stripe-behind-the-psp-port.md)), it stores the plan and writes the full record.
+
+**A rollback.** An older build ignores the stored plan and stores only the evidence. After the next
+deployment, such a row has its plan and the provider's confirmation, and nobody asks for its status again.
+`payments settle-recovered-captures` writes the full record of these rows. It calls no provider.
+
+**Rejected:**
+
+- *Write a `legacy_unattributed` line for these operations.* §3d permits it for captures from before the
+  ledger, whose composition nobody knows. Here Commerce still has the fee snapshot. The line would be
+  permanent, and would then stop the correct one.
+- *Let Commerce send the plan with the status call.* Two services would then decide the attribution, and
+  each caller that forgets the plan brings the gap back.
+- *A separate finalization endpoint.* §2 rejected it, and that stays. The status call already has the proof.
+
+**Limits.** This is honest-writer consistency (§5). A capture that nobody resolves, because no charge
+retry and no status call ever comes, stays unknown to Payments and is not in the report. Status
+resolution of a decline or a timeout still writes no fact: no money moved.
 
 ### 4. Payee identity is snapshotted
 

@@ -52,11 +52,14 @@ var (
 // Copied rather than referenced on purpose: a payee's display name or external
 // reference can be edited, and a settlement row must keep saying who was paid at
 // the time they were paid. Same discipline as the price and fee snapshots.
+//
+// The JSON names are the stored form in payment_operations.settlement_plan. Keep them readable by the
+// next build: an open operation can outlive a deployment.
 type PayeeRef struct {
-	ID                uuid.UUID
-	Kind              string
-	DisplayName       string
-	ExternalReference *string
+	ID                uuid.UUID `json:"id"`
+	Kind              string    `json:"kind"`
+	DisplayName       string    `json:"display_name"`
+	ExternalReference *string   `json:"external_reference,omitempty"`
 }
 
 // FeeLine is one composed fee from commerce's snapshot, with the payees it
@@ -86,14 +89,14 @@ type SettlementPlan struct {
 	Fees        []FeeLine
 }
 
-// SettlementEntry is one immutable ledger line.
+// SettlementEntry is one immutable ledger line. Its JSON names are a stored form, as in PayeeRef.
 type SettlementEntry struct {
-	Kind      EntryKind
-	Payee     *PayeeRef // nil on the organizer's line
-	FeeCode   string    // empty on the organizer's line
-	Incidence string    // empty on the organizer's line
-	Amount    int64
-	Currency  string
+	Kind      EntryKind `json:"kind"`
+	Payee     *PayeeRef `json:"payee,omitempty"`     // nil on the organizer's line
+	FeeCode   string    `json:"fee_code,omitempty"`  // empty on the organizer's line
+	Incidence string    `json:"incidence,omitempty"` // empty on the organizer's line
+	Amount    int64     `json:"amount"`
+	Currency  string    `json:"currency"`
 }
 
 // BuildSettlementEntries turns a plan into the lines that must be written, or
@@ -215,6 +218,27 @@ func BuildSettlementEntries(plan SettlementPlan, capturedAmount int64) ([]Settle
 	entries = append(entries, SettlementEntry{
 		Kind: EntryFaceValue, Amount: organizer, Currency: plan.Currency,
 	})
+
+	// The ledger has one line for each payee and fee code (0004, UNIQUE NULLS NOT DISTINCT). Refuse a second
+	// one here, before the provider is called: the database would refuse it after the capture.
+	type line struct {
+		fee   string
+		payee uuid.UUID
+	}
+	seen := map[line]bool{}
+	for _, e := range entries {
+		if e.Kind != EntryFee {
+			continue
+		}
+		l := line{fee: e.FeeCode}
+		if e.Payee != nil {
+			l.payee = e.Payee.ID
+		}
+		if seen[l] {
+			return nil, bad("fee " + e.FeeCode + " has two lines for one payee")
+		}
+		seen[l] = true
+	}
 
 	total, err := sumEntries(entries)
 	if err != nil {

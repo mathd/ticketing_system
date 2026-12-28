@@ -710,11 +710,24 @@ func (c refusedCharge) setAge(t *testing.T, db *sql.DB, ctx context.Context, a a
 	}
 }
 
+// rowColumns reads a complete row, given as JSON, by column. The settlement plan is an array, which Go cannot
+// compare, so it becomes text.
+func rowColumns(row string) (map[string]any, error) {
+	var columns map[string]any
+	if err := json.Unmarshal([]byte(row), &columns); err != nil {
+		return nil, err
+	}
+	if plan := columns["settlement_plan"]; plan != nil {
+		columns["settlement_plan"] = fmt.Sprint(plan)
+	}
+	return columns, nil
+}
+
 // operationColumns is the complete row by column.
 func (c refusedCharge) operationColumns(t *testing.T, db *sql.DB, ctx context.Context) map[string]any {
 	t.Helper()
-	var row map[string]any
-	if err := json.Unmarshal([]byte(operationRow(t, db, ctx, c.org, c.key)), &row); err != nil {
+	row, err := rowColumns(operationRow(t, db, ctx, c.org, c.key))
+	if err != nil {
 		t.Fatal(err)
 	}
 	return row
@@ -863,11 +876,13 @@ func TestAnAgedChargeNeverReachesTheProvider(t *testing.T) {
 					t.Errorf("operation = %v, want no change of %v", after, before)
 				}
 			case tc.aged.noDigest:
-				// The bind committed before its check. It keeps the digest that it adopted (ADR-048).
-				assertNewLease(t, before, after, "settlement_digest")
+				// The bind committed before its check. It keeps the digest and the plan that it adopted (ADR-048).
+				assertNewLease(t, before, after, "settlement_digest", "settlement_plan")
 				if want := store.PlanDigest(plan); after["settlement_digest"] != want {
 					t.Errorf("settlement digest = %v, want %s", after["settlement_digest"], want)
 				}
+			case tc.old:
+				assertNewLease(t, before, after, "settlement_plan")
 			default:
 				assertNewLease(t, before, after)
 			}
@@ -1011,7 +1026,8 @@ func TestAChargeThatWaitsForTheBindReadsTheClockAfterIt(t *testing.T) {
 						WHERE organizer_id=$1 AND idempotency_key=$2 RETURNING to_jsonb(o)::text`, c.org, c.key).Scan(&row); err != nil {
 						return err
 					}
-					if err := json.Unmarshal([]byte(row), &leased); err != nil {
+					var err error
+					if leased, err = rowColumns(row); err != nil {
 						return err
 					}
 					return tx.Commit()

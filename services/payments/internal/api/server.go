@@ -374,7 +374,7 @@ func (s *Server) charge(w http.ResponseWriter, r *http.Request) {
 	}
 	boundStatus, boundID, occurredAt, providerKey, replay, err := s.journal.BindOperation(r.Context(), in.OrganizerID, key, fingerprint, store.OperationRequest{
 		OrderID: in.OrderID, BuyerID: in.BuyerID, Amount: in.Amount, Currency: in.Currency, PaymentMethodRef: in.PaymentToken,
-		SettlementDigest: store.PlanDigest(plan),
+		SettlementDigest: store.PlanDigest(plan), SettlementPlan: plan,
 	})
 	if err != nil {
 		// Another attempt has the lease. "In progress" advises a repeat, which cannot help an operation that
@@ -445,11 +445,9 @@ func (s *Server) charge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Fail closed when the provider says it moved something other than what we asked for
-	// (TKT-257). BEFORE the outcome switch, not inside its Captured case: that case appends
-	// payment.authorized as its first statement, and the journal's trigger forbids UPDATE
-	// and DELETE — one premature append is unrecoverable. Placing the refusal here also
-	// means no settlement is written, because settlement rides the captured fact's
-	// transaction further down (ADR-048).
+	// (TKT-257). BEFORE the capture is recorded: the journal's trigger forbids UPDATE and
+	// DELETE, so one premature append is unrecoverable, and the settlement rides the captured
+	// fact's transaction (ADR-048).
 	//
 	// The operation stays BOUND and unresolved, which is exactly the payment_unknown shape:
 	// recoverable via /internal/psp/status, never terminal (ADR-016 §Dec3). A provider that
@@ -458,36 +456,18 @@ func (s *Server) charge(w http.ResponseWriter, r *http.Request) {
 		write(w, 502, map[string]string{"error": "provider confirmed a different amount than requested"})
 		return
 	}
+	prov := store.ProviderResult{PaymentRef: result.ProviderRef, ChargeRef: result.ProviderChargeRef}
+	if result.Outcome == psp.Captured {
+		s.recordCapture(w, r, in, key, result, prov)
+		return
+	}
 	// Derive the journalled fact type, the operation status string and the HTTP code from
-	// the normalized PSP outcome ALONE — a single dispatch point, so the authorize append
-	// and the terminal fact can never be decided from divergent fields. This preserves the
-	// pre-refactor mapping exactly: a captured success appends payment.authorized first,
-	// decline/timeout append a single terminal fact, HTTP codes unchanged (200/402/408).
+	// the normalized PSP outcome ALONE — a single dispatch point, so the terminal fact and the
+	// answer can never be decided from divergent fields. Neither outcome here moved money, so
+	// neither fact has a settlement.
 	var status, factType string
 	var code int
-	// Provider evidence persisted with the completion: references and the amounts the
-	// normalized outcome proves. This is the durable basis the compensation endpoints'
-	// state checks read (void needs authorized-uncaptured, refund needs captured money).
-	prov := store.ProviderResult{PaymentRef: result.ProviderRef, ChargeRef: result.ProviderChargeRef}
 	switch result.Outcome {
-	case psp.Captured:
-		// Captured is authorize-then-capture: append payment.authorized first, from this
-		// case, not a separate boolean guard (Validate has proven Authorized && Captured).
-		authorizedID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("payment:"+in.OrganizerID.String()+":"+key+":payment.authorized"))
-		if _, _, err := s.journal.Append(r.Context(), store.Fact{ID: authorizedID, OrganizerID: in.OrganizerID, Type: "payment.authorized", OccurredAt: occurredAt, BuyerID: in.BuyerID, Amount: in.Amount, Currency: in.Currency, Payload: map[string]string{"order_id": in.OrderID.String()}}); err != nil {
-			write(w, 500, map[string]string{"error": "journal append failed"})
-			return
-		}
-		status, factType, code = "captured", "payment.captured", 200
-		prov.State, prov.AuthorizedAmount, prov.CapturedAmount = "captured", in.Amount, in.Amount
-		// The provider's OWN figure, recorded beside the request-derived columns rather
-		// than replacing them (TKT-257). The guard above has already proven the two agree,
-		// so this is not a second source of truth — it is the evidence that the agreement
-		// was checked at all, and it is what lets a read say "the provider confirmed this"
-		// instead of "we asked for this". A pre-migration row has no such evidence and
-		// answers absent, permanently.
-		prov.ConfirmedCapturedAmount = &result.Confirmed.Amount
-		prov.ConfirmedCurrency = result.Confirmed.Currency
 	case psp.Declined:
 		status, factType, code = "declined", "payment.declined", 402
 		prov.State = "declined"
@@ -506,14 +486,7 @@ func (s *Server) charge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	factID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("payment:"+in.OrganizerID.String()+":"+key+":"+factType))
-	// Settlement rides the captured fact's transaction (ADR-048). Only a capture
-	// settles, and `settlement` is nil for every other outcome: a decline or a
-	// timeout moved no money, so there is nothing to attribute.
-	var settlement []store.SettlementEntry
-	if factType == "payment.captured" {
-		settlement = plan
-	}
-	e, replay, err := s.journal.AppendWithSettlement(r.Context(), store.Fact{ID: factID, OrganizerID: in.OrganizerID, Type: factType, OccurredAt: occurredAt, BuyerID: in.BuyerID, Amount: in.Amount, Currency: in.Currency, Payload: map[string]string{"order_id": in.OrderID.String()}}, settlement)
+	e, replay, err := s.journal.Append(r.Context(), store.Fact{ID: factID, OrganizerID: in.OrganizerID, Type: factType, OccurredAt: occurredAt, BuyerID: in.BuyerID, Amount: in.Amount, Currency: in.Currency, Payload: map[string]string{"order_id": in.OrderID.String()}})
 	if err != nil {
 		write(w, 500, map[string]string{"error": "journal append failed"})
 		return
@@ -523,4 +496,22 @@ func (s *Server) charge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write(w, code, map[string]any{"status": status, "payment_id": factID, "sequence": e.Sequence, "replay": replay})
+}
+
+// recordCapture records a capture of the charge path and answers it. The caller proved that the provider
+// confirmed the requested money.
+func (s *Server) recordCapture(w http.ResponseWriter, r *http.Request, in chargeRequest, key string, result psp.Result, prov store.ProviderResult) {
+	// The provider's OWN figure, stored beside the request-derived columns and not in their place
+	// (TKT-257): it is the evidence that the agreement was checked.
+	prov.ConfirmedCapturedAmount, prov.ConfirmedCurrency = &result.Confirmed.Amount, result.Confirmed.Currency
+	e, replay, err := s.journal.CompleteCapture(r.Context(), in.OrganizerID, key, prov)
+	if err != nil {
+		// The provider has the money and Payments has no record of it. A repeated charge or a status call
+		// can still write the record, so this is a 500 and the operation keeps its state.
+		slog.ErrorContext(r.Context(), "payments: capture not recorded",
+			"organizer_id", in.OrganizerID, "order_id", in.OrderID, "err", err)
+		write(w, 500, map[string]string{"error": "persist payment result"})
+		return
+	}
+	write(w, 200, map[string]any{"status": "captured", "payment_id": e.ID, "sequence": e.Sequence, "replay": replay})
 }

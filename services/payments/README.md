@@ -7,8 +7,8 @@ orchestrates the order. For a disputed outcome, trace the operation and journal 
 |---|---|
 | Which adapter ran? | `pspFromEnv` and `pspForKey` in [main](cmd/payments/main.go), then the [port](internal/psp/port.go), [fake](internal/psp/fake.go) or [Stripe test adapter](internal/psp/stripe.go) |
 | Who can call it? | [OpenAPI](api/openapi.yaml) and [router](internal/api/server.go). Internal calls use the [Payments credential](../../docs/configuration.md#payments-has-its-own-internal-credential). |
-| Did a retry repeat an operation? | Trace `charge` or [provider actions](internal/api/psp.go) through `BindOperation`, `LookupOperation` and `CompleteOperation` in [store.go](internal/store/store.go). Check [ADR-032](../../docs/adr/ADR-032-stripe-behind-the-psp-port.md). |
-| Which amounts were booked? | Trace [BuildSettlementEntries](internal/store/settlement.go) and [split arithmetic](internal/splits/splits.go) before `AppendWithSettlement`. See [ADR-048](../../docs/adr/ADR-048-settlement-ledger.md). |
+| Did a retry repeat an operation? | Trace `charge` or [provider actions](internal/api/psp.go) through `BindOperation`, `LookupOperation` and `CompleteOperation` in [store.go](internal/store/store.go). A capture goes through `CompleteCapture` in [capture.go](internal/store/capture.go). Check [ADR-032](../../docs/adr/ADR-032-stripe-behind-the-psp-port.md). |
+| Which amounts were booked? | Trace [BuildSettlementEntries](internal/store/settlement.go) and [split arithmetic](internal/splits/splits.go) before `CompleteCapture` in [capture.go](internal/store/capture.go). See [ADR-048](../../docs/adr/ADR-048-settlement-ledger.md) §3f. |
 | What happened to a partial refund? | [Request](internal/api/partial_refund.go), [failure proof](internal/api/partial_refund_failure_proof.go), [abandonment](internal/api/partial_refund_abandon.go) and [refund legs](internal/store/refund_legs.go) |
 
 ## Charge retries

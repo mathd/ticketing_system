@@ -76,7 +76,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-045 | [Catalog serves its public reads from memory](ADR-045-catalog-public-read-cache.md) | Accepted |
 | ADR-046 | [Fee rules are typed declarative rows, resolved per fee code](ADR-046-fee-rules-representation.md) | Accepted |
 | ADR-047 | [Payees are rows, splits are basis points, and the cents are allocated](ADR-047-payees-and-split-schedules.md) | Accepted |
-| ADR-048 | [The settlement ledger balances against the capture, in the capture's transaction](ADR-048-settlement-ledger.md) | Accepted |
+| ADR-048 | [The settlement ledger balances against the capture, in the capture's transaction](ADR-048-settlement-ledger.md) | Accepted; amended by §3f of 2026-12-28 (one writer of a capture) |
 | ADR-049 | [Customer identity lives in commerce; the storefront holds the session](ADR-049-customer-identity-and-storefront-sessions.md) | Accepted; amended by ADR-052 |
 | ADR-050 | [Transactional mail behind a port; password recovery through a queued message](ADR-050-transactional-mail-and-password-recovery.md) | Accepted |
 | ADR-051 | [The public customer surface is rate limited in commerce, per subject and per source](ADR-051-public-customer-surface-rate-limiting.md) | Accepted |

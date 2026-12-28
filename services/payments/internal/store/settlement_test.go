@@ -204,6 +204,14 @@ func TestBuildSettlementEntriesRefusesUnusablePlans(t *testing.T) {
 		"a payee with no snapshotted identity": func(p *SettlementPlan) {
 			p.Fees[0].Payees = map[uuid.UUID]PayeeRef{}
 		},
+		"two lines of one fee for one payee": func(p *SettlementPlan) {
+			half := feeLine("booking", "passed_on", 300, 10000)
+			p.Fees = []FeeLine{half, half}
+		},
+		"two unattributed lines of one fee": func(p *SettlementPlan) {
+			half := FeeLine{FeeCode: "booking", Incidence: "passed_on", Amount: 300, Currency: "EUR"}
+			p.Fees = []FeeLine{half, half}
+		},
 		"a negative fee": func(p *SettlementPlan) {
 			p.Fees[0].Amount = -1
 		},

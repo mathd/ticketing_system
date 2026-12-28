@@ -24,11 +24,12 @@ func TestCommandRegistryInvokesEveryPaymentsCallback(t *testing.T) {
 	}
 	callbacks := commandCallbacks{
 		migrate: callback("migrate"), verifyConcurrentAppend: callback("verify-concurrent-append"),
-		verifyJournal: callback("verify-journal"),
-		healthcheck:   func() int { invoked = "healthcheck"; return 7 },
+		verifyJournal: callback("verify-journal"), listUnjournaledCaptures: callback("list-unjournaled-captures"),
+		settleRecoveredCaptures: callback("settle-recovered-captures"),
+		healthcheck:             func() int { invoked = "healthcheck"; return 7 },
 	}
 	registry := commandRegistry(callbacks)
-	names := []string{"migrate", "verify-concurrent-append", "verify-journal", "healthcheck"}
+	names := []string{"migrate", "verify-concurrent-append", "verify-journal", "list-unjournaled-captures", "settle-recovered-captures", "healthcheck"}
 	if len(registry) != len(names) {
 		t.Fatalf("registry has %d commands, test names %d", len(registry), len(names))
 	}

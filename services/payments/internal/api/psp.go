@@ -9,6 +9,7 @@ package api
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -189,7 +190,8 @@ func (s *Server) answerFromRecords(w http.ResponseWriter, r *http.Request, org u
 // its recorded terminal status; an unresolved one asks the provider — retrieve when the
 // provider reference was persisted, replay under the SAME provider key as the first create
 // (Operation.ProviderKey) when it was not (ADR-032 §Status/replay) — and persists what it
-// learned as durable evidence for the void/refund state checks.
+// learned as durable evidence for the void/refund state checks. A proven capture also gets its
+// journal facts and its ledger lines, and resolves the operation (ADR-048 §3f).
 func (s *Server) pspStatus(w http.ResponseWriter, r *http.Request) {
 	if !s.authorized(r) {
 		write(w, 401, map[string]string{"error": "unauthorized"})
@@ -244,7 +246,7 @@ func (s *Server) pspStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Translate the outcome into the amounts it proves for THIS operation, then persist
-	// the learned evidence (refs + state + amounts) without touching the terminal status.
+	// the learned evidence (refs + state + amounts). Only a capture also sets the terminal status.
 	var authorized, captured int64
 	var state string
 	// A resolution that PROVES a capture must agree with the operation's own durable
@@ -285,7 +287,7 @@ func (s *Server) pspStatus(w http.ResponseWriter, r *http.Request) {
 		learned.ConfirmedCapturedAmount = &result.Confirmed.Amount
 		learned.ConfirmedCurrency = result.Confirmed.Currency
 	}
-	recorded, err := s.journal.RecordProviderState(r.Context(), org, key, learned)
+	recorded, err := s.recordStatus(r, org, key, op, learned)
 	if err != nil {
 		write(w, 500, map[string]string{"error": "persist provider state"})
 		return
@@ -318,6 +320,30 @@ func (s *Server) pspStatus(w http.ResponseWriter, r *http.Request) {
 		freshConfirmed = &store.ConfirmedCapture{Amount: *learned.ConfirmedCapturedAmount, Currency: learned.ConfirmedCurrency}
 	}
 	write(w, 200, statusBody(result, authorized, captured, op.RequestCurrency, freshConfirmed))
+}
+
+// recordStatus stores what a status resolution proved. false means that the stored evidence is stronger and
+// nothing was written.
+//
+// A capture writes the complete record: the facts, the ledger lines and the resolved operation (ADR-048
+// §3f). An operation that an older build bound can have no plan. Commerce still needs the answer to give
+// the buyer tickets or a refund, so the evidence is stored without a fact and an error names the order.
+func (s *Server) recordStatus(r *http.Request, org uuid.UUID, key string, op store.Operation, learned store.ProviderResult) (bool, error) {
+	if learned.State == "captured" {
+		_, _, err := s.journal.CompleteCapture(r.Context(), org, key, learned)
+		if errors.Is(err, store.ErrOperationNotCompleted) {
+			// The provider says that it has the money, and the record says that it does not.
+			slog.ErrorContext(r.Context(), "payments: the provider reports a capture that the stored evidence contradicts; nothing recorded",
+				"organizer_id", org, "order_id", op.OrderID, "err", err)
+			return false, nil
+		}
+		if !errors.Is(err, store.ErrNoSettlementPlan) {
+			return err == nil, err
+		}
+		slog.ErrorContext(r.Context(), "payments: captured money has no journal fact and no settlement: the operation has no stored plan",
+			"organizer_id", org, "order_id", op.OrderID)
+	}
+	return s.journal.RecordProviderState(r.Context(), org, key, learned)
 }
 
 // providerStateResult reconstructs the normalized result from the operation's recorded

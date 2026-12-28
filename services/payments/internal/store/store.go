@@ -351,7 +351,7 @@ func canonicalInt(s string) (int64, error) {
 	return v, nil
 }
 
-// Append writes a fact with no settlement. Every caller but the capture path
+// Append writes a fact with no settlement. Every caller but CompleteCapture
 // uses this.
 func (j *Journal) Append(ctx context.Context, f Fact) (Entry, bool, error) {
 	return j.AppendWithSettlement(ctx, f, nil)
@@ -621,6 +621,9 @@ type OperationRequest struct {
 	// without this an unresolved operation whose lease expired could be retried
 	// with a different plan and re-attribute money the provider already took.
 	SettlementDigest string
+	// SettlementPlan is that attribution. CompleteCapture writes the ledger from the stored copy, so
+	// status resolution can settle a capture whose charge got no answer (ADR-048 §3f).
+	SettlementPlan []SettlementEntry
 }
 
 // nullableDigest keeps an empty digest out of the column as NULL, so "no plan
@@ -632,6 +635,18 @@ func nullableDigest(d string) any {
 	return d
 }
 
+// nullablePlan is the stored form of a plan, or NULL for a caller that has none.
+func nullablePlan(plan []SettlementEntry) (any, error) {
+	if len(plan) == 0 {
+		return nil, nil
+	}
+	b, err := json.Marshal(plan)
+	if err != nil {
+		return nil, fmt.Errorf("marshal settlement plan: %w", err)
+	}
+	return string(b), nil
+}
+
 // BindOperation binds a charge to its key, or takes the lease again on an unresolved operation whose
 // lease ended. RefuseOperation reads a second attempt from the lease: a new lease must always end
 // later than the one before it, and occurred_at must not change.
@@ -640,7 +655,11 @@ func nullableDigest(d string) any {
 // it must send, and whether the operation has a result. When another attempt has the lease, the error is an
 // OperationInProgressError.
 func (j *Journal) BindOperation(ctx context.Context, org uuid.UUID, key, fingerprint string, req OperationRequest) (string, uuid.UUID, time.Time, string, bool, error) {
-	result, err := j.db.ExecContext(ctx, `INSERT INTO payment_operations(organizer_id,idempotency_key,request_fingerprint,order_id,buyer_id,request_amount,request_currency,payment_method_ref,settlement_digest,provider_idempotency_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`, org, key, fingerprint, req.OrderID, req.BuyerID, req.Amount, req.Currency, req.PaymentMethodRef, nullableDigest(req.SettlementDigest), ChargeKey(org, key))
+	plan, err := nullablePlan(req.SettlementPlan)
+	if err != nil {
+		return "", uuid.Nil, time.Time{}, "", false, err
+	}
+	result, err := j.db.ExecContext(ctx, `INSERT INTO payment_operations(organizer_id,idempotency_key,request_fingerprint,order_id,buyer_id,request_amount,request_currency,payment_method_ref,settlement_digest,provider_idempotency_key,settlement_plan) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING`, org, key, fingerprint, req.OrderID, req.BuyerID, req.Amount, req.Currency, req.PaymentMethodRef, nullableDigest(req.SettlementDigest), ChargeKey(org, key), plan)
 	if err != nil {
 		return "", uuid.Nil, time.Time{}, "", false, err
 	}
@@ -668,10 +687,14 @@ func (j *Journal) BindOperation(ctx context.Context, org uuid.UUID, key, fingerp
 		// A NULL digest is a row bound before the column existed. There is nothing
 		// to compare against and nothing to recover it from, so the retry's plan is
 		// adopted below -- the behaviour that preceded this check, and no worse.
+		//
+		// The same UPDATE fills the plan and the request columns of a row that an older build bound
+		// without them, because CompleteCapture reads only the row. It replaces no stored value: the
+		// digest check above proved the plan, and the fingerprint covers the request columns.
 		if storedDigest.Valid && storedDigest.String != req.SettlementDigest {
 			return "", uuid.Nil, time.Time{}, "", false, refuse("idempotency key reused with a different settlement plan")
 		}
-		taken, err := j.db.ExecContext(ctx, `UPDATE payment_operations SET lease_until=now()+interval '30 seconds', settlement_digest=COALESCE(settlement_digest,$3) WHERE organizer_id=$1 AND idempotency_key=$2 AND status IS NULL AND lease_until<=now()`, org, key, nullableDigest(req.SettlementDigest))
+		taken, err := j.db.ExecContext(ctx, `UPDATE payment_operations SET lease_until=now()+interval '30 seconds', settlement_digest=COALESCE(settlement_digest,$3),settlement_plan=COALESCE(settlement_plan,$4),order_id=COALESCE(order_id,$5),buyer_id=COALESCE(buyer_id,$6),request_amount=COALESCE(request_amount,$7),request_currency=COALESCE(request_currency,$8) WHERE organizer_id=$1 AND idempotency_key=$2 AND status IS NULL AND lease_until<=now()`, org, key, nullableDigest(req.SettlementDigest), plan, req.OrderID, req.BuyerID, req.Amount, req.Currency)
 		if err != nil {
 			return "", uuid.Nil, time.Time{}, "", false, err
 		}
@@ -717,8 +740,8 @@ type Operation struct {
 	// ProviderKey is the idempotency key that each provider create for this operation must send: the
 	// stored key, or the operation's own key when none is stored (TKT-702). Never published (ADR-032).
 	ProviderKey string
-	// Provider evidence, written by CompleteOperation (charge path) or
-	// RecordProviderState (status resolution). Empty until either has run.
+	// Provider evidence, written by CompleteCapture (each proven capture), CompleteOperation (the other
+	// charge results) or RecordProviderState (the other status results). Empty until one has run.
 	ProviderPaymentRef string
 	ProviderChargeRef  string
 	ProviderState      string
@@ -811,7 +834,8 @@ func (j *Journal) LookupOperation(ctx context.Context, org uuid.UUID, key string
 	return op, true, nil
 }
 
-// CompleteOperation records a charge's terminal result on its bound operation. The UPDATE
+// CompleteOperation records a charge's terminal result on its bound operation. A capture does not come
+// here: CompleteCapture records it together with its facts. The UPDATE
 // is guarded on `status IS NULL`, so it writes nothing whenever the row is already resolved
 // — and that has TWO causes needing OPPOSITE answers, which is why this re-reads rather
 // than either ignoring the miss or failing outright (TKT-298). Both siblings already do
@@ -920,7 +944,8 @@ var ErrOperationNotCompleted = errors.New("payments: operation completion wrote 
 
 // RecordProviderState persists provider evidence learned by a Status resolution WITHOUT
 // touching the operation's terminal status/fact — those belong to the charge and recovery
-// flows. This is what turns a retrieved/replayed provider answer into the durable evidence
+// flows. A proven capture goes to CompleteCapture, and comes here only when the operation has no
+// settlement plan (ErrNoSettlementPlan). This is what turns a retrieved/replayed provider answer into the durable evidence
 // the void/refund state checks read (TKT-114/S2; the S3 recovery slice consumes it).
 // Provider-state writes are MONOTONIC: a status answer that raced a completion must not
 // regress durable evidence (ai-review B4 — a delayed "authorized" observation overwriting

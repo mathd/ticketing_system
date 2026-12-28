@@ -51,14 +51,16 @@ func main() {
 }
 
 type commandCallbacks struct {
-	migrate, verifyConcurrentAppend, verifyJournal func() error
-	healthcheck                                    func() int
+	migrate, verifyConcurrentAppend, verifyJournal   func() error
+	listUnjournaledCaptures, settleRecoveredCaptures func() error
+	healthcheck                                      func() int
 }
 
 func productionCommandCallbacks() commandCallbacks {
 	return commandCallbacks{
 		migrate: migrate, verifyConcurrentAppend: verifyConcurrentAppend,
 		verifyJournal: verifyJournal, healthcheck: healthcheck,
+		listUnjournaledCaptures: listUnjournaledCaptures, settleRecoveredCaptures: settleRecoveredCaptures,
 	}
 }
 
@@ -72,6 +74,9 @@ func commandRegistry(callbacks commandCallbacks) cmdline.Registry {
 		"verify-concurrent-append": cmdline.WithoutArgs(callbacks.verifyConcurrentAppend),
 		"verify-journal":           cmdline.WithoutArgs(callbacks.verifyJournal),
 		"healthcheck":              cmdline.ExitStatus(callbacks.healthcheck),
+
+		"list-unjournaled-captures": cmdline.WithoutArgs(callbacks.listUnjournaledCaptures),
+		"settle-recovered-captures": cmdline.WithoutArgs(callbacks.settleRecoveredCaptures),
 	}
 }
 
@@ -326,6 +331,93 @@ func verifyJournal() error {
 	}
 	defer func() { _ = db.Close() }()
 	return paymentstore.New(db, keys).Verify(context.Background())
+}
+
+// captureCommandDB opens the database of the two capture commands.
+func captureCommandDB() (*sql.DB, error) {
+	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dsn == "" {
+		return nil, errors.New("DATABASE_URL is required: an empty value would select the shell's PostgreSQL defaults")
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open db: %w", err)
+	}
+	return db, nil
+}
+
+const captureCommandTimeout = 30 * time.Second
+
+// listUnjournaledCaptures reports each operation whose capture the provider proved and the journal does not
+// have (ADR-048 §3f). It only reads. The exit code is zero also when it lists operations, so a wrapper can
+// tell a report from a database failure. docs/runbooks/payments.md says what to do with a line.
+func listUnjournaledCaptures() error {
+	db, err := captureCommandDB()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), captureCommandTimeout)
+	defer cancel()
+	captures, err := paymentstore.ListUnjournaledCaptures(ctx, db)
+	if err != nil {
+		return err
+	}
+	printCaptures(captures)
+	return nil
+}
+
+func printCaptures(captures []paymentstore.UnjournaledCapture) {
+	if len(captures) == 0 {
+		fmt.Println("no unjournaled captures")
+		return
+	}
+	for _, c := range captures {
+		repair := "none"
+		if c.Repairable {
+			repair = "settle-recovered-captures"
+		}
+		fmt.Printf("organizer=%s order=%s amount=%d currency=%s occurred_at=%s repair=%s idempotency_key=%q\n",
+			c.OrganizerID, c.OrderID, c.Amount, c.Currency, c.OccurredAt.UTC().Format(time.RFC3339), repair, c.IdempotencyKey)
+	}
+	fmt.Fprintf(os.Stderr, "\n%d capture(s) without a journal fact or a settlement. See docs/runbooks/payments.md.\n", len(captures))
+}
+
+// settleRecoveredCaptures writes the journal facts and the ledger lines of each listed capture whose row has
+// all that they need. It calls no provider: the row has the plan and the provider's confirmation. Then it
+// prints what stays. A second run changes nothing.
+func settleRecoveredCaptures() error {
+	keys, err := signingConfig()
+	if err != nil {
+		return err
+	}
+	db, err := captureCommandDB()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), captureCommandTimeout)
+	defer cancel()
+	captures, err := paymentstore.ListUnjournaledCaptures(ctx, db)
+	if err != nil {
+		return err
+	}
+	journal, settled := paymentstore.New(db, keys), 0
+	for _, c := range captures {
+		if !c.Repairable {
+			continue
+		}
+		if _, _, err := journal.CompleteCapture(ctx, c.OrganizerID, c.IdempotencyKey, paymentstore.ProviderResult{}); err != nil {
+			return fmt.Errorf("settle order %s: %w", c.OrderID, err)
+		}
+		settled++
+	}
+	fmt.Fprintf(os.Stderr, "%d capture(s) settled\n", settled)
+	if captures, err = paymentstore.ListUnjournaledCaptures(ctx, db); err != nil {
+		return err
+	}
+	printCaptures(captures)
+	return nil
 }
 
 // healthcheck is the container health probe: distroless images have no
