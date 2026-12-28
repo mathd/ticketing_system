@@ -21,7 +21,7 @@ model value to a provider and a catalog id:
 | `gpt-*` | `codex` | the value (`gpt-6.1-sol`) |
 | `gemini-*` | `antigravity` | the value (`gemini-3.8-flash-high`) |
 | `<vendor>/<model>` (e.g. `opencode/kimi-k2.7-code`) | `opencode` | the value |
-| `opus-5.5`, `sonnet-5.5`, `haiku-5.5` | `claudeAgent` | `claude-<family>-<major>-<minor>` (`claude-opus-5-5`) |
+| `opus-5.6`, `opus-5.5`, `sonnet-5.5`, `haiku-5.5` | `claudeAgent` | `claude-<family>-<major>-<minor>` (`claude-opus-5-6`) |
 
 The model id must be in that provider's `models` list, and the provider must have
 `canRunChildTask: true`. If not, **stop and report** — never substitute. An unknown id fails

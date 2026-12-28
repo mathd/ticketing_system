@@ -1177,6 +1177,14 @@ class SecurityPassTests(unittest.TestCase):
                 record(), "base:a/head:b", "gpt-6.1-sol", ["openai/gpt-6.1-sol:high"]
             )
 
+    def test_opus_56_cannot_review_its_own_work_under_an_alias(self):
+        candidate = record(stage="plan-review")
+        candidate["reviewer"] = "claude-opus-5-6"
+        with self.assertRaisesRegex(ValueError, "independent"):
+            review_round.validate_review_target(
+                candidate, "base:a/head:b", "claude-opus-5-6", ["opus-5.6:high"]
+            )
+
     def test_security_pass_findings_never_get_the_preexisting_exemption(self):
         candidate = preexisting_record()
         candidate["securityPass"] = self.passed()["securityPass"]

@@ -8,11 +8,11 @@
     "gateVerdict": ".gate.verdict"
   },
   "models": {
-    "plan": "gpt-6.1-sol",
-    "planReview": "opus-5.5",
-    "implement": "sonnet-5.5",
-    "aiReview": "gpt-6.1-sol",
-    "research": "gpt-6-luna:high"
+    "plan": "gpt-6.3-astra",
+    "planReview": "opus-5.6",
+    "implement": "opus-5.6",
+    "aiReview": "gpt-6.3-astra",
+    "research": "gpt-6.3-astra:high"
   },
   "review": {
     "severityMap": {
