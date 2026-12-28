@@ -13,6 +13,8 @@ import { useScannerCamera } from './use-scanner-camera'
 const reconcileURL = '/api/access/scans/reconciliations'
 const revocationsURL = '/api/access/scans/voided-tickets'
 export const reconcileTimeoutMs = 15_000
+// One page of the revocation feed. A page that does not answer in this time is asked for once more.
+export const revocationTimeoutMs = 15_000
 const deviceTokenKey = 'scanner.device-token'
 const scannerTokenHeader = 'X-Scanner-Token'
 const QUEUED_CAUSE = { offline: 'No connection', unreadable: 'The server answered but the reply could not be read' } as const
@@ -26,6 +28,21 @@ function readDeviceToken(): string {
 }
 function scanHeaders(token: string): HeadersInit {
   return { 'Content-Type': 'application/json', [scannerTokenHeader]: token }
+}
+// Reads one page of the revocation feed. The limit covers the body too: a server can stop after its headers.
+async function fetchRevocationPage(query: string, token: string): Promise<{ status: number; ok: boolean; body: unknown }> {
+  for (let retry = false; ; retry = true) {
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => controller.abort(), revocationTimeoutMs)
+    try {
+      const response = await fetch(`${revocationsURL}${query}`, { headers: { [scannerTokenHeader]: token }, signal: controller.signal })
+      return { status: response.status, ok: response.ok, body: response.ok ? await response.json() : undefined }
+    } catch (error) {
+      if (retry || !controller.signal.aborted) throw error
+    } finally {
+      window.clearTimeout(timer)
+    }
+  }
 }
 async function tokenFingerprint(token: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
@@ -310,13 +327,12 @@ function App() {
         do {
           if (!mounted.current || !isPairing(captured)) return
           const query = cursor === null ? '?limit=100' : `?limit=100&cursor=${encodeURIComponent(cursor)}`
-          const response = await fetch(`${revocationsURL}${query}`, { headers: { [scannerTokenHeader]: captured.token } })
-          if (response.status === 401) {
+          const { status, ok, body } = await fetchRevocationPage(query, captured.token)
+          if (status === 401) {
             clearPairing('This device is not paired. Enter its pairing token before admitting anyone.', captured)
             return
           }
-          if (!response.ok) return
-          const body: unknown = await response.json()
+          if (!ok) return
           if (!body || typeof body !== 'object' || !('ticket_ids' in body) || !('next_cursor' in body)) return
           const page = body as { ticket_ids?: unknown; next_cursor?: unknown }
           if (!Array.isArray(page.ticket_ids) || page.ticket_ids.some((id) => typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id))) return

@@ -130,6 +130,8 @@ export interface PageCoordinator {
   repairAll(writer?: DecisionWriter): Promise<PersistReport[]>
   /** Settles in-flight mint and mark evidence, then attempts every target on the given old connection. */
   drain(writer: DecisionWriter): Promise<PersistReport[]>
+  /** Occurrence ids of this page whose row can still be PENDING. Every PENDING row of this owner is one of them. */
+  possiblyPending(): string[]
   /** Occurrence ids whose latched decision has no durable result yet. */
   pendingTargets(): string[]
   repairWarnings(): RepairWarning[]
@@ -395,6 +397,9 @@ export function createPageCoordinator({ owner, lock }: PageCoordinatorOptions): 
       return repairAll(old)
     },
 
+    possiblyPending: () => [...entries.values()].flatMap((entry) =>
+      entry.durable === 'committed' || entry.durable === 'settled_as_actuation' || entry.durable === 'no_row'
+        ? [] : [entry.captured.occurrenceId]),
     pendingTargets: () => [...targets],
 
     repairWarnings() {

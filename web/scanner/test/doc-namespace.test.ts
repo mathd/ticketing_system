@@ -18,7 +18,7 @@ it('DOC-01 keeps decision and review identifiers out of the operator guide', () 
   expect(guide.match(review)).toBeNull()
 })
 it('DOC-01 qualifies every decision identifier added to an ADR', () => {
-  const diff = execFileSync('git', ['diff', 'ec336db814d719130cdefd263ca84be73b9f06e2', '--', 'docs/adr/'], { cwd: root, encoding: 'utf8' })
+  const diff = execFileSync('git', ['diff', 'ec336db814d719130cdefd263ca84be73b9f06e2', '--', 'docs/adr/'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
   const added = diff.split('\n').filter(line => line.startsWith('+') && !line.startsWith('+++'))
   const unqualified: string[] = []
   for (const line of added) {

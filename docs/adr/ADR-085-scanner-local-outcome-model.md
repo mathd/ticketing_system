@@ -7,6 +7,8 @@ Date: 2026-10-17
 Accepted (TKT-556, a spike; owner decisions ADR-085 D1 of TKT-556, ADR-085 D38 of TKT-556 and ADR-085 D40 of TKT-556). Amends ADR-025 §3 and
 ADR-066 §8.
 
+**§2.5 added on 2026-12-28 (owner decision):** the device deletes a reconciled record after 30 days.
+
 This ADR records the accepted model and its staged delivery. TKT-557 delivered the Access and
 gateway response contract, TKT-558 the Entry core, TKT-559 the time contract, and TKT-399 the
 Exit behavior. The delivered time and Exit commits are `3752a96a` and `371e44b3`, both ancestors
@@ -145,6 +147,27 @@ See [this section](scanner-outcomes/state-model.md#24b-runtime-limits-and-closed
 #### 2.4c Derivation of the outcome rows
 
 See [this section](scanner-outcomes/state-model.md#24c-derivation-of-the-outcome-rows).
+
+#### 2.5 Retention of reconciled records (2026-12-28, owner decision)
+
+The device kept each scan record for good, and it read all of them after each scan and every 10 seconds. Now it deletes a
+record 30 days after Access gave its reconcile result (`recorded`, `synced`, `conflict` or `rejected`).
+
+- **A record without a reconcile result is never deleted**, however old it is. That includes a pending or queued scan, a held
+  record, an unreadable row and a local decision. It also includes a scan that Access accepted live (`ACTUATED`), which has no
+  reconcile result, so a device that is always online still keeps its records.
+- The 30 days start at the first cleanup after the result, which writes `reconciledAt`. They do not start at the scan, and the sync does
+  not write the date. The record thus stays a few hours longer than 30 days, and never less.
+- A record whose recovery notice the operator did not acknowledge stays. When the record goes, its acknowledged notice and its
+  pre-upgrade class go with it.
+- The cleanup runs 10 minutes after storage is ready and then every 6 hours. It first reads all records in one read. Then it deletes at
+  most 100 of them in one transaction. A scan can have to wait for that read or for one batch.
+- The lease renewal of every 10 seconds now reads only the scans of its own page.
+
+**No index, on purpose.** An index on the state needs database version 4. An older scanner cannot open that version (§7), so a
+rollback would stop every device that has it. On a simulated database (fake-indexeddb, on a server) with 10,000 records, a scan that
+waited for three full reads took 0.3 s, against the write limit of 3 s. No real device was measured. If a device is too slow, an
+index is the next step, with its own decision about the rollback.
 
 ### 3. Decision time, operator result, and the full outcome table
 

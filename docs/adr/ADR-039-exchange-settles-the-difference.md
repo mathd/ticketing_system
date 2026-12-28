@@ -13,7 +13,7 @@ was admitted is abandoned by an operator; §6: the abandoned exchange keeps its 
 `config.gates: autonomous`.
 **Amended by TKT-586** (§2, the replacement refunds and the evidence of the abandonment: checkout
 refuses the key alias, and an operation must name its order).
-**Amended on 2026-12-28 (owner decision)** (§3d: a refused upgrade can be paid with another card, or closed; §2 D3: the
+**Amended on 2026-12-28 (owner decision)** (§3d: a refused upgrade can be paid with another card, or closed; §2: the
 resume of an upgrade reads the money evidence on each attempt).
 
 Builds on [ADR-037](./ADR-037-post-purchase-refund-money-protocol.md) (refund money protocol) and
@@ -412,7 +412,7 @@ succeed. So a caller that lost the 402 and repeats its request can charge the bu
 then gets a 409 from Payments. Commerce reads the evidence of that key. If it is a refusal, Commerce starts the next attempt
 and charges in the same request. Every other evidence keeps the 502: the key can have the buyer's money.
 
-**Before the next charge**, the resume reads the admission of the source again (§2 D3).
+**Before the next charge**, the resume reads the admission of the source again (§2).
 
 **To close the exchange instead**, an operator runs `unwind-exchange`. It now also releases the target hold, because the
 claim of a refused upgrade is healthy and would keep its capacity

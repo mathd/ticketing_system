@@ -29,7 +29,8 @@ and survives reloads.
 
 **Revocation list.** A paired scanner pulls the organizer's voided-ticket feed when the scan
 screen opens, after pairing, every 15 minutes, and when the device comes online. The operator can
-also select **Refresh revocation list**. The scanner checks the local list before every scan. A
+also select **Refresh revocation list**. Each request of the download ends after 15 seconds without a complete answer. The
+scanner asks once more, then it stops and waits for the next refresh. The list that it already has stays in use. The scanner checks the local list before every scan. A
 listed ticket shows **Not valid for entry** and must not be admitted. The scanner queues that refusal
 and syncs it when possible. If the current token has no completed pull, the screen says
 **This device holds no revocation list yet** and the existing venue offline policy still applies.
@@ -136,6 +137,12 @@ Get a technician. **Do not clear site data.** Deleting the local database loses 
 unsynced work, held originals, recovery notices, export receipts, acknowledgement metadata and
 revocation data. This describes the cost of deletion, not an operator procedure.
 
+#### Retention of scan records
+
+The device deletes a scan record about 30 days after the sync gave its result. It never deletes a record that the sync did not finish, a held
+record, or a scan that was accepted online. Nobody has to do anything. The rules are in
+[ADR-085 §2.5](../adr/ADR-085-scanner-local-outcome-model.md#25-retention-of-reconciled-records-2026-12-28-owner-decision).
+
 #### Held records, export and acknowledgement
 
 Pre-upgrade pending records and unclassifiable records are held. The count and warning appear on
@@ -151,7 +158,7 @@ receipt or acknowledgement leaves them unresolved. Export again after an export 
 
 Pre-upgrade queued records remain eligible for sync. Some can record false admissions, and their
 original cause cannot be reconstructed. Their exact IDs, claimed times and current states remain in
-the export after sync retirement. They do not have an acknowledgement or disposal control. An odd
+the export for 30 days after sync retirement. They do not have an acknowledgement or disposal control. An odd
 record that the server always refuses stays queued and retries indefinitely. Its export remains
 available even when the held count is zero. Other valid queued records can still sync.
 

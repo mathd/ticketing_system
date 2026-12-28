@@ -71,6 +71,9 @@ export type StorageControllerOptions = {
   now?: () => number
   leaseMs?: number
   renewalMs?: number
+  /** The first cleanup of old reconciled records comes this long after ready, and the next ones at the interval. */
+  cleanupDelayMs?: number
+  cleanupIntervalMs?: number
 }
 
 type Connection = {
@@ -79,6 +82,7 @@ type Connection = {
   db?: IDBDatabase
   store?: OccurrenceStore
   heartbeat?: ReturnType<typeof setInterval>
+  cleanup?: ReturnType<typeof setTimeout>
   draining: boolean
   closed: boolean
 }
@@ -92,6 +96,8 @@ export function createStorageController(options: StorageControllerOptions): Stor
   const now = options.now ?? Date.now
   const leaseMs = options.leaseMs ?? PENDING_LEASE_MS
   const renewalMs = options.renewalMs ?? LEASE_RENEWAL_MS
+  const cleanupDelayMs = options.cleanupDelayMs ?? 10 * 60 * 1000
+  const cleanupIntervalMs = options.cleanupIntervalMs ?? 6 * 60 * 60 * 1000
 
   let state: StorageReadiness = { status: 'idle' }
   let generation = 0
@@ -109,6 +115,17 @@ export function createStorageController(options: StorageControllerOptions): Stor
   const stopHeartbeat = (connection: Connection) => {
     if (connection.heartbeat !== undefined) globalThis.clearInterval(connection.heartbeat)
     connection.heartbeat = undefined
+    if (connection.cleanup !== undefined) globalThis.clearTimeout(connection.cleanup)
+    connection.cleanup = undefined
+  }
+
+  /** Deletes old reconciled records, then arms the next run. A failure changes nothing for the operator: the next run tries again. */
+  const scheduleCleanup = (connection: Connection, store: OccurrenceStore, delay: number) => {
+    connection.cleanup = globalThis.setTimeout(() => {
+      void store.deleteOldReconciled().catch(() => undefined).then(() => {
+        if (active(connection)) scheduleCleanup(connection, store, cleanupIntervalMs)
+      })
+    }, delay)
   }
 
   /** The explicit close path. An explicit close emits no close event, so it changes state here. */
@@ -256,6 +273,7 @@ export function createStorageController(options: StorageControllerOptions): Stor
       // A failed renewal leaves the prior row and the page lock as they were.
       store.renewOwnedPending().catch(() => undefined)
     }, renewalMs)
+    scheduleCleanup(connection, store, cleanupDelayMs)
     publish({ status: 'ready', generation: connection.generation })
   }
 

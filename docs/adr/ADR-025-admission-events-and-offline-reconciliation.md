@@ -6,8 +6,8 @@ Date: 2026-07-16
 
 Accepted (TKT-73, plan gate 2026-07-16)
 
-**§D2 amended on 2026-12-28 (owner decision)** — an entry on a voided pass raises a revisable alarm. See the end
-of §D2.
+**Decision 2 amended on 2026-12-28 (owner decision)** — an entry on a voided pass raises a revisable alarm. See
+the end of that decision.
 
 This is a **modelling decision**, not an implementation. Nothing here ships code: the migration
 sketch and the occurrence-identity protocol below are **binding constraints on the follow-up

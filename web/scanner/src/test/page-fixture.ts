@@ -64,6 +64,8 @@ export type TestPageOptions = {
   now?: () => number
   leaseMs?: number
   renewalMs?: number
+  cleanupDelayMs?: number
+  cleanupIntervalMs?: number
 }
 
 const pages: TestPage[] = []
@@ -81,6 +83,8 @@ export function createTestPage(options: TestPageOptions): TestPage {
     now: options.now,
     leaseMs: options.leaseMs,
     renewalMs: options.renewalMs,
+    cleanupDelayMs: options.cleanupDelayMs,
+    cleanupIntervalMs: options.cleanupIntervalMs,
   })
   const states: StorageReadiness[] = []
   storage.subscribe((state) => states.push(state))
