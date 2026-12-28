@@ -1159,3 +1159,40 @@ func TestOrderFactRecordedAnswersFromTheDeterministicFactAndWritesNothing(t *tes
 		t.Fatalf("order_facts holds %d row(s) after one write and several reads, want 1", n)
 	}
 }
+
+// Recovery recorded a decline, found the claim confirmed and parked the order. An operator repairs the claim and
+// unparks it. Recovery asks Payments again, and its current answer must be recordable, or the order parks for ever.
+func TestAnUnparkedOrderWithAnOutcomeCanFinish(t *testing.T) {
+	db, ctx := outboxDB(t)
+	s := claimStuckOne(t, seedStuck(t, "created").OrderID)
+	if err := RecordTerminalOutcome(ctx, db, s.OrderID, s.ClaimID, "declined"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ParkForReconciliation(ctx, db, s.OrderID, s.ClaimID, "claim is confirmed but payment did not capture"); err != nil {
+		t.Fatal(err)
+	}
+	if err := UnparkOrder(ctx, db, s.OrderID, "the claim is repaired"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE orders SET updated_at=now()-interval '10 minutes' WHERE id=$1`, s.OrderID); err != nil {
+		t.Fatal(err)
+	}
+	next := claimStuckOne(t, s.OrderID)
+	if err := RecordTerminalOutcome(ctx, db, next.OrderID, uuid.New(), "timeout"); !errors.Is(err, ErrRecoveryConflict) {
+		t.Errorf("a stale claim: err = %v, want ErrRecoveryConflict", err)
+	}
+	if err := RecordTerminalOutcome(ctx, db, next.OrderID, next.ClaimID, "timeout"); err != nil {
+		t.Fatalf("record the current answer: %v", err)
+	}
+	next.TerminalOutcome = "timeout"
+	if err := MarkReleased(ctx, db, next); err != nil {
+		t.Fatal(err)
+	}
+	var status, outcome string
+	if err := db.QueryRowContext(ctx, `SELECT status,terminal_outcome FROM orders WHERE id=$1`, s.OrderID).Scan(&status, &outcome); err != nil {
+		t.Fatal(err)
+	}
+	if status != "timeout" || outcome != "timeout" {
+		t.Errorf("order = %s with outcome %s, want the current answer in both", status, outcome)
+	}
+}

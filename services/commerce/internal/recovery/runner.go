@@ -371,6 +371,10 @@ func (r *Runner) resolveQueuedCompensation(ctx context.Context, s store.StuckOrd
 		return r.parkOtherOrder(ctx, s)
 	case err != nil:
 		return fmt.Errorf("lookup payment operation: %w", err)
+	case !found && s.TerminalOutcome == "not_attempted":
+		// The outcome was recorded on this same absence, and the release then parked the order. An
+		// operator unparked it, so do the release again.
+		return r.recordAndRelease(ctx, s, "not_attempted")
 	case !found:
 		return r.store.ParkForReconciliation(ctx, s.OrderID, s.ClaimID, noOperationReason)
 	}

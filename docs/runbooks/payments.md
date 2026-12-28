@@ -136,8 +136,9 @@ An older Payments build can leave an operation without a result. A new charge un
 Payments does not record its refusal. It answers 500, and Commerce keeps the hold (TKT-687).
 
 **A Commerce build with TKT-707 uses the TKT-661 rows, and finishes more orders.** Recovery then also ends an order when
-the provider status gives the recorded refusal. Thus it can finish a parked `reconciliation_required` order that has no
-`terminal_outcome` and a claim that Inventory can release. It needs a Payments build with TKT-661 or later, because the
+the provider status gives the recorded refusal. Thus it can finish a parked `reconciliation_required` order that has a
+claim that Inventory can release. If the order already has a `terminal_outcome`, it also needs a Commerce build with
+migration 0031 or later. It needs a Payments build with TKT-661 or later, because the
 status call of a TKT-586 build does not report the refusal. In a Commerce build with TKT-661 and without TKT-707,
 recovery ends a `created` or `payment_unknown` order that has no `terminal_outcome` as refused only when the operation
 read shows the refusal. It retries a `reconciliation_required` order with a refused operation until the order parks

@@ -1787,3 +1787,15 @@ func TestAPaymentsValueStaysOutOfTheStoredCause(t *testing.T) {
 		})
 	}
 }
+
+// Recovery recorded "not attempted", because no payment operation exists, and then parked the order on a confirmed
+// claim. After an operator unparks it, the operation is still absent. That is the recorded proof, not a new problem.
+func TestAnUnparkedOrderThatWasNeverChargedIsReleased(t *testing.T) {
+	order := stuck("reconciliation_required")
+	order.TerminalOutcome = "not_attempted"
+	p, resolved := run(t, []store.StuckOrder{order}, func(p *ports) { p.payments.found = false })
+	if resolved != 1 || !slices.Equal(p.store.outcomes, []string{"not_attempted"}) {
+		t.Errorf("resolved = %d, outcomes = %v, want one release with not_attempted", resolved, p.store.outcomes)
+	}
+	p.trace.mustPrecede(t, "store.RecordTerminalOutcome", "inventory.Release")
+}

@@ -1248,6 +1248,20 @@ leaves the head of the queue and comes back at most once in five minutes.
 - The mail outbox keeps its limit ([ADR-050](./ADR-050-transactional-mail-and-password-recovery.md)): a late reset
   link has already expired.
 
+## Amendment (2026-12-28): the current answer replaces the outcome of an unparked order
+
+Recovery records the outcome of a payment before it releases the claim. If the claim is confirmed, it parks the order as
+`reconciliation_required`, and the outcome stays. After an operator repaired the claim and unparked the order, recovery
+asked Payments again and could not record the answer, because `RecordTerminalOutcome` accepted only an empty outcome.
+Each pass was a conflict, and the order parked again.
+
+`RecordTerminalOutcome` now replaces the outcome of a `reconciliation_required` order. The evidence is the current answer
+of Payments for the order's own operation, under the recovery claim. In every other status the first outcome stands.
+
+An order with the outcome `not_attempted` has no payment operation, so there is nothing to ask. Its operation is still
+absent after the unpark, which is the evidence of the first time, and recovery does the release again. Without that
+outcome, an absent operation still parks a `reconciliation_required` order.
+
 ## References
 
 - [ADR-011 — Checkout finalization and canonical money journal](./ADR-011-checkout-journal-protocol.md) (recovery story amended by this ADR)

@@ -276,14 +276,20 @@ func TerminalStatus(outcome string) string {
 //     the successor that superseded it.
 //   - Without the row check a no-op UPDATE reads as success, and the caller proceeds to
 //     release a seat on the strength of an outcome that was never persisted.
+//
+// A `reconciliation_required` order can already have an outcome: a release that found a confirmed claim parks
+// the order after the outcome is recorded. When an operator repairs the claim and unparks the order, recovery
+// asks Payments again, and that current answer replaces the old one. Without this case each pass was a conflict
+// and the order parked again (ADR-016, amendment of 2026-12-28).
 func RecordTerminalOutcome(ctx context.Context, db OutboxDB, orderID, claimID uuid.UUID, outcome string) error {
 	if !releasableOutcome(outcome) {
 		return fmt.Errorf("terminal outcome %q does not prove absence of a side effect", outcome)
 	}
 	result, err := db.ExecContext(ctx, `
 		UPDATE orders SET terminal_outcome=$2,status='release_pending',updated_at=now()
-		WHERE id=$1 AND recovery_claim_id=$3 AND terminal_outcome IS NULL
-		  AND status IN ('created','payment_unknown','release_pending','reconciliation_required')`,
+		WHERE id=$1 AND recovery_claim_id=$3
+		  AND (status IN ('created','payment_unknown','release_pending') AND terminal_outcome IS NULL
+		       OR status='reconciliation_required')`,
 		orderID, outcome, claimID)
 	if err != nil {
 		return err
