@@ -19,10 +19,10 @@ capabilities from the existing backlog rather than changing the platform stack.
 | Services | Five Go services—Catalog, Inventory, Commerce, Payments, Access—behind a thin Go gateway (ADR-002) |
 | Frontends | Astro SSR/React Storefront, Astro SSR Back Office behind `/admin/` with role-gated staff sessions (ADR-006/042), and React/Vite Scanner |
 | Persistence | PostgreSQL 18.7, one database and role per service (ADR-007) |
-| Events | NATS JetStream `PLATFORM` stream; versioned identifier-only domain events (ADR-007/009) |
+| Events | NATS JetStream `PLATFORM` stream; [versioned event payloads](contracts.md#domain-events) (ADR-007/009/017) |
 | Contracts | Hand-maintained OpenAPI specifications validated against requests/responses (ADR-009) |
 | Money | Integer minor units plus ISO currency; append-only journal facts (ADR-001/003/011) |
-| Tickets | Access-owned signed QR credentials and immutable lifecycle history (ADR-012) |
+| Tickets | Access-owned signed QR credentials and [lifecycle records with rollback limits](runbooks/ticket-lifecycle.md) (ADR-012/021) |
 | Operations | Docker Compose only; OTLP traces, metrics, and logs through `grafana/otel-lgtm` |
 
 Service ownership and cross-service flows are diagrammed in
@@ -33,9 +33,8 @@ must begin from an accepted product spec or ticket context.
 
 - Public traffic enters through the gateway's explicit route table. Internal service routes are not
   generic gateway passthroughs.
-- Catalog publication provisions Inventory through
-  `platform.catalog.performance.published`.
-- Commerce completion triggers Access through `platform.commerce.order.completed`.
+- Catalog publication supplies Inventory with capacity and Access with re-entry policy.
+- Commerce completion triggers issuance. An exchange triggers a separate ticket switch.
 - Each service owns its schema and credentials; cross-service reads use HTTP or committed events.
 - OpenAPI source files live at `services/*/api/openapi.yaml`; all twelve generated outputs
   are drift-checked by `make check`; see the [contract map](contracts.md).

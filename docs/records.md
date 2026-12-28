@@ -16,7 +16,7 @@ Use the board for current ticket status and [known limits](known-limits.md) for 
 | Demo investigation | [2026-08-08 assessment](demo-readiness.md); current setup is [demo preparation](runbooks/demo.md) |
 | Board migration | [Migration plan](sdlc-vault-migration-plan.md); historical, the board is already outside the repo |
 | Past reviews | Removed from the tree in `e3744ccd`. Read git history; findings live as tickets on the board. |
-| Documentation evaluation | [Scorecard](documentation/evaluation.md), [results](documentation/results.md), and [baseline inventory](documentation/inventory.tsv) |
+| Documentation evaluation | [Scorecard](documentation/evaluation.md), [results](documentation/results.md), [baseline inventory](documentation/inventory.tsv), [module documentation review](documentation/module-review-2026-12-28.md) |
 
 Screenshots without a recorded date, commit, procedure, and observed result are illustrations.
 Do not infer those missing facts from file names. Historical scripts can modify data, contact

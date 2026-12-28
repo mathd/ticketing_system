@@ -157,10 +157,9 @@ Operationally that means:
 - **`exchanged` is a lifecycle event like any other.** It goes through `appendLifecycle`, it is
   once-per-ticket, and `access verify-lifecycle` asserts one-to-one coverage over it. A direct
   INSERT into `lifecycle_events` reads as tampering — the same rule as every other event type.
-- **A stuck exchange leaves the OLD tickets valid.** If the switch transaction rolls back, the
-  `consumed_events` receipt rolls back with it, so the event is still owed and JetStream redelivers.
-  The buyer keeps a working entitlement throughout. The recovery path is the ordinary sanitized
-  failed-event procedure above; nothing exchange-specific is needed.
+- **A rolled-back switch leaves the source tickets unchanged.** The `consumed_events` receipt
+  rolls back with the switch. Check [the failure reason](domain-events.md#access-failed-event-recovery)
+  before replay. A source ticket can already be admitted or voided.
 - **`switched, capacity outstanding` is a real state.** Commerce sets `tickets_exchanged_at`
   *before* asking inventory to return the old capacity, so the safety ordering is checkable
   (ADR-039 §3b). A crash in between leaves `capacity_returned_at` NULL — under-sold, visible, and
@@ -204,13 +203,12 @@ Operationally that means:
   ([order recovery](./order-recovery.md#settled-exchange-without-a-ticket-switch-tkt-498)).
 
 - **The buyer's link shows the old tickets too, without QR codes.** Replacement tickets share the
-  source order's guest reference deliberately, so one link covers the whole story. The storefront
-  suppresses the QR for any ticket whose history contains `exchanged` or `refunded` and labels it
-  unmistakably — otherwise the buyer is handed four identical numbered codes and discovers at the
-  gate which two work.
+  source order's guest reference. The [storefront](../../web/storefront/src/lib/ticket-api.ts)
+  uses the validity supplied by Access to label voided tickets and hide their QR codes.
 
-**When a switch exhausts its retries**, the terminal failure record and the republish procedure
-above are the recovery, and they converge: a republished event finds its `consumed_events` receipt,
-so the switch is a no-op, and the callback runs **anyway** — `processExchanged` does not branch on
-whether the switch was fresh. That is deliberate and pinned by a test; without it a capacity return
-lost to an outage could never be recovered.
+**After a transient failure**, follow [event recovery](domain-events.md#access-failed-event-recovery).
+If the switch already committed, the consumer finds its `consumed_events` receipt and skips the
+switch. [processExchanged](../../services/access/internal/consumer/consumer.go) still calls
+Commerce so it can recover an outstanding capacity return. The callback succeeds only on a
+direct HTTP 200 with a complete body. Access refuses redirects. See the
+[replay test](../../services/access/internal/consumer/exchanged_test.go).

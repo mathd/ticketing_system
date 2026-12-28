@@ -6,21 +6,31 @@ Load only the section needed for the operation. Historical examples retain their
 
 ## Access failed-event recovery
 
-Access classifies invalid `order.completed` envelopes as permanent and records only their
-source identifier/fingerprint plus a bounded reason on
-`platform.access.ticket-issuance.failed`. Transient issuance or delivery failures retry four
-times on the configured JetStream backoff, then produce the same sanitized terminal record.
-Failure-record publication happens before termination. Processing is bounded at four attempts,
-while a failed terminal-record publication leaves the source message eligible for redelivery
-without a JetStream delivery ceiling. Counters use the low-cardinality `reason` and `stage` labels.
+The [Access consumer](../../services/access/internal/consumer/consumer.go) handles
+`order.completed` and `order.exchanged`. Check the event type, schema and failure reason
+before choosing a recovery path.
 
-To recover, inspect the failed record, repair the producer or downstream dependency, locate the
-original event in the durable `PLATFORM` stream by `source_event_id`, and republish that original
-envelope with a new `Nats-Msg-Id` replay suffix. Keep the event's own `id`: Access issuance and
-delivery are idempotent on that identifier. Never manufacture a payload from the failed record;
-it deliberately does not retain attacker-controlled event data. If the failure subject itself is
-unavailable through all six deliveries, JetStream's max-deliver advisory is the operator signal
-to restore the stream and replay the original message.
+| Signal | What to check |
+|---|---|
+| Future schema on a valid envelope | Access marks the consumer unready and requests redelivery. Check consumer compatibility under [ADR-017](../adr/ADR-017-domain-event-schema-evolution.md). The message stays pending without a failure record. |
+| `invalid_json` or `invalid_contract` | Check the producer and original bytes. Sending the same malformed event again repeats the failure. |
+| `exchange_refused` | The source tickets were already admitted or voided. Review [the switch refusal](ticket-lifecycle.md#exchange-entitlement-switches-tkt-166) and [settled exchange recovery](order-recovery.md#settled-exchange-without-a-ticket-switch-tkt-498). Replaying the event cannot undo that history. |
+| `issuance_retries_exhausted` or `delivery_retries_exhausted` | Inspect the failed stage and repair the dependency. Access attempts to publish a failure record when processing fails on delivery four or later. |
+
+Access publishes the failure record to `platform.access.ticket-issuance.failed` before
+terminating the original delivery. If that publish fails, look for the Access log
+`publish failed-event record` and counter `access.event.failure_publish_errors`.
+Check [NATS](nats.md) and restore publication. The message remains eligible for redelivery.
+The [durable](../../deploy/nats/consumers/access-ticket-issuer.json) sets `max_deliver` to
+`-1`. Its six backoff intervals impose no delivery ceiling. Do not wait for a max-deliver
+advisory.
+
+For a terminated event that can succeed after repair, locate the original envelope in
+`PLATFORM` using `source_event_id`. When Access could not read an ID, the record has only a
+message fingerprint for identification. Never reconstruct a payload from the failure record.
+For an authorized replay of a valid event, keep the original envelope and its `id`. Give
+the broker header `Nats-Msg-Id` a new replay suffix. Verify the order's ticket and delivery
+state, including the Commerce callback for an exchange.
 
 ## Inventory catalog-event quarantine operations
 
@@ -44,11 +54,9 @@ every closure). It refuses to start, before it reads a row, when `CATALOG_URL` o
 docker compose run --rm inventory reprocess-quarantine
 ```
 
-**The subcommand is `reprocess-quarantine`, not `/app reprocess-quarantine`.** The image declares
-`ENTRYPOINT ["/app"]` (`build/go.Dockerfile:21`), so an explicit `/app` makes argv
-`/app /app reprocess-quarantine`; `os.Args[1]` is then `/app`, which is not a registered
-subcommand, and the binary **starts in server mode** instead of reprocessing
-(`services/inventory/cmd/inventory/main.go:39-41`; found by ai-review F4).
+Pass only `reprocess-quarantine` after the service name. The [image](../../build/go.Dockerfile)
+already runs `/app`. Adding `/app` again makes it the first argument. The
+[dispatcher](../../shared/go/cmdline/dispatch.go) rejects that unknown command with exit code 2.
 
 Each run is one pass over the unresolved rows, oldest first. It prints
 `applied=N terminal=N unsupported=N deferred=N`:

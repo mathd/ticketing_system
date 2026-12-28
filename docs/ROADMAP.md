@@ -19,8 +19,10 @@ preserve the planning baseline; they are not a second completion tracker.
   fee incidence, payees, split schedules, and the settlement ledger are implemented. Commerce
   currently sells in EUR only; TKT-10 tracks broader currency support.
 - **Buyer and post-purchase flows** (TKT-9, TKT-21, TKT-35). The storefront supports customer
-  accounts, guest-order claims, wallets, password recovery, interactive seating, ticket bundles,
-  refunds, and exchanges within the limits recorded by their ADRs.
+  accounts, guest-order claims, wallets, password recovery, interactive seating and ticket bundles.
+  The [ticket page](<../web/storefront/src/pages/[locale]/tickets/[orderRef].astro>) shows refund
+  and exchange results. [Commerce](../services/commerce/README.md) handles those operations
+  on internal routes.
 - **Staff operations** (TKT-22). The role-gated back office supports authoring, venue and seat-map
   administration, order lookup and refunds, channel management, and allocation editing.
 - **Hot read paths** (TKT-31). Storefront page data, Catalog public reads, and Inventory

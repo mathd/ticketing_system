@@ -9,12 +9,14 @@ delivery note, then verify current behavior in code. Numbers identify decisions,
 | Change | Decisions to load |
 |---|---|
 | Stack, service ownership, persistence, APIs | ADR-001, 002, 006, 007, 009 |
+| Gateway timeouts, write retries, CLI dispatch or service dependencies | ADR-073 |
+| Québec French text or display formatting | ADR-089 |
 | Migrations or catalog reads/indexes | ADR-008 with 022, 019, 020 |
 | Event schema or durable consumer | ADR-017, 033, 034, 072, 077 |
 | Slot lifecycle, admission claims, channels, seats | ADR-005, 010, 014, 018, 023–027, 029, 031, 041, 054, 060, 061, 064, 080, 082 |
-| Checkout, recovery, refund, exchange | ADR-011, 016, 032, 037–040, 062, 063, 065, 067, 069–071, 087 |
+| Checkout, recovery, refund, exchange | ADR-011, 016, 032, 037–040, 062, 063, 065, 067, 069–071, 087, 090 |
 | Prices, fees, splits, settlement | ADR-036, 046–048; ADR-084 is proposed |
-| Staff, customer, partner, or credential boundary | ADR-042, 043, 049–053, 056–059, 068, 088 |
+| Staff, customer, partner, or credential boundary | ADR-042, 043, 049–053, 056–059, 068, 088, 090 |
 | Ticket issuance, lifecycle, scanner | ADR-003, 012, 021, 025, 066, 074, 083, 085 |
 | Read cache or image cache | ADR-004, 044, 045, 079 |
 | Dependency/gate/security maintenance | ADR-028, 030, 035, 081, 086 |

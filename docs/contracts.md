@@ -36,7 +36,21 @@ validation, runtime response validation, and conformance tests have different re
 
 ## Domain events
 
-The shared envelope is in `shared/go/domainevent/`. [ADR-017](adr/ADR-017-domain-event-schema-evolution.md)
+For a payload change, trace every consumer of the subject, including projections outside
+the service that first requested the change.
+
+| JetStream subject | Producer | Consumer and effect |
+|---|---|---|
+| `platform.catalog.performance.published` | [Catalog](../services/catalog/internal/events/events.go) | [Inventory](../services/inventory/internal/consumer/consumer.go) provisions capacity. [Access](../services/access/internal/consumer/policy.go) projects re-entry policy. |
+| `platform.catalog.performance.archived`, `platform.catalog.performance.closed`, `platform.catalog.performance.reopened` | Catalog | [Inventory](../services/inventory/internal/consumer/consumer.go) updates [offering state](../services/inventory/internal/store/offering.go). |
+| `platform.commerce.order.completed` | [Commerce](../services/commerce/internal/events/events.go) | [Access](../services/access/internal/consumer/consumer.go) issues tickets using order identifiers and quantity. |
+| `platform.commerce.order.exchanged` | Commerce | The same Access consumer [switches tickets](../services/access/internal/store/exchanges.go) and reports the switch to Commerce. |
+
+These are the main service subscriptions. For other subjects, including alarms, check the
+[broker permissions](../deploy/nats/nats-server.conf). Compare [pre-provisioned filters](../deploy/nats/consumers/)
+with the consumer code and the [NATS runbook](runbooks/nats.md).
+
+The shared envelope is in [domainevent](../shared/go/domainevent/envelope.go). [ADR-017](adr/ADR-017-domain-event-schema-evolution.md)
 defines schema evolution; [ADR-033](adr/ADR-033-shared-domain-event-envelope.md) defines the shared
 type, and [ADR-034](adr/ADR-034-shared-durable-consumer-lifecycle.md) defines consumer lifecycle.
 Read the schema before decoding `data`. Bump for changed consumer semantics, even if the old JSON

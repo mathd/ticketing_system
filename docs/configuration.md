@@ -105,7 +105,9 @@ upstream headers, it aborts a stalled body. Upgraded connections close when the 
 `ACCESS_URL` is how commerce voids a refunded order's tickets. The binary still **starts** without
 it — a refund returns the money and records the obligation either way — but its absence fails
 **readiness**: `/readyz` answers `503` with `access_configured: unhealthy` while `/healthz` stays
-green, so a misconfigured deployment is not routed traffic and is not mistaken for a dead process.
+green when its dependencies are healthy. The [Commerce healthcheck](../services/commerce/cmd/commerce/main.go)
+uses `/healthz`. The [gateway](../gateway/cmd/gateway/main.go) reports readiness separately
+and does not use that result to disable proxy routes.
 Without it nothing, including the reconciler, can ever discharge ticket voiding
 ([ADR-062](adr/ADR-062-refund-reversal-reconciliation.md) §5).
 

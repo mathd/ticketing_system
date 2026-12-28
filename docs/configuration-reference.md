@@ -61,7 +61,7 @@ The Compose file is the executable authority. Update this table with interpolati
 | `NATS_CATALOG_PASSWORD` | Required | NATS identity password; scoped broker permissions |
 | `NATS_COMMERCE_PASSWORD` | Required | NATS identity password; scoped broker permissions |
 | `NATS_INVENTORY_PASSWORD` | Required | NATS identity password; scoped broker permissions |
-| `NATS_PAYMENTS_PASSWORD` | Required | NATS identity password; scoped broker permissions |
+| `NATS_PAYMENTS_PASSWORD` | Required | Broker-only principal with no publish or subscribe rights. Payments does not connect to NATS (ADR-073). |
 | `OPENAPI_RESPONSE_VALIDATION_ENABLED` | `true` | Runtime response conformance check; disabling removes that check |
 | `PAYMENTS_DB_PASSWORD` | Required | PostgreSQL role password; applied by init on first boot |
 | `PAYMENTS_INTERNAL_TOKEN` | Required | Payments internal money-operation credential held by Commerce |

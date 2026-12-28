@@ -1,65 +1,59 @@
 # Ticketing system
 
-Event ticketing platform — five Go services behind a gateway, TypeScript/React frontends,
-built spec-first with AI-assisted development. See `docs/product/` for the brief/PRD and
-`docs/adr/` for the binding decisions.
+An event-ticketing testbed for AI-assisted development. A Go gateway serves three TypeScript
+apps and five Go services. Each service owns a PostgreSQL database. NATS JetStream carries events.
 
-## Quickstart
+## Start a change
 
-Use `make up` for a new stack, or to start the same build again. Every clone uses the same Compose
-project, `ticketing`, so `make up` builds the current checkout on the data that this project kept,
-also when another clone made that data. A start after a change of the checkout, or from another
-clone, can thus be an upgrade or a rollback. **Do not use `make up` for an upgrade or a rollback of
-Payments or Commerce with kept data.** Use the Payments runbook instead, and read both of its
-deployment sections before you start:
-[refused payment tokens](docs/runbooks/payments.md#deployment-and-rollback-with-refused-payment-tokens-tkt-661)
-and [the charge window](docs/runbooks/payments.md#deployment-and-rollback-with-the-charge-window-tkt-703).
-
-```bash
-make up      # first run generates a local credential (.env), then compose up --build --wait
-```
-
-No working service credential, database password, HMAC key, or signing seed is checked in, so
-`make up` generates the missing local values in a gitignored `.env`. `make up` includes the
-diagnostic-port overlay needed for Grafana and direct local service access. Base `docker compose up`
-publishes only the gateway.
-
-Then:
-
-- Storefront through the gateway: <http://localhost:8080/>
-- Back office: <http://localhost:8080/admin/>
-- Scanner shell: <http://localhost:8080/scanner/>
-- Aggregated health: <http://localhost:8080/healthz/all>
-- Grafana (traces/logs/metrics): <http://localhost:3000/>
-
-## Local gate
-
-```bash
-make check                 # drift + contract checks, then lint + test + build + smoke — exactly what CI runs
-```
-
-`make smoke` boots an isolated copy of the stack under a path-derived Compose project and
-deterministic shifted ports. It runs the integration suite in `smoke/`; its default cleanup scope
-is separate from your dev stack.
-`scripts/gate-selftest.sh` proves the gate fails on seeded lint/test/build errors.
-
-Prerequisites and pinned versions: [development](docs/development.md#toolchain).
-Run `make deps` before the gate on a clean clone. Use [the documentation map](docs/README.md)
-to load only the files needed for your task. `make down` deletes local volumes; see
-[stopping without data loss](docs/development.md#everyday-loop).
+Read [AGENTS.md](AGENTS.md) and the [documentation map](docs/README.md).
+Find the requirement, then use the module guides below to locate source and tests.
+For cross-service changes, check [ownership](docs/architecture.md),
+[contracts](docs/contracts.md) and [implementation limits](docs/known-limits.md).
 
 ## Layout
 
-| Path | What |
+| Task | Guide |
 |---|---|
-| `services/{catalog,inventory,commerce,payments,access}` | the five Go services (ADR-002) |
-| `gateway/` | public entry point, explicit route table |
-| `web/storefront` | Astro 7 SSR storefront with React components (ADR-006) |
-| `web/backoffice` | Astro 7 SSR staff back office with role-gated sessions (ADR-042) |
-| `web/scanner` | React/Vite gate scanner served under `/scanner/` |
-| `shared/go/` | shared kernel: cross-cutting packages; see the package map in docs/architecture.md; additions require an ADR |
-| `smoke/` | black-box integration suite through the gateway |
-| `docs/` | PRD, ADRs, architecture, conventions |
+| Public routes, headers, health or readiness | [Gateway](gateway/README.md) |
+| Staff accounts, venues, seat maps, publishing or price rules | [Catalog](services/catalog/README.md) |
+| Availability, holds, seat claims or allocations | [Inventory](services/inventory/README.md) |
+| Customers, reservations, order totals, checkout, refunds or exchanges | [Commerce](services/commerce/README.md) |
+| Provider operations, the money journal or settlement | [Payments](services/payments/README.md) |
+| Issuance, delivery, ticket validity or admission | [Access](services/access/README.md) |
+| Buyer pages and checkout | [Storefront](web/storefront/README.md) |
+| Staff sessions, authoring and order operations | [Back office](web/backoffice/README.md) |
+| Device pairing, local scan decisions and sync | [Scanner](web/scanner/README.md) |
+| Common Go packages | [Shared Go](shared/go/README.md) |
+| Integration tests or real form submissions | [Smoke](smoke/README.md) · [Browser](test/browser/README.md) |
+| Compose, service settings or build targets | [Docker](docs/docker.md) · [Configuration](docs/configuration.md) · [Makefile](Makefile) |
 
-See `docs/architecture.md` for the system diagram and service ownership,
-`docs/development.md` for the day-to-day workflow.
+## Quickstart
+
+Use `make up` for a fresh stack or to restart the same build. All clones on a Docker daemon
+share the Compose project `ticketing`. A different checkout can reuse data from another build.
+**Do not use `make up` to upgrade or roll back Payments or Commerce with retained data.**
+First read both deployment procedures for
+[refused payment tokens](docs/runbooks/payments.md#deployment-and-rollback-with-refused-payment-tokens-tkt-661)
+and [the charge window](docs/runbooks/payments.md#deployment-and-rollback-with-the-charge-window-tkt-703).
+
+For a fresh stack, install the [toolchain](docs/development.md#toolchain) and run at the root.
+
+```bash
+make deps
+make up
+```
+
+`make up` generates missing credentials in ignored `.env`, builds the stack and waits for health.
+**`make down` deletes volumes.** See
+[how to stop and keep data](docs/development.md#everyday-loop).
+
+Open the [storefront](http://localhost:8080/), [back office](http://localhost:8080/admin/),
+[scanner](http://localhost:8080/scanner/) or [service health](http://localhost:8080/healthz/all).
+The development overlay also exposes [Grafana](http://localhost:3000/).
+For an empty catalog or a first staff login, follow [demo setup](docs/runbooks/demo.md).
+
+## Local gate
+
+Run `make check` as a standalone command. Read `.gate.verdict` after the lock clears.
+See [testing](docs/testing.md) for focused checks, CI differences and the separate
+[Chrome check for write forms](test/browser/README.md).
