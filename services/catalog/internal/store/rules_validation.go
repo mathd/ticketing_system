@@ -3,7 +3,7 @@ package store
 // Operator sweep for misconfigured rule currencies (TKT-243).
 //
 // WHY THIS EXISTS. TKT-237 moved channel eligibility ahead of the currency check
-// in SelectPricingRule (pricing.go:264-296), and it had to: a currency mismatch
+// in SelectPricingRule, and SelectFeeRules has the same order since 2026-12-28 (ADR-046 §8). It had to: a currency mismatch
 // aborts the whole resolution, so one misconfigured `pos` rule was returning 500
 // for every `reseller` request and every public one — a cross-channel outage,
 // and on a public endpoint an oracle for a rule the channel filter exists to

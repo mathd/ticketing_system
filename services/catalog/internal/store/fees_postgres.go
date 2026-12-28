@@ -53,14 +53,15 @@ RETURNING id, organizer_id, scope_level, scope_id, fee_code, basis, amount,
 // unrelated event's rule could be loaded as a candidate for a ticket type that
 // happened to share its id (ADR-036 §3).
 //
-// It deliberately carries NO time predicate and NO channel predicate. Both would
-// be cheaper and WRONG:
+// It deliberately carries NO time predicate, which would be cheaper and WRONG:
 //   - an expired rule must still be loaded to be reported as
 //     outside_window_past, and a future one as outside_window_future;
 //   - a wrong-currency rule must fail the resolution whether or not its window is
-//     open and whether or not it belongs to the requested channel -- a rule
-//     misconfigured for another channel is still misconfigured, and filtering it
-//     out in SQL would hide it until a sale arrived on that channel.
+//     open.
+//
+// It carries no channel predicate either. SelectFeeRules is the one place that
+// decides channel eligibility, so the database and the pure function cannot
+// disagree about it.
 //
 // Cardinality is bounded by the scope pair, which is what the index serves.
 //

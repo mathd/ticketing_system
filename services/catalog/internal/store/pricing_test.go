@@ -874,13 +874,7 @@ func TestChannelFilterRunsBeforeTheWindowFilter(t *testing.T) {
 // one must still fail closed.
 //
 // Found at ai-review, and it was a real defect. The currency check originally
-// ran across every scoped rule before channel eligibility, mirroring the fee
-// resolver, which does exactly that on the argument that a rule misconfigured
-// for another channel is still misconfigured and should fail loudly rather than
-// lie in wait.
-//
-// That mirroring was wrong, because the two resolvers do not fail the same way.
-// A currency mismatch aborts the WHOLE resolution, so one bad `pos` rule made
+// ran across every scoped rule before channel eligibility. A currency mismatch aborts the WHOLE resolution, so one bad `pos` rule made
 // every `reseller` request and every public request return 500: one channel's
 // configuration taking down every other channel's sales, and — on an endpoint
 // the gateway proxies to the internet — an oracle for the existence of a rule

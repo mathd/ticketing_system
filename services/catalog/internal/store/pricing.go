@@ -280,11 +280,8 @@ func SelectPricingRule(at time.Time, in PricingCandidates) (RuleSelection, error
 	// channels.
 	//
 	// BEFORE THE CURRENCY CHECK, and this one was a real defect found at
-	// ai-review. The fee resolver deliberately checks currency across channels,
-	// on the argument that a rule misconfigured for another channel is still
-	// misconfigured and should fail loudly rather than lie in wait. Mirroring
-	// that here was wrong, because the two resolvers do not fail the same way: a
-	// currency mismatch aborts the WHOLE resolution with an error, so one
+	// ai-review. The fee resolver has the same order since 2026-12-28 (ADR-046
+	// §8). A currency mismatch aborts the WHOLE resolution with an error, so one
 	// misconfigured `pos` rule made every `reseller` and every channel-less
 	// request return 500. That is a cross-channel outage — one channel's bad
 	// configuration taking down every other channel's sales — and an oracle,

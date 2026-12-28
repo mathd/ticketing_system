@@ -22,6 +22,9 @@ owner-waived gates of that run, recorded on the ticket.
 pairwise comparison and one loss-reason function. Each selector keeps its own arity and eligibility.
 See the TKT-617 amendment in §7.
 
+**§8 amended on 2026-12-28 (owner decision)** — a fee rule in the wrong currency fails only the channel
+that it applies to. The channel filter now runs before the currency check, as it does for prices.
+
 *Extends [ADR-036](./ADR-036-pricing-rules-representation.md); amends nothing in it.*
 *Respects [ADR-002](./ADR-002-services-from-day-one.md)'s ownership row without amending it — see
 § 5.*
@@ -412,9 +415,9 @@ exact inversion `force_ancestor_override` exists to prevent.
 
     FILTERS                              RANKING (within one fee code)
     0. (scope_level, scope_id) match     5. scope level      (inverted if forced)
-    1. currency, on non-past rules       6. channel specificity (inverted if forced)
-    2. effective window                  7. priority
-    3. channel eligibility               8. stable rule id
+    1. channel eligibility               6. channel specificity (inverted if forced)
+    2. currency, on non-past rules       7. priority
+    3. effective window                  8. stable rule id
     4. forced partition, per code
 
 **Both specificity axes invert under the forced partition.** A forced rule is a house floor that
@@ -422,7 +425,7 @@ refuses to be undercut, so the **broadest** such statement binds — and a chann
 broader statement. Left undefined, this case would fall through to priority and be decided by
 accident, on a money path.
 
-**Currency is checked before the window filter and independently of channel.** A rule whose currency
+**Currency is checked before the window filter and after the channel filter.** A rule whose currency
 differs from the ticket type's fails the resolution loudly rather than being skipped — silently
 skipping a misconfigured rule on a money path charges the wrong fee and looks like nothing happened.
 The two edges, both inherited from ADR-036 §4 step 1:
@@ -430,8 +433,12 @@ The two edges, both inherited from ADR-036 §4 step 1:
 - a rule whose window has **closed** is inert and is *not* checked: it can never charge anything
   again, and failing on its account would be permanent and unrecoverable, since currency is
   immutable and `effective_until` only shortens;
-- a rule for **another channel** *is* checked: it is still misconfigured, and it will charge the
-  moment a sale arrives on that channel. Failing now is what makes it findable then.
+- a rule for **another channel** is not checked. **Amended on 2026-12-28.** This ADR first checked it, so
+  that the misconfiguration was found early. But a mismatch fails the whole resolution, so one bad rule for
+  one channel stopped the sales of every channel. Prices had the same defect and TKT-237 corrected it. The
+  cost is that a bad rule stays silent until a sale arrives on its channel, and that sale then fails closed.
+  `catalog validate-rules` lists such a rule before that. A channel-agnostic rule still fails every channel.
+  `FeeResolverVersion` does not change: each resolution that succeeded before gives the same answer.
 
 ### 9. Considered-and-inapplicable is not the same as absent
 

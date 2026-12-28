@@ -2,8 +2,8 @@ package main
 
 // `catalog validate-rules` — the operator sweep for rule currencies (TKT-243).
 //
-// Resolution filters price rules by channel BEFORE it checks their currency
-// (pricing.go:264-296, TKT-237), which is the correct order — the alternative
+// Resolution filters price rules and fee rules by channel BEFORE it checks their
+// currency (SelectPricingRule, SelectFeeRules), which is the correct order — the alternative
 // made one misconfigured `pos` rule return 500 for every other channel's
 // requests. The cost of that order is that a wrong-currency rule on a channel
 // nobody is currently buying through stays silent until a sale arrives on it,

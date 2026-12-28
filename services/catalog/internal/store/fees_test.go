@@ -398,14 +398,38 @@ func TestSelectFeeRulesCurrencyMismatch(t *testing.T) {
 			t.Errorf("winner = %s, want %s", w, ruleID(2))
 		}
 	})
-	// Channel is NOT part of the guard: a rule misconfigured for another channel
-	// is still misconfigured, and it will charge the moment a sale arrives
-	// there. Failing now is what makes it findable then.
-	t.Run("a mismatched rule for another channel still fails", func(t *testing.T) {
-		_, err := SelectFeeRules(feeAt, FeeCandidates{Currency: "EUR", Scopes: feeScopes, Channel: ptr("web"),
-			Rules: []FeeRule{feeWithChannel(feeWithCurrency(fee(1, ScopeVenue, "service"), "USD"), "reseller")}})
-		if !errors.Is(err, ErrFeeRuleCurrencyMismatch) {
-			t.Errorf("a rule misconfigured for another channel must still fail: %v", err)
+	// One bad rule on one channel must not stop the sales of the other channels
+	// (ADR-046 §8, amendment of 2026-12-28). It fails its own channel, and only that one.
+	t.Run("a mismatched rule fails its own channel only", func(t *testing.T) {
+		rules := []FeeRule{
+			feeWithChannel(feeWithCurrency(fee(1, ScopeTicketType, "service"), "USD"), "reseller"),
+			fee(2, ScopeEvent, "service"),
+		}
+		for name, requested := range map[string]*string{"another channel": ptr("web"), "the public context": nil} {
+			sel, err := SelectFeeRules(feeAt, FeeCandidates{Currency: "EUR", Scopes: feeScopes, Channel: requested, Rules: rules})
+			if err != nil {
+				t.Errorf("%s: a rule of the reseller channel stopped it: %v", name, err)
+				continue
+			}
+			if w, _ := winnerOf(sel, "service"); w != ruleID(2) {
+				t.Errorf("%s: winner = %s, want %s", name, w, ruleID(2))
+			}
+			if len(sel.Fees) != 1 || len(sel.Fees[0].Candidates) != 0 {
+				t.Errorf("%s: the answer shows the rule of another channel: %+v", name, sel.Fees)
+			}
+		}
+		if _, err := SelectFeeRules(feeAt, FeeCandidates{Currency: "EUR", Scopes: feeScopes, Channel: ptr("reseller"),
+			Rules: rules}); !errors.Is(err, ErrFeeRuleCurrencyMismatch) {
+			t.Errorf("the channel of the bad rule must fail: %v", err)
+		}
+	})
+	// A channel-agnostic rule applies everywhere, so it still fails every channel.
+	t.Run("a mismatched channel-agnostic rule fails every channel", func(t *testing.T) {
+		for _, requested := range []*string{nil, ptr("web")} {
+			if _, err := SelectFeeRules(feeAt, FeeCandidates{Currency: "EUR", Scopes: feeScopes, Channel: requested,
+				Rules: []FeeRule{feeWithCurrency(fee(1, ScopeVenue, "service"), "USD")}}); !errors.Is(err, ErrFeeRuleCurrencyMismatch) {
+				t.Errorf("channel %v: want ErrFeeRuleCurrencyMismatch, got %v", requested, err)
+			}
 		}
 	})
 }

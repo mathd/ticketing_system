@@ -195,9 +195,9 @@ type FeeCandidates struct {
 // steps are FILTERS over the candidate set, applied before anything is ranked:
 //
 //	0. scope-pair match          4. forced partition (a filter, per code)
-//	1. currency (non-past rules) 5. scope level  (inverted if forced)
-//	2. effective window          6. channel specificity (inverted if forced)
-//	3. channel eligibility       7. priority     8. stable id
+//	1. channel eligibility       5. scope level  (inverted if forced)
+//	2. currency (non-past rules) 6. channel specificity (inverted if forced)
+//	3. effective window          7. priority     8. stable id
 //
 // Getting 4 wrong — treating the forced partition as a tie-break after scope
 // comparison — would let a narrower unforced rule beat a forced one, which is
@@ -229,51 +229,38 @@ func SelectFeeRules(at time.Time, in FeeCandidates) (FeeSelection, error) {
 	// came first, and that id is what the handler logs.
 	sort.Slice(scoped, func(i, j int) bool { return scoped[i].ID.String() < scoped[j].ID.String() })
 
-	// Determinism, CHANNEL-SCOPED, and BEFORE the currency check (TKT-306).
+	// Step 1 — channel eligibility, before every other check, as SelectPricingRule does.
 	//
-	// Two independent decisions live in this placement, and the first version of this
-	// change got the second one wrong.
+	// A rule ineligible by channel is dropped and never appears: returning it would publish the whole
+	// channel fee matrix to every caller (ADR-046 § Provenance). It must be dropped before the window
+	// filter, which would report it as a loser, and before the currency check. A currency mismatch
+	// fails the whole resolution, so one bad rule on one channel would stop the sales of every channel
+	// (ADR-046 §8, amendment of 2026-12-28). `catalog validate-rules` finds such a rule before a sale
+	// arrives on its channel.
+	channelScoped := make([]FeeRule, 0, len(scoped))
+	for _, r := range scoped {
+		if feeChannelEligible(r, in.Channel) {
+			channelScoped = append(channelScoped, r)
+		}
+	}
+	scoped = channelScoped
+
+	// Determinism, before the currency check (TKT-306). The last tie-break is the id, so two rules that
+	// share one are inseparable and the winner would depend on input order. Duplicates that lose on
+	// their window still error, because provenance reports them. Unreachable through Postgres
+	// (fee_rules.id is the primary key), but this function also accepts hand-built candidates.
 	//
-	// CHANNEL-SCOPED, aligning with the price resolver's TKT-237 narrowing. The guard
-	// protects the DETERMINISM OF THE ANSWER: the last tie-break is the id, so two
-	// rules sharing one are inseparable and the winner would depend on input order. A
-	// rule ineligible for the requested channel never ranks, so it cannot make the
-	// answer ambiguous — erroring on it would refuse a resolution that has exactly one
-	// correct result. Eligible duplicates still error, including ones that lost on
-	// their window: those are still REPORTED in provenance, and two of them under one
-	// id is the same order-dependence the caller reads.
-	//
-	// BEFORE THE CURRENCY CHECK, which is where it has always been, and moving it
-	// after would have changed which error a caller sees when a set is BOTH duplicated
-	// and misconfigured — from ErrDuplicateFeeRuleID to ErrFeeRuleCurrencyMismatch,
-	// which the API treats differently (ai-review [medium]). Unreachable through
-	// Postgres either way (fee_rules.id is the primary key and the query has no
-	// multiplicative join), but the pure comparator is a supported seam that accepts
-	// hand-built candidates, and "alignment only" has to mean it. Only the CHANNEL
-	// scoping changed.
-	//
-	// The channel predicate is therefore evaluated twice — here and in the eligibility
-	// loop below. That is deliberate: hoisting the filter above the currency check
-	// would stop currency being checked across channels, which fees.go does ON PURPOSE
-	// ("a rule misconfigured for another channel is still misconfigured", see below).
-	// Two guards, two questions, two orderings — both load-bearing.
-	//
-	// Walked over the SORTED `scoped` slice: `windowLosers` below is a map keyed by fee
-	// code, so ranging that would make WHICH duplicate is reported depend on Go's map
-	// iteration order — the exact nondeterminism this guard refuses.
+	// Walked over the SORTED slice: `windowLosers` below is a map, so ranging that would make WHICH
+	// duplicate is reported depend on Go's map iteration order.
 	seen := make(map[uuid.UUID]struct{}, len(scoped))
 	for _, r := range scoped {
-		if !feeChannelEligible(r, in.Channel) {
-			continue
-		}
 		if _, isDup := seen[r.ID]; isDup {
 			return FeeSelection{}, fmt.Errorf("%w: %s", ErrDuplicateFeeRuleID, r.ID)
 		}
 		seen[r.ID] = struct{}{}
 	}
 
-	// Step 1 — currency, before the window filter and before channel
-	// eligibility, on every scoped rule that is not already inert.
+	// Step 2 — currency, before the window filter, on every rule that is not already inert.
 	//
 	// The ordering is inherited from ADR-036 §4 step 1 and it is subtle in both
 	// directions. Checking only surviving rules lets a misconfigured future rule
@@ -281,11 +268,6 @@ func SelectFeeRules(at time.Time, in FeeCandidates) (FeeSelection, error) {
 	// Checking rules whose window has already CLOSED would make a long-dead row
 	// fail every resolution forever, unrecoverably, since currency is immutable
 	// and effective_until only shortens.
-	//
-	// Channel is deliberately NOT part of this guard's condition: a rule
-	// misconfigured for another channel is still misconfigured, and it will be
-	// charged the moment a sale arrives on that channel. Failing now is what
-	// makes it findable then.
 	for _, r := range scoped {
 		if feeIsPast(at, r) {
 			continue
@@ -296,19 +278,11 @@ func SelectFeeRules(at time.Time, in FeeCandidates) (FeeSelection, error) {
 		}
 	}
 
-	// Steps 2 and 3 — window, then channel eligibility.
-	//
-	// A rule ineligible by WINDOW is reported as a loser: "why is this fee not
-	// applying" is answered by seeing its window. A rule ineligible by CHANNEL
-	// is dropped entirely and never appears, because it was never competing for
-	// this request (ADR-046 § Provenance): returning every other channel's rules
-	// would publish the whole channel fee matrix to every caller.
+	// Step 3 — window. A rule outside its window is reported as a loser: "why is this fee not
+	// applying" is answered by seeing its window.
 	eligible := make([]FeeRule, 0, len(scoped))
 	windowLosers := map[string][]LosingFeeRule{}
 	for _, r := range scoped {
-		if !feeChannelEligible(r, in.Channel) {
-			continue
-		}
 		switch {
 		case feeIsPast(at, r):
 			windowLosers[r.FeeCode] = append(windowLosers[r.FeeCode],
