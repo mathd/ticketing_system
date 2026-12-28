@@ -360,6 +360,8 @@ checkpoint chain off it**.
    checkpoint chain using **public keys only**, and runs in the local gate against populated and
    deliberately corrupted data — mirroring what `scripts/smoke.sh:78-105` already does for
    `verify-journal`.
+   *Amended 2026-12-28:* it reads everything from one read-only `REPEATABLE READ` snapshot, as `verify-journal` does. With
+   separate statements, a scan that committed during the run was reported as tampering.
 
 8. **Canonical form.** Versioned and domain-separated; binds ticket, order, organizer and slot
    identifiers, ticket-local sequence, and the lifecycle event's id, type and time. It carries

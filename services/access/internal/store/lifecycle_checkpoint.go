@@ -217,8 +217,14 @@ func (p *Postgres) CheckpointOrganizer(ctx context.Context, organizerID uuid.UUI
 // turnstile offline because scaffolding is stale would be the brittle door §D6
 // exists to avoid.
 func (p *Postgres) OldestPendingChange(ctx context.Context) (time.Time, bool, error) {
+	return oldestPendingChange(ctx, p.db)
+}
+
+func oldestPendingChange(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}) (time.Time, bool, error) {
 	var oldest sql.NullTime
-	if err := p.db.QueryRowContext(ctx, `SELECT min(created_at) FROM lifecycle_head_changes WHERE checkpoint_id IS NULL`).Scan(&oldest); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT min(created_at) FROM lifecycle_head_changes WHERE checkpoint_id IS NULL`).Scan(&oldest); err != nil {
 		return time.Time{}, false, err
 	}
 	if !oldest.Valid {

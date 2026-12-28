@@ -1759,3 +1759,40 @@ func TestStaleHeadUniqueViolationIsNotACollision(t *testing.T) {
 		t.Fatalf("chain corruption misreported as occurrence collision: %v", err)
 	}
 }
+
+// A scan that commits while the verifier runs must not look like tampering. The scan happens between the chain read
+// and the head read, which is where two separate snapshots would disagree.
+func TestVerifyLifecycleReadsOneSnapshot(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	db := migratedDB(t, ctx)
+	cfg := testConfig(t)
+	st := New(db, cfg)
+	s := issueTicket(t, ctx, st, uuid.New())
+	if _, err := st.CheckpointOrganizer(ctx, s.id.OrganizerID, LastRoot{}); err != nil {
+		t.Fatal(err)
+	}
+	head := func() (sequence int) {
+		if err := db.QueryRowContext(ctx, `SELECT last_sequence FROM lifecycle_heads WHERE ticket_id=$1`, s.ticketID).Scan(&sequence); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	before, during := head(), 0
+	verifier := New(db, verifyOnlyConfig(t, cfg))
+	err := verifier.verifyLifecycle(ctx, VerifyOptions{RequireCoverage: true}, func() {
+		if _, err := st.Redeem(ctx, s.redeemInput()); err != nil {
+			t.Fatal(err)
+		}
+		during = head()
+	})
+	if err != nil {
+		t.Errorf("verify during a scan: %v", err)
+	}
+	if during <= before {
+		t.Errorf("the head stayed at %d, so the scan did not commit during the verification", during)
+	}
+	if err := verifier.VerifyLifecycle(ctx, VerifyOptions{RequireCoverage: true}); err != nil {
+		t.Errorf("verify after the scan: %v", err)
+	}
+}

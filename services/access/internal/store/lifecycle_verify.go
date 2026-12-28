@@ -36,27 +36,51 @@ type VerifyOptions struct {
 // clean here and always will. No in-database check can see it; that is TKT-11's
 // job. Do not read a green verify as "the trail is intact" without naming which
 // adversary you mean.
+//
+// All reads use one snapshot. With separate statements, a scan that commits between the chain read and the head
+// read moves a head past the chain that was read, and a correct trail is reported as tampered. The transaction is
+// read-only, so the verifier cannot write.
 func (p *Postgres) VerifyLifecycle(ctx context.Context, opts VerifyOptions) error {
+	return p.verifyLifecycle(ctx, opts, func() {})
+}
+
+// verifyLifecycle runs afterChains between the chain read and the head read. Only a test passes one that does
+// something: it commits a change at the moment that a separate snapshot would see.
+func (p *Postgres) verifyLifecycle(ctx context.Context, opts VerifyOptions, afterChains func()) error {
 	if p.cfg.Keyring == nil {
 		return fmt.Errorf("verify-lifecycle needs a lifecycle keyring")
 	}
-	heads, err := p.verifyChains(ctx, opts)
+	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return err
 	}
-	if err := p.verifyHeads(ctx, heads); err != nil {
+	defer func() { _ = tx.Rollback() }()
+	v := trailVerifier{tx: tx, keyring: p.cfg.Keyring, now: p.now}
+	heads, err := v.chains(ctx, opts)
+	if err != nil {
 		return err
 	}
-	if err := p.verifyOrphanIntegrity(ctx); err != nil {
+	afterChains()
+	if err := v.heads(ctx, heads); err != nil {
 		return err
 	}
-	if err := p.verifyEpochSignatures(ctx); err != nil {
+	if err := v.orphanIntegrity(ctx); err != nil {
 		return err
 	}
-	if err := p.verifyCheckpoints(ctx); err != nil {
+	if err := v.epochSignatures(ctx); err != nil {
 		return err
 	}
-	return p.verifyPendingAge(ctx, opts)
+	if err := v.checkpoints(ctx); err != nil {
+		return err
+	}
+	return v.pendingAge(ctx, opts)
+}
+
+// trailVerifier reads only through the snapshot. It has no pool, so a new check cannot leave the snapshot.
+type trailVerifier struct {
+	tx      *sql.Tx
+	keyring *lifecycle.Keyring
+	now     func() time.Time
 }
 
 type computedHead struct {
@@ -79,11 +103,11 @@ func checkVersion(stored int64, what string) error {
 	return nil
 }
 
-// verifyChains walks every ticket's chain in one ordered pass, the same shape
+// chains walks every ticket's chain in one ordered pass, the same shape
 // the money journal's verifier uses (payments store.Verify), and returns the
 // head each chain actually reaches.
-func (p *Postgres) verifyChains(ctx context.Context, opts VerifyOptions) (map[uuid.UUID]computedHead, error) {
-	rows, err := p.db.QueryContext(ctx, `
+func (v trailVerifier) chains(ctx context.Context, opts VerifyOptions) (map[uuid.UUID]computedHead, error) {
+	rows, err := v.tx.QueryContext(ctx, `
 		SELECT t.id, t.order_id, t.organizer_id, t.slot_id,
 		       e.id, e.event_type, e.occurred_at, i.sequence, i.previous_hash, i.entry_hash, i.canonical_version
 		FROM lifecycle_events e
@@ -154,8 +178,8 @@ func (p *Postgres) verifyChains(ctx context.Context, opts VerifyOptions) (map[uu
 	return computed, rows.Err()
 }
 
-func (p *Postgres) verifyHeads(ctx context.Context, computed map[uuid.UUID]computedHead) error {
-	rows, err := p.db.QueryContext(ctx, `SELECT ticket_id,last_sequence,last_hash,key_id,signature,canonical_version FROM lifecycle_heads`)
+func (v trailVerifier) heads(ctx context.Context, computed map[uuid.UUID]computedHead) error {
+	rows, err := v.tx.QueryContext(ctx, `SELECT ticket_id,last_sequence,last_hash,key_id,signature,canonical_version FROM lifecycle_heads`)
 	if err != nil {
 		return err
 	}
@@ -181,7 +205,7 @@ func (p *Postgres) verifyHeads(ctx context.Context, computed map[uuid.UUID]compu
 		if want.sequence != sequence || !bytes.Equal(want.hash, hash) {
 			return fmt.Errorf("head mismatch on ticket %s: head is sequence %d, chain reaches %d", ticketID, sequence, want.sequence)
 		}
-		if err := p.cfg.Keyring.VerifyHead(ticketID, sequence, keyID, hash, signature); err != nil {
+		if err := v.keyring.VerifyHead(ticketID, sequence, keyID, hash, signature); err != nil {
 			return fmt.Errorf("head signature on ticket %s: %w", ticketID, err)
 		}
 	}
@@ -196,12 +220,12 @@ func (p *Postgres) verifyHeads(ctx context.Context, computed map[uuid.UUID]compu
 	return nil
 }
 
-// verifyOrphanIntegrity closes the other coverage direction: an integrity row
+// orphanIntegrity closes the other coverage direction: an integrity row
 // whose event does not exist, or whose ticket disagrees with the event's, is a
 // forged link rather than a missing one.
-func (p *Postgres) verifyOrphanIntegrity(ctx context.Context) error {
+func (v trailVerifier) orphanIntegrity(ctx context.Context) error {
 	var orphan uuid.UUID
-	err := p.db.QueryRowContext(ctx, `
+	err := v.tx.QueryRowContext(ctx, `
 		SELECT i.event_id FROM lifecycle_event_integrity i
 		WHERE NOT EXISTS (SELECT 1 FROM lifecycle_events e WHERE e.id=i.event_id AND e.ticket_id=i.ticket_id)
 		LIMIT 1`).Scan(&orphan)
@@ -214,13 +238,13 @@ func (p *Postgres) verifyOrphanIntegrity(ctx context.Context) error {
 	return err
 }
 
-// verifyEpochSignatures checks the epoch signatures that exist. It deliberately
+// epochSignatures checks the epoch signatures that exist. It deliberately
 // never checks that one SHOULD exist: ADR-021 §Consequences surrenders global
 // ticket-set completeness, so a verifier cannot tell a deleted epoch signature
 // from a ticket that legitimately has none. Asserting completeness here would
 // invent a guarantee the scheme does not have.
-func (p *Postgres) verifyEpochSignatures(ctx context.Context) error {
-	rows, err := p.db.QueryContext(ctx, `SELECT ticket_id,key_id,ticket_sequence,head_hash,signature,canonical_version FROM lifecycle_head_epoch_signatures`)
+func (v trailVerifier) epochSignatures(ctx context.Context) error {
+	rows, err := v.tx.QueryContext(ctx, `SELECT ticket_id,key_id,ticket_sequence,head_hash,signature,canonical_version FROM lifecycle_head_epoch_signatures`)
 	if err != nil {
 		return err
 	}
@@ -237,21 +261,21 @@ func (p *Postgres) verifyEpochSignatures(ctx context.Context) error {
 		if err := checkVersion(version, "epoch signature for ticket "+ticketID.String()); err != nil {
 			return err
 		}
-		if err := p.cfg.Keyring.VerifyHead(ticketID, sequence, keyID, hash, signature); err != nil {
+		if err := v.keyring.VerifyHead(ticketID, sequence, keyID, hash, signature); err != nil {
 			return fmt.Errorf("epoch signature on ticket %s under key %s: %w", ticketID, keyID, err)
 		}
 	}
 	return rows.Err()
 }
 
-// verifyCheckpoints walks each organizer's checkpoint chain, recomputing every
+// checkpoints walks each organizer's checkpoint chain, recomputing every
 // root from the head-change snapshots assigned to it.
 //
 // Recomputing is possible because the snapshots are archived: a checkpoint's
 // leaf is the head as it stood then, which the live head cannot reconstruct once
 // it has advanced. A separate leaves table would store that data twice.
-func (p *Postgres) verifyCheckpoints(ctx context.Context) error {
-	rows, err := p.db.QueryContext(ctx, `
+func (v trailVerifier) checkpoints(ctx context.Context) error {
+	rows, err := v.tx.QueryContext(ctx, `
 		SELECT checkpoint_id,organizer_id,sequence,previous_root,root,leaf_count,key_id,signature,created_at,canonical_version
 		FROM lifecycle_checkpoints ORDER BY organizer_id,sequence`)
 	if err != nil {
@@ -295,7 +319,7 @@ func (p *Postgres) verifyCheckpoints(ctx context.Context) error {
 		if !bytes.Equal(r.cp.PreviousRoot, prev.Root) {
 			return fmt.Errorf("broken checkpoint link for organizer %s at sequence %d", r.cp.OrganizerID, r.cp.Sequence)
 		}
-		leaves, err := p.checkpointLeaves(ctx, r.id, r.cp.OrganizerID)
+		leaves, err := v.checkpointLeaves(ctx, r.id, r.cp.OrganizerID)
 		if err != nil {
 			return err
 		}
@@ -309,7 +333,7 @@ func (p *Postgres) verifyCheckpoints(ctx context.Context) error {
 		if !bytes.Equal(root, r.cp.Root) {
 			return fmt.Errorf("checkpoint %d for organizer %s does not match its leaves", r.cp.Sequence, r.cp.OrganizerID)
 		}
-		if err := p.cfg.Keyring.VerifyCheckpoint(r.cp, r.signature); err != nil {
+		if err := v.keyring.VerifyCheckpoint(r.cp, r.signature); err != nil {
 			return fmt.Errorf("checkpoint %d for organizer %s: %w", r.cp.Sequence, r.cp.OrganizerID, err)
 		}
 		prev = LastRoot{Sequence: r.cp.Sequence, Root: r.cp.Root}
@@ -326,8 +350,8 @@ func (p *Postgres) verifyCheckpoints(ctx context.Context) error {
 // rows are attacker-supplied, they agree on the attacker's story. The head
 // signature is what makes a leaf mean anything, and the ticket join is what
 // binds it to an organizer, which no signature covers.
-func (p *Postgres) checkpointLeaves(ctx context.Context, checkpointID int64, organizerID uuid.UUID) ([]lifecycle.Leaf, error) {
-	rows, err := p.db.QueryContext(ctx, `
+func (v trailVerifier) checkpointLeaves(ctx context.Context, checkpointID int64, organizerID uuid.UUID) ([]lifecycle.Leaf, error) {
+	rows, err := v.tx.QueryContext(ctx, `
 		SELECT DISTINCT ON (c.ticket_id) c.ticket_id, c.sequence, c.head_hash, c.canonical_version, c.key_id, c.signature, t.organizer_id
 		FROM lifecycle_head_changes c JOIN tickets t ON t.id = c.ticket_id
 		WHERE c.checkpoint_id=$1
@@ -353,7 +377,7 @@ func (p *Postgres) checkpointLeaves(ctx context.Context, checkpointID int64, org
 		if owner != organizerID {
 			return nil, fmt.Errorf("checkpoint %d covers ticket %s, which belongs to organizer %s", checkpointID, l.TicketID, owner)
 		}
-		if err := p.cfg.Keyring.VerifyHead(l.TicketID, l.Sequence, keyID, l.HeadHash, signature); err != nil {
+		if err := v.keyring.VerifyHead(l.TicketID, l.Sequence, keyID, l.HeadHash, signature); err != nil {
 			return nil, fmt.Errorf("checkpoint %d leaf for ticket %s is not a signed head: %w", checkpointID, l.TicketID, err)
 		}
 		out = append(out, l)
@@ -361,15 +385,15 @@ func (p *Postgres) checkpointLeaves(ctx context.Context, checkpointID int64, org
 	return out, rows.Err()
 }
 
-func (p *Postgres) verifyPendingAge(ctx context.Context, opts VerifyOptions) error {
+func (v trailVerifier) pendingAge(ctx context.Context, opts VerifyOptions) error {
 	if opts.MaxPendingAge <= 0 {
 		return nil
 	}
-	oldest, ok, err := p.OldestPendingChange(ctx)
+	oldest, ok, err := oldestPendingChange(ctx, v.tx)
 	if err != nil || !ok {
 		return err
 	}
-	if age := p.now().Sub(oldest); age > opts.MaxPendingAge {
+	if age := v.now().Sub(oldest); age > opts.MaxPendingAge {
 		return fmt.Errorf("a head change has waited %s for a checkpoint, over the %s bound: the checkpoint worker is not running", age.Truncate(time.Second), opts.MaxPendingAge)
 	}
 	return nil
