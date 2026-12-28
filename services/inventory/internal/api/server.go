@@ -572,7 +572,11 @@ func (s *Server) transition(target string) http.HandlerFunc {
 		// (best-effort — a leaked pin fails safe, ADR-031). Confirm/finalize keep the
 		// pins (the seat is still sold/held). No-op for a GA claim.
 		if target == "released" {
-			if ref, ok, refErr := s.st.SeatPinRef(r.Context(), org, id); refErr == nil && ok {
+			ref, ok, refErr := s.st.SeatPinRef(r.Context(), org, id)
+			if refErr != nil {
+				slog.ErrorContext(r.Context(), "read the seat pins of a released hold; run reconcile-pins", "hold_id", id, "err", refErr)
+			}
+			if refErr == nil && ok {
 				_ = s.pinner.UnpinSeats(r.Context(), org, ref.SeatMapID, ref.Seats, ref.PinnedBy)
 			}
 		}

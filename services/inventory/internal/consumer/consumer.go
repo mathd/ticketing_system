@@ -347,6 +347,19 @@ type delivery interface {
 	Term() error
 }
 
+// liveDelivery is a delivery from JetStream. A handler answers a failed store write with Nak, and
+// reprocess-quarantine reads that call as a store failure. For a live message, an immediate NAK
+// makes JetStream send the message again at once, so a database outage became a busy loop. The live
+// message waits like every other retry.
+type liveDelivery struct{ jetstream.Msg }
+
+func (d liveDelivery) Nak() error { return d.NakWithDelay(5 * time.Second) }
+
+// receive is the handler that the subscription gets.
+func (c *Consumer) receive(ctx context.Context) jetstream.MessageHandler {
+	return func(msg jetstream.Msg) { c.handle(ctx, liveDelivery{msg}) }
+}
+
 // handle is the message handler, split out of Run's Consume closure so the disposition it actually
 // ships can be tested against a fake jetstream.Msg (the shape services/access already uses). The
 // disposition is what dropped inventory in TKT-61, so it does not get to go untested.
@@ -843,7 +856,7 @@ func (c *Consumer) Run(ctx context.Context) error {
 	defer c.ready.Store(false)
 	// The broker's own account of why consuming stopped (TKT-123) — see access.
 	var cause durableconsumer.TerminationCause
-	cc, err := cons.Consume(func(msg jetstream.Msg) { c.handle(ctx, msg) },
+	cc, err := cons.Consume(c.receive(ctx),
 		jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
 			if errors.Is(err, jetstream.ErrConsumerDeleted) {
 				cause.MarkConsumerDeleted()

@@ -818,7 +818,7 @@ func (p *Postgres) CreateSeatHold(ctx context.Context, org, slot, ticketType uui
 		VALUES($1,$2,$3,$4,$5,$6,$7,'held',clock_timestamp()+$8::interval,$9,$10,'buyer') RETURNING expires_at,clock_timestamp()`,
 		c.ID, org, slot, ticketType, qty, unitAmount, currency, p.ttl.String(), key, fp).Scan(&c.ExpiresAt, &c.ServerTime)
 	if err != nil {
-		return SeatHold{}, err
+		return SeatHold{}, idempotencyConflict(err)
 	}
 	// Every free seat inserts and the claim row is already written, so a losing
 	// request does N doomed inserts before rolling back. That matters here and
@@ -1350,11 +1350,11 @@ func (p *Postgres) SeatPinRef(ctx context.Context, org, claimID uuid.UUID) (PinR
 	var seatMapID uuid.NullUUID
 	err := p.db.QueryRowContext(ctx, `SELECT ip.seat_map_id FROM claims c JOIN inventory_pools ip ON ip.slot_id=c.pool_id
 		WHERE c.id=$1 AND c.organizer_id=$2`, claimID, org).Scan(&seatMapID)
-	if errors.Is(err, sql.ErrNoRows) || !seatMapID.Valid {
-		return PinRef{}, false, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return PinRef{}, false, err
+	}
+	if !seatMapID.Valid {
+		return PinRef{}, false, nil
 	}
 	rows, err := p.db.QueryContext(ctx, `SELECT seat_identity FROM claim_seats WHERE claim_id=$1 ORDER BY seat_identity`, claimID)
 	if err != nil {
@@ -1793,7 +1793,7 @@ func (p *Postgres) CreateBestAvailableSeatHold(ctx context.Context, org, slot, t
 		VALUES($1,$2,$3,$4,$5,$6,$7,'held',clock_timestamp()+$8::interval,$9,$10,'buyer') RETURNING expires_at,clock_timestamp()`,
 		c.ID, org, slot, ticketType, count, unitAmount, currency, p.ttl.String(), key, fp).Scan(&c.ExpiresAt, &c.ServerTime)
 	if err != nil {
-		return SeatHold{}, err
+		return SeatHold{}, idempotencyConflict(err)
 	}
 	inserted := 0
 	seatRows, err := tx.QueryContext(ctx, `INSERT INTO claim_seats(claim_id,pool_id,seat_identity)

@@ -1866,3 +1866,77 @@ func TestSeatedHoldCapacityUnderContention(t *testing.T) {
 		})
 	}
 }
+
+// Two requests with one key for two performances take different pool locks, so only the unique index stops the
+// second one. It must say that the key is used, which the API answers with 409, and not fail as an unknown error.
+// The first request holds its row uncommitted until the second one waits for it.
+func TestASeatHoldThatLosesAKeyRaceIsAnIdempotencyConflict(t *testing.T) {
+	holds := map[string]func(ctx context.Context, st *Postgres, org, slot uuid.UUID, seat, key string) (SeatHold, error){
+		"named seats": func(ctx context.Context, st *Postgres, org, slot uuid.UUID, seat, key string) (SeatHold, error) {
+			return st.CreateSeatHold(ctx, org, slot, uuid.New(), []string{seat}, 0, "EUR", key)
+		},
+		"best available": func(ctx context.Context, st *Postgres, org, slot uuid.UUID, _, key string) (SeatHold, error) {
+			return st.CreateBestAvailableSeatHold(ctx, org, slot, uuid.New(), 1, 0, "EUR", key)
+		},
+	}
+	for name, hold := range holds {
+		t.Run(name, func(t *testing.T) {
+			ctx, st, db := storeForTest(t, 10*time.Minute)
+			org, slot, seat := seededBestAvailablePool(t, ctx, st, 1, 4)
+			other := uuid.New()
+			if err := st.ProvisionSeated(ctx, uuid.New(), other, org, uuid.New(), 4, false, nil); err != nil {
+				t.Fatal(err)
+			}
+			first, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = first.Rollback() }()
+			var pid int
+			if err := first.QueryRowContext(ctx, `INSERT INTO claims(id,organizer_id,pool_id,ticket_type_id,quantity,unit_amount,currency,status,expires_at,idempotency_key,request_fingerprint,claim_kind)
+				VALUES($1,$2,$3,$4,1,0,'EUR','held',now()+interval '10 minutes','one-key','first','buyer') RETURNING pg_backend_pid()`,
+				uuid.New(), org, other, uuid.New()).Scan(&pid); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := hold(ctx, st, org, slot, seat(1, 1), "one-key")
+				done <- err
+			}()
+			for waiting := false; !waiting; time.Sleep(10 * time.Millisecond) {
+				if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))`, pid).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := first.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; !errors.Is(err, ErrIdempotency) {
+				t.Errorf("err = %v, want ErrIdempotency", err)
+			}
+		})
+	}
+}
+
+// A database failure is not the answer "this claim has no seats". With that answer the caller leaves the seat pins
+// in Catalog and nothing says so.
+func TestSeatPinRefReportsADatabaseFailure(t *testing.T) {
+	ctx, st, db := storeForTest(t, 10*time.Minute)
+	org, slot, _ := provisionedSeated(t, ctx, st, 4)
+	hold, err := st.CreateSeatHold(ctx, org, slot, uuid.New(), []string{"A/1/1"}, 0, "EUR", "k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref, ok, err := st.SeatPinRef(ctx, org, hold.Claim.ID); err != nil || !ok || len(ref.Seats) != 1 {
+		t.Fatalf("pin reference = %+v, %t, %v, want one seat", ref, ok, err)
+	}
+	if _, ok, err := st.SeatPinRef(ctx, org, uuid.New()); err != nil || ok {
+		t.Errorf("unknown claim: found = %t, err = %v, want neither", ok, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.SeatPinRef(ctx, org, hold.Claim.ID); err == nil {
+		t.Error("a closed database gave no error")
+	}
+}

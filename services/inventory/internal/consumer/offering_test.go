@@ -470,3 +470,15 @@ func TestKnownSchemasRegistryMatchesThePublicationConst(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// A failed store write asks for an immediate retry, which reprocess-quarantine reads as a store failure. A live
+// message must wait instead: with an immediate NAK a database outage is a loop with no pause.
+func TestALiveMessageWaitsAfterAStoreFailure(t *testing.T) {
+	archived := withSubjectType(subjectArchived, `{`+evtID+`,"schema":2,"data":{"performance_id":"`+perfID+`","organizer_id":"`+orgID+`"}}`)
+	c := offeringConsumer(&fakeCatalogStore{err: errors.New("db down")}, nil)
+	msg := &fakeMsg{subject: subjectArchived, data: []byte(archived)}
+	c.receive(context.Background())(msg)
+	if !slices.Equal(msg.actions, []string{"nak-delay"}) {
+		t.Errorf("actions = %v, want one delayed retry", msg.actions)
+	}
+}

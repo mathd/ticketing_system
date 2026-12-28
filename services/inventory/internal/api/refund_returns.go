@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -59,6 +60,9 @@ func (s *Server) refundCapacity(w http.ResponseWriter, r *http.Request) {
 	// SeatPinRef is read BEFORE the return, because the return releases the claim_seats
 	// rows it reads from — afterwards there is nothing left to name in the unpin.
 	pin, seated, pinErr := s.st.SeatPinRef(r.Context(), in.OrganizerID, id)
+	if pinErr != nil {
+		slog.ErrorContext(r.Context(), "read the seat pins of a returned hold; run reconcile-pins", "hold_id", id, "err", pinErr)
+	}
 
 	out, err := s.st.ReturnRefundedCapacity(r.Context(), in.OrganizerID, id, in.RefundID, in.Quantity)
 	if err != nil {
