@@ -664,32 +664,43 @@ func TestRealRSTCutAtReadSites(t *testing.T) {
 	}
 }
 
-// The established socket is cut at BEGIN, after the successful policy SELECT.
+// The established socket is cut at BEGIN, after the successful policy SELECT:
+// one time with a FIN and one time with an RST. pgx returns the real cause of
+// each cut (since v5.14.0; before, it returned pgconn.ErrConnClosed for both).
 func TestRealBeginSocketCutAtBeginSites(t *testing.T) {
+	cuts := []struct {
+		mode  testdb.CutMode
+		class AvailabilityClass
+		cause error
+	}{
+		{testdb.CutFIN, ClassUnexpectedEOF, io.ErrUnexpectedEOF},
+		{testdb.CutRST, ClassConnReset, syscall.ECONNRESET},
+	}
 	for _, site := range []AvailabilitySite{SiteSingleBegin, SitePassBegin} {
-		t.Run(string(site), func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			defer cancel()
-			h := newScannerHarness(t, ctx, testdb.Options{Proxy: true})
-			var fired <-chan struct{}
-			h.f.Once(testdb.AtEnd, policySQL, func(testdb.QueryEvent) { fired = h.f.CutOn("begin", testdb.CutFIN) })
-			opCtx, opCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer opCancel()
-			start := time.Now()
-			err := h.call(opCtx, site)
-			elapsed := time.Since(start)
-			if fired == nil {
-				t.Fatal("the policy barrier never ran")
-			}
-			requireFired(t, fired)
-			requireClass(t, err, site, ClassConnClosed)
-			avail := err
-			if !errors.Is(avail, pgconn.ErrConnClosed) {
-				t.Fatalf("cause lost:\n%s", testdb.ErrorTree(avail))
-			}
-			h.requireNoDecision(t, ctx, site)
-			logLatency(t, site, string(ClassConnClosed), elapsed)
-		})
+		for _, cut := range cuts {
+			t.Run(string(site)+"/"+string(cut.mode), func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				defer cancel()
+				h := newScannerHarness(t, ctx, testdb.Options{Proxy: true})
+				var fired <-chan struct{}
+				h.f.Once(testdb.AtEnd, policySQL, func(testdb.QueryEvent) { fired = h.f.CutOn("begin", cut.mode) })
+				opCtx, opCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer opCancel()
+				start := time.Now()
+				err := h.call(opCtx, site)
+				elapsed := time.Since(start)
+				if fired == nil {
+					t.Fatal("the policy barrier never ran")
+				}
+				requireFired(t, fired)
+				requireClass(t, err, site, cut.class)
+				if !errors.Is(err, cut.cause) {
+					t.Fatalf("cause lost:\n%s", testdb.ErrorTree(err))
+				}
+				h.requireNoDecision(t, ctx, site)
+				logLatency(t, site, string(cut.class), elapsed)
+			})
+		}
 	}
 }
 

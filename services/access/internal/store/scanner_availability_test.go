@@ -563,14 +563,11 @@ func TestPostConnectClassesOnlyAtTheirProvedSites(t *testing.T) {
 		class AvailabilityClass
 		sites map[AvailabilitySite]bool
 	}
-	reads := map[AvailabilitySite]bool{SiteDeviceLookup: true, SitePolicyRead: true}
-	begins := map[AvailabilitySite]bool{SiteSingleBegin: true, SitePassBegin: true}
 	every := map[AvailabilitySite]bool{SiteDeviceLookup: true, SitePolicyRead: true, SiteSingleBegin: true, SitePassBegin: true}
 	for name, p := range map[string]pair{
 		"57P01":         {&pgconn.PgError{Severity: "FATAL", Code: "57P01"}, ClassBackendTerminated, every},
-		"unexpectedEOF": {fmt.Errorf("authenticate scanner device: %w", io.ErrUnexpectedEOF), ClassUnexpectedEOF, reads},
-		"connClosed":    {fmt.Errorf("lock: %w", pgconn.ErrConnClosed), ClassConnClosed, begins},
-		"econnreset":    {&net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}, ClassConnReset, reads},
+		"unexpectedEOF": {fmt.Errorf("authenticate scanner device: %w", io.ErrUnexpectedEOF), ClassUnexpectedEOF, every},
+		"econnreset":    {&net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}, ClassConnReset, every},
 	} {
 		for _, site := range allSites {
 			class, ok := classifyAvailability(site, p.err)
@@ -597,6 +594,7 @@ func TestUnsupportedErrorsStayUnclassified(t *testing.T) {
 		"io.EOF":                        io.EOF,
 		"EPIPE":                         &net.OpError{Op: "write", Err: os.NewSyscallError("write", syscall.EPIPE)},
 		"driver.ErrBadConn":             driver.ErrBadConn,
+		"pgconn.ErrConnClosed":          fmt.Errorf("lock: %w", pgconn.ErrConnClosed),
 		"closed pool":                   closedErr,
 		"bare Canceled":                 context.Canceled,
 		"bare DeadlineExceeded":         context.DeadlineExceeded,

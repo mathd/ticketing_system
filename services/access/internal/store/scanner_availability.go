@@ -81,7 +81,6 @@ const (
 	// Post-connect failures, each only at the sites where a real producer
 	// proved it (D22).
 	ClassUnexpectedEOF AvailabilityClass = "unexpected_eof"
-	ClassConnClosed    AvailabilityClass = "conn_closed"
 	ClassConnReset     AvailabilityClass = "conn_reset"
 )
 
@@ -107,11 +106,12 @@ func (e *PreDecisionUnavailable) Unwrap() error { return e.Cause }
 
 // postConnectSites is the proved class/site ledger outside ConnectError
 // (D22). A pair absent here stays a 500 until a real producer proves it.
+// pgconn.ErrConnClosed is absent: since pgx v5.14.0 a socket cut at BEGIN
+// returns its real cause, and no producer of ErrConnClosed is left there.
 var postConnectSites = map[AvailabilityClass]map[AvailabilitySite]bool{
 	ClassBackendTerminated: {SiteDeviceLookup: true, SitePolicyRead: true, SiteSingleBegin: true, SitePassBegin: true},
-	ClassUnexpectedEOF:     {SiteDeviceLookup: true, SitePolicyRead: true},
-	ClassConnReset:         {SiteDeviceLookup: true, SitePolicyRead: true},
-	ClassConnClosed:        {SiteSingleBegin: true, SitePassBegin: true},
+	ClassUnexpectedEOF:     {SiteDeviceLookup: true, SitePolicyRead: true, SiteSingleBegin: true, SitePassBegin: true},
+	ClassConnReset:         {SiteDeviceLookup: true, SitePolicyRead: true, SiteSingleBegin: true, SitePassBegin: true},
 }
 
 // classifyAvailability returns the class of a non-expiry failure at site.
@@ -190,11 +190,8 @@ func connectLeaves(err error) ([]AvailabilityClass, bool) {
 //
 //nolint:errorlint // A node-by-node walk: see classifyAvailability.
 func postConnectNode(err error) (AvailabilityClass, bool) {
-	switch err {
-	case io.ErrUnexpectedEOF:
+	if err == io.ErrUnexpectedEOF {
 		return ClassUnexpectedEOF, true
-	case pgconn.ErrConnClosed:
-		return ClassConnClosed, true
 	}
 	switch node := err.(type) {
 	case *pgconn.PgError:
