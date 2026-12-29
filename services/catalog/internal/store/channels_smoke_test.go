@@ -109,7 +109,7 @@ func TestChannelCodeIsImmutableAndTheRefusalDoesNotPartiallyApply(t *testing.T) 
 	// Nothing was written. The code is compared under the row lock, before the
 	// UPDATE runs, and the refusal rolls the transaction back — there is no
 	// window in which the display name lands and the code does not.
-	after, err := st.GetChannel(ctx, created.ID)
+	after, err := storedChannel(ctx, st, created)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,7 +431,7 @@ func TestUpdateChannelIsScopedToTheOwningOrganizer(t *testing.T) {
 	}
 
 	// Nothing moved.
-	after, err := st.GetChannel(ctx, theirs.ID)
+	after, err := storedChannel(ctx, st, theirs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,11 +477,25 @@ func createRevisionChannel(ctx context.Context, t *testing.T, st *Postgres, org 
 	return c
 }
 
+// storedChannel reads c again through its organizer's list.
+func storedChannel(ctx context.Context, st *Postgres, c Channel) (Channel, error) {
+	list, err := st.ListChannels(ctx, c.OrganizerID)
+	if err != nil {
+		return Channel{}, err
+	}
+	for _, got := range list {
+		if got.ID == c.ID {
+			return got, nil
+		}
+	}
+	return Channel{}, ErrNotFound
+}
+
 // assertChannelRow re-reads the row and compares it with want field by field,
 // including the revision and the exact updated_at.
 func assertChannelRow(ctx context.Context, t *testing.T, st *Postgres, want Channel, why string) {
 	t.Helper()
-	got, err := st.GetChannel(ctx, want.ID)
+	got, err := storedChannel(ctx, st, want)
 	if err != nil {
 		t.Fatalf("%s: re-read: %v", why, err)
 	}
@@ -515,13 +529,6 @@ func TestChannelRevisionStartsAtZeroAndEveryReadReturnsIt(t *testing.T) {
 		}
 	}
 
-	got, err := st.GetChannel(ctx, c.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Revision != 2 {
-		t.Fatalf("GetChannel revision = %d, want 2", got.Revision)
-	}
 	list, err := st.ListChannels(ctx, org)
 	if err != nil {
 		t.Fatal(err)

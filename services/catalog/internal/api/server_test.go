@@ -3352,14 +3352,6 @@ func (f *fakeStore) UpdateChannel(_ context.Context, organizerID, id uuid.UUID, 
 	return c, nil
 }
 
-func (f *fakeStore) GetChannel(_ context.Context, id uuid.UUID) (store.Channel, error) {
-	c, ok := f.channels[id]
-	if !ok {
-		return store.Channel{}, store.ErrNotFound
-	}
-	return c, nil
-}
-
 func (f *fakeStore) ListChannels(_ context.Context, organizerID uuid.UUID) ([]store.Channel, error) {
 	out := make([]store.Channel, 0)
 	for _, c := range f.channels {

@@ -46,7 +46,7 @@ func (p *Postgres) CreateSeatMap(ctx context.Context, in SeatMapInput) (SeatMap,
 // the caller emits, then marks. Publishing an already-published map is a
 // resource no-op that still reports whether the event is owed.
 // PublishSeatMap is deliberately NOT the ADR-029 family-lock shape (TKT-251).
-// That lock exists for EditSeatMap/PinSeat, which resolve "the family's current
+// That lock exists for EditSeatMap/PinSeats, which resolve "the family's current
 // published version" — an edit INSERTs a new version row, which no row lock on
 // the old one would conflict with. Publish flips ONE specific draft row by id
 // and resolves no current version, so it takes the organizer predicate on the
@@ -111,13 +111,13 @@ func (p *Postgres) MarkSeatMapEventEmitted(ctx context.Context, id uuid.UUID) er
 
 // lockCurrentPublishedVersion serializes all edit/pin/unpin work on a seat-map
 // FAMILY, then resolves the family's current published version. EditSeatMap and
-// PinSeat both call it, so a concurrent edit and pin serialize (TKT-104): the
+// PinSeats both call it, so a concurrent edit and pin serialize (TKT-104): the
 // loser sees the winner's committed result. ErrNotFound if no version of the
 // family is published (or the id/organizer does not match).
 //
 // It must NOT serialize by locking the current-version *row* with FOR UPDATE.
 // EditSeatMap makes a new version by INSERTing a new row, which never conflicts
-// with a FOR UPDATE lock on the old row — so a PinSeat blocked on the old row
+// with a FOR UPDATE lock on the old row — so a PinSeats blocked on the old row
 // would, once the edit commits, still hold the STALE old row (PostgreSQL rechecks
 // the locked row, it does not re-run the ORDER BY … LIMIT) and validate against
 // the old geometry, landing an orphaned pin (ai-review F1/F2; reproduced). The
@@ -212,7 +212,7 @@ func (p *Postgres) EditSeatMap(ctx context.Context, in EditSeatMapInput) (SeatMa
 	}
 
 	// Pins are family-scoped and version-independent: read them under the lock so
-	// a concurrent PinSeat (which holds the same lock) cannot slip a pin in
+	// a concurrent PinSeats (which holds the same lock) cannot slip a pin in
 	// between this check and the commit.
 	rows, err := tx.QueryContext(ctx,
 		`SELECT DISTINCT seat_identity FROM seat_map_pins WHERE map_family_id = $1`, family)
@@ -301,96 +301,11 @@ func (p *Postgres) EditSeatMap(ctx context.Context, in EditSeatMapInput) (SeatMa
 	return newMap, true, nil
 }
 
-// PinSeat records a sale/hold reference to a seat identity (TKT-104, COS-5 — the
-// write path TKT-80 consumes). Under the SAME family advisory lock EditSeatMap
-// takes, it re-resolves the current published version and validates the identity
-// exists in that version before inserting, so an edit that already dropped the
-// seat is visible here as ErrSeatIdentityNotFound. Idempotent on
-// (map_family_id, seat_identity, pinned_by).
-func (p *Postgres) PinSeat(ctx context.Context, in PinSeatInput) error {
-	tx, err := p.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	curID, _, family, err := lockCurrentPublishedVersion(ctx, tx, in.SeatMapID, in.OrganizerID)
-	if err != nil {
-		return err
-	}
-
-	var exists bool
-	if err := tx.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM seat_map_seats WHERE seat_map_id = $1 AND seat_identity = $2)`,
-		curID, in.SeatIdentity).Scan(&exists); err != nil {
-		return fmt.Errorf("check seat identity: %w", err)
-	}
-	if !exists {
-		return ErrSeatIdentityNotFound
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO seat_map_pins (organizer_id, map_family_id, seat_identity, pinned_by)
-		 VALUES ($1, $2, $3, $4)
-		 ON CONFLICT (map_family_id, seat_identity, pinned_by) DO NOTHING`,
-		in.OrganizerID, family, in.SeatIdentity, in.PinnedBy); err != nil {
-		return fmt.Errorf("insert pin: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit pin: %w", err)
-	}
-	return nil
-}
-
-// UnpinSeat clears a pin (sale cancelled / hold released). Idempotent: removing
-// an absent pin is a no-op. It runs under the SAME family advisory lock as
-// PinSeat/EditSeatMap (ai-review F4): a standalone DELETE could not see an
-// uncommitted concurrent PinSeat and would report a release that then never
-// happened once the pin commits — serializing on the family closes that window.
-func (p *Postgres) UnpinSeat(ctx context.Context, in PinSeatInput) error {
-	tx, err := p.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	// Resolve the family (organizer-scoped) and take the family advisory lock, so
-	// the delete serializes with a concurrent pin/edit on the same family.
-	var family uuid.UUID
-	err = tx.QueryRowContext(ctx,
-		`SELECT map_family_id FROM seat_maps WHERE id = $1 AND organizer_id = $2`,
-		in.SeatMapID, in.OrganizerID).Scan(&family)
-	if errors.Is(err, sql.ErrNoRows) {
-		// Nothing to unpin — but SAY WHICH nothing (TKT-306). Still not an error to the
-		// caller (see the handler), and still idempotent; the sentinel exists so a
-		// caller that passed the wrong organizer for a real map can tell that apart
-		// from pins that were already released.
-		return ErrSeatMapFamilyNotFound
-	}
-	if err != nil {
-		return fmt.Errorf("resolve seat-map family: %w", err)
-	}
-	if _, err = tx.ExecContext(ctx,
-		`SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))`, family); err != nil {
-		return fmt.Errorf("lock seat-map family: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM seat_map_pins
-		 WHERE organizer_id = $1 AND map_family_id = $2 AND seat_identity = $3 AND pinned_by = $4`,
-		in.OrganizerID, family, in.SeatIdentity, in.PinnedBy); err != nil {
-		return fmt.Errorf("unpin seat: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit unpin: %w", err)
-	}
-	return nil
-}
-
 // PinSeats pins a seat set atomically (TKT-80): one family advisory lock, every identity
 // validated against the current published version, all inserted or — if any is absent —
-// none, returning ErrSeatIdentityNotFound. This mirrors the single-seat PinSeat's
-// lock-then-validate-then-insert but over a set, so an inventory seat-hold's pins land
-// all-or-nothing under the same lock EditSeatMap takes.
+// none, returning ErrSeatIdentityNotFound. It takes the same lock as EditSeatMap, so an edit
+// that already dropped a seat is visible here. Idempotent on (map_family_id, seat_identity,
+// pinned_by).
 func (p *Postgres) PinSeats(ctx context.Context, in BatchPinInput) error {
 	if len(in.SeatIdentities) == 0 {
 		return nil
@@ -429,7 +344,9 @@ func (p *Postgres) PinSeats(ctx context.Context, in BatchPinInput) error {
 	return nil
 }
 
-// UnpinSeats clears a seat set atomically under the same family advisory lock. Idempotent:
+// UnpinSeats clears a seat set atomically under the same family advisory lock: a plain DELETE
+// could not see an uncommitted concurrent pin, and would report a release that then never
+// happened. Idempotent:
 // removing an absent pin is a no-op, so a retried release cannot fail.
 func (p *Postgres) UnpinSeats(ctx context.Context, in BatchPinInput) error {
 	if len(in.SeatIdentities) == 0 {
@@ -446,7 +363,8 @@ func (p *Postgres) UnpinSeats(ctx context.Context, in BatchPinInput) error {
 		`SELECT map_family_id FROM seat_maps WHERE id = $1 AND organizer_id = $2`,
 		in.SeatMapID, in.OrganizerID).Scan(&family)
 	if errors.Is(err, sql.ErrNoRows) {
-		// See UnpinSeat: distinguishable, not fatal (TKT-306).
+		// Nothing to unpin, and the sentinel says which nothing (TKT-306): a caller that passed
+		// the wrong organizer for a real map can tell that from pins that were already released.
 		return ErrSeatMapFamilyNotFound
 	}
 	if err != nil {

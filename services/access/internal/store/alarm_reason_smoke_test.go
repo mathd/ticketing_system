@@ -519,8 +519,8 @@ func TestIntegrityAlarmReasonMigrationAndConstraint(t *testing.T) {
 	for _, match := range quoted {
 		gotReasons = append(gotReasons, AlarmReason(match[1]))
 	}
-	if !sameAlarmReasons(gotReasons, alarmReasonVocabulary()) {
-		t.Fatalf("database CHECK values = %v, Go vocabulary = %v (%s)", gotReasons, alarmReasonVocabulary(), constraint)
+	if !sameAlarmReasons(gotReasons, alarmReasons) {
+		t.Fatalf("database CHECK values = %v, Go vocabulary = %v (%s)", gotReasons, alarmReasons, constraint)
 	}
 
 }

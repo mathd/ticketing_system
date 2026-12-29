@@ -81,7 +81,7 @@ func TestStripeNeverFollowsARedirect(t *testing.T) {
 		{name: "authorize 307 to a capture", status: 307, redirected: create, target: stubResp{200, piSucceeded}, call: authorize},
 		{name: "authorize 302 without Location, card_error", status: 302, redirected: create, noLocation: cardDeclined, call: authorize},
 		{name: "capture", status: 307, redirected: capture, target: stubResp{200, piSucceeded}, ref: "pi_test_authonly",
-			call: func(s *Stripe) (Result, error) { return s.Capture(ctx, "pi_test_authonly", 1250, "EUR") }},
+			call: func(s *Stripe) (Result, error) { return s.capture(ctx, "pi_test_authonly", 1250, "EUR") }},
 		{name: "void", status: 307, redirected: cancel, target: stubResp{200, canceled},
 			call: func(s *Stripe) (Result, error) { return s.Void(ctx, "pi_test_authonly", key) }},
 		{name: "refund listing", status: 302, redirected: list, target: stubResp{200, refundListEmpty}, call: refundCall},

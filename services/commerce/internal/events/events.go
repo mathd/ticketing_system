@@ -79,10 +79,8 @@ func OrderExchangedEnvelope(id uuid.UUID, data OrderExchangedData, occurred time
 }
 
 type Publisher interface {
-	OrderCompleted(context.Context, OrderCompletedData) error
-	// PublishRaw transmits an already-frozen envelope. Callers holding committed
-	// bytes must use this: OrderCompleted re-marshals with a fresh timestamp, which
-	// would put a different payload on the wire under the same deterministic id.
+	// PublishRaw transmits an already-frozen envelope. There is no method that marshals one:
+	// a fresh timestamp would put another payload on the wire under the same deterministic id.
 	PublishRaw(ctx context.Context, subject string, eventID uuid.UUID, envelope []byte) error
 }
 type JetStream struct{ js jetstream.JetStream }
@@ -101,8 +99,7 @@ func EventID(orderID uuid.UUID) uuid.UUID {
 
 // OrderCompletedEnvelope marshals the order.completed envelope at a
 // caller-supplied instant. It is the ONE definition of these bytes: the outbox
-// path (store.completionEnvelope) freezes what it returns, and OrderCompleted
-// publishes it directly. Exported so the outbox shares it rather than
+// path (store.completionEnvelope) freezes what it returns. Exported so the outbox shares it rather than
 // re-declaring the envelope a seventh time (TKT-126); the caller-supplied
 // instant is what lets the golden pin it without racing time.Now.
 func OrderCompletedEnvelope(id uuid.UUID, data OrderCompletedData, occurred time.Time) ([]byte, error) {
@@ -111,15 +108,6 @@ func OrderCompletedEnvelope(id uuid.UUID, data OrderCompletedData, occurred time
 		return nil, fmt.Errorf("marshal order completed: %w", err)
 	}
 	return body, nil
-}
-
-func (p *JetStream) OrderCompleted(ctx context.Context, data OrderCompletedData) error {
-	id := EventID(data.OrderID)
-	body, err := OrderCompletedEnvelope(id, data, time.Now().UTC())
-	if err != nil {
-		return err
-	}
-	return p.PublishRaw(ctx, SubjectOrderCompleted, id, body)
 }
 
 // ErrMessageRejected marks a publish error that belongs to the message and not to the broker: the server or the

@@ -38,7 +38,7 @@ func storedProviderKey(t *testing.T, db *sql.DB, ctx context.Context, org uuid.U
 // exists, and none to one that an older build binds later.
 func TestMigration0008LeavesOldOperationsWithoutAStoredKey(t *testing.T) {
 	db, ctx := migrationDB(t, migration0008Env)
-	if err := MigrateUpTo(ctx, db, 7); err != nil {
+	if err := migrateUpTo(ctx, db, 7); err != nil {
 		t.Fatalf("migrate to 0007: %v", err)
 	}
 	org := uuid.New()
@@ -93,7 +93,7 @@ func TestMigration0008DownRefusesOverAStoredKey(t *testing.T) {
 				t.Fatal(err)
 			}
 			done := make(chan error, 1)
-			down := func() { done <- MigrateDownTo(ctx, db, 7) }
+			down := func() { done <- migrateDownTo(ctx, db, 7) }
 			if tc.concurrent {
 				go down()
 				waitForDownLock(t, ctx, db, done, "LOCK TABLE payment_operations IN ACCESS EXCLUSIVE MODE")
@@ -117,7 +117,7 @@ func TestMigration0008DownRefusesOverAStoredKey(t *testing.T) {
 			if _, err := db.ExecContext(ctx, `UPDATE payment_operations SET provider_idempotency_key=NULL`); err != nil {
 				t.Fatal(err)
 			}
-			if err := MigrateDownTo(ctx, db, 7); err != nil {
+			if err := migrateDownTo(ctx, db, 7); err != nil {
 				t.Fatalf("0008 down with no stored key: %v", err)
 			}
 			var exists bool

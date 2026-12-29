@@ -99,7 +99,7 @@ func seedPre0006(t *testing.T, db *sql.DB, ctx context.Context, org uuid.UUID) {
 func TestMigration0006PreservesPreMigrationRows(t *testing.T) {
 	db, ctx := migrationDB(t, "PAYMENTS_MIGRATION_TEST_DATABASE_URL")
 	// Stand the schema up at 0005 — the version before this ticket's migration.
-	if err := MigrateUpTo(ctx, db, 5); err != nil {
+	if err := migrateUpTo(ctx, db, 5); err != nil {
 		t.Fatalf("migrate to 0005: %v", err)
 	}
 	org := uuid.New()
@@ -172,7 +172,7 @@ func TestMigration0006DownRefusesToDestroyConfirmedEvidence(t *testing.T) {
 	}
 
 	// No confirmation anywhere yet: the rollback is permitted.
-	if err := MigrateDownTo(ctx, db, 5); err != nil {
+	if err := migrateDownTo(ctx, db, 5); err != nil {
 		t.Fatalf("0006 must roll back cleanly when no confirmed evidence exists: %v", err)
 	}
 	var exists bool
@@ -192,7 +192,7 @@ func TestMigration0006DownRefusesToDestroyConfirmedEvidence(t *testing.T) {
 		`UPDATE payment_operations SET confirmed_captured_amount=5000,confirmed_currency='EUR' WHERE organizer_id=$1`, org); err != nil {
 		t.Fatal(err)
 	}
-	err := MigrateDownTo(ctx, db, 5)
+	err := migrateDownTo(ctx, db, 5)
 	if err == nil {
 		t.Fatal("rolling back over confirmed provider evidence must be REFUSED; it silently destroys the record of money that left the account")
 	}

@@ -122,7 +122,7 @@ func TestUnwindFreesTheSourceOrderForBothAnExchangeAndARefund(t *testing.T) {
 		t.Fatalf("a refund answered %v, want ErrOrderNotRefundable", err)
 	}
 
-	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "target claim released by hand", false); err != nil {
+	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "target claim released by hand"); err != nil {
 		t.Fatalf("unwind: %v", err)
 	}
 
@@ -141,7 +141,7 @@ func TestUnwindFreesTheSourceOrderForBothAnExchangeAndARefund(t *testing.T) {
 	// order, because the corrected exchange above has now re-blocked this one — which is
 	// itself the correct behaviour and is why the two consequences cannot share a fixture.
 	c2, ex2 := seedWedged(t, db, ctx, "unwind-frees-refund")
-	if err := UnwindWedgedExchange(ctx, db, c2.OrganizerID, ex2.ID, "target claim expired", false); err != nil {
+	if err := UnwindWedgedExchange(ctx, db, c2.OrganizerID, ex2.ID, "target claim expired"); err != nil {
 		t.Fatalf("unwind: %v", err)
 	}
 	if _, err := BindOrderRefund(ctx, db, RefundRequest{
@@ -178,7 +178,7 @@ func TestBothWedgeShapesUnwind(t *testing.T) {
 			if tc.basis {
 				withBasis(t, db, ctx, c, ex, tc.delta)
 			}
-			if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "terminal target claim", false); err != nil {
+			if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "terminal target claim"); err != nil {
 				t.Fatalf("unwind: %v", err)
 			}
 			if n := exchangeRowCount(t, db, ctx, c.OrderID); n != 0 {
@@ -242,7 +242,7 @@ func TestUnwindRefusesABlankReasonBeforeItOpensATransaction(t *testing.T) {
 	_ = closed.Close()
 
 	for _, reason := range []string{"", "   ", "\t\n"} {
-		err := UnwindWedgedExchange(ctx, closed, c.OrganizerID, ex.ID, reason, false)
+		err := UnwindWedgedExchange(ctx, closed, c.OrganizerID, ex.ID, reason)
 		if err == nil {
 			t.Fatalf("a blank reason %q was accepted; it is the only part of the record a later "+
 				"reader cannot reconstruct", reason)
@@ -292,7 +292,7 @@ func TestTheEvidenceTableAlsoRefusesABlankReason(t *testing.T) {
 // the reason check cannot be what refused.
 func TestUnwindRefusesAnUnknownExchangeDistinguishably(t *testing.T) {
 	db, ctx := outboxDB(t)
-	err := UnwindWedgedExchange(ctx, db, uuid.New(), uuid.New(), "a perfectly good reason", false)
+	err := UnwindWedgedExchange(ctx, db, uuid.New(), uuid.New(), "a perfectly good reason")
 	if !errors.Is(err, ErrExchangeNotFound) {
 		t.Fatalf("err = %v, want ErrExchangeNotFound. Reporting anything else — 'money moved', "+
 			"say — sends an operator hunting for a charge that was never made", err)
@@ -320,7 +320,7 @@ func TestUnwindRefusesASettledExchangeAndItSurvives(t *testing.T) {
 		t.Fatalf("settle: %v", err)
 	}
 
-	err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "a perfectly good reason", false)
+	err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "a perfectly good reason")
 	if !errors.Is(err, ErrExchangeSettled) {
 		t.Fatalf("err = %v, want ErrExchangeSettled. A settled exchange is not wedged: its money "+
 			"moved and its replacement order exists, so unwinding it would delete the record of a "+
@@ -331,36 +331,6 @@ func TestUnwindRefusesASettledExchangeAndItSurvives(t *testing.T) {
 	}
 	if n := unwindRowCount(t, db, ctx, ex.ID); n != 0 {
 		t.Errorf("evidence rows = %d, want 0", n)
-	}
-}
-
-// Predicate 4: money-moved refuses and the row survives.
-//
-// Passes all three earlier predicates — good reason, existing exchange, unsettled — so the
-// only thing that can refuse it is the money guard. Delete that guard and this test fails.
-func TestUnwindRefusesWhenMoneyMovedAndTheRowSurvives(t *testing.T) {
-	db, ctx := outboxDB(t)
-	c, ex := seedWedged(t, db, ctx, "money-guard")
-	withBasis(t, db, ctx, c, ex, +1000)
-
-	err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "a perfectly good reason", true)
-	if !errors.Is(err, ErrExchangeMoneyMoved) {
-		t.Fatalf("err = %v, want ErrExchangeMoneyMoved", err)
-	}
-	if n := exchangeRowCount(t, db, ctx, c.OrderID); n != 1 {
-		t.Errorf("order_exchanges rows = %d, want 1 — deleting the binding of a charged buyer "+
-			"strands them worse than the wedge does", n)
-	}
-	if n := unwindRowCount(t, db, ctx, ex.ID); n != 0 {
-		t.Errorf("evidence rows = %d, want 0 — a refused unwind records nothing", n)
-	}
-	// And the order is still blocked in both directions, which is the state the refusal
-	// preserves rather than merely declines to change.
-	if _, err := BindOrderRefund(ctx, db, RefundRequest{
-		OrderID: c.OrderID, OrganizerID: c.OrganizerID, Quantity: 1,
-		IdempotencyKey: "refund-blocked", Actor: "a", Reason: "r",
-	}); !errors.Is(err, ErrOrderNotRefundable) {
-		t.Errorf("the refund path was freed by a REFUSED unwind: %v", err)
 	}
 }
 
@@ -375,7 +345,7 @@ func TestUnwindRecordsWhatItDestroyed(t *testing.T) {
 	c, ex := seedWedged(t, db, ctx, "evidence")
 	basis := withBasis(t, db, ctx, c, ex, -400)
 
-	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "  target claim released by an operator  ", false); err != nil {
+	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "  target claim released by an operator  "); err != nil {
 		t.Fatalf("unwind: %v", err)
 	}
 
@@ -681,7 +651,7 @@ func TestUnwindRefusesAnExchangeWhoseSettlementIsInFlight(t *testing.T) {
 		t.Fatalf("mark settling: %v", err)
 	}
 
-	err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "a perfectly good reason", false)
+	err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "a perfectly good reason")
 	if !errors.Is(err, ErrExchangeSettling) {
 		t.Fatalf("err = %v, want ErrExchangeSettling. This exchange has passed finalize and may "+
 			"be at the provider right now; deleting its binding would strand a charge with no "+
@@ -767,7 +737,7 @@ func TestSettlingAnUnwoundExchangeFailsLoudly(t *testing.T) {
 	c, ex := seedWedged(t, db, ctx, "settle-after-unwind")
 	withBasis(t, db, ctx, c, ex, +1000)
 
-	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "unwound mid-flight", false); err != nil {
+	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "unwound mid-flight"); err != nil {
 		t.Fatalf("unwind: %v", err)
 	}
 
@@ -833,7 +803,7 @@ func TestAStaleSettlingMarkerNoLongerVetoesTheUnwind(t *testing.T) {
 	}
 
 	// Fresh: refused, which is the guard doing its job.
-	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "a reason", false); !errors.Is(err, ErrExchangeSettling) {
+	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "a reason"); !errors.Is(err, ErrExchangeSettling) {
 		t.Fatalf("a FRESH marker answered %v, want ErrExchangeSettling — without this half the "+
 			"test below could pass against a guard that never refuses at all", err)
 	}
@@ -847,41 +817,13 @@ func TestAStaleSettlingMarkerNoLongerVetoesTheUnwind(t *testing.T) {
 
 	// Stale AND payments says no money moved: the unwind proceeds. If it did not, a failed
 	// settlement would strand the source order forever with no way out.
-	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "settlement failed hours ago", false); err != nil {
+	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "settlement failed hours ago"); err != nil {
 		t.Fatalf("a STALE marker still refused: %v. A settlement that failed definitively must "+
 			"not leave the source order permanently un-unwindable — that is the wedge this "+
 			"ticket exists to remove, reintroduced by its own guard", err)
 	}
 	if n := exchangeRowCount(t, db, ctx, c.OrderID); n != 0 {
 		t.Errorf("order_exchanges rows = %d, want 0", n)
-	}
-}
-
-// A stale marker does NOT weaken the money guard, which is the check that actually matters.
-//
-// The window only stops the marker from deciding; it never grants permission. An exchange
-// whose money moved is refused by payments' evidence however old its marker is — otherwise
-// "wait five minutes" would be a way to unwind a charged buyer.
-func TestAStaleSettlingMarkerStillRefusesWhenMoneyMoved(t *testing.T) {
-	db, ctx := outboxDB(t)
-	c, ex := seedWedged(t, db, ctx, "settling-stale-paid")
-	withBasis(t, db, ctx, c, ex, +1000)
-	if err := MarkExchangeSettling(ctx, db, c.OrganizerID, ex.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx,
-		`UPDATE order_exchanges SET settling_at=now()-$2::interval,settling_attempted_at=now()-$2::interval WHERE id=$1`,
-		ex.ID, (SettlingGraceWindow + time.Minute).String()); err != nil {
-		t.Fatal(err)
-	}
-
-	err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "a reason", true)
-	if !errors.Is(err, ErrExchangeMoneyMoved) {
-		t.Fatalf("err = %v, want ErrExchangeMoneyMoved. Ageing out of the settling window must "+
-			"not become a route to deleting a charged buyer's binding", err)
-	}
-	if n := exchangeRowCount(t, db, ctx, c.OrderID); n != 1 {
-		t.Errorf("order_exchanges rows = %d, want 1", n)
 	}
 }
 
@@ -895,7 +837,7 @@ func TestMarkingSettlingReportsAnExchangeThatWasUnwound(t *testing.T) {
 	db, ctx := outboxDB(t)
 	c, ex := seedWedged(t, db, ctx, "settling-vanished")
 
-	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "unwound first", false); err != nil {
+	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "unwound first"); err != nil {
 		t.Fatal(err)
 	}
 	err := MarkExchangeSettling(ctx, db, c.OrganizerID, ex.ID)
@@ -946,7 +888,7 @@ func TestTheFreshnessCheckAndTheDeleteUseTheSameClock(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "settlement failed", false)
+	err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "settlement failed")
 	if errors.Is(err, ErrExchangeUnwindConflict) {
 		t.Fatal("the unwind answered ErrExchangeUnwindConflict at the window boundary. The guard " +
 			"judged the marker stale and the DELETE judged it fresh, so the two are deciding on " +
@@ -977,7 +919,7 @@ func TestUnwindRefusesARetryLongAfterTheFirstAttempt(t *testing.T) {
 	if err := MarkExchangeSettling(ctx, db, c.OrganizerID, ex.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "a perfectly good reason", false); !errors.Is(err, ErrExchangeSettling) {
+	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "a perfectly good reason"); !errors.Is(err, ErrExchangeSettling) {
 		t.Errorf("err = %v, want ErrExchangeSettling: the retry may be at the provider", err)
 	}
 	if got := settlingMarker(t, db, ctx, ex.ID); !got.Equal(first) {
@@ -993,7 +935,7 @@ func TestUnwindRefusesAnAttemptThatAnOlderBinaryMarked(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `UPDATE order_exchanges SET settling_at=now() WHERE id=$1`, ex.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "a perfectly good reason", false); !errors.Is(err, ErrExchangeSettling) {
+	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "a perfectly good reason"); !errors.Is(err, ErrExchangeSettling) {
 		t.Errorf("err = %v, want ErrExchangeSettling", err)
 	}
 }
@@ -1017,7 +959,7 @@ func TestAnAttemptThatRacesTheUnwindKeepsTheExchange(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "a perfectly good reason", false) }()
+	go func() { done <- UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "a perfectly good reason") }()
 	for waiting := false; !waiting; time.Sleep(10 * time.Millisecond) {
 		if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))`, pid).Scan(&waiting); err != nil {
 			t.Fatal(err)

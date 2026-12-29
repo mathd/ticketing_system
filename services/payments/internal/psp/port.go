@@ -262,14 +262,12 @@ type StatusRequest struct {
 }
 
 // PSP is the provider-agnostic port. Every operation is wired by both implementations:
-// TKT-114/S2 added the compensation/status surface (Capture/Void/Refund/Status) to the
+// TKT-114/S2 added the compensation/status surface (Void/Refund/Status) to the
 // Stripe adapter, and the fake implements it too.
 type PSP interface {
 	// Authorize submits a charge. For the immediate-capture flow it authorizes and captures
 	// in one step, reflected in the Result (Authorized && Captured on success).
 	Authorize(ctx context.Context, req AuthorizeRequest) (Result, error)
-	// Capture captures a prior authorization. Wired by both the fake and the Stripe adapter (TKT-114/S2).
-	Capture(ctx context.Context, providerRef string, amount int64, currency string) (Result, error)
 	// Void cancels an uncaptured authorization. Wired by both the fake and the Stripe adapter (TKT-114/S2).
 	Void(ctx context.Context, providerRef, idempotencyKey string) (Result, error)
 	// Refund refunds a captured charge. Wired by both the fake and the Stripe adapter (TKT-114/S2).

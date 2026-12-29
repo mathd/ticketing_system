@@ -188,7 +188,7 @@ func (s *Service) Unwind(ctx context.Context, org, exchangeID uuid.UUID, reason 
 	default:
 		return w, evidence, fmt.Errorf("%w for %s", ErrMoneyIndeterminate, exchangeID)
 	}
-	if err := store.UnwindWedgedExchange(ctx, s.db, org, exchangeID, reason, false); err != nil {
+	if err := store.UnwindWedgedExchange(ctx, s.db, org, exchangeID, reason); err != nil {
 		return w, evidence, err
 	}
 	return w, evidence, s.releaseTarget(ctx, w)

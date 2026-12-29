@@ -104,6 +104,8 @@ concrete Stripe mappings. Constraints:
 (`services/payments/internal/psp`) normalizes every provider into one vocabulary:
 
 - **Operations:** `Authorize`, `Capture`, `Void`, `Refund`, `Status`.
+  *Amended (2026-12-29):* `Capture` is not on the port. Nothing outside the Stripe adapter called it, because `Authorize`
+  captures in the same call.
 - **Normalized outcomes:** `authorized`, `captured`, `declined`, `timeout` (a status-proven
   no-side-effect), and `unknown` (a transport failure whose side effect is genuinely undetermined).
   *Amended (TKT-114/S2):* two compensation outcomes added — `voided` (a successful void: the hold is

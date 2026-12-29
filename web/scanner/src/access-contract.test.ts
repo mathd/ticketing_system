@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import {
-  decodeAccessError,
   decodeReconcileResponse,
   decodeScanResponse,
 } from './access-contract'
@@ -39,13 +38,6 @@ describe('Access response contracts', () => {
     ['an error status passed off as a scan result', 500, { decision: 'rejected', reason: 'failed' }],
   ])('refuses %s', (_name, status, body) => {
     expect(() => decodeScanResponse(status, body)).toThrow()
-  })
-
-  it('requires the generated error body used by the pairing path', () => {
-    expect(decodeAccessError({ error: 'scanner device is not enrolled' })).toEqual({
-      error: 'scanner device is not enrolled',
-    })
-    expect(() => decodeAccessError({})).toThrow()
   })
 
   it('decodes reconciliation results for occurrences in the submitted queue', () => {

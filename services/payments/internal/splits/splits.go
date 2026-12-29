@@ -11,7 +11,6 @@ package splits
 import (
 	"errors"
 	"fmt"
-	"math"
 	"sort"
 
 	"github.com/google/uuid"
@@ -134,20 +133,4 @@ func Allocate(amount int64, shares []Share) ([]Part, error) {
 		parts[order[i]].Amount++
 	}
 	return parts, nil
-}
-
-// Sum adds the parts, refusing an overflow rather than wrapping. Callers use it
-// to check Allocate's contract at the boundary where the money is written.
-func Sum(parts []Part) (int64, error) {
-	var total int64
-	for _, p := range parts {
-		if p.Amount < 0 {
-			return 0, fmt.Errorf("%w: negative part %d", ErrMalformedSplit, p.Amount)
-		}
-		if total > math.MaxInt64-p.Amount {
-			return 0, fmt.Errorf("%w: parts overflow int64", ErrMalformedSplit)
-		}
-		total += p.Amount
-	}
-	return total, nil
 }

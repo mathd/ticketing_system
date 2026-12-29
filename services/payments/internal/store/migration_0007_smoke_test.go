@@ -78,7 +78,7 @@ func payments0007Version(t *testing.T, ctx context.Context, db *sql.DB) int64 {
 // own constraints each refuse with their exact name.
 func TestMigration0007PreservesLegsAndConstrainsMarkers(t *testing.T) {
 	db, ctx := migrationDB(t, migration0007Env)
-	if err := MigrateUpTo(ctx, db, 6); err != nil {
+	if err := migrateUpTo(ctx, db, 6); err != nil {
 		t.Fatalf("migrate to 0006: %v", err)
 	}
 	org := uuid.New()
@@ -142,7 +142,7 @@ func TestMigration0007DownRefusesOverMarkers(t *testing.T) {
 	if err := markLeg(ctx, db, org, "bound-leg", "re_failed"); err != nil {
 		t.Fatal(err)
 	}
-	err := MigrateDownTo(ctx, db, 6)
+	err := migrateDownTo(ctx, db, 6)
 	if err == nil || !strings.Contains(err.Error(), "cannot roll back 0007") {
 		t.Fatalf("0007 rolled back over an abandonment marker (err=%v)", err)
 	}
@@ -159,7 +159,7 @@ func TestMigration0007DownRefusesOverMarkers(t *testing.T) {
 		ALTER TABLE payment_refund_leg_abandonments ENABLE TRIGGER USER`); err != nil {
 		t.Fatal(err)
 	}
-	if err := MigrateDownTo(ctx, db, 6); err != nil {
+	if err := migrateDownTo(ctx, db, 6); err != nil {
 		t.Fatalf("0007 down with no markers: %v", err)
 	}
 	if v := payments0007Version(t, ctx, db); v != 6 {
@@ -220,7 +220,7 @@ func TestMigration0007DownLocksBeforeItChecksMarkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- MigrateDownTo(ctx, db, 6) }()
+	go func() { done <- migrateDownTo(ctx, db, 6) }()
 	waitForDownLock(t, ctx, db, done, "LOCK TABLE payment_operations, payment_refund_legs, payment_refund_leg_abandonments")
 	if err := writer.Commit(); err != nil {
 		t.Fatal(err)

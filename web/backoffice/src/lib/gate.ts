@@ -10,8 +10,6 @@ import { canAccessRoute, isAnonymousRoute } from './authorization';
 export const BASE = '/admin';
 
 export const LOGIN_PATH = `${BASE}/login`;
-export const LOGOUT_PATH = `${BASE}/logout`;
-export const HEALTHZ_PATH = `${BASE}/healthz`;
 
 /**
  * Is this path reachable without a session?

@@ -1334,12 +1334,6 @@ type reservation struct {
 	FeeSnapshot []byte
 }
 
-func (s *Server) load(ctx context.Context, id uuid.UUID) (reservation, error) {
-	var x reservation
-	err := s.db.QueryRowContext(ctx, `SELECT id,organizer_id,hold_id,buyer_id,slot_id,ticket_type_id,quantity,total_amount,face_value_amount,currency,status,fee_resolution_snapshot FROM reservations WHERE id=$1`, id).Scan(&x.ID, &x.OrganizerID, &x.HoldID, &x.BuyerID, &x.SlotID, &x.TicketTypeID, &x.Quantity, &x.Amount, &x.FaceValue, &x.Currency, &x.Status, &x.FeeSnapshot)
-	return x, err
-}
-
 type scopedReservation struct {
 	reservation
 	ChannelCode string

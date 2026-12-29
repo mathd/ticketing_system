@@ -56,7 +56,7 @@ distributed transaction.
    pool is provisioned from the **existing catalog schema-4 seated publication** — no event
    schema bump, no access-service change. Its `capacity` is the venue GA snapshot used as a
    **coarse ceiling**; the tight per-seat oversell boundary is the unique index plus
-   `PinSeat` existence-validation.
+   `PinSeats` existence-validation.
 
 3. **Pin coordination = hold-then-pin + a replay-re-pin invariant.** After the hold
    commits, the caller batch-pins the seats. **A success response is returned only after

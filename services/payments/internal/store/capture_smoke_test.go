@@ -323,7 +323,7 @@ func TestARepeatedChargeFillsAnOldRow(t *testing.T) {
 // bind commits while the Down waits, because only the plan can settle the operation. A resolved one is free.
 func TestMigration0009(t *testing.T) {
 	db, ctx := migrationDB(t, migration0008Env)
-	if err := MigrateUpTo(ctx, db, 8); err != nil {
+	if err := migrateUpTo(ctx, db, 8); err != nil {
 		t.Fatal(err)
 	}
 	org := uuid.New()
@@ -345,7 +345,7 @@ func TestMigration0009(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- MigrateDownTo(ctx, db, 8) }()
+	go func() { done <- migrateDownTo(ctx, db, 8) }()
 	waitForDownLock(t, ctx, db, done, "LOCK TABLE payment_operations IN ACCESS EXCLUSIVE MODE")
 	if err := writer.Commit(); err != nil {
 		t.Fatal(err)
@@ -362,7 +362,7 @@ func TestMigration0009(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `UPDATE payment_operations SET status='captured' WHERE idempotency_key='open'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := MigrateDownTo(ctx, db, 8); err != nil {
+	if err := migrateDownTo(ctx, db, 8); err != nil {
 		t.Fatalf("Down with only a resolved plan: %v", err)
 	}
 }

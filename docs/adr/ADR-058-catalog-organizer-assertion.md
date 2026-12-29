@@ -132,8 +132,8 @@ the narrowest.
 
 Verified before removing it: this route has exactly **one** caller repo-wide, the back office
 (`web/backoffice/src/lib/catalog.ts`). No Go service reads it, so nothing lost a capability it was
-using. The sibling `/internal/channels/{id}` is untouched and still takes the internal token alone —
-it names a specific row rather than enumerating a tenant's configuration. If a service ever needs the
+using. The sibling `/internal/channels/{id}` kept the internal token alone until 2026-12-29, when it was
+deleted because nothing called it. If a service ever needs the
 list, it needs an organizer-bound credential of its own (ADR-056's shape), not a query parameter
 restored.
 

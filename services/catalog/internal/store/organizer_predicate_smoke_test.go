@@ -535,7 +535,7 @@ func TestSeasonAttachIsScopedToTheOwningOrganizer(t *testing.T) {
 // Note this one is NOT the ADR-029 family-lock shape: publish flips one specific
 // draft row by id and resolves no "current version", so it takes the predicate
 // on its conditional UPDATE and on the canonical re-read. The family advisory
-// lock governs EditSeatMap/PinSeat, which resolve the family's current published
+// lock governs EditSeatMap/PinSeats, which resolve the family's current published
 // version and were already organizer-scoped.
 func TestPublishSeatMapIsScopedToTheOwningOrganizer(t *testing.T) {
 	ctx, db, st := seasonSmokeStore(t)

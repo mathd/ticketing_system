@@ -176,7 +176,7 @@ func (c *Consumer) provisionInput(ctx context.Context, e publication) (provision
 		// Seated fork (TKT-103): a slot claimed seat-by-seat (TKT-80). This provisions
 		// a SEATED pool — distinct from a GA quantity pool — with the catalog seat map,
 		// its ordering projection when usable, and a coarse capacity ceiling. The tight
-		// per-seat oversell boundary is the claim_seats unique index + PinSeat existence
+		// per-seat oversell boundary is the claim_seats unique index + PinSeats existence
 		// validation, not this capacity (ADR-031).
 		if e.Data.PerformanceID == uuid.Nil || e.Data.OrganizerID == uuid.Nil {
 			return provisionInput{}, fmt.Errorf("schema-4 seated publication is missing required identifiers")

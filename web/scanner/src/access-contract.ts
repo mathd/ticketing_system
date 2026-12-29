@@ -7,7 +7,6 @@ export type ScanResponse =
   | components['schemas']['ScanRejected']
 export type ReconcileResponse = components['schemas']['ReconcileResponse']
 type ReconcileResult = components['schemas']['ReconcileResult']
-type AccessError = components['schemas']['Error']
 
 const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})[tT](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[zZ]|[+-](\d{2}):(\d{2}))$/
 
@@ -58,11 +57,6 @@ function optionalBoolean(value: unknown, name: string): boolean | undefined {
 
 function optionalDateTime(value: unknown, name: string): string | undefined {
   return value === undefined ? undefined : dateTime(value, name)
-}
-
-export function decodeAccessError(value: unknown): AccessError {
-  const body = object(value, 'access error')
-  return { error: string(body.error, 'error') }
 }
 
 export function decodeScanResponse(status: number, value: unknown): ScanResponse {

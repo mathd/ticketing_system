@@ -71,7 +71,7 @@ func TestEditSeatMapPreservesPinnedSeats(t *testing.T) {
 
 	// A confirmed/sold record references Orchestra/A/1 and Orchestra/A/2.
 	for _, id := range []string{"Orchestra/A/1", "Orchestra/A/2"} {
-		if err := st.PinSeat(ctx, PinSeatInput{OrganizerID: seatMapOrg, SeatMapID: v2.ID, SeatIdentity: id, PinnedBy: "sale:test-order"}); err != nil {
+		if err := st.PinSeats(ctx, BatchPinInput{OrganizerID: seatMapOrg, SeatMapID: v2.ID, SeatIdentities: []string{id}, PinnedBy: "sale:test-order"}); err != nil {
 			t.Fatalf("pin %s: %v", id, err)
 		}
 	}
@@ -178,7 +178,7 @@ func TestEditSeatMapEmptyAnswersBeforeResolvingTheMap(t *testing.T) {
 func TestEditSeatMapEmptyWithPinsGetsSeatlessRefusal(t *testing.T) {
 	ctx, db, st, _ := seatMapSmokeStore(t)
 	m := seedPublishedMap(ctx, t, st, "Pinned empty") // Orchestra/A/1
-	if err := st.PinSeat(ctx, PinSeatInput{OrganizerID: seatMapOrg, SeatMapID: m.ID, SeatIdentity: "Orchestra/A/1", PinnedBy: "hold:empty"}); err != nil {
+	if err := st.PinSeats(ctx, BatchPinInput{OrganizerID: seatMapOrg, SeatMapID: m.ID, SeatIdentities: []string{"Orchestra/A/1"}, PinnedBy: "hold:empty"}); err != nil {
 		t.Fatal(err)
 	}
 	versions := familyVersionCount(ctx, t, db, m.ID)
@@ -288,26 +288,26 @@ func TestEditSeatMapVersionBumpAndImmutability(t *testing.T) {
 	}
 }
 
-// TestPinSeatRejectsUnknownIdentity (COS-5 seam): PinSeat is the write path
+// TestPinSeatsRejectsUnknownIdentity (COS-5 seam): PinSeats is the write path
 // TKT-80 will call; it validates the identity exists in the current published
-// version, is idempotent on (family, identity, pinned_by), and UnpinSeat clears.
-func TestPinSeatRejectsUnknownIdentity(t *testing.T) {
+// version, is idempotent on (family, identity, pinned_by), and UnpinSeats clears.
+func TestPinSeatsRejectsUnknownIdentity(t *testing.T) {
 	ctx, _, st, _ := seatMapSmokeStore(t)
 	m := seedPublishedMap(ctx, t, st, "Pin-seam") // Orchestra/A/1
 
-	if err := st.PinSeat(ctx, PinSeatInput{OrganizerID: seatMapOrg, SeatMapID: m.ID, SeatIdentity: "Orchestra/A/1", PinnedBy: "hold:h1"}); err != nil {
+	if err := st.PinSeats(ctx, BatchPinInput{OrganizerID: seatMapOrg, SeatMapID: m.ID, SeatIdentities: []string{"Orchestra/A/1"}, PinnedBy: "hold:h1"}); err != nil {
 		t.Fatalf("pin known identity: %v", err)
 	}
 	// Idempotent on the same (identity, pinned_by).
-	if err := st.PinSeat(ctx, PinSeatInput{OrganizerID: seatMapOrg, SeatMapID: m.ID, SeatIdentity: "Orchestra/A/1", PinnedBy: "hold:h1"}); err != nil {
+	if err := st.PinSeats(ctx, BatchPinInput{OrganizerID: seatMapOrg, SeatMapID: m.ID, SeatIdentities: []string{"Orchestra/A/1"}, PinnedBy: "hold:h1"}); err != nil {
 		t.Fatalf("idempotent re-pin: %v", err)
 	}
 	// Unknown identity -> ErrSeatIdentityNotFound.
-	if err := st.PinSeat(ctx, PinSeatInput{OrganizerID: seatMapOrg, SeatMapID: m.ID, SeatIdentity: "Nowhere/Z/9", PinnedBy: "hold:h2"}); !errors.Is(err, ErrSeatIdentityNotFound) {
+	if err := st.PinSeats(ctx, BatchPinInput{OrganizerID: seatMapOrg, SeatMapID: m.ID, SeatIdentities: []string{"Nowhere/Z/9"}, PinnedBy: "hold:h2"}); !errors.Is(err, ErrSeatIdentityNotFound) {
 		t.Fatalf("pin unknown identity err = %v, want ErrSeatIdentityNotFound", err)
 	}
 	// Unpin clears it, so an edit dropping that seat now succeeds.
-	if err := st.UnpinSeat(ctx, PinSeatInput{OrganizerID: seatMapOrg, SeatMapID: m.ID, SeatIdentity: "Orchestra/A/1", PinnedBy: "hold:h1"}); err != nil {
+	if err := st.UnpinSeats(ctx, BatchPinInput{OrganizerID: seatMapOrg, SeatMapID: m.ID, SeatIdentities: []string{"Orchestra/A/1"}, PinnedBy: "hold:h1"}); err != nil {
 		t.Fatalf("unpin: %v", err)
 	}
 	if _, _, err := st.EditSeatMap(ctx, EditSeatMapInput{OrganizerID: seatMapOrg, SeatMapID: m.ID,
@@ -317,7 +317,7 @@ func TestPinSeatRejectsUnknownIdentity(t *testing.T) {
 }
 
 // TestEditSeatMapDoesNotRacePin (COS-4): the edit-vs-sale race. An edit that
-// would DROP a seat runs concurrently with a PinSeat referencing that seat.
+// would DROP a seat runs concurrently with a PinSeats referencing that seat.
 // Both take the family's current-published row FOR UPDATE, so they serialize:
 // whichever wins the lock, the loser sees the winner's committed result. The
 // invariant the loop asserts: NEVER does a pin end up recorded for an identity
@@ -376,7 +376,7 @@ func TestEditSeatMapDoesNotRacePin(t *testing.T) {
 		// A sale pins Orchestra/A/1.
 		go func() {
 			defer wg.Done()
-			pinErr = st.PinSeat(ctx, PinSeatInput{OrganizerID: seatMapOrg, SeatMapID: m.ID, SeatIdentity: "Orchestra/A/1", PinnedBy: "sale:race"})
+			pinErr = st.PinSeats(ctx, BatchPinInput{OrganizerID: seatMapOrg, SeatMapID: m.ID, SeatIdentities: []string{"Orchestra/A/1"}, PinnedBy: "sale:race"})
 		}()
 		wg.Wait()
 
@@ -479,12 +479,12 @@ func TestPinSeatSerializesBehindEditThatDroppedSeat(t *testing.T) {
 	}
 	// A pin request referencing the dropped seat — using the OLD version id — must
 	// resolve the family's CURRENT version (v2, which lacks it) and reject.
-	if err := st.PinSeat(ctx, PinSeatInput{OrganizerID: seatMapOrg, SeatMapID: m.ID, SeatIdentity: "Orchestra/A/1", PinnedBy: "sale:stale"}); !errors.Is(err, ErrSeatIdentityNotFound) {
+	if err := st.PinSeats(ctx, BatchPinInput{OrganizerID: seatMapOrg, SeatMapID: m.ID, SeatIdentities: []string{"Orchestra/A/1"}, PinnedBy: "sale:stale"}); !errors.Is(err, ErrSeatIdentityNotFound) {
 		t.Fatalf("pin of a dropped seat (via old version id) err = %v, want ErrSeatIdentityNotFound", err)
 	}
 	// And a pin referencing a seat that DOES exist in the current version, via the
 	// old version id, still succeeds (the family resolves forward to v2).
-	if err := st.PinSeat(ctx, PinSeatInput{OrganizerID: seatMapOrg, SeatMapID: m.ID, SeatIdentity: "Orchestra/A/99", PinnedBy: "sale:current"}); err != nil {
+	if err := st.PinSeats(ctx, BatchPinInput{OrganizerID: seatMapOrg, SeatMapID: m.ID, SeatIdentities: []string{"Orchestra/A/99"}, PinnedBy: "sale:current"}); err != nil {
 		t.Fatalf("pin of a current seat via old version id: %v", err)
 	}
 	assertNoOrphanPins(ctx, t, st, v2.ID, -1)

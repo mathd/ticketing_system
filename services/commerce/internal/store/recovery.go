@@ -775,14 +775,3 @@ type EligibleUnparkedRecoveryBacklog struct {
 	Count            int64
 	OldestAgeSeconds int64
 }
-
-// ReadEligibleUnparkedRecoveryBacklog reports the eligible-unparked population alone. The gauge
-// does not call it: the gauge reads ReadRecoveryBacklog, which runs the same aggregate constant
-// inside its one statement. This read exists so the population can be read by itself.
-func ReadEligibleUnparkedRecoveryBacklog(ctx context.Context, db *sql.DB) (EligibleUnparkedRecoveryBacklog, error) {
-	var e EligibleUnparkedRecoveryBacklog
-	if err := db.QueryRowContext(ctx, eligibleUnparkedRecoveryBacklogSQL).Scan(&e.Count, &e.OldestAgeSeconds); err != nil {
-		return EligibleUnparkedRecoveryBacklog{}, fmt.Errorf("read eligible unparked recovery backlog: %w", err)
-	}
-	return e, nil
-}

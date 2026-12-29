@@ -233,13 +233,3 @@ func TestAllocateRefusesMalformedSets(t *testing.T) {
 		})
 	}
 }
-
-func TestSumRefusesOverflow(t *testing.T) {
-	if _, err := Sum([]Part{{Amount: math.MaxInt64}, {Amount: 1}}); !errors.Is(err, ErrMalformedSplit) {
-		t.Error("Sum must refuse to wrap")
-	}
-	got, err := Sum([]Part{{Amount: 3}, {Amount: 4}})
-	if err != nil || got != 7 {
-		t.Errorf("Sum = %d, %v", got, err)
-	}
-}

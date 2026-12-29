@@ -38,7 +38,7 @@ func TestAdvanceExchangeChargeStartsOneAttemptForOneRefusal(t *testing.T) {
 	if got, err := AdvanceExchangeCharge(ctx, db, uuid.New(), ex.ID, 2); !errors.Is(err, ErrExchangeUnwound) {
 		t.Errorf("another organizer = %d, %v, want ErrExchangeUnwound", got, err)
 	}
-	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "closed", false); err != nil {
+	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "closed"); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := AdvanceExchangeCharge(ctx, db, c.OrganizerID, ex.ID, 2); !errors.Is(err, ErrExchangeUnwound) {
@@ -54,7 +54,7 @@ func TestAnUnwoundExchangeIsNotBoundAgain(t *testing.T) {
 	if ExchangeID(c.OrganizerID, request.IdempotencyKey) != ex.ID {
 		t.Fatal("the request does not name the seeded exchange, so this test proves nothing")
 	}
-	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "closed", false); err != nil {
+	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "closed"); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, err := LookupExchangeFor(ctx, db, request); found || !errors.Is(err, ErrExchangeUnwound) {
@@ -111,7 +111,7 @@ func TestTheChargeAttemptRollbackStopsWhileAnAttemptExists(t *testing.T) {
 		t.Fatal(err)
 	}
 	refuse("an exchange with a second attempt")
-	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "closed", false); err != nil {
+	if err := UnwindWedgedExchange(ctx, db, c.OrganizerID, ex.ID, "closed"); err != nil {
 		t.Fatal(err)
 	}
 	refuse("the record of an unwind with a second attempt")

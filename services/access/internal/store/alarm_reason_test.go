@@ -54,7 +54,7 @@ func TestAlarmReasonVocabulary(t *testing.T) {
 		AlarmReasonVerificationUnclassified,
 		AlarmReasonLegacyQuarantine,
 	}
-	if got := alarmReasonVocabulary(); !sameAlarmReasons(got, want) {
+	if got := alarmReasons; !sameAlarmReasons(got, want) {
 		t.Fatalf("alarm reason vocabulary = %v, want %v", got, want)
 	}
 }
@@ -74,4 +74,23 @@ func TestVerifierErrorKeepsOriginalText(t *testing.T) {
 	if !errors.Is(err, err.err) {
 		t.Fatal("verifierError does not unwrap its diagnostic")
 	}
+}
+
+func sameAlarmReasons(a, b []AlarmReason) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := make(map[AlarmReason]int, len(a))
+	for _, reason := range a {
+		seen[reason]++
+	}
+	for _, reason := range b {
+		seen[reason]--
+	}
+	for _, count := range seen {
+		if count != 0 {
+			return false
+		}
+	}
+	return true
 }

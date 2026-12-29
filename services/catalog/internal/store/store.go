@@ -77,7 +77,7 @@ var (
 	// nobody remembers. Answering nil there is not idempotency, it is a wrong answer
 	// that looks like the right one.
 	ErrSeatMapFamilyNotFound = errors.New("seat map family not found for this organizer")
-	// ErrSeatIdentityNotFound reports a PinSeat against an identity absent from
+	// ErrSeatIdentityNotFound reports a PinSeats against an identity absent from
 	// the family's current published version (TKT-104). Symmetric with the edit
 	// rejection: an edit cannot drop a pinned seat, and a pin cannot reference a
 	// seat the current version does not contain — together they close the
@@ -431,22 +431,12 @@ type EditSeatInput struct {
 	Position int32
 }
 
-// PinSeatInput records (or clears) that a seat identity is referenced by a
-// sale/hold (TKT-104). SeatMapID is any version of the family; the pin is
-// version-independent (keyed on the family). PinnedBy is a free-form reference
-// ("sale:<order_id>", "hold:<hold_id>") that TKT-80 fills in — it is part of the
-// idempotency key so distinct references to the same seat are distinct pins.
-type PinSeatInput struct {
-	OrganizerID  uuid.UUID
-	SeatMapID    uuid.UUID
-	SeatIdentity string
-	PinnedBy     string
-}
-
 // BatchPinInput pins (or clears) a whole seat set under one family advisory lock, all
 // or nothing (TKT-80). A seat-set hold in inventory maps to one BatchPin: either every
 // seat pins or the batch fails (ErrSeatIdentityNotFound) and none do — matching the
-// inventory hold's atomicity so a live claim never has a partially-pinned set.
+// inventory hold's atomicity so a live claim never has a partially-pinned set. SeatMapID is any
+// version of the family; the pin is keyed on the family. PinnedBy is a free-form reference
+// ("hold:<hold_id>") and part of the idempotency key, so two references to one seat are two pins.
 type BatchPinInput struct {
 	OrganizerID    uuid.UUID
 	SeatMapID      uuid.UUID

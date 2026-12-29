@@ -5,9 +5,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
-
 	"ticketing/services/catalog/internal/store"
 )
 
@@ -80,25 +77,25 @@ func (s *Server) CreateChannel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, channelResponse(c))
 }
 
-// The operator reads — hand-mounted on /internal/, not declared in the contract.
+// The operator read — hand-mounted on /internal/, not declared in the contract.
 //
 // This is forced, not preferred, and the constraint is worth stating because the
 // obvious design does not compile against it. Catalog's contract holds a derived
 // invariant (TKT-191, write_credential_test.go): every UNSAFE operation requires
 // CatalogStaffWriteCredential and every SAFE one opts out with `security: []`.
 // The credential is a *write* credential, so "a staff-authenticated GET" is not
-// expressible in this document at all — declaring these reads with `security:`
-// fails that test, and declaring them public would publish the disabled-channel
+// expressible in this document at all — declaring this read with `security:`
+// fails that test, and declaring it public would publish the disabled-channel
 // list.
 //
-// So they follow catalog's other hand-mounted guarded reads (getTicketType,
+// So it follows catalog's other hand-mounted guarded reads (getTicketType,
 // getPublishedPerformance, getPoolOfferState): hand-mounted, undeclared,
 // 401 on refusal, behind guardInternalSurface. Catalog declares some internal
 // operations and hand-mounts others; TKT-143 moves 3 declared to 6, against 7
 // that stay hand-mounted. It does not unify the convention and must not claim to.
 //
 // The cost, stated: no generated types and no ADR-028 response validation on
-// these two, and the back office (TKT-236) must reach them through the same
+// it, and the back office (TKT-236) must reach it through the same
 // path catalog's other internal reads use rather than through the gateway,
 // which denies /api/catalog/internal/ at the edge.
 
@@ -152,24 +149,6 @@ func (s *Server) listChannels(w http.ResponseWriter, r *http.Request) {
 	// Carries disabled channels — organizer configuration, never shared-cacheable.
 	w.Header().Set("Cache-Control", cacheControlNever)
 	writeJSON(w, http.StatusOK, out)
-}
-
-func (s *Server) getChannel(w http.ResponseWriter, r *http.Request) {
-	if !s.internalAuthorized(w, r) {
-		return
-	}
-	id, err := uuid.Parse(chi.URLParam(r, "id"))
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, Error{Error: "invalid channel id"})
-		return
-	}
-	c, err := s.channels.GetChannel(r.Context(), id)
-	if err != nil {
-		s.writeStoreError(w, r, err)
-		return
-	}
-	w.Header().Set("Cache-Control", cacheControlNever)
-	writeJSON(w, http.StatusOK, channelResponse(c))
 }
 
 func (s *Server) UpdateChannel(w http.ResponseWriter, r *http.Request, channelId ChannelId) {

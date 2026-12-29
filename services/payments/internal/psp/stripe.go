@@ -358,7 +358,7 @@ func (s *Stripe) Authorize(ctx context.Context, req AuthorizeRequest) (Result, e
 	case "requires_capture":
 		// Authorized — now capture it (immediate-capture charge flow). Reuse a derived
 		// idempotency key so a retry of the whole Authorize is safe.
-		return s.Capture(ctx, pi.ID, req.Amount, req.Currency)
+		return s.capture(ctx, pi.ID, req.Amount, req.Currency)
 	case "succeeded":
 		// Already captured (some flows capture on confirm) — done.
 		return Result{Outcome: Captured, Captured: true, Authorized: true, ProviderRef: pi.ID, ProviderChargeRef: pi.LatestCharge, Confirmed: pi.confirmedCapture()}, nil
@@ -368,12 +368,12 @@ func (s *Stripe) Authorize(ctx context.Context, req AuthorizeRequest) (Result, e
 	}
 }
 
-// Capture captures a prior authorization -> Captured. Any capture-stage failure — even a
+// capture captures a prior authorization -> Captured. Any capture-stage failure — even a
 // card_error — is Unknown with the ProviderRef PRESERVED, never terminal Declined: the
 // PaymentIntent already exists holding the customer's funds, so "no side effect" would be
 // a lie and dropping the pi_ identity would strand the hold with no way to void it
 // (ai-review A1). The unresolved operation stays recoverable via Status.
-func (s *Stripe) Capture(ctx context.Context, providerRef string, amount int64, currency string) (Result, error) {
+func (s *Stripe) capture(ctx context.Context, providerRef string, amount int64, currency string) (Result, error) {
 	form := url.Values{}
 	if amount > 0 {
 		form.Set("amount_to_capture", strconv.FormatInt(amount, 10))

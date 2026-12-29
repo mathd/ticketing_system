@@ -185,6 +185,16 @@ func expectClaimed(t *testing.T, claimed []uuid.UUID, id uuid.UUID, eligible boo
 	}
 }
 
+// eligibleBacklog is the eligible-unparked part of the backlog that the gauge reads.
+func eligibleBacklog(t *testing.T, ctx context.Context, db *sql.DB) EligibleUnparkedRecoveryBacklog {
+	t.Helper()
+	b, err := ReadRecoveryBacklog(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.EligibleUnparked
+}
+
 // promoteRow changes one field of an excluded row to its allowed value. The eligible count must
 // then be two. The field is restored, and the count must return to one. If the seed is missing,
 // the count stays at one, so the promotion fails.
@@ -193,20 +203,14 @@ func promoteRow(t *testing.T, ctx context.Context, db *sql.DB, name string, id u
 	if _, err := db.ExecContext(ctx, set, id, allowed); err != nil {
 		t.Fatal(err)
 	}
-	promoted, err := ReadEligibleUnparkedRecoveryBacklog(ctx, db)
-	if err != nil {
-		t.Fatal(err)
-	}
+	promoted := eligibleBacklog(t, ctx, db)
 	if promoted.Count != 2 {
 		t.Errorf("%s made eligible: count = %d, want 2", name, promoted.Count)
 	}
 	if _, err := db.ExecContext(ctx, set, id, excluded); err != nil {
 		t.Fatal(err)
 	}
-	restored, err := ReadEligibleUnparkedRecoveryBacklog(ctx, db)
-	if err != nil {
-		t.Fatal(err)
-	}
+	restored := eligibleBacklog(t, ctx, db)
 	if restored.Count != 1 {
 		t.Errorf("after restoring %s: count = %d, want 1", name, restored.Count)
 	}
@@ -271,32 +275,21 @@ func TestEligibleUnparkedBacklogSixRowBaseline(t *testing.T) {
 	requireStored(t, ctx, db, "outside-status seed",
 		`SELECT status = 'completed' FROM orders WHERE id=$1`, outsideID)
 
-	standalone, err := ReadEligibleUnparkedRecoveryBacklog(ctx, db)
-	if err != nil {
-		t.Fatal(err)
-	}
 	combined, err := ReadRecoveryBacklog(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Read after both reads, so the upper bound covers the time they took.
+	// Read after the backlog, so the upper bound covers the time it took.
 	after := dbNow(t, ctx, db)
 
-	if standalone.Count != 1 {
-		t.Errorf("standalone eligible count = %d, want 1", standalone.Count)
-	}
 	// The age is measured from recovery_next_attempt_at, one hour back. From updated_at it would be
 	// ten minutes, and from created_at two hours. Neither is inside the bounds.
 	lo, hi := ageBounds(time.Hour, before, after)
-	if standalone.OldestAgeSeconds < lo || standalone.OldestAgeSeconds > hi {
-		t.Errorf("standalone oldest age = %ds, want within [%d, %d] (from recovery_next_attempt_at)",
-			standalone.OldestAgeSeconds, lo, hi)
-	}
 	if combined.EligibleUnparked.Count != 1 {
 		t.Errorf("combined EligibleUnparked.Count = %d, want 1", combined.EligibleUnparked.Count)
 	}
 	if combined.EligibleUnparked.OldestAgeSeconds < lo || combined.EligibleUnparked.OldestAgeSeconds > hi {
-		t.Errorf("combined EligibleUnparked.OldestAgeSeconds = %ds, want within [%d, %d]",
+		t.Errorf("combined EligibleUnparked.OldestAgeSeconds = %ds, want within [%d, %d] (from recovery_next_attempt_at)",
 			combined.EligibleUnparked.OldestAgeSeconds, lo, hi)
 	}
 	// The parked population must not change. It holds the one parked seed and nothing else.
@@ -313,8 +306,8 @@ func TestEligibleUnparkedBacklogSixRowBaseline(t *testing.T) {
 	// The real claim selects exactly the eligible row, and its size matches the count.
 	claimed := claimInRolledBackTx(t, ctx, db)
 	expectClaimed(t, claimed, eligibleID, true)
-	if int64(len(claimed)) != standalone.Count {
-		t.Errorf("the count (%d) and the claim (%d) disagree on the population's size", standalone.Count, len(claimed))
+	if int64(len(claimed)) != combined.EligibleUnparked.Count {
+		t.Errorf("the count (%d) and the claim (%d) disagree on the population's size", combined.EligibleUnparked.Count, len(claimed))
 	}
 
 	// One promotion per excluded seed. Each one changes only the field that blocks its row.
@@ -343,10 +336,7 @@ func TestEligibleUnparkedAgeIsTheOldestEligibleRow(t *testing.T) {
 	requireDeadlineBelow(t, ctx, 24*time.Hour)
 	db := migratedDB(t, ctx)
 
-	empty, err := ReadEligibleUnparkedRecoveryBacklog(ctx, db)
-	if err != nil {
-		t.Fatal(err)
-	}
+	empty := eligibleBacklog(t, ctx, db)
 	if empty != (EligibleUnparkedRecoveryBacklog{}) {
 		t.Errorf("empty population reads %+v, want zero", empty)
 	}
@@ -369,10 +359,7 @@ func TestEligibleUnparkedAgeIsTheOldestEligibleRow(t *testing.T) {
 	requireStored(t, ctx, db, "live-lease seed",
 		`SELECT recovery_lease_until > now() FROM orders WHERE id=$1`, lockedID)
 
-	got, err := ReadEligibleUnparkedRecoveryBacklog(ctx, db)
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := eligibleBacklog(t, ctx, db)
 	after := dbNow(t, ctx, db)
 
 	if got.Count != 2 {
@@ -390,10 +377,7 @@ func TestEligibleUnparkedAgeIsTheOldestEligibleRow(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `UPDATE orders SET recovery_lease_until=NULL WHERE id=$1`, lockedID); err != nil {
 		t.Fatal(err)
 	}
-	unlocked, err := ReadEligibleUnparkedRecoveryBacklog(ctx, db)
-	if err != nil {
-		t.Fatal(err)
-	}
+	unlocked := eligibleBacklog(t, ctx, db)
 	afterUnlock := dbNow(t, ctx, db)
 	if unlocked.Count != 3 {
 		t.Errorf("after the lease is cleared: eligible count = %d, want 3", unlocked.Count)
@@ -476,10 +460,7 @@ func TestEligibleUnparkedMembershipByInputClass(t *testing.T) {
 			c.change(&r, now)
 			id := insertEligibleRow(t, ctx, db, r)
 
-			got, err := ReadEligibleUnparkedRecoveryBacklog(ctx, db)
-			if err != nil {
-				t.Fatal(err)
-			}
+			got := eligibleBacklog(t, ctx, db)
 			want := int64(0)
 			if c.eligible {
 				want = 1

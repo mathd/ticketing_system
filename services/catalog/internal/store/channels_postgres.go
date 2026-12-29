@@ -38,11 +38,6 @@ FROM channels
 WHERE organizer_id = $1
 ORDER BY code`
 
-const getChannelQuery = `
-SELECT ` + channelColumns + `
-FROM channels
-WHERE id = $1`
-
 // lockChannelForUpdateQuery reads the caller's channel under a row lock. The
 // organizer predicate is in the locking read itself, so another organizer's
 // row is never locked, never compared and never described (TKT-251: scoping a
@@ -162,19 +157,6 @@ RETURNING `+channelColumns,
 		return Channel{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return Channel{}, err
-	}
-	return c, nil
-}
-
-// GetChannel returns one channel, enabled or not.
-func (p *Postgres) GetChannel(ctx context.Context, id uuid.UUID) (Channel, error) {
-	var c Channel
-	err := scanChannel(p.db.QueryRowContext(ctx, getChannelQuery, id), &c)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Channel{}, ErrNotFound
-	}
-	if err != nil {
 		return Channel{}, err
 	}
 	return c, nil

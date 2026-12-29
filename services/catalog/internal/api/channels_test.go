@@ -22,11 +22,11 @@ import (
 // router, the request validator and the ADR-028 response validator, and so the
 // 2xx coverage gate sees it. A direct handler call would satisfy neither.
 
-// operatorGet reaches the hand-mounted /internal/ operator reads.
+// operatorGet reads a hand-mounted /internal/ route with the shared internal token.
 //
 // Not env.do with a staff credential: catalog's contract cannot express a
 // staff-authenticated GET (TKT-191's invariant — safe operations must opt out of
-// the write credential), so the operator reads live on /internal/ behind
+// the write credential), so the operator read lives on /internal/ behind
 // X-Internal-Token, like catalog's other guarded reads. newEnv configures the
 // token as "test-internal-token".
 func operatorGet(e *env, path string) *httptest.ResponseRecorder {
@@ -38,8 +38,7 @@ func operatorGet(e *env, path string) *httptest.ResponseRecorder {
 // (TKT-245): the staff-write credential plus an assertion naming the organizer.
 //
 // The organizer is no longer a query parameter, so this helper is the only way
-// the list can be reached for a given tenant — which is the point. `/internal/
-// channels/{id}` is unaffected and still takes the internal token.
+// the list can be reached for a given tenant — which is the point.
 func operatorListChannels(e *env, organizerID uuid.UUID) *httptest.ResponseRecorder {
 	e.t.Helper()
 	return e.doWithHeaders(http.MethodGet, "/internal/channels", nil, map[string]string{
@@ -204,15 +203,7 @@ func TestUpdateChannelRefusesToRenameTheCode(t *testing.T) {
 	}
 
 	// And the stored row is untouched.
-	rec = operatorGet(e, "/internal/channels/"+created.Id.String())
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET after refused rename = %d: %s", rec.Code, rec.Body.String())
-	}
-	var after Channel
-	if err := json.Unmarshal(rec.Body.Bytes(), &after); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if after.Code != "legacy-pos" {
+	if after := readChannel(e, created); after.Code != "legacy-pos" {
 		t.Fatalf("code = %q after a refused rename, want %q — the refusal must not partially apply", after.Code, "legacy-pos")
 	}
 }
@@ -260,13 +251,6 @@ func TestUpdateUnknownChannelIs404NotAnImmutabilityConflict(t *testing.T) {
 	})
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("PUT to an unknown channel = %d, want 404: %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestGetUnknownChannelIs404(t *testing.T) {
-	e := newEnv(t)
-	if rec := operatorGet(e, "/internal/channels/"+uuid.New().String()); rec.Code != http.StatusNotFound {
-		t.Fatalf("GET unknown channel = %d, want 404: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -362,7 +346,7 @@ func TestPublicChannelListDeclaresTheMinutesTier(t *testing.T) {
 	}
 }
 
-func TestOperatorChannelReadsAreNotShareableCached(t *testing.T) {
+func TestOperatorChannelReadIsNotShareableCached(t *testing.T) {
 	e := newEnv(t)
 	org := uuid.New()
 	rec := channelWrite(e, http.MethodPost, "/channels", org, createChannelBody("pos", "Box office", "pos", nil))
@@ -373,26 +357,12 @@ func TestOperatorChannelReadsAreNotShareableCached(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	// The two operator reads take different credentials now (TKT-245): the list is
-	// organizer-scoped and needs an assertion, the single-row read is not and
-	// still takes the internal token alone. Both must be never-cacheable.
-	for _, tc := range []struct {
-		path string
-		get  func() *httptest.ResponseRecorder
-	}{
-		{"/internal/channels", func() *httptest.ResponseRecorder { return operatorListChannels(e, org) }},
-		{"/internal/channels/" + created.Id.String(), func() *httptest.ResponseRecorder {
-			return operatorGet(e, "/internal/channels/"+created.Id.String())
-		}},
-	} {
-		path := tc.path
-		rec := tc.get()
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET %s = %d: %s", path, rec.Code, rec.Body.String())
-		}
-		if got := rec.Header().Get("Cache-Control"); got != cacheControlNever {
-			t.Fatalf("GET %s Cache-Control = %q, want %q — operator config carries disabled rows and is never shared-cacheable", path, got, cacheControlNever)
-		}
+	rec = operatorListChannels(e, org)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /internal/channels = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != cacheControlNever {
+		t.Fatalf("Cache-Control = %q, want %q — operator config carries disabled rows and is never shared-cacheable", got, cacheControlNever)
 	}
 }
 
@@ -406,16 +376,13 @@ func TestChannelWritesRequireTheStaffCredential(t *testing.T) {
 	}
 }
 
-func TestOperatorChannelReadsRequireTheInternalCredential(t *testing.T) {
+func TestOperatorChannelReadRequiresACredential(t *testing.T) {
 	e := newEnv(t)
-	// The two operator reads are guarded by guardInternalSurface; the public one
-	// is not. A read that only passes because a credential happened to be
+	// The operator read is guarded by guardInternalSurface; the public one is not. A read that only passes because a credential happened to be
 	// attached would hide a public surface silently acquiring — or losing — a
 	// guard.
-	for _, path := range []string{"/internal/channels", "/internal/channels/" + uuid.New().String()} {
-		if rec := e.do(http.MethodGet, path, nil); rec.Code != http.StatusUnauthorized {
-			t.Fatalf("unauthenticated GET %s = %d, want 401: %s", path, rec.Code, rec.Body.String())
-		}
+	if rec := e.do(http.MethodGet, "/internal/channels", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /internal/channels = %d, want 401: %s", rec.Code, rec.Body.String())
 	}
 	// And the public read stays open.
 	if rec := e.do(http.MethodGet, "/public/channels?organizer_id="+uuid.New().String(), nil); rec.Code != http.StatusOK {
@@ -542,8 +509,8 @@ func TestTheStaffWriteCredentialOpensNothingElseOnTheInternalSurface(t *testing.
 	refused := []struct {
 		name, method, path string
 	}{
-		// The sibling read. Deliberately NOT opened: the page does not need it.
-		{"single channel read", http.MethodGet, "/internal/channels/" + created.Id.String()},
+		// A path below the allowed one. No route has it today, and the guard refuses it.
+		{"path below the channel list", http.MethodGet, "/internal/channels/" + created.Id.String()},
 		// Catalog's other internal reads, none of which this ticket touches.
 		{"ticket type", http.MethodGet, "/internal/ticket-types/" + uuid.New().String()},
 		{"published performance", http.MethodGet, "/internal/performances/" + uuid.New().String()},
@@ -590,9 +557,7 @@ func TestTheStaffWriteCredentialOpensNothingElseOnTheInternalSurface(t *testing.
 // Verified before removing it: `GET /internal/channels` has exactly ONE caller
 // repo-wide, the back office (web/backoffice/src/lib/catalog.ts), which does hold
 // an assertion. No Go service reads this route, so nothing lost a capability it
-// was using. The sibling `/internal/channels/{id}` is untouched and still takes
-// the internal token alone — it names a specific row rather than enumerating a
-// tenant's configuration.
+// was using.
 //
 // If a service ever does need this list, it needs an organizer-bound credential
 // of its own (ADR-056's shape), not a query parameter restored.
@@ -651,10 +616,10 @@ func TestOperatorChannelListRefusesAWrongStaffCredential(t *testing.T) {
 //
 // Why this test exists rather than trusting the route-level ones above: the
 // hand-mounted handlers carry their own credential check, so a widened
-// guardInternalSurface is INVISIBLE from outside. Open the guard to
-// `/internal/channels/{id}` and `getChannel`'s own internalAuthorized still
-// answers 401 — the status is unchanged, every route test stays green, and the
-// prefix guard has quietly stopped being narrow. A mutation check found exactly
+// guardInternalSurface is INVISIBLE from outside. Open the guard to another
+// internal route and that route's own internalAuthorized still answers 401 — the
+// status is unchanged, every route test stays green, and the prefix guard has
+// quietly stopped being narrow. A mutation check found exactly
 // that: widening the match to a prefix killed no test.
 //
 // Defence in depth is why the widening is not immediately exploitable. It is
@@ -682,10 +647,10 @@ func TestStaffCredentialAllowanceIsExactlyOneMethodAndPath(t *testing.T) {
 	}
 
 	refused := []struct{ name, method, path, token string }{
-		// The sibling read, one character away. THIS is the case a prefix match
+		// A path below the allowed one. THIS is the case a prefix match
 		// would silently include, and the reason this test is written against
 		// the predicate.
-		{"sibling single-channel read", http.MethodGet, "/internal/channels/" + uuid.New().String(), testStaffWriteToken},
+		{"path below the channel list", http.MethodGet, "/internal/channels/" + uuid.New().String(), testStaffWriteToken},
 		{"trailing slash", http.MethodGet, "/internal/channels/", testStaffWriteToken},
 		{"a longer path that shares the prefix", http.MethodGet, "/internal/channels-secret", testStaffWriteToken},
 		// Other methods on the allowed path.
@@ -943,18 +908,24 @@ func createChannelForRevision(e *env, org uuid.UUID, code, name string) Channel 
 	return c
 }
 
-// readChannel reads one channel through the internal GET.
-func readChannel(e *env, id uuid.UUID) Channel {
+// readChannel reads the stored state of c through its organizer's operator list.
+func readChannel(e *env, c Channel) Channel {
 	e.t.Helper()
-	rec := operatorGet(e, "/internal/channels/"+id.String())
+	rec := operatorListChannels(e, c.OrganizerId)
 	if rec.Code != http.StatusOK {
-		e.t.Fatalf("GET channel = %d: %s", rec.Code, rec.Body.String())
+		e.t.Fatalf("GET channels = %d: %s", rec.Code, rec.Body.String())
 	}
-	var c Channel
-	if err := json.Unmarshal(rec.Body.Bytes(), &c); err != nil {
+	var list ChannelList
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		e.t.Fatal(err)
 	}
-	return c
+	for _, got := range list.Channels {
+		if got.Id == c.Id {
+			return got
+		}
+	}
+	e.t.Fatalf("channel %s is not in its organizer's list", c.Id)
+	return Channel{}
 }
 
 // sameChannel compares every field, timestamps by instant.
@@ -972,8 +943,8 @@ func channelPut(e *env, org uuid.UUID, c Channel, name string, enabled bool, exp
 	})
 }
 
-// Create answers revision 0; each PUT answers the next revision, and GET and the
-// operator list return the stored value. The second PUT sends revision 1: a
+// Create answers revision 0; each PUT answers the next revision, and the operator
+// list returns the stored value. The second PUT sends revision 1: a
 // handler that dropped the token would send 0 and be refused, so this is what
 // proves the token is forwarded rather than defaulted.
 func TestChannelPutAnswersTheNextRevisionAndReadsExposeIt(t *testing.T) {
@@ -996,9 +967,6 @@ func TestChannelPutAnswersTheNextRevisionAndReadsExposeIt(t *testing.T) {
 			t.Fatalf("PUT with revision %d answered revision %d, want %d", step.expected, got.Revision, step.want)
 		}
 	}
-	if got := readChannel(e, c.Id); got.Revision != 2 {
-		t.Fatalf("GET revision = %d, want 2", got.Revision)
-	}
 	rec := operatorListChannels(e, org)
 	var list ChannelList
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
@@ -1019,7 +987,7 @@ func TestStaleChannelPutIsTheCodedConflictAndWritesNothing(t *testing.T) {
 	if rec := channelPut(e, org, c, "Website", false, 0); rec.Code != http.StatusOK {
 		t.Fatalf("B's PUT = %d: %s", rec.Code, rec.Body.String())
 	}
-	after := readChannel(e, c.Id)
+	after := readChannel(e, c)
 
 	// A renames from the same, now stale, read; its snapshot says enabled.
 	rec := channelPut(e, org, c, "Renamed by A", true, 0)
@@ -1037,7 +1005,7 @@ func TestStaleChannelPutIsTheCodedConflictAndWritesNothing(t *testing.T) {
 	if !reflect.DeepEqual(body, want) {
 		t.Fatalf("stale PUT body = %v, want exactly %v", body, want)
 	}
-	if got := readChannel(e, c.Id); !sameChannel(got, after) {
+	if got := readChannel(e, c); !sameChannel(got, after) {
 		t.Fatalf("a refused PUT changed the row:\n got  %+v\n want %+v", got, after)
 	}
 }
@@ -1064,7 +1032,7 @@ func TestChannelPutRefusesAMissingOrMalformedRevision(t *testing.T) {
 			e := newEnv(t)
 			org := uuid.New()
 			c := createChannelForRevision(e, org, "web", "Website")
-			before := readChannel(e, c.Id)
+			before := readChannel(e, c)
 			body := `{"code":"web","display_name":"Renamed","kind":"web","enabled":false` + tc.token + `}`
 			rec := e.doWithHeaders(http.MethodPut, "/channels/"+c.Id.String(), body, map[string]string{
 				staffWriteHeader:         testStaffWriteToken,
@@ -1073,7 +1041,7 @@ func TestChannelPutRefusesAMissingOrMalformedRevision(t *testing.T) {
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("PUT with token %q = %d, want 400: %s", strings.TrimPrefix(tc.token, ","), rec.Code, rec.Body.String())
 			}
-			if got := readChannel(e, c.Id); !sameChannel(got, before) {
+			if got := readChannel(e, c); !sameChannel(got, before) {
 				t.Fatalf("a refused PUT changed the row:\n got  %+v\n want %+v", got, before)
 			}
 		})
@@ -1090,7 +1058,7 @@ func TestCrossTenantChannelPutIs404WhateverTheRevision(t *testing.T) {
 	if rec := channelPut(e, victim, c, "Their box office", true, 0); rec.Code != http.StatusOK {
 		t.Fatalf("owner PUT = %d: %s", rec.Code, rec.Body.String())
 	}
-	theirs := readChannel(e, c.Id)
+	theirs := readChannel(e, c)
 	if theirs.Revision != 1 {
 		t.Fatalf("victim's channel at revision %d, want 1 — the stale case needs a current value above 0", theirs.Revision)
 	}
@@ -1099,7 +1067,7 @@ func TestCrossTenantChannelPutIs404WhateverTheRevision(t *testing.T) {
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("cross-tenant PUT with revision %d = %d, want 404: %s", expected, rec.Code, rec.Body.String())
 		}
-		if got := readChannel(e, c.Id); !sameChannel(got, theirs) {
+		if got := readChannel(e, c); !sameChannel(got, theirs) {
 			t.Fatalf("cross-tenant PUT changed the victim's row: %+v", got)
 		}
 	}

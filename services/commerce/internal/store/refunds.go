@@ -89,7 +89,6 @@ type Refund struct {
 	// returned against.
 	HoldID           uuid.UUID
 	BuyerID          uuid.UUID
-	PaymentFactID    uuid.UUID
 	RefundedQty      int32
 	RefundedAmount   int64
 	OrderRefundState string
@@ -293,16 +292,15 @@ type storedRefund struct {
 
 func lookupRefund(ctx context.Context, q rowQuerier, org, id uuid.UUID) (storedRefund, bool, error) {
 	var s storedRefund
-	var factID uuid.NullUUID
 	var createdAt time.Time
 	var voidedAt, returnedAt sql.NullTime
 	err := q.QueryRowContext(ctx, `
-		SELECT id,order_id,request_fingerprint,quantity,unit_amount,amount,currency,status,payment_fact_id,created_at,tickets_voided_at,capacity_returned_at,
+		SELECT id,order_id,request_fingerprint,quantity,unit_amount,amount,currency,status,created_at,tickets_voided_at,capacity_returned_at,
 		       EXISTS (SELECT 1 FROM refund_outcomes o
 		               WHERE o.organizer_id=$1 AND o.subject_kind='order_refund' AND o.subject_id=$2 AND o.kind='abandoned')
 		FROM order_refunds WHERE organizer_id=$1 AND id=$2`, org, id).
 		Scan(&s.refund.ID, &s.refund.OrderID, &s.fingerprint, &s.refund.Quantity, &s.refund.UnitAmount,
-			&s.refund.Amount, &s.refund.Currency, &s.refund.Status, &factID, &createdAt, &voidedAt, &returnedAt,
+			&s.refund.Amount, &s.refund.Currency, &s.refund.Status, &createdAt, &voidedAt, &returnedAt,
 			&s.refund.Abandoned)
 	if errors.Is(err, sql.ErrNoRows) {
 		return storedRefund{}, false, nil
@@ -310,7 +308,6 @@ func lookupRefund(ctx context.Context, q rowQuerier, org, id uuid.UUID) (storedR
 	if err != nil {
 		return storedRefund{}, false, err
 	}
-	s.refund.PaymentFactID = factID.UUID
 	s.refund.Completed = s.refund.Status == "completed"
 	s.refund.TicketsVoided = voidedAt.Valid
 	s.refund.CapacityReturned = returnedAt.Valid

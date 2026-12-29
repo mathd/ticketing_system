@@ -88,9 +88,7 @@ var publicReadEffect = map[string]PublicReadScope{
 	"AddSeatMapSeat":                0,
 	"PublishSeatMap":                0,
 	"EditSeatMap":                   0,
-	"PinSeat":                       0,
 	"PinSeats":                      0,
-	"UnpinSeat":                     0,
 	"UnpinSeats":                    0,
 	"MarkSeatMapEventEmitted":       0,
 	"MarkClosureEmitted":            0,
@@ -117,7 +115,7 @@ var readOnlyStoreMethods = map[string]bool{
 	// TKT-235. The registry's three reads. ListEnabledChannels backs
 	// /public/channels, which is public but NOT cached — it reads through to
 	// Postgres on every request, so it participates in no cached payload.
-	"GetChannel": true, "ListChannels": true, "ListEnabledChannels": true,
+	"ListChannels": true, "ListEnabledChannels": true,
 	// TKT-243. An operator sweep over price and fee rule currencies. A pure
 	// read, and one that touches no published payload — it reports
 	// misconfiguration to a CLI, so it neither invalidates a public read nor

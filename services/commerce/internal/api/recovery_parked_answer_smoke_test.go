@@ -119,7 +119,7 @@ func TestParkedReleasePendingGetsTheSameAnswerFromBothPaths(t *testing.T) {
 
 			// Path A — answerRecovered, called directly. This is the guarded-write loser's
 			// answer: the path a checkout takes when recovery won the race for its order.
-			x, err := srv.load(ctx, f.reservation)
+			x, err := srv.loadPublicCheckout(ctx, f.reservation)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -416,7 +416,7 @@ func staleCheckout(ctx context.Context, r chi.Router, reservation uuid.UUID, key
 func seedStaleClaim(t *testing.T, db *sql.DB, ctx context.Context, srv *Server, reservation uuid.UUID,
 	status string, lease sql.NullTime, attempts int, parked bool) staleOrder {
 	t.Helper()
-	x, err := srv.load(ctx, reservation)
+	x, err := srv.loadPublicCheckout(ctx, reservation)
 	if err != nil {
 		t.Fatal(err)
 	}

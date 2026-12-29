@@ -466,7 +466,7 @@ type SeatAdjacencyRow struct {
 // ProvisionSeated records a seated pool for a slot (catalog schema-4/5 seated
 // publication). Idempotent on the event id, like Provision. capacity is the venue GA
 // snapshot used as a coarse ceiling — the tight per-seat oversell boundary is the
-// claim_seats unique index plus catalog PinSeat existence-validation (ADR-031).
+// claim_seats unique index plus catalog PinSeats existence-validation (ADR-031).
 //
 // adjacency carries the ordering projection for any seated publication whose geometry is
 // valid (TKT-258): rule-enabled schema 5 always, and rule-off schema 4/5 unless their

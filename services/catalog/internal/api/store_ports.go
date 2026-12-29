@@ -53,7 +53,6 @@ type lifecycleStore interface {
 type channelStore interface {
 	CreateChannel(ctx context.Context, in store.ChannelInput) (store.Channel, error)
 	UpdateChannel(ctx context.Context, organizerID, id uuid.UUID, in store.ChannelUpdate) (store.Channel, error)
-	GetChannel(ctx context.Context, id uuid.UUID) (store.Channel, error)
 	ListChannels(ctx context.Context, organizerID uuid.UUID) ([]store.Channel, error)
 	ListEnabledChannels(ctx context.Context, organizerID uuid.UUID) ([]store.PublicChannel, error)
 }

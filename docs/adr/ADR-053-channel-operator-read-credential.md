@@ -58,8 +58,9 @@ commerce (TKT-194).
 
 Specifics:
 
-- **Method+path exact, not a prefix.** `/internal/channels/{id}` sits one character away and stays
-  shared-token-only: the page does not need it, and an allowance is only narrow if something refuses
+- **Method+path exact, not a prefix.** `/internal/channels/{id}` sat one character away and stayed
+  shared-token-only until 2026-12-29, when that read was deleted because nothing called it. The guard
+  still refuses each path below the list: an allowance is only narrow if something refuses
   what is next to it. A mutation check found that widening this to a prefix killed **no test** —
   the hand-mounted handlers carry their own credential check, so the guard could stop being narrow
   while every route-level test stayed green. The allowance is therefore asserted against the

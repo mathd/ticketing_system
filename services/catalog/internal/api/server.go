@@ -289,11 +289,10 @@ func NewRouter(s *Server, validateResponses bool) (http.Handler, error) {
 	r.Get("/internal/pools/{id}/offer-state", s.getPoolOfferState)
 	r.Get("/internal/cache-control", s.cacheControlStatus)
 	r.Put("/internal/cache-control", s.cacheControlSet)
-	// TKT-235 operator channel reads. Undeclared and hand-mounted because
+	// TKT-235 operator channel read. Undeclared and hand-mounted because
 	// catalog's contract cannot express a staff-authenticated GET — see
 	// channels.go for why.
 	r.Get("/internal/channels", s.listChannels)
-	r.Get("/internal/channels/{id}", s.getChannel)
 	// Unauthenticated public surface: bound request bodies before any read.
 	limitBody := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -428,11 +427,9 @@ func (s *Server) internalAuthorizedRequest(r *http.Request) bool {
 // the contention hot path. This is an allowlist entry, not a precedent for
 // handing an SSR process an internal surface.
 //
-// WHY IT IS METHOD+PATH EXACT rather than a prefix. `/internal/channels/{id}`
-// sits one character away and is NOT opened — the page does not need it, and an
-// allowance is only narrow if something refuses the things next to it. Matching
-// on a prefix would have quietly included the sibling read the moment it was
-// added.
+// WHY IT IS METHOD+PATH EXACT rather than a prefix. An allowance is only narrow
+// if something refuses the things next to it. A prefix would quietly include a
+// route below `/internal/channels/` the moment somebody adds one.
 //
 // WHAT IT IS NOT: tenant isolation. `organizer_id` is caller-supplied and this
 // credential authenticates the DEPUTY PROCESS, not the staff member behind it

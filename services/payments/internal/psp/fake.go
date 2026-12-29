@@ -94,17 +94,10 @@ func (f *Fake) Authorize(_ context.Context, req AuthorizeRequest) (Result, error
 	}
 }
 
-// Capture, Void, Refund and Status are the compensation/status surface. The fake is
+// Void, Refund and Status are the compensation/status surface. The fake is
 // deterministic and provider-reference-free: it reports success with a Result that obeys
 // the same Validate() invariants Stripe must (TKT-114/S2). Durable operation state lives in
 // the payments store, not the fake.
-
-// Capture reports a successful capture of a prior authorization, confirming the amount it
-// was asked to capture (TKT-257; see Authorize on why an echo cannot prove the guard).
-func (f *Fake) Capture(_ context.Context, _ string, amount int64, currency string) (Result, error) {
-	return Result{Outcome: Captured, Captured: true, Authorized: true,
-		Confirmed: &ConfirmedMoney{Amount: amount, Currency: currency}}, nil
-}
 
 // Void reports a successful void of an uncaptured authorization.
 func (f *Fake) Void(context.Context, string, string) (Result, error) {

@@ -2090,7 +2090,7 @@ func TestAfterAnUnwindTheSameKeyIsRefusedAndANewKeyWorks(t *testing.T) {
 		t.Fatalf("first attempt = %d, want 409", code)
 	}
 	exchangeID := commercestore.ExchangeID(f.organizer, key)
-	if err := commercestore.UnwindWedgedExchange(ctx, db, f.organizer, exchangeID, "operator abandoned it", false); err != nil {
+	if err := commercestore.UnwindWedgedExchange(ctx, db, f.organizer, exchangeID, "operator abandoned it"); err != nil {
 		t.Fatalf("unwind: %v", err)
 	}
 	t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM order_exchange_unwinds WHERE exchange_id=$1`, exchangeID) })

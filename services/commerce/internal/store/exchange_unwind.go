@@ -12,10 +12,8 @@ package store
 // never moves money and it never asks whether money moved. Deciding that is
 // `internal/exchangeunwind`'s job, against PAYMENTS' own records, before this is called —
 // COS 2 says "proven against payments-side evidence, not commerce's flags", and a flag on
-// the row here cannot answer it. `UnwindWedgedExchange` takes `moneyMoved` as a fact
-// established elsewhere and refuses on it; it cannot derive it, and giving it the ability
-// to would put the decision back inside the database that the wedge already proved is not
-// the authority on it.
+// the row here cannot answer it. The service refuses with ErrExchangeMoneyMoved and does
+// not call `UnwindWedgedExchange` unless payments proved that no money moved.
 
 import (
 	"context"
@@ -326,15 +324,13 @@ const SettlingGraceWindow = 5 * time.Minute
 
 // UnwindWedgedExchange removes a wedged exchange's binding and records why, atomically.
 //
-// `moneyMoved` is a fact the CALLER established against payments, and this function's
-// contract is to refuse on it, never to interpret it. See the file header for why it is not
-// derived here.
+// THE CALLER MUST HAVE PROOF from payments that no money moved: this function does not ask.
+// See the file header.
 //
-// FOUR predicates guard the write, each reported distinguishably, and the ORDER matters the
+// THREE predicates guard the write, each reported distinguishably, and the ORDER matters the
 // same way `UnparkOrder`'s does: a blank reason is refused before the transaction opens,
-// because it is a caller mistake rather than a state problem; then existence, then settled,
-// then money. Reporting "money moved" for an exchange that does not exist would send an
-// operator hunting for a charge that was never made.
+// because it is a caller mistake rather than a state problem; then existence, then settled
+// or settling.
 //
 // THE LOCK IS ON THE SOURCE ORDER, not on the exchange row, and that is the load-bearing
 // choice. `BindOrderExchange` and `BindOrderRefund` both take `FOR UPDATE` on `orders`, and
@@ -350,7 +346,7 @@ const SettlingGraceWindow = 5 * time.Minute
 // true when it was read and the window is one transaction wide. It constrains nobody holding
 // commerce's database credentials, who can delete the row directly and leave no evidence.
 func UnwindWedgedExchange(ctx context.Context, db *sql.DB, org, exchangeID uuid.UUID,
-	reason string, moneyMoved bool) error {
+	reason string) error {
 	// Refused before the transaction opens, as UnparkOrder refuses its own: the reason is
 	// the only part of this record a later reader cannot reconstruct from what is captured
 	// automatically, and a blank one leaves evidence that looks complete and says nothing.
@@ -425,10 +421,6 @@ func UnwindWedgedExchange(ctx context.Context, db *sql.DB, org, exchangeID uuid.
 	if settlingFresh {
 		return fmt.Errorf("%w: %s (since %s)", ErrExchangeSettling, exchangeID,
 			settlingAt.Time.UTC().Format(time.RFC3339))
-	}
-	// Money last, so the four cheaper refusals are never reported as this one.
-	if moneyMoved {
-		return fmt.Errorf("%w: %s", ErrExchangeMoneyMoved, exchangeID)
 	}
 
 	// The evidence row goes in FIRST. Ordering it before the delete is not cosmetic: the

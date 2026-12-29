@@ -160,6 +160,11 @@ This amends the availability of a seat-map version. The pin contract above is un
   version's seat set is fixed under concurrent draft writes. Its tests do not exercise that
   race.
 
+## Amendment, 2026-12-29: only the batch functions remain
+
+`PinSeat` and `UnpinSeat` had no production caller, because a hold always pins a seat set. They are deleted. Read each
+mention above as `PinSeats` and `UnpinSeats`, which take the same family lock and make the same checks for a set.
+
 ## References
 
 - TKT-104 (US-021: edit a published map safely) — this ADR is COS-2's deliverable.

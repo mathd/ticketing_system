@@ -88,7 +88,7 @@ func TestFakeAuthorizeRejectsUnknownToken(t *testing.T) {
 	}
 }
 
-// TKT-114/S2 wires the fake's compensation surface: Capture/Void/Refund report deterministic
+// TKT-114/S2 wires the fake's compensation surface: Void/Refund report deterministic
 // success and Status resolves deterministically from the replayed token (Unknown when there
 // is none to replay). Every result must obey the same Validate() invariants Stripe's does — a fake that produced an invalid Result would let an
 // invalid shape reach the money-path boundary in local/gate runs.
@@ -100,7 +100,6 @@ func TestFakeCompensationSurfaceIsDeterministicAndValid(t *testing.T) {
 		call func() (Result, error)
 		want Outcome
 	}{
-		{"capture", func() (Result, error) { return f.Capture(ctx, "ref", 1, "EUR") }, Captured},
 		{"void", func() (Result, error) { return f.Void(ctx, "ref", "idem") }, Voided},
 		{"refund", func() (Result, error) { return f.Refund(ctx, "ref", "idem", 1, "EUR") }, Refunded},
 		{"status", func() (Result, error) { return f.Status(ctx, StatusRequest{ProviderRef: "ref"}) }, Unknown},
