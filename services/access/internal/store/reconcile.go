@@ -76,13 +76,7 @@ func (p *Postgres) RecordRevocationRefusal(ctx context.Context, ticketID, orderI
 		return ReconcileResult{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var identity TicketIdentity
-	err = tx.QueryRowContext(ctx, `SELECT order_id,organizer_id,slot_id FROM tickets WHERE id=$1 FOR UPDATE`, ticketID).
-		Scan(&identity.OrderID, &identity.OrganizerID, &identity.SlotID)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && (identity.OrderID != orderID || identity.OrganizerID != organizerID || identity.SlotID != slotID)) {
-		return ReconcileResult{}, ErrTicketCredential
-	}
-	if err != nil {
+	if _, err = lockTicketIdentity(ctx, tx, RedeemInput{TicketID: ticketID, OrderID: orderID, OrganizerID: organizerID, SlotID: slotID}); err != nil {
 		return ReconcileResult{}, err
 	}
 	var storedTicket, storedOwner uuid.UUID
@@ -137,18 +131,101 @@ func refusedOccurrence(ctx context.Context, tx *sql.Tx, occurrenceID uuid.UUID) 
 	return nil
 }
 
-// ReconcileAdmission records one offline occurrence (ADR-025 §D2/§D6).
-// Reconciliation of an admission that already physically happened is
-// recording, not deciding: it cannot retroactively deny, so every occurrence
-// lands somewhere — the trail when the chain verifies, the quarantine side
-// when it does not. Idempotent by occurrence id; each call is its own
-// transaction so one bad occurrence never rolls back a batch.
-func (p *Postgres) ReconcileAdmission(ctx context.Context, in ReconcileOccurrence) (ReconcileResult, error) {
-	if in.OccurrenceID == uuid.Nil || in.OccurrenceID.Version() != 4 || in.OccurrenceID.Variant() != uuid.RFC4122 {
-		return ReconcileResult{}, fmt.Errorf("occurrence id %s is not a UUIDv4 (ADR-025 §D3)", in.OccurrenceID)
+// offlineState is what reconciliation knows about a ticket, under its row lock, before it records
+// a new occurrence.
+type offlineState struct {
+	pass       bool // the slot has a pass policy
+	chainValid bool
+	// The facts below matter, and are read, only for a single-entry ticket whose chain verifies.
+	admitted            bool // the union already holds an admission
+	refunded, exchanged bool
+}
+
+// offlineRecord is how one occurrence enters the record.
+type offlineRecord struct {
+	eventType string
+	// quarantine records beside the trail. Appending onto an unverified predecessor would poison
+	// the chain (ADR-021 §D6).
+	quarantine bool
+	// conflictAlarm owes one admission-conflict alarm, in the transaction of the record.
+	conflictAlarm bool
+	// policyAlarms evaluates the derived, revisable conflicts of a pass again.
+	policyAlarms bool
+	outcome      ReconcileOutcome
+}
+
+// recordOffline chooses the record for one new occurrence. It never refuses: the person already
+// went through the door, so reconciliation records and does not decide (ADR-025 §D2/§D6).
+//
+//   - A pass records its factual direction, and never `redeemed` or `duplicate_admit`. Its
+//     conflicts are derived and can be withdrawn. That includes the entry of a voided pass.
+//   - A broken chain gets no conflict alarm. The integrity alarm class owns broken chains, and
+//     every live scan of the ticket raises it.
+//   - A second admission of a single-entry ticket is a `duplicate_admit` with an alarm:
+//     visibility, not a judgment on which admission was "real". The prior one may be a degraded
+//     admission with no lifecycle event at all (TKT-299).
+//   - The first admission is the redemption, also of a voided ticket, which then owes the alarm.
+//
+// A COMMERCIALLY VOIDED ticket that got in offline — refunded (TKT-269) or
+// exchanged (TKT-270). Both are refused at a LIVE gate; an offline scanner
+// cannot know, so it admits the holder and this is where we learn of it.
+// The occurrence is still recorded exactly as an unvoided one would be —
+// reconciliation is recording, not deciding, and the person is already
+// inside, so dropping it would falsify the trail rather than protect a
+// gate. What is owed is VISIBILITY: an alarm on the admission-conflict
+// class, which means "the chain is valid and the world disagreed with it"
+// — never the integrity class, which means "the chain is suspect".
+//
+// Two facts, ONE alarm, and that is a requirement rather than a
+// convenience: one physical offline admission owes exactly one
+// admission-conflict alarm, however many voiding facts apply. A ticket can
+// have both in its history: older Access writers could append a refund after
+// an exchange through a direct internal call. Access now excludes exchanged
+// tickets from new refunds (TKT-527), but those histories remain. Two
+// independent alarm-owning branches would owe two alarms for one person
+// walking through one door. Hence one disjunction over two lookups, not two
+// blocks. Pinned by TestReconcileRefundedAndExchangedTicketOwesExactlyOneAlarm.
+//
+// They stay SEPARATE verdicts rather than collapsing into
+// ticketCommerciallyVoid: that predicate is
+// SwitchExchange's source-eligibility check, and reusing it here would make
+// the both-voided case indistinguishable from either fact alone.
+//
+// The two reasons differ, which is why this is not one fact with two names.
+// A refunded ticket's holder has been paid back. An EXCHANGED ticket has a
+// LIVE REPLACEMENT somewhere (ADR-039), so admitting the original admits
+// the exchange twice — and the replacement can be admitted legitimately at
+// another gate on the same night. The pattern to recognise if a third
+// voiding fact ever appears: the live paths refuse it, reconciliation
+// cannot, so reconciliation owes the alarm.
+//
+// Which ADR governs, since the two cases do not share one. ADR-025 §D2/§D6
+// covers both. ADR-038 §4 covers the REFUND case only — its Consequences
+// narrow the fail-open exception to "tickets a refund has voided", so it
+// must not be cited for exchanges. ADR-039 explains the live refusal of an
+// exchanged ticket and says nothing about reconciliation. Per ADR-021 this
+// is honest-writer consistency, not tamper-evidence: a writer with database
+// access can delete the voiding fact and the alarm never fires.
+func recordOffline(s offlineState, direction AdmissionEventType) offlineRecord {
+	record := offlineRecord{eventType: "redeemed", quarantine: !s.chainValid, outcome: ReconcileRecorded}
+	switch {
+	case s.pass:
+		record.eventType, record.policyAlarms = string(direction), true
+	case !s.chainValid:
+	case s.admitted:
+		record.eventType, record.conflictAlarm, record.outcome = string(AdmissionDuplicateAdmit), true, ReconcileConflict
+	default:
+		record.conflictAlarm = s.refunded || s.exchanged
 	}
-	if in.OccurredAt.IsZero() {
-		return ReconcileResult{}, errors.New("a gate occurrence carries its claimed admission time")
+	return record
+}
+
+// ReconcileAdmission records one offline occurrence (ADR-025 §D2/§D6). Every occurrence lands
+// somewhere: the trail when the chain verifies, the quarantine side when it does not. Idempotent
+// by occurrence id. Each call is its own transaction, so one bad occurrence never rolls back a batch.
+func (p *Postgres) ReconcileAdmission(ctx context.Context, in ReconcileOccurrence) (ReconcileResult, error) {
+	if err := checkOccurrence(in.OccurrenceID, in.OccurredAt); err != nil {
+		return ReconcileResult{}, err
 	}
 	direction := in.Type
 	if direction == "" {
@@ -157,7 +234,7 @@ func (p *Postgres) ReconcileAdmission(ctx context.Context, in ReconcileOccurrenc
 	if direction != AdmissionEntry && direction != AdmissionExit {
 		return ReconcileResult{}, fmt.Errorf("event type %q is not a reconcilable admission direction", direction)
 	}
-	skewFlagged := in.OccurredAt.Sub(p.now()).Abs() > AdmissionSkewBound
+	result := ReconcileResult{OccurrenceID: in.OccurrenceID, SkewFlagged: in.OccurredAt.Sub(p.now()).Abs() > AdmissionSkewBound}
 
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -165,19 +242,10 @@ func (p *Postgres) ReconcileAdmission(ctx context.Context, in ReconcileOccurrenc
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var id TicketIdentity
-	err = tx.QueryRowContext(ctx, `SELECT order_id,organizer_id,slot_id FROM tickets WHERE id=$1 FOR UPDATE`, in.TicketID).
-		Scan(&id.OrderID, &id.OrganizerID, &id.SlotID)
+	id, err := lockTicketIdentity(ctx, tx, RedeemInput{TicketID: in.TicketID, OrderID: in.OrderID, OrganizerID: in.OrganizerID, SlotID: in.SlotID})
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ReconcileResult{}, ErrTicketCredential
-		}
 		return ReconcileResult{}, err
 	}
-	if id.OrderID != in.OrderID || id.OrganizerID != in.OrganizerID || id.SlotID != in.SlotID {
-		return ReconcileResult{}, ErrTicketCredential
-	}
-
 	policy, err := p.slotPolicy(ctx, tx, id.SlotID)
 	if err != nil {
 		return ReconcileResult{}, err
@@ -190,259 +258,73 @@ func (p *Postgres) ReconcileAdmission(ctx context.Context, in ReconcileOccurrenc
 	}
 
 	// Replay before anything else (ADR-025 §D4): an occurrence already in the
-	// record — trail or quarantine side — is synced, never re-recorded. The
-	// match is bound to the factual type (plan verdict 3): an entry-direction
-	// occurrence may match a row recorded under the single vocabulary (the
-	// ticket predates the policy projection), an exit matches only an exit.
-	synced, syncedAt, err := p.reconcileReplay(ctx, tx, in.TicketID, in.OccurrenceID, direction)
+	// record — trail or quarantine side — is synced, never re-recorded.
+	recorded, err := findOccurrence(ctx, tx, in.TicketID, in.OccurrenceID, direction, recordedEntryTypes)
 	if err != nil {
 		return ReconcileResult{}, err
 	}
-	if synced {
+	if recorded != nil {
 		if err = tx.Commit(); err != nil {
 			return ReconcileResult{}, err
 		}
-		return ReconcileResult{OccurrenceID: in.OccurrenceID, Outcome: ReconcileSynced, OccurredAt: syncedAt, SkewFlagged: skewFlagged}, nil
+		result.Outcome, result.OccurredAt = ReconcileSynced, recorded.At
+		return result, nil
 	}
 
-	if chainErr := p.verifyTicketChain(ctx, tx, in.TicketID, id); chainErr != nil {
-		reasonCode := alarmReasonFor(chainErr)
-		slog.Default().Error("lifecycle integrity verification failed during reconciliation", "ticket_id", in.TicketID, "reason_code", reasonCode, "error", chainErr)
-		// Appending onto an unverified predecessor would poison the chain
-		// (ADR-021 §D6), so the occurrence lands as a quarantine-side record:
-		// repeatable per ticket, keyed by occurrence, device time preserved,
-		// admitted_at NULL — this is a recording, not a live admission. The
-		// factual direction is preserved (TKT-87): without it a quarantined
-		// entry and exit are indistinguishable and the derived projection
-		// could never re-evaluate them. No conflict alarm: the integrity
-		// alarm class owns broken chains, and every live scan of this ticket
-		// already raises it.
-		if _, err = tx.ExecContext(ctx, `INSERT INTO lifecycle_integrity_quarantine(ticket_id,organizer_id,reason,reason_code,occurrence_id,occurred_at,event_type) VALUES($1,$2,$3,$4,$5,$6,$7)`,
-			in.TicketID, id.OrganizerID, chainErr.Error(), string(reasonCode), in.OccurrenceID, in.OccurredAt, quarantineEventType(policy, direction)); err != nil {
+	chainErr := p.verifyTicketChain(ctx, tx, in.TicketID, id)
+	state := offlineState{pass: policy.IsPass(), chainValid: chainErr == nil}
+	if !state.pass && state.chainValid {
+		if state.admitted, err = ticketAdmittedUnion(ctx, tx, in.TicketID); err != nil {
 			return ReconcileResult{}, err
 		}
-		// Quarantine-side pass facts still feed the derived projection
-		// (ai-review G5): the union includes them, the evaluation appends
-		// nothing to the broken chain, and a ticket that is only ever
-		// reconciled must not keep its conflicts silent.
-		if policy.IsPass() {
-			if err = p.evaluatePolicyAlarms(ctx, tx, in.TicketID, id, policy); err != nil {
-				return ReconcileResult{}, err
-			}
-		}
-		if err = tx.Commit(); err != nil {
+		if state.refunded, err = ticketRefunded(ctx, tx, in.TicketID); err != nil {
 			return ReconcileResult{}, err
 		}
-		return ReconcileResult{OccurrenceID: in.OccurrenceID, Outcome: ReconcileRecorded, OccurredAt: in.OccurredAt, SkewFlagged: skewFlagged}, nil
+		if state.exchanged, err = ticketExchanged(ctx, tx, in.TicketID); err != nil {
+			return ReconcileResult{}, err
+		}
 	}
+	record := recordOffline(state, direction)
+	result.Outcome = record.outcome
 
-	if policy.IsPass() {
-		// Pass reconciliation records factual entry/exit only — never
-		// `redeemed`, never `duplicate_admit` (ADR-025 §D2). Policy conflicts
-		// are derived and revisable: re-evaluated with the new fact included,
-		// alarmed conservatively through the raise/withdraw class. That includes
-		// the entry of a refunded or exchanged pass (voided_entry).
-		occurredAt, appendErr := p.appendLifecycle(ctx, tx, appendInput{
-			TicketID: in.TicketID, OrderID: id.OrderID, OrganizerID: id.OrganizerID, SlotID: id.SlotID,
-			EventID: in.OccurrenceID, Type: string(direction), OccurredAt: in.OccurredAt,
-		})
-		if appendErr != nil {
-			if errors.Is(appendErr, errEventIDTaken) {
-				return ReconcileResult{}, fmt.Errorf("occurrence %s: %w", in.OccurrenceID, ErrOccurrenceCollision)
-			}
-			return ReconcileResult{}, appendErr
+	if record.quarantine {
+		result.OccurredAt = in.OccurredAt
+		err = quarantineOccurrence(ctx, tx, in, id.OrganizerID, record.eventType, chainErr)
+	} else {
+		result.OccurredAt, err = p.appendOccurrence(ctx, tx, in.TicketID, id, in.OccurrenceID, record.eventType, in.OccurredAt)
+	}
+	if err != nil {
+		return ReconcileResult{}, err
+	}
+	// The record and its alarms commit together, so no crash can leave an admission that nobody
+	// was told about. The policy evaluation includes the new fact, also a quarantined one: a
+	// ticket that is only ever reconciled must not keep its conflicts silent.
+	if record.conflictAlarm {
+		if err = p.oweConflictAlarm(ctx, tx, id.OrganizerID, in.TicketID, in.OccurrenceID, in.OccurredAt, result.SkewFlagged); err != nil {
+			return ReconcileResult{}, err
 		}
+	}
+	if record.policyAlarms {
 		if err = p.evaluatePolicyAlarms(ctx, tx, in.TicketID, id, policy); err != nil {
 			return ReconcileResult{}, err
 		}
-		if err = tx.Commit(); err != nil {
-			return ReconcileResult{}, err
-		}
-		return ReconcileResult{OccurrenceID: in.OccurrenceID, Outcome: ReconcileRecorded, OccurredAt: occurredAt, SkewFlagged: skewFlagged}, nil
-	}
-
-	// The prior-admission question is asked of the UNION, not the trail (ADR-025 §D2,
-	// TKT-299). A §D6 degraded admission leaves NO lifecycle event — it is recorded only
-	// on the quarantine side — so a trail-only lookup found nothing, concluded "no prior
-	// admission", and appended a fresh `redeemed` for a holder who had already walked
-	// through the door. The singleton index does not catch it precisely because there was
-	// no `redeemed` row to collide with: one person, two admission records, no conflict
-	// alarm for the second.
-	//
-	// Note this asks only whether an admission HAPPENED, not when. The previous query
-	// scanned occurred_at and never read it; only the not-found branch was ever load-bearing.
-	admitted, err := ticketAdmittedUnion(ctx, tx, in.TicketID)
-	if err != nil {
-		return ReconcileResult{}, err
-	}
-	if !admitted {
-		// No prior admission: this occurrence IS the redemption, with the
-		// scanner's id and the device-claimed time (§D3/§D5).
-		occurredAt, appendErr := p.appendLifecycle(ctx, tx, appendInput{
-			TicketID: in.TicketID, OrderID: id.OrderID, OrganizerID: id.OrganizerID, SlotID: id.SlotID,
-			EventID: in.OccurrenceID, Type: "redeemed", OccurredAt: in.OccurredAt,
-		})
-		if appendErr != nil {
-			if errors.Is(appendErr, errEventIDTaken) {
-				return ReconcileResult{}, fmt.Errorf("occurrence %s: %w", in.OccurrenceID, ErrOccurrenceCollision)
-			}
-			return ReconcileResult{}, appendErr
-		}
-		// A COMMERCIALLY VOIDED ticket that got in offline — refunded (TKT-269) or
-		// exchanged (TKT-270). Both are refused at a LIVE gate; an offline scanner
-		// cannot know, so it admits the holder and this is where we learn of it.
-		// The occurrence is still recorded exactly as an unvoided one would be —
-		// reconciliation is recording, not deciding, and the person is already
-		// inside, so dropping it would falsify the trail rather than protect a
-		// gate. What is owed is VISIBILITY: an alarm on the admission-conflict
-		// class, which means "the chain is valid and the world disagreed with it"
-		// — never the integrity class, which means "the chain is suspect".
-		//
-		// Two facts, ONE alarm, and that is a requirement rather than a
-		// convenience: one physical offline admission owes exactly one
-		// admission-conflict alarm, however many voiding facts apply. A ticket can
-		// have both in its history: older Access writers could append a refund after
-		// an exchange through a direct internal call. Access now excludes exchanged
-		// tickets from new refunds (TKT-527), but those histories remain. Two
-		// independent alarm-owning branches would owe two alarms for one person
-		// walking through one door. Hence one disjunction over two lookups, not two
-		// blocks. Pinned by TestReconcileRefundedAndExchangedTicketOwesExactlyOneAlarm.
-		//
-		// They stay SEPARATE verdicts rather than collapsing into
-		// ticketCommerciallyVoid (exchanges.go:197): that predicate is
-		// SwitchExchange's source-eligibility check, and reusing it here would make
-		// the both-voided case indistinguishable from either fact alone.
-		//
-		// The two reasons differ, which is why this is not one fact with two names.
-		// A refunded ticket's holder has been paid back. An EXCHANGED ticket has a
-		// LIVE REPLACEMENT somewhere (ADR-039), so admitting the original admits
-		// the exchange twice — and the replacement can be admitted legitimately at
-		// another gate on the same night. The pattern to recognise if a third
-		// voiding fact ever appears: the live paths refuse it, reconciliation
-		// cannot, so reconciliation owes the alarm.
-		//
-		// Which ADR governs, since the two cases do not share one. ADR-025 §D2/§D6
-		// covers both. ADR-038 §4 covers the REFUND case only — its Consequences
-		// narrow the fail-open exception to "tickets a refund has voided", so it
-		// must not be cited for exchanges. ADR-039 explains the live refusal of an
-		// exchanged ticket and says nothing about reconciliation. Per ADR-021 this
-		// is honest-writer consistency, not tamper-evidence: a writer with database
-		// access can delete the voiding fact and the alarm never fires.
-		//
-		// The check sits HERE, inside the no-prior-redemption branch and below the
-		// redeemed lookup, and the placement is load-bearing in three directions:
-		// above the redeemed lookup it would owe a second alarm for an occurrence
-		// the conflict path already alarms; above the pass split it would mint an
-		// immutable conflict on a pass, whose conflicts are derived and revisable
-		// (ADR-025 §D2); above verifyTicketChain it would alarm on a broken chain,
-		// which the integrity class already owns.
-		refunded, refundErr := ticketRefunded(ctx, tx, in.TicketID)
-		if refundErr != nil {
-			return ReconcileResult{}, refundErr
-		}
-		exchanged, exchangeErr := ticketExchanged(ctx, tx, in.TicketID)
-		if exchangeErr != nil {
-			return ReconcileResult{}, exchangeErr
-		}
-		if refunded || exchanged {
-			// Owed in the SAME transaction as the append: the recorded fact and
-			// the alarm are inseparable, so no crash can leave an admission
-			// nobody was told about.
-			if err = p.oweConflictAlarm(ctx, tx, id.OrganizerID, in.TicketID, in.OccurrenceID, in.OccurredAt, skewFlagged); err != nil {
-				return ReconcileResult{}, err
-			}
-		}
-		if err = tx.Commit(); err != nil {
-			return ReconcileResult{}, err
-		}
-		return ReconcileResult{OccurrenceID: in.OccurrenceID, Outcome: ReconcileRecorded, OccurredAt: occurredAt, SkewFlagged: skewFlagged}, nil
-	}
-
-	// The UNION already holds a different admission and this ticket is
-	// single-entry: the offline admit is a conflict (ADR-025 §D6). Append
-	// duplicate_admit — visibility, not judgment on which admission was
-	// "real" — and owe the conflict alarm. "Union" and not "trace": the prior
-	// admission may be a quarantine-side degraded one with no lifecycle event
-	// at all, and that case reaches here now (TKT-299).
-	occurredAt, err := p.appendLifecycle(ctx, tx, appendInput{
-		TicketID: in.TicketID, OrderID: id.OrderID, OrganizerID: id.OrganizerID, SlotID: id.SlotID,
-		EventID: in.OccurrenceID, Type: string(AdmissionDuplicateAdmit), OccurredAt: in.OccurredAt,
-	})
-	if err != nil {
-		if errors.Is(err, errEventIDTaken) {
-			return ReconcileResult{}, fmt.Errorf("occurrence %s: %w", in.OccurrenceID, ErrOccurrenceCollision)
-		}
-		return ReconcileResult{}, err
-	}
-	if err = p.oweConflictAlarm(ctx, tx, id.OrganizerID, in.TicketID, in.OccurrenceID, in.OccurredAt, skewFlagged); err != nil {
-		return ReconcileResult{}, err
 	}
 	if err = tx.Commit(); err != nil {
 		return ReconcileResult{}, err
 	}
-	return ReconcileResult{OccurrenceID: in.OccurrenceID, Outcome: ReconcileConflict, OccurredAt: occurredAt, SkewFlagged: skewFlagged}, nil
+	return result, nil
 }
 
-// quarantineEventType is the factual type a quarantine-side record carries.
-// Pass facts keep their direction; single-vocabulary occurrences keep the
-// column's redeemed default semantics explicitly.
-func quarantineEventType(policy ReEntryPolicy, direction AdmissionEventType) string {
-	if policy.IsPass() {
-		return string(direction)
-	}
-	return "redeemed"
-}
-
-// reconcileReplay reports whether the occurrence is already recorded, on
-// either side of the admission union, and the stored time if so. A hit on
-// another ticket is a collision, never a replay; the type binding mirrors
-// replayAdmissionOccurrence — an entry-direction occurrence may match a row
-// recorded under the single vocabulary, an exit matches only an exit, and a
-// live degraded admission replays un-directioned (§D3).
-func (p *Postgres) reconcileReplay(ctx context.Context, tx *sql.Tx, ticketID, occ uuid.UUID, direction AdmissionEventType) (bool, time.Time, error) {
-	matches := func(stored string) bool {
-		if direction == AdmissionExit {
-			return stored == string(AdmissionExit)
-		}
-		return stored == string(AdmissionEntry) || stored == "redeemed" || stored == string(AdmissionDuplicateAdmit)
-	}
-	var storedTicket uuid.UUID
-	var storedType string
-	var storedAt time.Time
-	err := tx.QueryRowContext(ctx, `SELECT ticket_id,event_type,occurred_at FROM lifecycle_events WHERE id=$1`, occ).Scan(&storedTicket, &storedType, &storedAt)
-	if err == nil {
-		if storedTicket != ticketID || !matches(storedType) {
-			return false, time.Time{}, fmt.Errorf("occurrence %s: %w", occ, ErrOccurrenceCollision)
-		}
-		return true, storedAt, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return false, time.Time{}, err
-	}
-	var quarantinedTicket uuid.UUID
-	var quarantinedType string
-	var admittedAt, occurredAt sql.NullTime
-	err = tx.QueryRowContext(ctx, `SELECT ticket_id,event_type,admitted_at,occurred_at FROM lifecycle_integrity_quarantine WHERE occurrence_id=$1`, occ).
-		Scan(&quarantinedTicket, &quarantinedType, &admittedAt, &occurredAt)
-	if err == nil {
-		if quarantinedTicket != ticketID {
-			return false, time.Time{}, fmt.Errorf("occurrence %s: %w", occ, ErrOccurrenceCollision)
-		}
-		if admittedAt.Valid {
-			return true, admittedAt.Time, nil
-		}
-		if !matches(quarantinedType) {
-			return false, time.Time{}, fmt.Errorf("occurrence %s: %w", occ, ErrOccurrenceCollision)
-		}
-		return true, occurredAt.Time, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return false, time.Time{}, err
-	}
-	if err = refusedOccurrence(ctx, tx, occ); err != nil {
-		return false, time.Time{}, err
-	}
-	return false, time.Time{}, nil
+// quarantineOccurrence records an occurrence beside a chain that does not verify: repeatable per
+// ticket, keyed by occurrence, device time preserved, admitted_at NULL — a recording, not a live
+// admission. The factual direction is preserved (TKT-87): without it a quarantined entry and exit
+// are indistinguishable, and the derived projection could never evaluate them again.
+func quarantineOccurrence(ctx context.Context, tx *sql.Tx, in ReconcileOccurrence, organizerID uuid.UUID, eventType string, chainErr error) error {
+	reasonCode := alarmReasonFor(chainErr)
+	slog.Default().Error("lifecycle integrity verification failed during reconciliation", "ticket_id", in.TicketID, "reason_code", reasonCode, "error", chainErr)
+	_, err := tx.ExecContext(ctx, `INSERT INTO lifecycle_integrity_quarantine(ticket_id,organizer_id,reason,reason_code,occurrence_id,occurred_at,event_type) VALUES($1,$2,$3,$4,$5,$6,$7)`,
+		in.TicketID, organizerID, chainErr.Error(), string(reasonCode), in.OccurrenceID, in.OccurredAt, eventType)
+	return err
 }
 
 // conflictAlarmData is the admission-conflict alarm payload. Bounded

@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"slices"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -77,7 +80,7 @@ func (p *Postgres) OrderAdmission(ctx context.Context, organizerID, orderID uuid
 //     DECISION asks (the exchange guard, the live scan's duplicate check).
 //   - **Occurrence-level** — "is this specific occurrence already recorded?" Keyed by
 //     occurrence_id. This is what a REPLAY asks, and its answer is a row, not a verdict:
-//     each caller maps it onto its own result type with its own direction semantics.
+//     each caller maps it onto its own result type and names the types that it accepts.
 //
 // TKT-299's defect was entirely in the first; the drift it also fixes was entirely in the
 // second. Two callers share the ticket-level predicate below — the exchange guard and
@@ -85,27 +88,11 @@ func (p *Postgres) OrderAdmission(ctx context.Context, organizerID, orderID uuid
 // narrower "has this ticket taken its one §D6 degraded admission?", so it keys on
 // `admitted_at` alone. Three questions, one storage shape. What is shared is the STORAGE SHAPE — which tables hold admission evidence, and
 // which quarantine rows count as an admission rather than a recording. What is not shared
-// is the verdict. The three occurrence callers deliberately keep their own wrappers.
+// is the verdict.
 //
 // Scope of the guarantee, per ADR-021: this is honest-writer consistency, not
 // tamper-evidence. A writer with database access can insert or delete quarantine rows at
 // will, and nothing here constrains that.
-
-// admissionEvidence is one row of admission evidence, from either side of the union.
-type admissionEvidence struct {
-	TicketID   uuid.UUID
-	EventType  string
-	OccurredAt sql.NullTime
-	// AdmittedAt is set only on a quarantine row recording a live degraded admission
-	// (ADR-021 §D6). It is NULL on a reconciliation-learned row, which records that an
-	// occurrence physically happened offline — a recording, not a live admission.
-	AdmittedAt sql.NullTime
-	Reason     string
-	// Quarantined distinguishes the two sides of the union for callers that must report
-	// them differently. A trail row and a quarantine row are both evidence; only one of
-	// them is chained.
-	Quarantined bool
-}
 
 // admittingEventTypes are the trail vocabularies that mean a person went through a door.
 //
@@ -162,34 +149,144 @@ func ticketAdmittedUnion(ctx context.Context, tx *sql.Tx, ticketID uuid.UUID) (b
 	return admitted, err
 }
 
-// quarantinedOccurrence reads the quarantine-side record for one occurrence id, if any.
+// Which recorded event types answer an entry-direction retry. An exit retry accepts only an exit.
 //
-// Callers map the row onto their own verdict; this owns only the storage shape. The
-// distinction every caller must then make is `AdmittedAt`:
+// The two lists differ because the two questions differ. A replay of a single-entry scan is handed
+// back as the GATE'S DECISION. A `duplicate_admit` was a refused entry there, so replaying it as
+// accepted opened the gate (TKT-299 ai-review, second pass). The pass path and reconciliation ask
+// whether the physical occurrence is RECORDED, and a `duplicate_admit` is: it consumed allowance.
+// `redeemed` is in both, for a ticket that was admitted before its pass policy existed.
+var (
+	decidedEntryTypes  = []string{string(AdmissionEntry), "redeemed"}
+	recordedEntryTypes = []string{string(AdmissionEntry), "redeemed", string(AdmissionDuplicateAdmit)}
+)
+
+// recordedOccurrence is one occurrence that the union already holds.
+type recordedOccurrence struct {
+	At time.Time
+	// Degraded marks a live §D6 admission: someone was let through on a chain that did not verify.
+	Degraded bool
+}
+
+// liveResult replays the original answer of a live scan.
+func (r recordedOccurrence) liveResult() RedeemResult {
+	decision := DecisionAccepted
+	if r.Degraded {
+		decision = DecisionAdmittedDegraded
+	}
+	return RedeemResult{Accepted: true, Decision: decision, OccurredAt: r.At, Replayed: true}
+}
+
+// findOccurrence looks one occurrence id up in the whole admission record: the trail first, then
+// the quarantine side (ADR-025 §D2). It gives nil when the id is new. It is identity equality and
+// never a decision from the trace, so it is safe on the degraded path too.
 //
-//   - VALID — a live degraded admission. Its retry replays as such, un-directioned: §D3's
-//     identity rule extends to degraded admissions.
-//   - NULL — a reconciliation-learned occurrence. Nothing was decided; a factual
-//     entry/exit was recorded while the chain was broken, and its retry must be bound to
-//     the stored direction, not labelled a degraded admission.
+// An id that another ticket holds is ErrOccurrenceCollision, never a replay. So is one that is
+// recorded in another direction: without that, an entry with the id of an exit opened the gate
+// (TKT-299 ai-review). So is one that the device refused.
 //
-// `replayByOccurrence` used to ignore EventType entirely and label every quarantine row a
-// degraded admission, including the NULL-admitted_at rows where no degraded admission ever
-// happened (TKT-299).
-func quarantinedOccurrence(ctx context.Context, tx *sql.Tx, occ uuid.UUID) (admissionEvidence, bool, error) {
-	var row admissionEvidence
-	var eventType sql.NullString
-	err := tx.QueryRowContext(ctx, `
-		SELECT ticket_id,event_type,admitted_at,occurred_at
-		FROM lifecycle_integrity_quarantine WHERE occurrence_id=$1`, occ).
-		Scan(&row.TicketID, &eventType, &row.AdmittedAt, &row.OccurredAt)
+// The two kinds of quarantine row differ. With admitted_at SET it is a live degraded admission,
+// which has no direction, and its retry replays whatever the chain state is now (§D3). With
+// admitted_at NULL it is reconciliation RECORDING something that happened offline. Nothing was
+// decided, so its retry is bound to the stored type and is not labelled degraded.
+func findOccurrence(ctx context.Context, tx *sql.Tx, ticketID, occ uuid.UUID, direction AdmissionEventType, entryTypes []string) (*recordedOccurrence, error) {
+	collision := fmt.Errorf("occurrence %s: %w", occ, ErrOccurrenceCollision)
+	matches := func(stored string) bool {
+		if direction == AdmissionExit {
+			return stored == string(AdmissionExit)
+		}
+		return slices.Contains(entryTypes, stored)
+	}
+
+	var storedTicket uuid.UUID
+	var storedType string
+	var storedAt time.Time
+	err := tx.QueryRowContext(ctx, `SELECT ticket_id,event_type,occurred_at FROM lifecycle_events WHERE id=$1`, occ).
+		Scan(&storedTicket, &storedType, &storedAt)
+	if err == nil {
+		if storedTicket != ticketID || !matches(storedType) {
+			return nil, collision
+		}
+		return &recordedOccurrence{At: storedAt}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+
+	var quarantinedType sql.NullString
+	var admittedAt, occurredAt sql.NullTime
+	err = tx.QueryRowContext(ctx, `SELECT ticket_id,event_type,admitted_at,occurred_at FROM lifecycle_integrity_quarantine WHERE occurrence_id=$1`, occ).
+		Scan(&storedTicket, &quarantinedType, &admittedAt, &occurredAt)
+	if err == nil {
+		switch {
+		case storedTicket != ticketID:
+			return nil, collision
+		case admittedAt.Valid:
+			return &recordedOccurrence{At: admittedAt.Time, Degraded: true}, nil
+		case !matches(quarantinedType.String):
+			return nil, collision
+		}
+		return &recordedOccurrence{At: occurredAt.Time}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	return nil, refusedOccurrence(ctx, tx, occ)
+}
+
+// checkOccurrence refuses an occurrence that a scanner must not send (ADR-025 §D3).
+func checkOccurrence(id uuid.UUID, occurredAt time.Time) error {
+	if id.Version() != 4 || id.Variant() != uuid.RFC4122 {
+		return fmt.Errorf("occurrence id %s is not a UUIDv4 (ADR-025 §D3)", id)
+	}
+	if occurredAt.IsZero() {
+		return errors.New("a gate occurrence carries its claimed admission time")
+	}
+	return nil
+}
+
+// appendOccurrence appends one gate occurrence to the trail under its own id. The ticket lock
+// serializes the callers of one ticket, so an id that is taken here landed on another ticket
+// at the same time.
+func (p *Postgres) appendOccurrence(ctx context.Context, tx *sql.Tx, ticketID uuid.UUID, id TicketIdentity, occ uuid.UUID, eventType string, at time.Time) (time.Time, error) {
+	occurredAt, err := p.appendLifecycle(ctx, tx, appendInput{
+		TicketID: ticketID, OrderID: id.OrderID, OrganizerID: id.OrganizerID, SlotID: id.SlotID,
+		EventID: occ, Type: eventType, OccurredAt: at,
+	})
+	if errors.Is(err, errEventIDTaken) {
+		return time.Time{}, fmt.Errorf("occurrence %s: %w", occ, ErrOccurrenceCollision)
+	}
+	return occurredAt, err
+}
+
+// quarantineRefusal refuses a verified ticket that already took its one degraded admission
+// (ADR-021 §D6), and owes the escalation alarm. The caller checked first that this is not the
+// retry of that admission. The empty Decision means that the ticket took none.
+//
+// Live degraded admissions only (admitted_at set): reconciliation-learned records are recordings
+// of admissions that already happened elsewhere and never turn a verified scan into a denial.
+func (p *Postgres) quarantineRefusal(ctx context.Context, tx *sql.Tx, ticketID, organizerID uuid.UUID) (RedeemResult, error) {
+	var reason string
+	var code sql.NullString
+	var at time.Time
+	err := tx.QueryRowContext(ctx, `SELECT reason,reason_code,admitted_at FROM lifecycle_integrity_quarantine WHERE ticket_id=$1 AND admitted_at IS NOT NULL`, ticketID).
+		Scan(&reason, &code, &at)
 	if errors.Is(err, sql.ErrNoRows) {
-		return admissionEvidence{}, false, nil
+		return RedeemResult{}, nil
 	}
 	if err != nil {
-		return admissionEvidence{}, false, err
+		return RedeemResult{}, err
 	}
-	row.EventType = eventType.String
-	row.Quarantined = true
-	return row, true, nil
+	mode, err := organizerMode(ctx, tx, organizerID)
+	if err != nil {
+		return RedeemResult{}, err
+	}
+	reasonCode := AlarmReasonLegacyQuarantine
+	if code.Valid {
+		reasonCode = AlarmReason(code.String)
+	}
+	if err := p.oweAlarm(ctx, tx, organizerID, ticketID, reasonCode, reason, DecisionIntegrityQuarantined, mode); err != nil {
+		return RedeemResult{}, err
+	}
+	return RedeemResult{Decision: DecisionIntegrityQuarantined, OccurredAt: at}, nil
 }

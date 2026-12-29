@@ -1654,8 +1654,8 @@ func TestReconcileExchangedAlarmAndAppendCommitTogether(t *testing.T) {
 //     offline. ADR-025 §D2: reconciliation is *recording, not deciding*. Nothing was
 //     admitted; the row exists because the broken chain refused an append.
 //
-// `replayByOccurrence` never read `event_type` and labelled BOTH `DecisionAdmittedDegraded`,
-// while its two siblings (`replayAdmissionOccurrence`, `reconcileReplay`) distinguish them.
+// The single-entry replay never read `event_type` and labelled BOTH `DecisionAdmittedDegraded`,
+// while the pass replay and reconciliation distinguished them.
 // Three near-identical helpers, one of them wrong.
 //
 // Impact is honestly internal today: accepted responses do not carry `Decision` on the wire,
@@ -1781,7 +1781,7 @@ func TestReconcileAfterADegradedAdmissionIsAConflict(t *testing.T) {
 //
 // The regression this pins is specific and was self-inflicted. Binding the replay to a
 // direction (the previous review round's fix) was done by copying the matcher from
-// `replayAdmissionOccurrence`, which accepts `duplicate_admit` as an entry — correctly, for
+// the pass replay, which accepts `duplicate_admit` as an entry — correctly, for
 // the pass path, where a refused duplicate is still a physical entry that consumed
 // allowance. On THIS path the result becomes the gate's decision, so the two matchers must
 // differ. Both chain states are covered because the healthy path and the degraded path

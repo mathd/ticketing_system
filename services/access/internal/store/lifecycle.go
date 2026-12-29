@@ -433,15 +433,15 @@ func (p *Postgres) degradedScan(ctx context.Context, tx *sql.Tx, ticketID uuid.U
 	// retry of a redemption recorded while the chain was healthy would take a
 	// fresh degraded admission here and double-record one physical occurrence.
 	if occurrenceID != uuid.Nil {
-		replayed, result, replayErr := p.replayByOccurrence(ctx, tx, ticketID, occurrenceID, direction)
-		if replayErr != nil {
-			return RedeemResult{}, replayErr
+		recorded, findErr := findOccurrence(ctx, tx, ticketID, occurrenceID, direction, decidedEntryTypes)
+		if findErr != nil {
+			return RedeemResult{}, findErr
 		}
-		if replayed {
+		if recorded != nil {
 			if commitErr := tx.Commit(); commitErr != nil {
 				return RedeemResult{}, commitErr
 			}
-			return result, nil
+			return recorded.liveResult(), nil
 		}
 	}
 

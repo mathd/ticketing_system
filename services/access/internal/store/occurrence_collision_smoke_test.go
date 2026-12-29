@@ -168,3 +168,49 @@ func TestPassAndReconcilePathsRefuseAnInvalidOccurrence(t *testing.T) {
 		t.Errorf("%d events, want only the issue", n)
 	}
 }
+
+// An occurrence id that another ticket holds on the QUARANTINE side is a collision too, for a live degraded admission and for
+// a recording. Without the ticket check, one ticket would get the answer of the other, and the gate would open.
+func TestAQuarantinedOccurrenceOfAnotherTicketIsACollisionOnEachGatePath(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	db := migratedDB(t, ctx)
+	st := New(db, testConfig(t))
+	for _, side := range []struct {
+		name   string
+		record func(seeded, uuid.UUID) error
+	}{
+		{"live degraded admission", func(s seeded, occ uuid.UUID) error {
+			_, err := st.Scan(ctx, scanInput(s, occ, AdmissionEntry, deviceTime()))
+			return err
+		}},
+		{"reconciled occurrence", func(s seeded, occ uuid.UUID) error {
+			_, err := st.ReconcileAdmission(ctx, s.reconcileInput(occ, deviceTime()))
+			return err
+		}},
+	} {
+		for _, path := range gatePaths() {
+			t.Run(side.name+"/"+path.name, func(t *testing.T) {
+				mine, other := issueTicket(t, ctx, st, uuid.New()), issueTicket(t, ctx, st, uuid.New())
+				if path.pass {
+					seedPolicy(t, ctx, st, mine, ReEntryPolicy{Mode: "multi"})
+				}
+				corruptChain(t, ctx, db, other.ticketID)
+				shared := uuid.New()
+				if err := side.record(other, shared); err != nil {
+					t.Fatal(err)
+				}
+				if n := countRows(t, ctx, db, `SELECT count(*) FROM lifecycle_integrity_quarantine WHERE occurrence_id=$1 AND ticket_id=$2`, shared, other.ticketID); n != 1 {
+					t.Fatalf("quarantine rows of the other ticket = %d, want 1: the fixture does not hold", n)
+				}
+				before := countRows(t, ctx, db, `SELECT count(*) FROM lifecycle_events WHERE ticket_id=$1`, mine.ticketID)
+				if err := path.record(ctx, st, mine, shared); !errors.Is(err, ErrOccurrenceCollision) {
+					t.Errorf("record = %v, want ErrOccurrenceCollision", err)
+				}
+				if after := countRows(t, ctx, db, `SELECT count(*) FROM lifecycle_events WHERE ticket_id=$1`, mine.ticketID); after != before {
+					t.Errorf("the refused occurrence changed the ticket's events: %d, want %d", after, before)
+				}
+			})
+		}
+	}
+}

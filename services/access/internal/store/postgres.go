@@ -295,11 +295,8 @@ func (p *Postgres) Redeem(ctx context.Context, in RedeemInput) (RedeemResult, er
 // admission and skip §D6's escalation.
 func (p *Postgres) redeemSingle(ctx context.Context, in RedeemInput) (RedeemResult, error) {
 	if in.OccurrenceID != uuid.Nil {
-		if in.OccurrenceID.Version() != 4 || in.OccurrenceID.Variant() != uuid.RFC4122 {
-			return RedeemResult{}, fmt.Errorf("occurrence id %s is not a UUIDv4 (ADR-025 §D3)", in.OccurrenceID)
-		}
-		if in.OccurredAt.IsZero() {
-			return RedeemResult{}, errors.New("a gate occurrence carries its claimed admission time")
+		if err := checkOccurrence(in.OccurrenceID, in.OccurredAt); err != nil {
+			return RedeemResult{}, err
 		}
 	}
 	// The live acquisition is a pre-decision step (TKT-557): bounded, and
@@ -313,7 +310,7 @@ func (p *Postgres) redeemSingle(ctx context.Context, in RedeemInput) (RedeemResu
 		release()
 	}()
 
-	id, err := lockLiveTicketIdentity(ctx, tx, in)
+	id, err := lockTicketIdentity(ctx, tx, in)
 	if err != nil {
 		return RedeemResult{}, err
 	}
@@ -342,48 +339,27 @@ func (p *Postgres) redeemSingle(ctx context.Context, in RedeemInput) (RedeemResu
 	// binding order): a lost-response retry must get its original result back,
 	// never a second-scan escalation.
 	if in.OccurrenceID != uuid.Nil {
-		replayed, result, replayErr := p.replayByOccurrence(ctx, tx, in.TicketID, in.OccurrenceID, AdmissionEntry)
-		if replayErr != nil {
-			return RedeemResult{}, replayErr
+		recorded, findErr := findOccurrence(ctx, tx, in.TicketID, in.OccurrenceID, AdmissionEntry, decidedEntryTypes)
+		if findErr != nil {
+			return RedeemResult{}, findErr
 		}
-		if replayed {
+		if recorded != nil {
 			if err = tx.Commit(); err != nil {
 				return RedeemResult{}, err
 			}
-			return result, nil
+			return recorded.liveResult(), nil
 		}
 	}
 
-	var quarantineReason string
-	var quarantineReasonCode sql.NullString
-	var quarantinedAt time.Time
-	// Live degraded admissions only (admitted_at set): reconciliation-learned
-	// records are recordings of admissions that already happened elsewhere and
-	// never turn a verified scan into a denial.
-	err = tx.QueryRowContext(ctx, `SELECT reason,reason_code,admitted_at FROM lifecycle_integrity_quarantine WHERE ticket_id=$1 AND admitted_at IS NOT NULL`, in.TicketID).
-		Scan(&quarantineReason, &quarantineReasonCode, &quarantinedAt)
-	if err == nil {
-		// Already took its one degraded admission (ADR-021 §D6), and the replay
-		// check above says this is not that occurrence's retry: deny and
-		// escalate, exactly as the degraded path does.
-		mode, modeErr := organizerMode(ctx, tx, id.OrganizerID)
-		if modeErr != nil {
-			return RedeemResult{}, modeErr
-		}
-		reasonCode := AlarmReasonLegacyQuarantine
-		if quarantineReasonCode.Valid {
-			reasonCode = AlarmReason(quarantineReasonCode.String)
-		}
-		if alarmErr := p.oweAlarm(ctx, tx, id.OrganizerID, in.TicketID, reasonCode, quarantineReason, DecisionIntegrityQuarantined, mode); alarmErr != nil {
-			return RedeemResult{}, alarmErr
-		}
+	refused, err := p.quarantineRefusal(ctx, tx, in.TicketID, id.OrganizerID)
+	if err != nil {
+		return RedeemResult{}, err
+	}
+	if refused.Decision != "" {
 		if err = tx.Commit(); err != nil {
 			return RedeemResult{}, err
 		}
-		return RedeemResult{Decision: DecisionIntegrityQuarantined, OccurredAt: quarantinedAt}, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return RedeemResult{}, err
+		return refused, nil
 	}
 
 	var redeemedAt time.Time
@@ -400,109 +376,22 @@ func (p *Postgres) redeemSingle(ctx context.Context, in RedeemInput) (RedeemResu
 
 	// The scanner's occurrence id becomes the event id — one identity model, no
 	// exceptions (ADR-025 §D3). The deterministic id is grandfathered for old
-	// scanners only.
-	eventID := in.OccurrenceID
-	var occurredAt time.Time
-	if in.OccurrenceID == uuid.Nil {
-		eventID = uuid.NewSHA1(uuid.NameSpaceOID, []byte(in.TicketID.String()+":redeemed"))
+	// scanners only, and the server's clock dates it.
+	if in.OccurrenceID != uuid.Nil {
+		redeemedAt, err = p.appendOccurrence(ctx, tx, in.TicketID, id, in.OccurrenceID, "redeemed", in.OccurredAt)
 	} else {
-		occurredAt = in.OccurredAt
+		redeemedAt, err = p.appendLifecycle(ctx, tx, appendInput{
+			TicketID: in.TicketID, OrderID: id.OrderID, OrganizerID: id.OrganizerID, SlotID: id.SlotID,
+			EventID: uuid.NewSHA1(uuid.NameSpaceOID, []byte(in.TicketID.String()+":redeemed")), Type: "redeemed",
+		})
 	}
-	redeemedAt, err = p.appendLifecycle(ctx, tx, appendInput{
-		TicketID: in.TicketID, OrderID: id.OrderID, OrganizerID: id.OrganizerID, SlotID: id.SlotID,
-		EventID: eventID, Type: "redeemed", OccurredAt: occurredAt,
-	})
 	if err != nil {
-		// The ticket lock serializes
-		// same-ticket callers, so a taken event id can only be this occurrence
-		// id landing on another ticket concurrently.
-		if in.OccurrenceID != uuid.Nil && errors.Is(err, errEventIDTaken) {
-			return RedeemResult{}, fmt.Errorf("occurrence %s: %w", in.OccurrenceID, ErrOccurrenceCollision)
-		}
 		return RedeemResult{}, err
 	}
 	if err = tx.Commit(); err != nil {
 		return RedeemResult{}, err
 	}
 	return RedeemResult{Accepted: true, Decision: DecisionAccepted, OccurredAt: redeemedAt}, nil
-}
-
-// replayByOccurrence resolves an occurrence id against the whole admission
-// record — the trail first, then the quarantine side (admission history is the
-// union of both, ADR-025 §D2). This is pure identity equality, never a decision
-// from the trace: it only ever hands back what this same occurrence already
-// got, so it is safe on the degraded path too.
-func (p *Postgres) replayByOccurrence(ctx context.Context, tx *sql.Tx, ticketID, occ uuid.UUID, direction AdmissionEventType) (bool, RedeemResult, error) {
-	// Bound to the direction being requested. Without this an occurrence recorded as an
-	// EXIT replays as an accepted ENTRY: submit an entry carrying an exit's occurrence id
-	// and the gate opens on a replay that never admitted anyone (TKT-299 ai-review).
-	//
-	// DELIBERATELY NOT `replayAdmissionOccurrence`'s matcher, though it is one line away
-	// from it. That one accepts `duplicate_admit` as an entry, and it is right to: it
-	// serves the pass path, where a duplicate_admit is a physical entry that consumed
-	// allowance. THIS helper hands its result back as the gate's decision, and a
-	// `duplicate_admit` is a REFUSED entry — its original outcome was a conflict recording,
-	// not an acceptance this result shape can honestly replay. Copying the sibling verbatim
-	// made a refused duplicate replay as `Accepted: true` and opened the gate; caught by
-	// the second ai-review pass, after the first had asked for exactly this direction
-	// binding. The two matchers differ because the two questions differ.
-	//
-	// A live degraded admission stays UN-directioned — see the non-null arm below.
-	matches := func(stored string) bool {
-		if direction == AdmissionExit {
-			return stored == string(AdmissionExit)
-		}
-		return stored == string(AdmissionEntry) || stored == "redeemed"
-	}
-	var storedTicket uuid.UUID
-	var storedType string
-	var storedAt time.Time
-	err := tx.QueryRowContext(ctx, `SELECT ticket_id,event_type,occurred_at FROM lifecycle_events WHERE id=$1`, occ).
-		Scan(&storedTicket, &storedType, &storedAt)
-	if err == nil {
-		// Any recorded admission occurrence — redeemed, entry or exit —
-		// replays its original result here: this helper also serves the
-		// degraded path, where §D3's identity-before-denial order must hold
-		// for pass events too (ai-review G4). A duplicate_admit stays a
-		// collision: its original outcome was a conflict recording, not an
-		// acceptance this result shape can honestly replay.
-		if storedTicket != ticketID || !matches(storedType) {
-			return false, RedeemResult{}, fmt.Errorf("occurrence %s: %w", occ, ErrOccurrenceCollision)
-		}
-		return true, RedeemResult{Accepted: true, Decision: DecisionAccepted, OccurredAt: storedAt, Replayed: true}, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return false, RedeemResult{}, err
-	}
-
-	row, found, err := quarantinedOccurrence(ctx, tx, occ)
-	if err != nil {
-		return false, RedeemResult{}, err
-	}
-	if found {
-		if row.TicketID != ticketID {
-			return false, RedeemResult{}, fmt.Errorf("occurrence %s: %w", occ, ErrOccurrenceCollision)
-		}
-		// The two kinds of quarantine row do not replay the same way (TKT-299). A row
-		// with admitted_at SET is a §D6 degraded admission — someone was let through on
-		// a chain that did not verify — and replays as such, un-directioned, because
-		// §D3's identity rule extends to degraded admissions. A row with admitted_at
-		// NULL is reconciliation RECORDING an occurrence that already happened offline;
-		// nothing was decided, so replaying it as a degraded admission would claim a §D6
-		// event that never occurred. This helper used to ignore the distinction and
-		// label both degraded, while its two siblings drew it correctly.
-		if row.AdmittedAt.Valid {
-			return true, RedeemResult{Accepted: true, Decision: DecisionAdmittedDegraded, OccurredAt: row.AdmittedAt.Time, Replayed: true}, nil
-		}
-		if !matches(row.EventType) {
-			return false, RedeemResult{}, fmt.Errorf("occurrence %s: %w", occ, ErrOccurrenceCollision)
-		}
-		return true, RedeemResult{Accepted: true, Decision: DecisionAccepted, OccurredAt: row.OccurredAt.Time, Replayed: true}, nil
-	}
-	if err = refusedOccurrence(ctx, tx, occ); err != nil {
-		return false, RedeemResult{}, err
-	}
-	return false, RedeemResult{}, nil
 }
 
 // AdmissionEventType is a repeatable admission event (ADR-025 §D1). The

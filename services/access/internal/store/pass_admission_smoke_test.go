@@ -903,7 +903,7 @@ func TestPassReconcileExchangedTicketRecordsFactWithoutConflictAlarm(t *testing.
 // The degraded replay path resolved an occurrence id without binding it to the direction
 // being requested, so submitting an entry that carried an exit's occurrence id returned an
 // accepted replay — the gate opens on the strength of an occurrence that admitted nobody.
-// Its sibling `replayAdmissionOccurrence` bound the direction correctly all along; this is
+// The pass replay bound the direction correctly all along; this is
 // the third copy of one rule disagreeing with the other two.
 //
 // Reachable through production writers only: reconcile a pass exit while the chain is
