@@ -7,8 +7,6 @@ import (
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +15,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"ticketing/services/inventory/internal/store"
+	"ticketing/shared/pgtest"
 )
 
 // Absent versus broken, on the seating lookup (TKT-305).
@@ -36,30 +35,9 @@ import (
 // produce faithfully. Hence a smoke test rather than a handler unit test.
 func seatingAPIStore(t *testing.T) (*store.Postgres, *sql.DB, uuid.UUID) {
 	t.Helper()
-	dsn := os.Getenv("INVENTORY_MIGRATION_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("INVENTORY_MIGRATION_TEST_DATABASE_URL is not set")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-	schema := "inventory_seating_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-	if _, err = admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE") })
-	db, err := sql.Open("pgx", dsn+"?search_path="+schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err = store.Migrate(ctx, db); err != nil {
-		t.Fatal(err)
-	}
+	db := pgtest.Migrated(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
 	return store.New(db, 10*time.Minute), db, uuid.New()
 }
 

@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -26,6 +25,7 @@ import (
 	"ticketing/services/access/internal/store"
 	"ticketing/services/access/internal/testdb"
 	"ticketing/services/access/internal/ticket"
+	"ticketing/shared/pgtest"
 )
 
 // Handler-through-store round trip for the occurrence protocol: the store
@@ -33,28 +33,7 @@ import (
 // on the wire, and the per-occurrence reconcile results.
 func newSmokeServer(t *testing.T, ctx context.Context) (*Server, *store.Postgres, *ticket.Signer) {
 	t.Helper()
-	dsn := os.Getenv("ACCESS_MIGRATION_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ACCESS_MIGRATION_TEST_DATABASE_URL is not set")
-	}
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-	schema := "access_api_" + uuid.NewString()[:8]
-	if _, err = admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE") })
-	db, err := sql.Open("pgx", dsn+"?search_path="+schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err = store.Migrate(ctx, db); err != nil {
-		t.Fatal(err)
-	}
+	db := pgtest.Migrated(t, ctx, "ACCESS_MIGRATION_TEST_DATABASE_URL", store.Migrate)
 
 	pub, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {

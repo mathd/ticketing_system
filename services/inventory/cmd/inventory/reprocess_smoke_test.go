@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"ticketing/services/inventory/internal/store"
+	"ticketing/shared/pgtest"
 	"ticketing/shared/runtimecfg"
 )
 
@@ -26,32 +27,14 @@ import (
 // Every row is a handwritten JSON literal, never built from the Go struct under test (ADR-017).
 func reprocessSchema(t *testing.T) (context.Context, *sql.DB, string) {
 	t.Helper()
-	dsn := os.Getenv("INVENTORY_MIGRATION_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("INVENTORY_MIGRATION_TEST_DATABASE_URL is not set")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
+	dsn := pgtest.Schema(t, "INVENTORY_MIGRATION_TEST_DATABASE_URL")
+	db := pgtest.Open(t, dsn)
+	if err := store.Migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = admin.Close() })
-	schema := "inventory_rq_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-	if _, err = admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE") })
-	scoped := dsn + "?search_path=" + schema
-	db, err := sql.Open("pgx", scoped)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err = store.Migrate(ctx, db); err != nil {
-		t.Fatal(err)
-	}
-	return ctx, db, scoped
+	return ctx, db, dsn
 }
 
 // captureStdout runs f and returns what it printed. The command reports its counts on stdout.

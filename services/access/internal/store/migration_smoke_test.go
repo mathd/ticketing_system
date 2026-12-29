@@ -20,6 +20,7 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"ticketing/services/access/internal/lifecycle"
+	"ticketing/shared/pgtest"
 )
 
 const testKID = "access-lifecycle/test"
@@ -52,27 +53,7 @@ func verifyOnlyConfig(t *testing.T, cfg Config) Config {
 
 func schemaDB(t *testing.T, ctx context.Context) (*sql.DB, *goose.Provider) {
 	t.Helper()
-	dsn := os.Getenv("ACCESS_MIGRATION_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("ACCESS_MIGRATION_TEST_DATABASE_URL is not set")
-	}
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-
-	schema := "access_migration_" + uuid.NewString()[:8]
-	if _, err = admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE") })
-
-	db, err := sql.Open("pgx", dsn+"?search_path="+schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := pgtest.Open(t, pgtest.Schema(t, "ACCESS_MIGRATION_TEST_DATABASE_URL"))
 	migrations, err := fs.Sub(migrationsFS, "migrations")
 	if err != nil {
 		t.Fatal(err)

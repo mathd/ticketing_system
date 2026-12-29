@@ -4,11 +4,8 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -16,7 +13,8 @@ import (
 
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
+
+	"ticketing/shared/pgtest"
 )
 
 // sect/rw/st1 are small builders for the EditSeatMap payload so the tests read
@@ -326,38 +324,11 @@ func TestPinSeatsRejectsUnknownIdentity(t *testing.T) {
 // (pin rejects with ErrSeatIdentityNotFound). Mirrors
 // TestArchiveDoesNotRacePublish.
 func TestEditSeatMapDoesNotRacePin(t *testing.T) {
-	dsn := os.Getenv("CATALOG_MIGRATION_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("CATALOG_MIGRATION_TEST_DATABASE_URL is not set")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = admin.Close() }()
-	migrations, err := fs.Sub(migrationsFS, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	for i := 0; i < 30; i++ {
-		schema := "catalog_edit_race_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-		if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-			t.Fatal(err)
-		}
-		db, err := sql.Open("pgx", dsn+"?search_path="+schema)
-		if err != nil {
-			t.Fatal(err)
-		}
-		provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := provider.Up(ctx); err != nil {
-			t.Fatal(err)
-		}
+		db := pgtest.Migrated(t, ctx, "CATALOG_MIGRATION_TEST_DATABASE_URL", Migrate)
 		st := &Postgres{db: db}
 
 		// Seed a published map with a single seat Orchestra/A/1.
@@ -408,8 +379,7 @@ func TestEditSeatMapDoesNotRacePin(t *testing.T) {
 		// published version of the family.
 		assertNoOrphanPins(ctx, t, st, m.ID, i)
 
-		_ = db.Close()
-		_, _ = admin.ExecContext(ctx, "DROP SCHEMA "+schema+" CASCADE")
+		_ = db.Close() // the test would otherwise keep 30 pools open
 	}
 }
 

@@ -43,6 +43,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"ticketing/shared/pgtest"
 	"ticketing/shared/runtimecfg"
 )
 
@@ -188,34 +189,21 @@ type eventKey struct{}
 // New creates a fixture, or skips when the Access smoke database is not set.
 func New(t testing.TB, ctx context.Context, opts Options) *Fixture {
 	t.Helper()
-	adminDSN := os.Getenv(AdminDSNEnv)
-	if adminDSN == "" {
-		t.Skip(AdminDSNEnv + " is not set")
-	}
+	dsn := pgtest.Schema(t, AdminDSNEnv)
+	adminCfg := disabledConfig(t, dsn)
 	suffix := randomHex(t, 4)
-	f := &Fixture{t: t, Schema: "access_scanner_" + suffix, AppName: "tkt557_" + suffix, invalid: "tkt557-" + suffix + ".invalid."}
+	f := &Fixture{t: t, Schema: adminCfg.RuntimeParams["search_path"], AppName: "tkt557_" + suffix, invalid: "tkt557-" + suffix + ".invalid."}
 
-	adminCfg := disabledConfig(t, adminDSN)
-	adminCfg.RuntimeParams["search_path"] = f.Schema
 	adminCfg.RuntimeParams["application_name"] = f.AppName + "_admin"
 	f.Admin = stdlib.OpenDB(*adminCfg)
 	t.Cleanup(func() { _ = f.Admin.Close() })
-	if _, err := f.Admin.ExecContext(ctx, "CREATE SCHEMA "+f.Schema); err != nil {
-		t.Fatalf("create schema: %v", err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		_, _ = f.Admin.ExecContext(ctx, "DROP SCHEMA "+f.Schema+" CASCADE")
-	})
 	if opts.Migrate != nil {
 		if err := opts.Migrate(ctx, f.Admin); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
 	}
 
-	cfg := disabledConfig(t, adminDSN)
-	cfg.RuntimeParams["search_path"] = f.Schema
+	cfg := disabledConfig(t, dsn)
 	cfg.RuntimeParams["application_name"] = f.AppName
 	cfg.Tracer = f
 	if cfg.Host == "localhost" {

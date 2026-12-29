@@ -5,11 +5,9 @@ package api
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"ticketing/services/inventory/internal/store"
+	"ticketing/shared/pgtest"
 )
 
 // bestAvailableAPIStore is seatAPIStore's sibling for an ADR-061-capable pool: rule on,
@@ -26,30 +25,9 @@ import (
 // what it is — the shape the unsupported-refusal test needs.
 func bestAvailableAPIStore(t *testing.T, seats int) (*store.Postgres, uuid.UUID, uuid.UUID, func(int) string) {
 	t.Helper()
-	dsn := os.Getenv("INVENTORY_MIGRATION_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("INVENTORY_MIGRATION_TEST_DATABASE_URL is not set")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-	schema := "inventory_ba_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-	if _, err = admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE") })
-	db, err := sql.Open("pgx", dsn+"?search_path="+schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err = store.Migrate(ctx, db); err != nil {
-		t.Fatal(err)
-	}
+	db := pgtest.Migrated(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
 	st := store.New(db, 10*time.Minute)
 	org, slot, seatMap := uuid.New(), uuid.New(), uuid.New()
 	seat := func(i int) string { return "A/1/" + strconv.Itoa(i) }
@@ -70,7 +48,7 @@ func bestAvailableAPIStore(t *testing.T, seats int) (*store.Postgres, uuid.UUID,
 		}
 		adjacency = append(adjacency, row)
 	}
-	if err = st.ProvisionSeated(ctx, uuid.New(), slot, org, seatMap, 1000, true, adjacency); err != nil {
+	if err := st.ProvisionSeated(ctx, uuid.New(), slot, org, seatMap, 1000, true, adjacency); err != nil {
 		t.Fatal(err)
 	}
 	return st, org, slot, seat

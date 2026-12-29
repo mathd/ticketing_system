@@ -10,9 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +18,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"ticketing/services/inventory/internal/store"
+	"ticketing/shared/pgtest"
 )
 
 // TKT-317 at the consumer tier: the handler runs against a real PostgreSQL store, and each
@@ -50,30 +49,9 @@ func tkt317Closure(id, slot, org uuid.UUID, version int) string {
 // tkt317Store opens an isolated schema, as the store's own smoke helper does, and migrates it.
 func tkt317Store(t *testing.T) (context.Context, *store.Postgres, *sql.DB) {
 	t.Helper()
-	dsn := os.Getenv("INVENTORY_MIGRATION_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("INVENTORY_MIGRATION_TEST_DATABASE_URL is not set")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	t.Cleanup(cancel)
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-	schema := "consumer_tkt317_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-	if _, err = admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE") })
-	db, err := sql.Open("pgx", dsn+"?search_path="+schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err = store.Migrate(ctx, db); err != nil {
-		t.Fatal(err)
-	}
+	db := pgtest.Migrated(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
 	return ctx, store.New(db, time.Minute), db
 }
 

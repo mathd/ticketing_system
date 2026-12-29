@@ -7,41 +7,20 @@ import (
 	"database/sql"
 	"errors"
 	"math"
-	"os"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
+
+	"ticketing/shared/pgtest"
 )
 
 func storeForTest(t *testing.T, ttl time.Duration) (context.Context, *Postgres, *sql.DB) {
 	t.Helper()
-	dsn := os.Getenv("INVENTORY_MIGRATION_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("INVENTORY_MIGRATION_TEST_DATABASE_URL is not set")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-	schema := "inventory_op_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-	if _, err = admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE") })
-	db, err := sql.Open("pgx", dsn+"?search_path="+schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err = Migrate(ctx, db); err != nil {
-		t.Fatal(err)
-	}
+	db := pgtest.Migrated(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", Migrate)
 	return ctx, New(db, ttl), db
 }
 

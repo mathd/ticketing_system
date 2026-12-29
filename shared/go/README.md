@@ -11,6 +11,7 @@ the data. A new shared package needs an [architecture decision](../../docs/adr/R
 | Start and stop | [service](service/service.go) starts a binary and [stops it](service/serve.go). See [ADR-091](../../docs/adr/ADR-091-shared-service-start-and-stop.md). |
 | Runtime | [cmdline](cmdline/dispatch.go) dispatches binary commands, [runtimecfg](runtimecfg/) parses settings and [obs](obs/) handles telemetry and trace propagation. |
 | Read freshness | [cachetier](cachetier/cachetier.go) maps TTLs to headers. Its [audit](cachetier/spec_audit_test.go) reads service specs outside this module. |
+| Database tests | [pgtest](pgtest/pgtest.go) gives a test its own PostgreSQL schema and drops it. See [ADR-092](../../docs/adr/ADR-092-shared-test-schemas.md). |
 | Offline test adapters | [fakepsp](fakepsp/tokens.go) defines fake payment tokens. [mail](mail/) provides the transactional mail port and fake. Access has a separate [delivery interface](../../services/access/internal/consumer/consumer.go). |
 
 For a new CLI command, check the binary's registry. `Dispatch` starts the server only with

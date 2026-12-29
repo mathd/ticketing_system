@@ -7,7 +7,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"ticketing/services/inventory/internal/store"
+	"ticketing/shared/pgtest"
 )
 
 // TKT-295 D2 at the tier an operator uses: the PRODUCTION command registry, the real env
@@ -22,29 +22,11 @@ import (
 // (or wired to the wrong callback) fails here, not in the store suite.
 func sequenceSchema(t *testing.T) (context.Context, *sql.DB, string) {
 	t.Helper()
-	dsn := os.Getenv("INVENTORY_MIGRATION_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("INVENTORY_MIGRATION_TEST_DATABASE_URL is not set")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-	schema := "inventory_seq_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-	if _, err = admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE") })
-	scoped := dsn + "?search_path=" + schema
-	db, err := sql.Open("pgx", scoped)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err = store.Migrate(ctx, db); err != nil {
+	dsn := pgtest.Schema(t, "INVENTORY_MIGRATION_TEST_DATABASE_URL")
+	db := pgtest.Open(t, dsn)
+	if err := store.Migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 	// A restored numbered row (a pool-shaped one needs only a pool) at 50, with the sequence
@@ -63,7 +45,7 @@ func sequenceSchema(t *testing.T) (context.Context, *sql.DB, string) {
 			t.Fatal(err)
 		}
 	}
-	return ctx, db, scoped
+	return ctx, db, dsn
 }
 
 func TestCheckClaimHistorySequenceCommandRefusesThenRepairs(t *testing.T) {

@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"io/fs"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+
+	"ticketing/shared/pgtest"
 )
 
 // schemaDB gives each test its own schema on the migration-test database, mirroring the
@@ -23,27 +24,7 @@ import (
 // the OLD version, which the always-fully-migrated store-test database cannot express.
 func schemaDB(t *testing.T, ctx context.Context) (*sql.DB, *goose.Provider) {
 	t.Helper()
-	dsn := os.Getenv("COMMERCE_MIGRATION_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("COMMERCE_MIGRATION_TEST_DATABASE_URL is not set")
-	}
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-
-	schema := "commerce_migration_" + uuid.NewString()[:8]
-	if _, err = admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE") })
-
-	db, err := sql.Open("pgx", dsn+"?search_path="+schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := pgtest.Open(t, pgtest.Schema(t, "COMMERCE_MIGRATION_TEST_DATABASE_URL"))
 	migrations, err := fs.Sub(migrationsFS, "migrations")
 	if err != nil {
 		t.Fatal(err)

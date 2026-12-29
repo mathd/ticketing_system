@@ -5,11 +5,9 @@ package api
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -17,38 +15,18 @@ import (
 	"github.com/google/uuid"
 
 	"ticketing/services/inventory/internal/store"
+	"ticketing/shared/pgtest"
 )
 
 // soldOutAPIStore is a migrated, empty inventory schema with one GA pool.
 func soldOutAPIStore(t *testing.T, capacity int32) (*store.Postgres, uuid.UUID, uuid.UUID) {
 	t.Helper()
-	dsn := os.Getenv("INVENTORY_MIGRATION_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("INVENTORY_MIGRATION_TEST_DATABASE_URL is not set")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-	schema := "inventory_so_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-	if _, err = admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE") })
-	db, err := sql.Open("pgx", dsn+"?search_path="+schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err = store.Migrate(ctx, db); err != nil {
-		t.Fatal(err)
-	}
+	db := pgtest.Migrated(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
 	st := store.New(db, 10*time.Minute)
 	org, slot := uuid.New(), uuid.New()
-	if err = st.Provision(ctx, uuid.New(), slot, org, capacity); err != nil {
+	if err := st.Provision(ctx, uuid.New(), slot, org, capacity); err != nil {
 		t.Fatal(err)
 	}
 	return st, org, slot

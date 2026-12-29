@@ -7,8 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -17,7 +15,8 @@ import (
 
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
+
+	"ticketing/shared/pgtest"
 )
 
 // assertReachesVia asserts a plan reaches relation through index and never
@@ -53,38 +52,9 @@ var planProbeSeq atomic.Uint64
 
 func seasonSmokeStore(t *testing.T) (context.Context, *sql.DB, *Postgres) {
 	t.Helper()
-	dsn := os.Getenv("CATALOG_MIGRATION_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("CATALOG_MIGRATION_TEST_DATABASE_URL is not set")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-	schema := "catalog_season_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-	if _, err = admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE") })
-	db, err := sql.Open("pgx", dsn+"?search_path="+schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	migrations, err := fs.Sub(migrationsFS, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = provider.Up(ctx); err != nil {
-		t.Fatal(err)
-	}
+	db := pgtest.Migrated(t, ctx, "CATALOG_MIGRATION_TEST_DATABASE_URL", Migrate)
 	return ctx, db, &Postgres{db: db}
 }
 

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +15,8 @@ import (
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+
+	"ticketing/shared/pgtest"
 )
 
 // Default tenant seeded by migrations 0002 (organizer) and 0008 (venues).
@@ -28,27 +29,9 @@ var (
 // provider (the migration rollback-guard test needs DownTo).
 func seatMapSmokeStore(t *testing.T) (context.Context, *sql.DB, *Postgres, *goose.Provider) {
 	t.Helper()
-	dsn := os.Getenv("CATALOG_MIGRATION_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("CATALOG_MIGRATION_TEST_DATABASE_URL is not set")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-	schema := "catalog_seatmap_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-	if _, err = admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE") })
-	db, err := sql.Open("pgx", dsn+"?search_path="+schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := pgtest.Open(t, pgtest.Schema(t, "CATALOG_MIGRATION_TEST_DATABASE_URL"))
 	migrations, err := fs.Sub(migrationsFS, "migrations")
 	if err != nil {
 		t.Fatal(err)

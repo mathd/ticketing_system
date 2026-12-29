@@ -120,6 +120,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-089 | [Québec French typography and display formatting](ADR-089-quebec-french-typography-and-display-formatting.md) | Accepted; working typography rule pending TKT-593 |
 | ADR-090 | [Commerce peer calls name their credential and accept only a direct, complete answer](ADR-090-commerce-peer-calls-named-credential-direct-answer.md) | Accepted; amends ADR-032 (one parking exception); amended by TKT-586, TKT-661, TKT-694 and TKT-712 |
 | ADR-091 | [One shared package starts and stops the Go services](ADR-091-shared-service-start-and-stop.md) | Accepted |
+| ADR-092 | [One shared package gives a test its own PostgreSQL schema](ADR-092-shared-test-schemas.md) | Accepted |
 
 Use [the ADR template](<[template].md>) for a new decision. Record current implementation and
 future requirements separately. Historical context inside an ADR is not an operator procedure.

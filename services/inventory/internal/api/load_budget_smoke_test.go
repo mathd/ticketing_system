@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +18,7 @@ import (
 	"ticketing/services/inventory/internal/availability"
 	"ticketing/services/inventory/internal/seatoccupancy"
 	"ticketing/services/inventory/internal/store"
+	"ticketing/shared/pgtest"
 )
 
 // The two display reads answer 503 when their cache's OWN load budget expires (TKT-211,
@@ -37,36 +37,15 @@ type budgetFixture struct {
 
 func loadBudgetFixture(t *testing.T) budgetFixture {
 	t.Helper()
-	dsn := os.Getenv("INVENTORY_MIGRATION_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("INVENTORY_MIGRATION_TEST_DATABASE_URL is not set")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-	schema := "inventory_budget_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-	if _, err = admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE") })
-	db, err := sql.Open("pgx", dsn+"?search_path="+schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err = store.Migrate(ctx, db); err != nil {
-		t.Fatal(err)
-	}
+	db := pgtest.Migrated(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
 	st := store.New(db, 10*time.Minute)
 	f := budgetFixture{db: db, st: st, org: uuid.New(), gaSlot: uuid.New(), seated: uuid.New()}
-	if err = st.Provision(ctx, uuid.New(), f.gaSlot, f.org, 100); err != nil {
+	if err := st.Provision(ctx, uuid.New(), f.gaSlot, f.org, 100); err != nil {
 		t.Fatal(err)
 	}
-	if err = st.ProvisionSeated(ctx, uuid.New(), f.seated, f.org, uuid.New(), 100, false, nil); err != nil {
+	if err := st.ProvisionSeated(ctx, uuid.New(), f.seated, f.org, uuid.New(), 100, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	return f

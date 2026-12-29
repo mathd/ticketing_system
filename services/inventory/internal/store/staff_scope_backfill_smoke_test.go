@@ -4,15 +4,14 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"io/fs"
-	"os"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/pressly/goose/v3"
+
+	"ticketing/shared/pgtest"
 )
 
 // Migration 0019's BACKFILL, exercised against rows written by the OLD writers.
@@ -43,30 +42,9 @@ import (
 func fingerprintFor(key string) string { return "fp-" + key }
 
 func TestMigration0019BackfillsHistoricalStaffClaims(t *testing.T) {
-	dsn := os.Getenv("INVENTORY_MIGRATION_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("INVENTORY_MIGRATION_TEST_DATABASE_URL is not set")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(cancel)
-
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-	schema := "inv_backfill_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-	if _, err = admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE") })
-
-	db, err := sql.Open("pgx", dsn+"?search_path="+schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-
+	db := pgtest.Open(t, pgtest.Schema(t, "INVENTORY_MIGRATION_TEST_DATABASE_URL"))
 	sub, err := fs.Sub(migrationsFS, "migrations")
 	if err != nil {
 		t.Fatal(err)

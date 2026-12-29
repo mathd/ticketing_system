@@ -21,8 +21,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"io/fs"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -30,43 +28,25 @@ import (
 
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
+
+	"ticketing/shared/pgtest"
 )
 
 // idempotencyFixture stands up an isolated schema with the real migrations and
 // seeds one organizer, venue, event and draft performance — the ancestors all
 // three creates need.
 type idempotencyFixture struct {
-	db      *sql.DB
-	st      *Postgres
-	org     uuid.UUID
-	venue   uuid.UUID
-	event   uuid.UUID
-	perf    uuid.UUID
-	cleanup func()
+	db    *sql.DB
+	st    *Postgres
+	org   uuid.UUID
+	venue uuid.UUID
+	event uuid.UUID
+	perf  uuid.UUID
 }
 
-func newIdempotencyFixture(t *testing.T, ctx context.Context, admin *sql.DB, dsn string) idempotencyFixture {
+func newIdempotencyFixture(t *testing.T, ctx context.Context) idempotencyFixture {
 	t.Helper()
-	schema := "catalog_idem_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	db, err := sql.Open("pgx", dsn+"?search_path="+schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	migrations, err := fs.Sub(migrationsFS, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := provider.Up(ctx); err != nil {
-		t.Fatal(err)
-	}
+	db := pgtest.Migrated(t, ctx, "CATALOG_MIGRATION_TEST_DATABASE_URL", Migrate)
 	f := idempotencyFixture{
 		db: db, st: NewPostgres(db),
 		org: uuid.New(), venue: uuid.New(), event: uuid.New(), perf: uuid.New(),
@@ -80,30 +60,7 @@ func newIdempotencyFixture(t *testing.T, ctx context.Context, admin *sql.DB, dsn
 		f.org, f.venue, f.event, f.perf); err != nil {
 		t.Fatal(err)
 	}
-	f.cleanup = func() {
-		_ = db.Close()
-		_, _ = admin.ExecContext(ctx, "DROP SCHEMA "+schema+" CASCADE")
-	}
 	return f
-}
-
-func idempotencyDSN(t *testing.T) string {
-	t.Helper()
-	dsn := os.Getenv("CATALOG_MIGRATION_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("CATALOG_MIGRATION_TEST_DATABASE_URL is not set")
-	}
-	return dsn
-}
-
-func openAdmin(t *testing.T, dsn string) *sql.DB {
-	t.Helper()
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-	return admin
 }
 
 func eventInput(org uuid.UUID, key, name string) EventInput {
@@ -126,15 +83,13 @@ func eventInput(org uuid.UUID, key, name string) EventInput {
 // succeed" is not politeness: a caller that gets a 500 because it lost a race it
 // could not observe has been told its create failed when it did not.
 func TestConcurrentCreateWithOneKeyCreatesOneRow(t *testing.T) {
-	dsn := idempotencyDSN(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	admin := openAdmin(t, dsn)
 
 	// Repeated so the interleaving is exercised rather than assumed: a single
 	// pass can serialize by luck and would then be green against no mechanism.
 	for i := 0; i < 30; i++ {
-		f := newIdempotencyFixture(t, ctx, admin, dsn)
+		f := newIdempotencyFixture(t, ctx)
 
 		const key = "double-click"
 		var (
@@ -191,7 +146,7 @@ func TestConcurrentCreateWithOneKeyCreatesOneRow(t *testing.T) {
 		if rows != 1 {
 			t.Fatalf("iter %d: one key must name one row, found %d", i, rows)
 		}
-		f.cleanup()
+		_ = f.db.Close() // the test would otherwise keep a pool for each pass
 	}
 }
 
@@ -201,13 +156,11 @@ func TestConcurrentCreateWithOneKeyCreatesOneRow(t *testing.T) {
 // about ticket_types. The performance path is covered by its own fingerprint
 // test above plus this shape's shared helper.
 func TestConcurrentTicketTypeCreateWithOneKeyCreatesOneRow(t *testing.T) {
-	dsn := idempotencyDSN(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	admin := openAdmin(t, dsn)
 
 	for i := 0; i < 10; i++ {
-		f := newIdempotencyFixture(t, ctx, admin, dsn)
+		f := newIdempotencyFixture(t, ctx)
 		in := TicketTypeInput{
 			OrganizerID: f.org, PerformanceID: f.perf,
 			Name:        LocalizedText{"en": "ga", "fr": "ga"},
@@ -241,7 +194,7 @@ func TestConcurrentTicketTypeCreateWithOneKeyCreatesOneRow(t *testing.T) {
 		if rows != 1 {
 			t.Fatalf("iter %d: one key must name one row, found %d", i, rows)
 		}
-		f.cleanup()
+		_ = f.db.Close() // the test would otherwise keep a pool for each pass
 	}
 }
 
@@ -249,11 +202,9 @@ func TestConcurrentTicketTypeCreateWithOneKeyCreatesOneRow(t *testing.T) {
 // second call must be handed the FIRST call's resource, identity and creation
 // time included, rather than a second row that merely looks the same.
 func TestRepeatWithSameKeyReplaysTheFirstResource(t *testing.T) {
-	dsn := idempotencyDSN(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	f := newIdempotencyFixture(t, ctx, openAdmin(t, dsn), dsn)
-	defer f.cleanup()
+	f := newIdempotencyFixture(t, ctx)
 
 	in := eventInput(f.org, "retry-me", "Replay Night")
 	first, err := f.st.CreateEvent(ctx, in)
@@ -287,11 +238,9 @@ func TestRepeatWithSameKeyReplaysTheFirstResource(t *testing.T) {
 // different terms is a conflict rather than a silent replay. Handing back the
 // first resource would give the caller something it never asked for.
 func TestSameKeyDifferentRequestIsRefused(t *testing.T) {
-	dsn := idempotencyDSN(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	f := newIdempotencyFixture(t, ctx, openAdmin(t, dsn), dsn)
-	defer f.cleanup()
+	f := newIdempotencyFixture(t, ctx)
 
 	if _, err := f.st.CreateEvent(ctx, eventInput(f.org, "shared", "First Name")); err != nil {
 		t.Fatal(err)
@@ -307,11 +256,9 @@ func TestSameKeyDifferentRequestIsRefused(t *testing.T) {
 // must get its own resource. Without the organizer in the constraint, the second
 // tenant would be handed the first tenant's row as a "replay".
 func TestKeysAreScopedByOrganizer(t *testing.T) {
-	dsn := idempotencyDSN(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	f := newIdempotencyFixture(t, ctx, openAdmin(t, dsn), dsn)
-	defer f.cleanup()
+	f := newIdempotencyFixture(t, ctx)
 
 	other := uuid.New()
 	if _, err := f.db.ExecContext(ctx, `INSERT INTO organizers(id,name) VALUES($1,'other')`, other); err != nil {
@@ -339,11 +286,9 @@ func TestKeysAreScopedByOrganizer(t *testing.T) {
 // Without this, "tightening" the column to NOT NULL later looks harmless and
 // would break every keyless writer at once.
 func TestKeylessCreatesDoNotCollide(t *testing.T) {
-	dsn := idempotencyDSN(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	f := newIdempotencyFixture(t, ctx, openAdmin(t, dsn), dsn)
-	defer f.cleanup()
+	f := newIdempotencyFixture(t, ctx)
 
 	a, err := f.st.CreateEvent(ctx, eventInput(f.org, "", "Keyless A"))
 	if err != nil {
@@ -373,11 +318,9 @@ func TestKeylessCreatesDoNotCollide(t *testing.T) {
 // kind:"" and kind:"performance" would be two fingerprints for one identical
 // row — and this repeat would 409 instead of replaying.
 func TestPerformanceFingerprintUsesNormalizedValues(t *testing.T) {
-	dsn := idempotencyDSN(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	f := newIdempotencyFixture(t, ctx, openAdmin(t, dsn), dsn)
-	defer f.cleanup()
+	f := newIdempotencyFixture(t, ctx)
 
 	starts := time.Now().Add(48 * time.Hour).UTC()
 	raw := PerformanceInput{
@@ -411,11 +354,9 @@ func TestPerformanceFingerprintUsesNormalizedValues(t *testing.T) {
 //
 // The mutation that turns this red is restoring the nanosecond layout.
 func TestFingerprintCanonicalisesToTheStoredPrecision(t *testing.T) {
-	dsn := idempotencyDSN(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	f := newIdempotencyFixture(t, ctx, openAdmin(t, dsn), dsn)
-	defer f.cleanup()
+	f := newIdempotencyFixture(t, ctx)
 
 	// The values are chosen to be UNALIGNED and to straddle the rounding rule,
 	// because a pair that truncates and rounds alike proves nothing (ai-review
@@ -500,11 +441,9 @@ func TestFingerprintCanonicalisesToTheStoredPrecision(t *testing.T) {
 //
 // The mutation that turns this red is restoring `.UTC().Format(...)`.
 func TestOperatingDateFingerprintIsACalendarDate(t *testing.T) {
-	dsn := idempotencyDSN(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	f := newIdempotencyFixture(t, ctx, openAdmin(t, dsn), dsn)
-	defer f.cleanup()
+	f := newIdempotencyFixture(t, ctx)
 
 	tokyo, err := time.LoadLocation("Asia/Tokyo")
 	if err != nil {
@@ -564,11 +503,9 @@ func TestOperatingDateFingerprintIsACalendarDate(t *testing.T) {
 // Asserted against the database directly, because the constraint is the
 // mechanism and the store never produces this state.
 func TestKeyedRowRequiresAFingerprint(t *testing.T) {
-	dsn := idempotencyDSN(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	f := newIdempotencyFixture(t, ctx, openAdmin(t, dsn), dsn)
-	defer f.cleanup()
+	f := newIdempotencyFixture(t, ctx)
 
 	// Asserting on the NAMED constraint, not on "some error" (ai-review pass 2
 	// [medium]). Any error would stay green if an unrelated constraint rejected
@@ -614,11 +551,9 @@ func TestKeyedRowRequiresAFingerprint(t *testing.T) {
 // announcing a listability change would be announcing an event that did not
 // happen.
 func TestTicketTypeCreateIsIdempotent(t *testing.T) {
-	dsn := idempotencyDSN(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	f := newIdempotencyFixture(t, ctx, openAdmin(t, dsn), dsn)
-	defer f.cleanup()
+	f := newIdempotencyFixture(t, ctx)
 
 	in := TicketTypeInput{
 		OrganizerID: f.org, PerformanceID: f.perf,

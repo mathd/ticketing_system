@@ -12,11 +12,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
+	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"ticketing/services/commerce/internal/refunds"
 	"ticketing/services/commerce/internal/store"
+	"ticketing/shared/pgtest"
 )
 
 // The runner against real PostgreSQL (TKT-159). The unit tests answer "which outcome did
@@ -168,34 +168,9 @@ func TestRunnerDrainsARealBook(t *testing.T) {
 // cleanup. Cleanups run in reverse order: the isolated pool closes first, then the schema drops.
 func isolatedRunnerDB(t *testing.T) (*sql.DB, context.Context) {
 	t.Helper()
-	admin, ctx := runnerDB(t)
-	schema := "bulkrefund_" + uuid.NewString()[:8]
-	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		// A fresh, bounded context: the test's own context can be cancelled or near its
-		// deadline here, and a blocked drop must not hold the test open.
-		dropCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if _, err := admin.ExecContext(dropCtx, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
-			t.Errorf("drop test schema %s: %v", schema, err)
-		}
-	})
-	cfg, err := pgx.ParseConfig(os.Getenv("COMMERCE_BULKREFUND_TEST_DATABASE_URL"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.RuntimeParams["search_path"] = schema
-	db := stdlib.OpenDB(*cfg)
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("close the pool of test schema %s: %v", schema, err)
-		}
-	})
-	if err := store.Migrate(ctx, db); err != nil {
-		t.Fatalf("migrate schema %s: %v", schema, err)
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	t.Cleanup(cancel)
+	db := pgtest.Migrated(t, ctx, "COMMERCE_BULKREFUND_TEST_DATABASE_URL", store.Migrate)
 	return db, ctx
 }
 
