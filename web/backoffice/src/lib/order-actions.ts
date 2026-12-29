@@ -16,7 +16,7 @@
 //
 // `resolveOrderForms` runs after the page's last upstream wait. It reads both
 // trackers once, retires a saved refund only when commerce named its exact key as
-// abandoned, and chooses every form and every instruction about retrying. It does
+// abandoned or completed, and chooses every form and every instruction about retrying. It does
 // not wait, so no other response can change a tracker between its reads and the
 // page it describes.
 //
@@ -24,7 +24,7 @@
 // tracker and a held client response. The page passes the process singletons and the
 // real clients.
 import type { Redelivery, redeliverOrderTickets } from './access';
-import type { Refund, RefundOutcome, refundOrder } from './commerce';
+import type { Refund, RefundOutcome, RefundSettlement, refundOrder } from './commerce';
 import {
   unresolvedRefund,
   type ConsoleView,
@@ -85,10 +85,10 @@ export type RefundAction =
        */
       unresolved: boolean;
       /**
-       * Commerce's staff detail confirmed this key as abandoned while the request was
-       * in flight, so the answer did not leave it unresolved.
+       * What Commerce's staff detail said about this key while the request was in flight.
+       * When it is set, the answer did not leave the key unresolved.
        */
-      confirmedAbandoned: boolean;
+      settlement: RefundSettlement | null;
       /**
        * For `claim-blocked`, the claim that blocked this submission. The page compares
        * it by identity with the claim held at its final read, because a later claim can
@@ -172,7 +172,7 @@ function refusal(
     request,
     joined: false,
     unresolved: false,
-    confirmedAbandoned: false,
+    settlement: null,
     blockingClaim: null,
   };
 }
@@ -284,10 +284,10 @@ function applyRefundOutcome(
   // value could name a key other than the one that actually became ambiguous,
   // discarding the only replay-safe key there was (ai-review pass 4).
   const unsettled = unresolvedRefund(outcome, request, saved?.idempotencyKey ?? null);
-  // Commerce confirmed this exact key abandoned while the call ran. Saving the retry
-  // again would restore a key that will never move money.
-  const confirmedAbandoned = unsettled !== null && claim.confirmedAbandoned;
-  if (unsettled === null || confirmedAbandoned) {
+  // Commerce settled this exact key while the call ran. Saving the retry again would restore
+  // a key that is finished.
+  const settlement = unsettled === null ? null : claim.settlement;
+  if (unsettled === null || settlement !== null) {
     tracker.clear(organizerId, request.orderId, request.idempotencyKey);
   } else if (!outcome.ok && outcome.kind === 'ambiguous') {
     // This call may have moved money: a new 24-hour window from this answer, at the
@@ -316,8 +316,8 @@ function applyRefundOutcome(
     kind: 'refund',
     action: {
       ...refusal(reason, outcome.message, request),
-      unresolved: unsettled !== null && !confirmedAbandoned,
-      confirmedAbandoned,
+      unresolved: unsettled !== null && settlement === null,
+      settlement,
     },
     status: outcome.kind === 'not-found' ? 404 : 200,
     // A retry of a saved refund, an ambiguous answer and an abandonment all leave a
@@ -482,15 +482,15 @@ export type OrderGuidance = {
    */
   outcomeUnknown: boolean;
   /**
-   * Commerce confirmed the action's own key, or the key of the saved refund that blocked
-   * it (D50), as abandoned, and nothing else on the page says so: not the action's
-   * message, and not this response's retirement notice.
+   * How Commerce settled the action's own key, or the key of the saved refund that blocked
+   * it (D50), when nothing else on the page says so: not the action's message, and not this
+   * response's retirement notice.
    */
-  actionAbandoned: boolean;
-  /** After an abandonment in the action alert: a fresh form exists, so staff may submit a new refund. */
-  newRefundAfterAbandonment: boolean;
-  /** After the retirement: a fresh form exists and no other refund outcome is unknown. */
-  newRefundAfterRetirement: boolean;
+  actionSettlement: RefundSettlement | null;
+  /** The instruction for a new refund in the action alert: a fresh form exists. */
+  newRefundInAlert: RefundSettlement | null;
+  /** The same in the retirement notice: a fresh form exists and no other refund outcome is unknown. */
+  newRefundInNotice: RefundSettlement | null;
   /**
    * A refund for this order is being sent now: the claim held at the final read. Wait,
    * then look the order up again. False only when that claim is the one a claim refusal
@@ -510,8 +510,8 @@ export type OrderForms = {
    * abandonment of it, gives way to the retirement notice (D57).
    */
   action: OrderPageAction;
-  /** The saved refund this response retired, with its terms for the notice, or null. */
-  retiredRefund: RefundInput | null;
+  /** The saved refund this response retired, and how Commerce settled it, or null. */
+  retiredRefund: { request: RefundInput; settlement: RefundSettlement } | null;
   /** The saved refund to retry, with its saved order, key and terms, or null. */
   refundRetry: RefundInput | null;
   /** The refund being sent for this order now, with its terms, or null. */
@@ -530,8 +530,8 @@ export type OrderForms = {
 
 /**
  * D55. One refund request: its exact key and its terms. A form or a message that has the
- * same key with other terms does not carry or cover the request. Commerce's abandonment
- * evidence is per key, so `abandonedRefundKeys` still compares the key only.
+ * same key with other terms does not carry or cover the request. Commerce's evidence is per
+ * key, so `settledRefunds` still compares the key only.
  */
 function sameRequest(a: RefundInput, b: RefundInput): boolean {
   return a.idempotencyKey === b.idempotencyKey && a.quantity === b.quantity && a.reason === b.reason;
@@ -544,7 +544,7 @@ function sameRequest(a: RefundInput, b: RefundInput): boolean {
  * change a tracker between this decision and the page that shows it.
  *
  * 1. Retirement. The saved refund tracked NOW is retired only when commerce's staff
- *    detail named its exact key as abandoned. Only that response shows the notice.
+ *    detail named its exact key as abandoned or completed. Only that response shows the notice.
  *    Only a refusal that this submission got from Commerce about that exact request, and
  *    that left it unresolved or was a coded abandonment, gives way to it (D57). A joined
  *    result, a blocked result and every other result stay. A
@@ -588,22 +588,23 @@ export function resolveOrderForms(input: {
    * staff detail read, with its key and terms, or null.
    */
   observedRefund: RefundInput | null;
-  /** The keys commerce's staff detail reported abandoned for `refundOrderId`. */
-  abandonedRefundKeys: ReadonlySet<string>;
+  /** The keys commerce's staff detail reported abandoned or completed for `refundOrderId`. */
+  settledRefunds: ReadonlyMap<string, RefundSettlement>;
   refunds: UnresolvedRefundTracker;
   resends: UnresolvedRedeliveryTracker;
   mintKey: () => string;
 }): OrderForms {
-  const { organizerId, refundOrderId, lookupOrderId, abandonedRefundKeys } = input;
+  const { organizerId, refundOrderId, lookupOrderId, settledRefunds } = input;
   let action = input.action;
 
   // 1. Retirement, of the key tracked now, not of one seen before a wait. The find and
   //    the clear run in this one turn, so the clear removes the entry it found.
   let refundRetry = refundOrderId ? (input.refunds.find(organizerId, refundOrderId) ?? null) : null;
-  let retiredRefund: RefundInput | null = null;
-  if (refundRetry && abandonedRefundKeys.has(refundRetry.idempotencyKey)) {
+  let retiredRefund: OrderForms['retiredRefund'] = null;
+  const retrySettlement = refundRetry && settledRefunds.get(refundRetry.idempotencyKey);
+  if (refundRetry && retrySettlement) {
     input.refunds.clear(organizerId, refundRetry.orderId, refundRetry.idempotencyKey);
-    retiredRefund = refundRetry;
+    retiredRefund = { request: refundRetry, settlement: retrySettlement };
     refundRetry = null;
     // D57. A refusal that this submission got from Commerce, that left the retired request
     // unresolved or abandoned it under a code, says nothing more than the notice. A decided
@@ -615,14 +616,15 @@ export function resolveOrderForms(input: {
       !action.joined &&
       (action.unresolved || action.reason === 'abandoned') &&
       action.request !== null &&
-      sameRequest(action.request, retiredRefund)
+      sameRequest(action.request, retiredRefund.request)
     ) {
       action = { kind: 'none' };
     }
   }
   const active = refundOrderId ? (input.refunds.active(organizerId, refundOrderId) ?? null) : null;
-  if (active && abandonedRefundKeys.has(active.request.idempotencyKey)) {
-    input.refunds.confirmAbandoned(organizerId, active.request.orderId, active.request.idempotencyKey);
+  const activeSettlement = active && settledRefunds.get(active.request.idempotencyKey);
+  if (active && activeSettlement) {
+    input.refunds.confirmSettled(organizerId, active.request.orderId, active.request.idempotencyKey, activeSettlement);
   }
 
   const completed = input.view?.order?.ok === true && input.view.order.value.status === 'completed';
@@ -632,24 +634,23 @@ export function resolveOrderForms(input: {
   // The exact key the refund refusal is about. A refund's key is its request's.
   const refusalKey = refusal?.request?.idempotencyKey ?? null;
   // Only an exact confirmation of the action's own key settles an unresolved answer.
-  const confirmed =
-    refusal !== null &&
-    (refusal.confirmedAbandoned || (refusal.unresolved && refusalKey !== null && abandonedRefundKeys.has(refusalKey)));
+  const keySettlement = refusalKey === null ? null : (settledRefunds.get(refusalKey) ?? null);
+  const confirmed = refusal === null ? null : (refusal.settlement ?? (refusal.unresolved ? keySettlement : null));
   // The answer left the action's key unresolved, and no exact evidence settled it.
-  const outcomeOpen = refusal !== null && refusal.unresolved && !confirmed;
-  // The saved refund that blocked this submission, unless the staff detail confirmed it
-  // abandoned. Its expiry or eviction during the waits is not evidence.
-  const blockerOpen = refusal?.reason === 'blocked' && refusalKey !== null && !abandonedRefundKeys.has(refusalKey);
+  const outcomeOpen = refusal !== null && refusal.unresolved && confirmed === null;
+  // The saved refund that blocked this submission, unless the staff detail settled it. Its
+  // expiry or eviction during the waits is not evidence.
+  const blockerOpen = refusal?.reason === 'blocked' && refusalKey !== null && keySettlement === null;
   // The claim that refused this submission is still held: the same instance.
   const blockerHeld = claimBlocked && active !== null && refusal?.blockingClaim === active;
   // D49. The saved refund seen before the staff detail read stays open unless the detail
-  // names its exact key as abandoned or this action is a success for it. Its expiry or
+  // settles its exact key or this action is a success for it. Its expiry or
   // eviction during the read is not evidence. The final read still selects the retry form,
   // which carries the observed refund only with its key and terms (D55).
   const observed = input.observedRefund;
   const observedOpen =
     observed !== null &&
-    !abandonedRefundKeys.has(observed.idempotencyKey) &&
+    !settledRefunds.has(observed.idempotencyKey) &&
     !(action.kind === 'refunded' && sameRequest(action.request, observed)) &&
     !(refundRetry !== null && sameRequest(refundRetry, observed));
 
@@ -689,9 +690,9 @@ export function resolveOrderForms(input: {
     reconcile: false,
     observedRetryOtherTerms: false,
     outcomeUnknown: false,
-    actionAbandoned: false,
-    newRefundAfterAbandonment: false,
-    newRefundAfterRetirement: false,
+    actionSettlement: null,
+    newRefundInAlert: null,
+    newRefundInNotice: null,
     // The claim held now. A claim refusal describes its own blocker, so the status
     // repeats nothing only while that same claim is held. A joined response's owner
     // released its claim before the waiter resumed, so a claim held now is a later one.
@@ -713,12 +714,12 @@ export function resolveOrderForms(input: {
       else if (otherTerms) guidance.retryOtherTerms = blockerOpen;
       else guidance.reconcile = blockerOpen;
     }
-    // D50. A blocker that the detail confirms abandoned and that this response did not
-    // retire: the alert states the abandonment, because no notice does. A notice about the
-    // same key with other terms does not state it for this request (D55).
-    const blockerAbandoned = refusal.reason === 'blocked' && refusalKey !== null && abandonedRefundKeys.has(refusalKey);
-    const retiredThisRequest = retiredRefund !== null && refusal.request !== null && sameRequest(retiredRefund, refusal.request);
-    guidance.actionAbandoned = (confirmed || blockerAbandoned) && refusal.reason !== 'abandoned' && !retiredThisRequest;
+    // D50. A blocker that the detail settles and that this response did not retire: the alert
+    // states how it ended, because no notice does. A notice about the same key with other
+    // terms does not state it for this request (D55).
+    const settlement = confirmed ?? (refusal.reason === 'blocked' ? keySettlement : null);
+    const retiredThisRequest = retiredRefund !== null && refusal.request !== null && sameRequest(retiredRefund.request, refusal.request);
+    if (refusal.reason !== 'abandoned' && !retiredThisRequest) guidance.actionSettlement = settlement;
   } else if (action.kind === 'redelivery-refused' && action.ambiguous) {
     const onResendForm = resendForm !== null && resendForm.resuming && resendForm.idempotencyKey === action.subjectKey;
     guidance.replay = onResendForm;
@@ -726,11 +727,11 @@ export function resolveOrderForms(input: {
   }
   // The instruction to submit a new refund appears once, beside a fresh form. A fresh
   // form exists only when no refund outcome on the page is still unknown. The action
-  // alert takes it when it states an abandonment; otherwise the retirement notice does.
-  const abandonmentInAlert = refusal !== null && (refusal.reason === 'abandoned' || guidance.actionAbandoned);
-  const newRefund = refundForm !== null && (abandonmentInAlert || retiredRefund !== null);
-  guidance.newRefundAfterAbandonment = newRefund && abandonmentInAlert;
-  guidance.newRefundAfterRetirement = newRefund && !abandonmentInAlert;
+  // alert takes it when it states how a refund ended; otherwise the retirement notice does.
+  if (refundForm !== null) {
+    guidance.newRefundInAlert = refusal?.reason === 'abandoned' ? { outcome: 'abandoned' } : guidance.actionSettlement;
+    if (guidance.newRefundInAlert === null) guidance.newRefundInNotice = retiredRefund?.settlement ?? null;
+  }
 
   // D56. The separate notice gives way only when the action alert already tells staff to
   // reconcile that same request. A claim refusal and a decided refusal name it without

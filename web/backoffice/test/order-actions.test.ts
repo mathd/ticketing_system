@@ -8,7 +8,7 @@
 // tracker when the owner finishes its claim.
 import { describe, expect, it } from 'vitest';
 
-import type { Refund, RefundOutcome, RefundRequest } from '../src/lib/commerce';
+import type { Refund, RefundOutcome, RefundRequest, RefundSettlement } from '../src/lib/commerce';
 import {
   BLOCKED_REFUND_MESSAGE,
   CLAIM_BLOCKED_REFUND_MESSAGE,
@@ -111,7 +111,7 @@ function refusalAction(
     request,
     joined: false,
     unresolved: false,
-    confirmedAbandoned: false,
+    settlement: null,
     blockingClaim: null,
     ...overrides,
   };
@@ -162,6 +162,11 @@ function observed(tracker: UnresolvedRefundTracker) {
   };
   return { tracker: wrapped, atFinish, afterNote };
 }
+
+const ABANDONED: RefundSettlement = { outcome: 'abandoned' };
+const COMPLETED: RefundSettlement = { outcome: 'completed', quantity: 2 };
+const abandoned = (...keys: string[]) => new Map(keys.map((key) => [key, ABANDONED] as const));
+const completed = (...keys: string[]) => new Map(keys.map((key) => [key, COMPLETED] as const));
 
 describe('handleRefund: admission and the active claim', () => {
   it('claims the order in the same turn as the call, so a second key in that turn sends nothing', async () => {
@@ -262,14 +267,14 @@ describe('handleRefund: admission and the active claim', () => {
     const replay = handleRefund(form(requestA), staff, tracker, dispatch);
     // What the resolver does on another page when Commerce confirms A abandoned.
     expect(tracker.clear(ORGANIZER, ORDER, KEY_A)).toBe(true);
-    expect(tracker.confirmAbandoned(ORGANIZER, ORDER, KEY_A)).toBe(true);
-    expect(tracker.active(ORGANIZER, ORDER)).toMatchObject({ request: requestA, confirmedAbandoned: true });
+    expect(tracker.confirmSettled(ORGANIZER, ORDER, KEY_A, ABANDONED)).toBe(true);
+    expect(tracker.active(ORGANIZER, ORDER)).toMatchObject({ request: requestA, settlement: ABANDONED });
     expect((await handleRefund(form(requestB), staff, tracker, dispatch)).action).toMatchObject({ reason: 'claim-blocked', request: requestA });
 
     answer(KEY_A).resolve(ambiguous);
     const result = await replay;
     expect(result.action).toEqual(
-      refusalAction('ambiguous', 'Commerce could not be reached.', requestA, { confirmedAbandoned: true }),
+      refusalAction('ambiguous', 'Commerce could not be reached.', requestA, { settlement: ABANDONED }),
     );
     expect(tracker.find(ORGANIZER, ORDER)).toBeUndefined();
     expect(tracker.active(ORGANIZER, ORDER)).toBeUndefined();
@@ -281,8 +286,8 @@ describe('handleRefund: admission and the active claim', () => {
     const { dispatch, answer } = heldDispatch();
 
     const first = handleRefund(form(requestA), staff, tracker, dispatch);
-    expect(tracker.confirmAbandoned(ORGANIZER, ORDER, KEY_B)).toBe(false);
-    expect(tracker.confirmAbandoned(ORGANIZER, ORDER, KEY_A.toUpperCase())).toBe(false);
+    expect(tracker.confirmSettled(ORGANIZER, ORDER, KEY_B, ABANDONED)).toBe(false);
+    expect(tracker.confirmSettled(ORGANIZER, ORDER, KEY_A.toUpperCase(), ABANDONED)).toBe(false);
     answer(KEY_A).resolve(ambiguous);
 
     expect((await first).action).toEqual(
@@ -443,10 +448,10 @@ describe('handleRefund: the saved window after a decided refusal of a retry', ()
     const now = { value: 1_000 };
     const { tracker, atFinish, replay, answer } = heldReplay(now);
     tracker.clear(ORGANIZER, ORDER, KEY_A);
-    tracker.confirmAbandoned(ORGANIZER, ORDER, KEY_A);
+    tracker.confirmSettled(ORGANIZER, ORDER, KEY_A, ABANDONED);
     answer.resolve(refused);
     expect((await replay).action).toEqual(
-      refusalAction('refused', 'refund unresolved', requestA, { confirmedAbandoned: true }),
+      refusalAction('refused', 'refund unresolved', requestA, { settlement: ABANDONED }),
     );
     expect(atFinish).toEqual([{ saved: undefined, active: requestA }]);
     expect(tracker.find(ORGANIZER, ORDER)).toBeUndefined();
@@ -589,7 +594,7 @@ function resolve(setup: Setup = {}) {
     clearTerms: false,
     submittedTerms: { quantity: '4', reason: 'typed terms' },
     observedRefund: null,
-    abandonedRefundKeys: new Set(),
+    settledRefunds: new Map(),
     refunds,
     resends,
     mintKey: () => `f0000000-0000-4000-8000-0000000000${String(++minted).padStart(2, '0')}`,
@@ -607,9 +612,9 @@ const noGuidance: OrderGuidance = {
   reconcile: false,
   observedRetryOtherTerms: false,
   outcomeUnknown: false,
-  actionAbandoned: false,
-  newRefundAfterAbandonment: false,
-  newRefundAfterRetirement: false,
+  actionSettlement: null,
+  newRefundInAlert: null,
+  newRefundInNotice: null,
   refundInProgress: false,
   waitForActiveRefund: false,
 };
@@ -684,7 +689,7 @@ describe('resolveOrderForms: prefill and form eligibility', () => {
     }, { retry: null, fresh: null, resend: { key: FRESH, resuming: false } }],
     ['an ambiguous refund beside the retirement of another key', {
       action: refundAmbiguous(requestA), clearTerms: true, savedRefund: requestB, observedRefund: requestB,
-      abandonedRefundKeys: new Set([KEY_B]),
+      settledRefunds: abandoned(KEY_B),
     }, { retry: null, fresh: null, resend: { key: FRESH, resuming: false } }],
     ['a saved-key refusal whose blocker expired during the waits', {
       action: refundBlocked(requestA), clearTerms: true, observedRefund: requestA,
@@ -694,13 +699,13 @@ describe('resolveOrderForms: prefill and form eligibility', () => {
       retry: null, fresh: null, resend: { key: FRESH, resuming: false },
     }],
     ['a saved-key refusal whose blocker is confirmed abandoned after another response retired it', {
-      action: refundBlocked(requestA), clearTerms: true, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]),
+      action: refundBlocked(requestA), clearTerms: true, observedRefund: requestA, settledRefunds: abandoned(KEY_A),
     }, { retry: null, fresh: { quantity: '', reason: '' }, resend: { key: FRESH, resuming: false } }],
     ['an unresolved refusal whose key the detail confirms', {
-      action: refundUnresolvedRefusal(requestA), clearTerms: true, abandonedRefundKeys: new Set([KEY_A]),
+      action: refundUnresolvedRefusal(requestA), clearTerms: true, settledRefunds: abandoned(KEY_A),
     }, { retry: null, fresh: { quantity: '', reason: '' }, resend: { key: FRESH, resuming: false } }],
     ['an unresolved refusal whose key the detail confirms only in another case', {
-      action: refundUnresolvedRefusal(requestC), clearTerms: true, abandonedRefundKeys: new Set([KEY_C.toUpperCase()]),
+      action: refundUnresolvedRefusal(requestC), clearTerms: true, settledRefunds: abandoned(KEY_C.toUpperCase()),
     }, { retry: null, fresh: null, resend: { key: FRESH, resuming: false } }],
     ['a first-attempt decided refusal, which settled its key', {
       action: refusalAction('refused', 'refund unresolved', requestA),
@@ -764,8 +769,8 @@ describe('resolveOrderForms: retry guidance', () => {
     ['a blocked refund whose blocker expired', { action: refundBlocked(requestA) }, { reconcile: true }],
     // D50 (R5-2). Another response retired the blocker. The alert states its abandonment
     // and gives the new-refund instruction once, beside the fresh form.
-    ['a blocked refund whose blocker is confirmed abandoned', { action: refundBlocked(requestA), abandonedRefundKeys: new Set([KEY_A]) }, {
-      actionAbandoned: true, newRefundAfterAbandonment: true,
+    ['a blocked refund whose blocker is confirmed abandoned', { action: refundBlocked(requestA), settledRefunds: abandoned(KEY_A) }, {
+      actionSettlement: ABANDONED, newRefundInAlert: ABANDONED,
     }],
     // Wait guidance takes precedence over every instruction to use the saved form.
     ['a blocked refund whose key is on the retry form while a refund is being sent', {
@@ -813,7 +818,7 @@ describe('resolveOrderForms: retry guidance', () => {
     ['a decided resend refusal', {
       action: { kind: 'redelivery-refused', message: 'tickets not issued yet', ambiguous: false, subjectKey: RESEND_KEY },
     }, {}],
-    ['a coded abandonment beside a fresh form', { action: codedAbandonment(requestA), clearTerms: true }, { newRefundAfterAbandonment: true }],
+    ['a coded abandonment beside a fresh form', { action: codedAbandonment(requestA), clearTerms: true }, { newRefundInAlert: ABANDONED }],
     ['a coded abandonment beside a retry for another key', {
       action: codedAbandonment(requestA), clearTerms: true, savedRefund: requestB,
     }, {}],
@@ -862,7 +867,7 @@ describe('resolveOrderForms: the saved refund observed before the last wait', ()
       reconcile: requestA, retry: requestB, fresh: false,
     }],
     ['an observed key that the detail confirms only in another case', {
-      observedRefund: requestC, abandonedRefundKeys: new Set([KEY_C.toUpperCase()]),
+      observedRefund: requestC, settledRefunds: abandoned(KEY_C.toUpperCase()),
     }, { reconcile: requestC, retry: null, fresh: false }],
     ['an observed key still on the retry form', { observedRefund: requestA, savedRefund: requestA }, {
       reconcile: null, retry: requestA, fresh: false,
@@ -872,7 +877,7 @@ describe('resolveOrderForms: the saved refund observed before the last wait', ()
     ['an observed key on the retry form with other terms', { observedRefund: requestA, savedRefund: requestAOtherTerms }, {
       reconcile: requestA, retry: requestAOtherTerms, fresh: false, guidance: { observedRetryOtherTerms: true },
     }],
-    ['an observed key that the detail confirms abandoned', { observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]) }, {
+    ['an observed key that the detail confirms abandoned', { observedRefund: requestA, settledRefunds: abandoned(KEY_A) }, {
       reconcile: null, retry: null, fresh: true,
     }],
     ['a success for the observed key', { action: refundedA, clearTerms: true, observedRefund: requestA }, {
@@ -921,62 +926,62 @@ describe('resolveOrderForms: retirement and confirmation', () => {
     // D57 (R6-2). Only the action's own request (D55), unresolved or abandoned under a code,
     // gives way. A decided refusal left nothing unresolved, so it stays beside the notice.
     ['the tracked key is confirmed and cleared, with an unresolved refusal of that request', {
-      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]),
+      savedRefund: requestA, observedRefund: requestA, settledRefunds: abandoned(KEY_A),
       action: refundUnresolvedRefusal(requestA), clearTerms: true,
     }, { retired: requestA, kept: undefined, action: 'none', newRefund: true }],
     ['the tracked key is confirmed and cleared, with a coded abandonment of that request', {
-      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]),
+      savedRefund: requestA, observedRefund: requestA, settledRefunds: abandoned(KEY_A),
       action: codedAbandonment(requestA), clearTerms: true,
     }, { retired: requestA, kept: undefined, action: 'none', newRefund: true }],
     ['the tracked key is confirmed and cleared, with a decided refusal of that request', {
-      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]), action: refusalOf(requestA),
+      savedRefund: requestA, observedRefund: requestA, settledRefunds: abandoned(KEY_A), action: refusalOf(requestA),
     }, { retired: requestA, kept: undefined, action: 'kept', newRefund: true }],
     ['a first-attempt quantity refusal of the retired key, whose later valid request is confirmed abandoned', {
-      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]),
+      savedRefund: requestA, observedRefund: requestA, settledRefunds: abandoned(KEY_A),
       action: refusalAction('refused', 'refund quantity exceeds the order', { ...requestA, quantity: 9, reason: 'too many' }),
     }, { retired: requestA, kept: undefined, action: 'kept', newRefund: true }],
     ['the tracked key is confirmed and cleared, with an unresolved answer for that key', {
-      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]), action: refundAmbiguous(requestA), clearTerms: true,
+      savedRefund: requestA, observedRefund: requestA, settledRefunds: abandoned(KEY_A), action: refundAmbiguous(requestA), clearTerms: true,
     }, { retired: requestA, kept: undefined, action: 'none', newRefund: true }],
     ['the detail names only another key', {
-      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_B]), action: refusalOf(requestA),
+      savedRefund: requestA, observedRefund: requestA, settledRefunds: abandoned(KEY_B), action: refusalOf(requestA),
     }, { retired: null, kept: requestA, action: 'kept', newRefund: false }],
     ['the detail names the key in another case', {
-      savedRefund: requestC, observedRefund: requestC, abandonedRefundKeys: new Set([KEY_C.toUpperCase()]), action: refusalOf(requestC),
+      savedRefund: requestC, observedRefund: requestC, settledRefunds: abandoned(KEY_C.toUpperCase()), action: refusalOf(requestC),
     }, { retired: null, kept: requestC, action: 'kept', newRefund: false }],
     ['a refusal about another key', {
-      savedRefund: requestB, observedRefund: requestB, abandonedRefundKeys: new Set([KEY_B]), action: refusalOf(requestA),
+      savedRefund: requestB, observedRefund: requestB, settledRefunds: abandoned(KEY_B), action: refusalOf(requestA),
     }, { retired: requestB, kept: undefined, action: 'kept', newRefund: true }],
     ['a parse refusal', {
-      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]), action: refusalOf(null), clearTerms: true,
+      savedRefund: requestA, observedRefund: requestA, settledRefunds: abandoned(KEY_A), action: refusalOf(null), clearTerms: true,
     }, { retired: requestA, kept: undefined, action: 'kept', newRefund: true }],
     ['an unknown outcome for another key', {
-      savedRefund: requestB, observedRefund: requestB, abandonedRefundKeys: new Set([KEY_B]), action: refundAmbiguous(requestA), clearTerms: true,
+      savedRefund: requestB, observedRefund: requestB, settledRefunds: abandoned(KEY_B), action: refundAmbiguous(requestA), clearTerms: true,
     }, { retired: requestB, kept: undefined, action: 'kept', newRefund: false, fresh: false, unknown: true }],
     ['a resend result', {
-      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]), action: resent,
+      savedRefund: requestA, observedRefund: requestA, settledRefunds: abandoned(KEY_A), action: resent,
     }, { retired: requestA, kept: undefined, action: 'kept', newRefund: true }],
     // D24. A blocked result survives the retirement of its blocker.
     ['a saved-key refusal whose blocker is retired', {
-      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]), action: refundBlocked(requestA), clearTerms: true,
+      savedRefund: requestA, observedRefund: requestA, settledRefunds: abandoned(KEY_A), action: refundBlocked(requestA), clearTerms: true,
     }, { retired: requestA, kept: undefined, action: 'kept', newRefund: true }],
     ['a claim refusal whose blocker is retired', {
-      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]), action: claimBlocked(requestA), clearTerms: true,
+      savedRefund: requestA, observedRefund: requestA, settledRefunds: abandoned(KEY_A), action: claimBlocked(requestA), clearTerms: true,
     }, { retired: requestA, kept: undefined, action: 'kept', newRefund: false, fresh: false }],
     // A9.4. A joined page shows the owner's outcome, which staff there did not otherwise see.
     ['a joined unresolved refusal of the retired key', {
-      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]),
+      savedRefund: requestA, observedRefund: requestA, settledRefunds: abandoned(KEY_A),
       action: refundUnresolvedRefusal(requestA, { joined: true }), clearTerms: true,
     }, { retired: requestA, kept: undefined, action: 'kept', newRefund: true }],
   ])('%s', (_name, setup, want) => {
     const { result, refunds } = resolve(setup);
-    expect(result.retiredRefund).toEqual(want.retired);
+    expect(result.retiredRefund).toEqual(want.retired && { request: want.retired, settlement: ABANDONED });
     expect(refunds.find(ORGANIZER, ORDER)).toEqual(want.kept);
     expect(result.refundRetry).toEqual(want.kept ?? null);
     expect(result.action).toEqual(want.action === 'none' ? { kind: 'none' } : setup.action);
-    expect(result.guidance.newRefundAfterRetirement).toBe(want.newRefund);
+    expect(result.guidance.newRefundInNotice).toEqual(want.newRefund ? ABANDONED : null);
     // The instruction appears once: never in the alert as well.
-    expect(result.guidance.newRefundAfterAbandonment).toBe(false);
+    expect(result.guidance.newRefundInAlert).toBeNull();
     // A retirement settles only the retired key. It says nothing about another key.
     expect(result.guidance.outcomeUnknown).toBe(want.unknown ?? false);
     if (want.retired) {
@@ -992,22 +997,22 @@ describe('resolveOrderForms: retirement and confirmation', () => {
   // the outcome is still unknown.
   it('states no unknown outcome for a joined ambiguous answer whose own key this response retires', () => {
     const { result } = resolve({
-      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]),
+      savedRefund: requestA, observedRefund: requestA, settledRefunds: abandoned(KEY_A),
       action: refundAmbiguous(requestA, { joined: true }), clearTerms: true,
     });
     expect(result.action).toMatchObject({ reason: 'ambiguous', joined: true, request: requestA });
-    expect(result.retiredRefund).toEqual(requestA);
-    expect(result.guidance).toEqual({ ...noGuidance, newRefundAfterRetirement: true });
+    expect(result.retiredRefund).toEqual({ request: requestA, settlement: ABANDONED });
+    expect(result.guidance).toEqual({ ...noGuidance, newRefundInNotice: ABANDONED });
   });
 
   it('names a joined result with the owner\'s terms and the retired entry with its own', () => {
     const { result } = resolve({
-      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]),
+      savedRefund: requestA, observedRefund: requestA, settledRefunds: abandoned(KEY_A),
       action: refundUnresolvedRefusal(requestA, { joined: true }), clearTerms: true,
     });
     expect(result.action).toMatchObject({ joined: true, request: requestA });
-    expect(result.retiredRefund).toEqual(requestA);
-    expect(result.guidance).toEqual({ ...noGuidance, newRefundAfterRetirement: true });
+    expect(result.retiredRefund).toEqual({ request: requestA, settlement: ABANDONED });
+    expect(result.guidance).toEqual({ ...noGuidance, newRefundInNotice: ABANDONED });
   });
 
   // D55, D57. The retired request has the action's key with other terms, so the action
@@ -1016,36 +1021,74 @@ describe('resolveOrderForms: retirement and confirmation', () => {
   it('keeps an unresolved answer for the retired key with other terms and states its abandonment', () => {
     const action = refundAmbiguous(requestAOtherTerms);
     const { result } = resolve({
-      savedRefund: requestA, observedRefund: requestA, abandonedRefundKeys: new Set([KEY_A]), action, clearTerms: true,
+      savedRefund: requestA, observedRefund: requestA, settledRefunds: abandoned(KEY_A), action, clearTerms: true,
     });
     expect(result.action).toEqual(action);
-    expect(result.retiredRefund).toEqual(requestA);
+    expect(result.retiredRefund).toEqual({ request: requestA, settlement: ABANDONED });
     expect(result.reconcileRefund).toBeNull();
-    expect(result.guidance).toEqual({ ...noGuidance, actionAbandoned: true, newRefundAfterAbandonment: true });
+    expect(result.guidance).toEqual({ ...noGuidance, actionSettlement: ABANDONED, newRefundInAlert: ABANDONED });
     expect(result.refundForm).toEqual({ idempotencyKey: expect.stringMatching(FRESH), quantity: '', reason: '' });
+  });
+
+  // BUG-11. A completed refund whose answer was lost settles as an abandoned one does. The
+  // page gives its own message and instruction, so the resolver passes the settlement on.
+  it('retires a saved refund that Commerce completed, for a lookup and for an unresolved retry', () => {
+    const notice = { ...noGuidance, newRefundInNotice: COMPLETED };
+    for (const action of [undefined, refundUnresolvedRefusal(requestA), refundAmbiguous(requestA)]) {
+      const { result, refunds } = resolve({
+        savedRefund: requestA, observedRefund: requestA, settledRefunds: completed(KEY_A), clearTerms: true, ...(action ? { action } : {}),
+      });
+      expect(result.retiredRefund).toEqual({ request: requestA, settlement: COMPLETED });
+      expect(result.action).toEqual({ kind: 'none' });
+      expect(result.guidance).toEqual(notice);
+      expect(result.reconcileRefund).toBeNull();
+      expect(result.refundForm).toEqual({ idempotencyKey: expect.stringMatching(FRESH), quantity: '', reason: '' });
+      expect(refunds.find(ORGANIZER, ORDER)).toBeUndefined();
+    }
+  });
+
+  it('states a completion in the alert when another response retired the blocking refund first', () => {
+    const { result } = resolve({ action: refundBlocked(requestA), clearTerms: true, observedRefund: requestA, settledRefunds: completed(KEY_A) });
+    expect(result.guidance).toEqual({ ...noGuidance, actionSettlement: COMPLETED, newRefundInAlert: COMPLETED });
+    expect(result.refundForm).not.toBeNull();
+  });
+
+  it('does not save a retry again when Commerce completed it during the call', async () => {
+    const tracker = createUnresolvedRefundTracker();
+    tracker.note(ORGANIZER, requestA);
+    const { dispatch, answer } = heldDispatch();
+    const owner = handleRefund(form(requestA), staff, tracker, dispatch);
+    resolveOrderForms({
+      organizerId: ORGANIZER, action: { kind: 'none' }, view: completedView, lookupOrderId: ORDER, refundOrderId: ORDER,
+      clearTerms: false, submittedTerms: { quantity: '', reason: '' }, observedRefund: requestA, settledRefunds: completed(KEY_A),
+      refunds: tracker, resends: createUnresolvedRedeliveryTracker(), mintKey: () => 'unused',
+    });
+    answer(KEY_A).resolve({ ok: false, kind: 'ambiguous', message: 'Commerce could not be reached.' });
+    expect((await owner).action).toMatchObject({ unresolved: false, settlement: COMPLETED });
+    expect(tracker.find(ORGANIZER, ORDER)).toBeUndefined();
   });
 
   // D23. Only an exact confirmation of the unresolved action's own key settles it.
   it.each<[string, Setup, Partial<OrderGuidance>]>([
     ['the detail confirms the action\'s key after its entry is gone', {
-      action: refundAmbiguous(requestA), abandonedRefundKeys: new Set([KEY_A]), clearTerms: true,
-    }, { actionAbandoned: true, newRefundAfterAbandonment: true }],
+      action: refundAmbiguous(requestA), settledRefunds: abandoned(KEY_A), clearTerms: true,
+    }, { actionSettlement: ABANDONED, newRefundInAlert: ABANDONED }],
     ['the detail confirms the action\'s key in another case', {
-      action: refundAmbiguous(requestC), abandonedRefundKeys: new Set([KEY_C.toUpperCase()]), clearTerms: true,
+      action: refundAmbiguous(requestC), settledRefunds: abandoned(KEY_C.toUpperCase()), clearTerms: true,
     }, { reconcile: true, outcomeUnknown: true }],
     ['the detail confirms another key', {
-      action: refundUnresolvedRefusal(requestA), abandonedRefundKeys: new Set([KEY_B]), clearTerms: true,
+      action: refundUnresolvedRefusal(requestA), settledRefunds: abandoned(KEY_B), clearTerms: true,
     }, { reconcile: true }],
     // A9.2. The owner recorded the confirmation it saw while it held the claim.
     ['the owner\'s page with a confirmation recorded on its claim', {
-      action: refundAmbiguous(requestA, { unresolved: false, confirmedAbandoned: true }), clearTerms: true,
-    }, { actionAbandoned: true, newRefundAfterAbandonment: true }],
+      action: refundAmbiguous(requestA, { unresolved: false, settlement: ABANDONED }), clearTerms: true,
+    }, { actionSettlement: ABANDONED, newRefundInAlert: ABANDONED }],
     ['a joined page with the owner\'s confirmation', {
-      action: refundUnresolvedRefusal(requestA, { unresolved: false, confirmedAbandoned: true, joined: true }), clearTerms: true,
-    }, { actionAbandoned: true, newRefundAfterAbandonment: true }],
+      action: refundUnresolvedRefusal(requestA, { unresolved: false, settlement: ABANDONED, joined: true }), clearTerms: true,
+    }, { actionSettlement: ABANDONED, newRefundInAlert: ABANDONED }],
     ['a confirmation beside a retry for another key', {
-      action: refundAmbiguous(requestA, { unresolved: false, confirmedAbandoned: true }), clearTerms: true, savedRefund: requestB,
-    }, { actionAbandoned: true }],
+      action: refundAmbiguous(requestA, { unresolved: false, settlement: ABANDONED }), clearTerms: true, savedRefund: requestB,
+    }, { actionSettlement: ABANDONED }],
   ])('%s', (_name, setup, want) => {
     const { result } = resolve(setup);
     expect(result.guidance).toEqual({ ...noGuidance, ...want });
@@ -1054,10 +1097,10 @@ describe('resolveOrderForms: retirement and confirmation', () => {
 
   it('records a confirmation of the active key on the claim, which stays held', () => {
     const { result, refunds, owner } = resolve({
-      savedRefund: requestA, observedRefund: requestA, claim: requestA, abandonedRefundKeys: new Set([KEY_A]),
+      savedRefund: requestA, observedRefund: requestA, claim: requestA, settledRefunds: abandoned(KEY_A),
     });
-    expect(result.retiredRefund).toEqual(requestA);
-    expect(refunds.active(ORGANIZER, ORDER)).toMatchObject({ request: requestA, confirmedAbandoned: true });
+    expect(result.retiredRefund).toEqual({ request: requestA, settlement: ABANDONED });
+    expect(refunds.active(ORGANIZER, ORDER)).toMatchObject({ request: requestA, settlement: ABANDONED });
     expect(result.refundForm).toBeNull();
     expect(result.guidance).toEqual({ ...noGuidance, refundInProgress: true });
     expect(refunds.active(ORGANIZER, ORDER)).toBe(owner?.claim);
@@ -1066,7 +1109,7 @@ describe('resolveOrderForms: retirement and confirmation', () => {
   });
 
   it('records nothing on the claim for another key', () => {
-    const { refunds } = resolve({ claim: requestA, abandonedRefundKeys: new Set([KEY_B, KEY_A.toUpperCase()]) });
-    expect(refunds.active(ORGANIZER, ORDER)).toMatchObject({ request: requestA, confirmedAbandoned: false });
+    const { refunds } = resolve({ claim: requestA, settledRefunds: abandoned(KEY_B, KEY_A.toUpperCase()) });
+    expect(refunds.active(ORGANIZER, ORDER)).toMatchObject({ request: requestA, settlement: null });
   });
 });

@@ -17,11 +17,10 @@
 // risk actually has: it is the ORDER that has an outstanding refund, not the
 // person who happened to submit it.
 //
-// **The saved retry has a known replacement: TKT-201.** It exists only because
-// there is no commerce read of an order's refunds — ADR-042 puts it plainly:
-// *"the durable answer is a read, not a store."* Once TKT-201 lands that read,
-// the page can ASK commerce what it applied instead of remembering what it sent,
-// and the saved retry can go.
+// Commerce's staff order detail (TKT-201) settles an entry: when it names the saved key as
+// completed or abandoned, the page retires the retry (`readSettledRefunds`). A pending
+// refund stays here, because only a replay of its key is safe. The read alone cannot replace
+// this store yet: a request that never reached Commerce has no row there.
 //
 // **The active claim is a separate control and stays (TKT-616, ADR-042).** While
 // one request sends a refund for an order, this process admits no other refund
@@ -41,6 +40,7 @@
 // up again", which this closes. The claim lasts as long as the local dispatch,
 // which the five-second upstream deadline bounds, so a request that this process
 // timed out can still run at Commerce after the claim ends.
+import type { RefundSettlement } from './commerce';
 import type { RefundCompletion } from './order-actions';
 import type { RefundInput } from './order-console';
 
@@ -80,10 +80,10 @@ type Claim = {
   request: RefundInput;
   completion: Promise<RefundCompletion>;
   /**
-   * Commerce's scoped staff detail named this exact key as abandoned while the claim
-   * was held. The owner then does not save a retry for it.
+   * What Commerce's scoped staff detail said about this exact key while the claim was held:
+   * abandoned or completed. The owner then does not save a retry for it.
    */
-  confirmedAbandoned: boolean;
+  settlement: RefundSettlement | null;
 };
 
 /** The stored claim itself, read-only to everyone but the tracker. */
@@ -117,10 +117,9 @@ export interface UnresolvedRefundTracker {
    */
   acquire(organizerId: string, request: RefundInput): RefundClaimHandle;
   /**
-   * Records that Commerce confirmed this exact key as abandoned, on the active claim
-   * that holds it. Returns false when no claim holds this key. The claim stays held.
+   * Records on the active claim that Commerce settled this exact key. Returns false when no claim holds this key. The claim stays held.
    */
-  confirmAbandoned(organizerId: string, orderId: string, idempotencyKey: string): boolean;
+  confirmSettled(organizerId: string, orderId: string, idempotencyKey: string, settlement: RefundSettlement): boolean;
 }
 
 /** Creates one isolated tracker. Production owns the instance exported below. */
@@ -179,7 +178,7 @@ export function createUnresolvedRefundTracker(
       });
       // The resolver stays in this closure: `active` gives this object to joiners and
       // the page, which must not resolve another request's completion.
-      const claim: Claim = { request, completion, confirmedAbandoned: false };
+      const claim: Claim = { request, completion, settlement: null };
       claims.set(k, claim);
       return {
         claim,
@@ -191,10 +190,10 @@ export function createUnresolvedRefundTracker(
       };
     },
 
-    confirmAbandoned(organizerId, orderId, idempotencyKey) {
+    confirmSettled(organizerId, orderId, idempotencyKey, settlement) {
       const claim = claims.get(key(organizerId, orderId));
       if (claim?.request.idempotencyKey !== idempotencyKey) return false;
-      claim.confirmedAbandoned = true;
+      claim.settlement = settlement;
       return true;
     },
   };

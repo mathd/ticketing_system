@@ -44,7 +44,7 @@ const PERFORMANCE_ID = '70000000-0000-4000-8000-000000000001';
 const TICKET_TYPE_ID = '80000000-0000-4000-8000-000000000001';
 const CHANNEL_ID = '90000000-0000-4000-8000-000000000001';
 const REFUND_ID = 'a0000000-0000-4000-8000-000000000001';
-import { confirmedAbandonedRefundKeys, getOrderState, refundOrder } from '../src/lib/commerce';
+import { getOrderState, readSettledRefunds, refundOrder } from '../src/lib/commerce';
 import {
   getStaffAvailability,
   InventoryApiError,
@@ -820,11 +820,11 @@ describe('the order console reads (TKT-193)', () => {
 
 // TKT-525 R2-1, TKT-616. The staff order detail settles a saved retry that another
 // staff member cannot replay. The page asks commerce once and tests the key it tracks
-// AFTER the wait, so the read returns every abandoned key of the scoped order, with
+// AFTER the wait, so the read returns every settled key of the scoped order, with
 // exact bytes. Only a readable 200 for this order and organizer supplies keys; only
 // rows with a string key and `abandoned === true` count. Every other answer is the
 // empty set, which keeps the saved retry.
-describe('the abandoned refund key set (TKT-525, TKT-616)', () => {
+describe('the settled refund keys (TKT-525, TKT-616, BUG-11)', () => {
   const ORDER = 'abcdef01-2345-4678-89ab-cdef01234567';
   // Two abandoned keys with letters, so a case-folding client changes them.
   const ABANDONED_1 = 'AbCdEf01-0000-4000-8000-000000000001';
@@ -850,7 +850,7 @@ describe('the abandoned refund key set (TKT-525, TKT-616)', () => {
       ...overrides,
     };
   }
-  const keysOf = async (req: typeof ask) => [...(await confirmedAbandonedRefundKeys(req))].sort();
+  const keysOf = async (req: typeof ask) => [...(await readSettledRefunds(req)).keys()].sort();
 
   it('returns exactly the abandoned keys of the scoped order, with their bytes, through the staff read', async () => {
     const calls = spyFetch(detail(), 200);
@@ -898,6 +898,21 @@ describe('the abandoned refund key set (TKT-525, TKT-616)', () => {
     expect(await keysOf(ask)).toEqual([]);
   });
 
+  it('returns a completed refund with the quantity of Commerce, and no pending or unclear one', async () => {
+    const row = { idempotency_key: ACTIVE, abandoned: false, status: 'completed', quantity: 2 };
+    const read = async (...refunds: unknown[]) => {
+      spyFetch(detail({ refunds }), 200);
+      return [...(await readSettledRefunds(ask))];
+    };
+    expect(await read(row)).toEqual([[ACTIVE, { outcome: 'completed', quantity: 2 }]]);
+    // An abandoned refund stays pending in Commerce, so the flag decides.
+    expect(await read({ ...row, abandoned: true, status: 'pending' })).toEqual([[ACTIVE, { outcome: 'abandoned' }]]);
+    for (const change of [{ status: 'pending' }, { status: undefined }, { status: 'COMPLETED' }, { abandoned: undefined }, { abandoned: 'false' },
+      { quantity: undefined }, { quantity: 0 }, { quantity: 1.5 }, { quantity: '2' }, { idempotency_key: 42 }]) {
+      expect(await read({ ...row, ...change }), JSON.stringify(change)).toEqual([]);
+    }
+  });
+
   it('returns the empty set when the body is not JSON', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>not json</html>', { status: 200 })));
     expect(await keysOf(ask)).toEqual([]);
@@ -913,7 +928,7 @@ describe('the abandoned refund key set (TKT-525, TKT-616)', () => {
   it('fails as a configuration error when the credential is missing', async () => {
     delete process.env.COMMERCE_STAFF_WRITE_TOKEN;
     const calls = spyFetch(detail(), 200);
-    await expect(confirmedAbandonedRefundKeys(ask)).rejects.toThrow('COMMERCE_STAFF_WRITE_TOKEN is not set');
+    await expect(readSettledRefunds(ask)).rejects.toThrow('COMMERCE_STAFF_WRITE_TOKEN is not set');
     expect(calls).toEqual([]);
   });
 });

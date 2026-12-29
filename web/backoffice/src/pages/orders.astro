@@ -23,10 +23,11 @@ import {
   type RefundInput,
 } from '../lib/order-console';
 import {
-  ABANDONED_REFUND_MESSAGE,
-  NEW_REFUND_INSTRUCTION,
-  confirmedAbandonedRefundKeys,
+  newRefundInstruction,
+  readSettledRefunds,
   refundOrder,
+  settlementMessage,
+  type RefundSettlement,
 } from '../lib/commerce';
 import { redeliverOrderTickets } from '../lib/access';
 import {
@@ -57,10 +58,10 @@ let lookedUp: Lookup = {};
 let submitted = { order_id: '', ticket_ref: '', quantity: '', reason: '' };
 let clearTerms = false;
 // The order whose saved refund this page recovers, the saved refund the page found after
-// its lookup (D49), and the keys commerce's staff read reported abandoned for it.
+// its lookup (D49), and the keys commerce's staff read reported abandoned or completed for it.
 let refundOrderId: string | undefined;
 let observedRefund: RefundInput | null = null;
-let abandonedRefundKeys: ReadonlySet<string> = new Set();
+let settledRefunds: ReadonlyMap<string, RefundSettlement> = new Map();
 
 if (Astro.request.method === 'POST') {
   const form = await Astro.request.formData();
@@ -119,11 +120,11 @@ if (Astro.request.method === 'POST') {
   //    it is the one path that offered its saved retry without a lookup. Plain
   //    lookups and resend POSTs keep the lookup's answer (A6).
   //    When a saved refund exists, ask commerce's staff read, scoped by this
-  //    session's organizer, which refund keys an operator abandoned (TKT-525,
-  //    ADR-087). The retry is keyed by organizer and order and keeps the original
+  //    session's organizer, which refund keys completed or were abandoned
+  //    (TKT-525, ADR-087). The retry is keyed by organizer and order and keeps the original
   //    key, quantity and reason, but the actor is the submitting staff member's, so
-  //    another staff member's retry is a generic 409 and never `refund_abandoned`.
-  //    The read can settle it; the write cannot.
+  //    another staff member's retry is a generic 409, also when the refund completed and
+  //    its answer was lost. The read can settle it; the write cannot.
   refundOrderId = lookedUp.orderId;
   if (!refundOrderId && refunding) {
     const orderOnly = parseLookup(submitted.order_id, '');
@@ -137,7 +138,7 @@ if (Astro.request.method === 'POST') {
   // other path: replacing it would drop a request saved during the lookup (V7-1).
   if (!observedRefund && result?.kind === 'refund' && result.observedRefund) observedRefund = result.observedRefund;
   if (refundOrderId && observedRefund) {
-    abandonedRefundKeys = await confirmedAbandonedRefundKeys({
+    settledRefunds = await readSettledRefunds({
       orderId: refundOrderId,
       organizerId: staff.organizerId,
       assertion: staff.organizerAssertion,
@@ -157,7 +158,7 @@ const resolved: OrderForms = resolveOrderForms({
   clearTerms,
   submittedTerms: { quantity: submitted.quantity, reason: submitted.reason },
   observedRefund,
-  abandonedRefundKeys,
+  settledRefunds,
   refunds: unresolvedRefunds,
   resends: unresolvedRedeliveries,
   mintKey: randomUUID,
@@ -178,8 +179,8 @@ const terms = (r: { quantity: number; reason: string }) => `${r.quantity} ticket
     <h2>What this view shows</h2>
     <p>
       An order's status, and each ticket's lifecycle history. It does not show buyer contact,
-      line items, or any money — the back office has no read for those, so they are absent by
-      design rather than missing.
+      line items or totals: they are left out by design, not missing. For an unresolved refund,
+      it asks Commerce how that refund ended.
     </p>
   </section>
 
@@ -325,14 +326,14 @@ const terms = (r: { quantity: number; reason: string }) => `${r.quantity} ticket
             This page cannot report the outcome of that request.</>
           )}
           {action.request && action.reason === 'blocked' && (
-            /* D50. The detail confirmed the blocker abandoned after another response retired it. */
-            <> {guidance.actionAbandoned ? 'The blocking request' : 'The unresolved request'}: {terms(action.request)}.</>
+            /* D50. The detail settled the blocker after another response retired it. */
+            <> {guidance.actionSettlement ? 'The blocking request' : 'The unresolved request'}: {terms(action.request)}.</>
           )}
           {action.request && !action.joined && action.reason !== 'claim-blocked' && action.reason !== 'blocked' && (
             <> Request: {terms(action.request)}.</>
           )}
           {action.request && action.reason === 'failed' && <> Request: {terms(action.request)}.</>}
-          {guidance.actionAbandoned && <> {ABANDONED_REFUND_MESSAGE}</>}
+          {guidance.actionSettlement && <> {settlementMessage(guidance.actionSettlement, 'this')}.</>}
           {guidance.retryExactKey && (
             /* An unresolved answer, ambiguous or decided: the key is safe to repeat, but
                Commerce binds it to the original staff member, so a repeat can be refused.
@@ -357,7 +358,7 @@ const terms = (r: { quantity: number; reason: string }) => `${r.quantity} ticket
           {action.reason === 'claim-blocked' && (guidance.waitForActiveRefund
             ? <> Wait for that request to finish, then look up the order again before you submit another refund.</>
             : <> Look up the order again before you submit another refund.</>)}
-          {guidance.newRefundAfterAbandonment && <> {NEW_REFUND_INSTRUCTION}</>}
+          {guidance.newRefundInAlert && <> {newRefundInstruction(guidance.newRefundInAlert)}</>}
         </p>
       )}
     </section>
@@ -369,8 +370,12 @@ const terms = (r: { quantity: number; reason: string }) => `${r.quantity} ticket
     <section class="refund-result">
       <h2>Refund</h2>
       <p role="status" data-refund-notice="retired">
-        An operator recorded the saved refund as abandoned: {terms(retiredRefund)}.
-        {guidance.newRefundAfterRetirement && <> {NEW_REFUND_INSTRUCTION}</>}
+        {settlementMessage(retiredRefund.settlement, 'the saved')}{retiredRefund.settlement.outcome === 'completed' ? '. Request' : ''}: {terms(retiredRefund.request)}.
+        {retiredRefund.settlement.outcome === 'completed' && (
+          /* ADR-037. The money leg and the ticket leg are separate, and this read has only the first. */
+          <> This page cannot confirm that the tickets are void.</>
+        )}
+        {guidance.newRefundInNotice && <> {newRefundInstruction(guidance.newRefundInNotice)}</>}
       </p>
     </section>
   )}

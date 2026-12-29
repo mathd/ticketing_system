@@ -32,3 +32,18 @@ export function seedPaidOrder(pg, label, quantity, unit, stamp) {
   );
   return o;
 }
+
+// The captured charge behind an order, as payments records it after checkout.
+export function seedCapturedOperation(pg, o, captured) {
+  sql(
+    pg,
+    'payments',
+    `INSERT INTO payment_operations
+       (organizer_id, idempotency_key, request_fingerprint, status, order_id, buyer_id,
+        request_amount, request_currency, provider_payment_ref, provider_state,
+        authorized_amount, captured_amount, provider_state_at)
+     VALUES
+       ('${ORGANIZER}', '${o.chargeKey}', 'browser', 'captured', '${o.order}', '${o.buyer}',
+        ${o.quantity * o.unit}, 'EUR', 'pi_${o.chargeKey}', 'captured', ${captured}, ${captured}, now());`,
+  );
+}

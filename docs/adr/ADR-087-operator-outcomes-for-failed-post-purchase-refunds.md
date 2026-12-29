@@ -470,7 +470,7 @@ that key is a generic 409, not `refund_abandoned`. For this case the staff order
 (`GET /internal/orders/{id}`, scoped by the session's organizer assertion) reports `abandoned` per
 refund: true only for a committed `abandoned` outcome, never for a pending reservation. Whenever the
 page holds a saved retry, it reads that detail and retires the retry only when the detail names the
-same organizer and order and an abandoned refund under the same key. The organizer and order compare
+same organizer and order and an abandoned refund under the same key (since 2026-12-29 also a completed one, ADR-042). The organizer and order compare
 as UUIDs, case-insensitively: the form accepts an uppercase UUID and Commerce answers in lowercase.
 The key compares exactly. Any other answer, including a failed read and an answer from an older
 Commerce without the `abandoned` flag, keeps the retry. The next form has a fresh key, and the replacement carries the current

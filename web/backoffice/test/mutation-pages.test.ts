@@ -438,8 +438,41 @@ describe('another staff member retires a saved retry that an operator abandoned'
     expect(keys).not.toContain(REFUND_KEY);
   }, 30_000);
 
+  // BUG-11. A's refund succeeded and only its answer was lost. B cannot replay it, because
+  // Commerce binds the key to A. The staff read says that it completed.
+  const completedDetail = (row: Record<string, unknown> = {}) => json({
+    order_id: ORDER,
+    organizer_id: ORGANIZER,
+    status: 'completed',
+    refunds: [{
+      refund_id: 'b0000000-0000-4000-8000-000000000001', idempotency_key: REFUND_KEY, abandoned: false, status: 'completed', quantity: 2, ...row,
+    }],
+  });
+
+  it.each([
+    ['a plain lookup', { _action: 'lookup', order_id: ORDER, ticket_ref: '' }],
+    ['a retry that Commerce refuses', savedRetry],
+  ])('shows the completed refund after %s and lets the order be used', async (_name, fields) => {
+    const { html, unresolvedRefunds } = await asStaffB(fields, () => completedDetail());
+    expect(unresolvedRefunds.find(ORGANIZER, ORDER)).toBeUndefined();
+    expect(retirementNotice(html)).toBe(
+      'Commerce completed the saved refund and refunded 2 ticket(s). Request: 2 ticket(s), reason “original request”. This page cannot confirm that the tickets are void. Submit a new refund below only for other tickets.',
+    );
+    expect(html).not.toContain('Retry the same refund');
+    expect(html).not.toContain('role="alert"');
+    expect(freshKeys(html)).not.toContain(REFUND_KEY);
+    expect(freshKeys(html).length).toBeGreaterThan(0);
+    expect(html).not.toContain('value="original request"');
+  }, 30_000);
+
+  it('names the quantity of Commerce when the saved request has another one', async () => {
+    const { html } = await asStaffB({ _action: 'lookup', order_id: ORDER, ticket_ref: '' }, () => completedDetail({ quantity: 1 }));
+    expect(retirementNotice(html)).toContain('refunded 1 ticket(s). Request: 2 ticket(s)');
+  }, 30_000);
+
   it.each([
     ['the refund is not abandoned', () => staffDetail(false)],
+    ['the refund is still pending', () => completedDetail({ status: 'pending' })],
     ['the read names another organizer', () => staffDetail(true, '00000000-0000-4000-8000-000000000009')],
     // D35: a commerce build older than the `abandoned` flag answers without it.
     ['the read has no abandoned flag', () => json({
@@ -2224,7 +2257,7 @@ describe('the order page applies each action result before the lookup', () => {
             request: savedRefund,
             joined: true,
             unresolved: false,
-            confirmedAbandoned: false,
+            settlement: null,
             blockingClaim: null,
           },
           clearTerms: true,

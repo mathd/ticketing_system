@@ -38,6 +38,8 @@ beforeEach(() => {
   refunds = createUnresolvedRefundTracker(() => now);
 });
 
+const SETTLED = { outcome: 'completed', quantity: 1 } as const;
+
 describe('an outstanding refund outlives the request that produced it (TKT-194)', () => {
   it('keeps independent tracker instances isolated', () => {
     const other = createUnresolvedRefundTracker(() => now);
@@ -164,7 +166,7 @@ describe('the active refund claim (TKT-616)', () => {
   it('holds one claim per organizer and order, with UUID case folded', () => {
     const owner = refunds.acquire('ORG-AB', req(LETTER_ORDER.toUpperCase(), K1));
 
-    expect(refunds.active('org-ab', LETTER_ORDER)).toMatchObject({ request: req(LETTER_ORDER.toUpperCase(), K1), confirmedAbandoned: false });
+    expect(refunds.active('org-ab', LETTER_ORDER)).toMatchObject({ request: req(LETTER_ORDER.toUpperCase(), K1), settlement: null });
     expect(() => refunds.acquire('org-ab', req(LETTER_ORDER, K2))).toThrow('already held');
     expect(refunds.active('org-ab', OTHER_ORDER)).toBeUndefined();
     expect(refunds.active('another-org', LETTER_ORDER)).toBeUndefined();
@@ -241,17 +243,17 @@ describe('the active refund claim (TKT-616)', () => {
     refunds.note(ORG, req(ORDER, K1));
     const owner = refunds.acquire(ORG, req(ORDER, K1));
 
-    expect(refunds.confirmAbandoned(ORG, ORDER, K2)).toBe(false);
-    expect(refunds.confirmAbandoned(ORG, ORDER, K1.toUpperCase())).toBe(false);
-    expect(refunds.active(ORG, ORDER)?.confirmedAbandoned).toBe(false);
-    expect(refunds.confirmAbandoned(ORG, OTHER_ORDER, K1)).toBe(false);
+    expect(refunds.confirmSettled(ORG, ORDER, K2, SETTLED)).toBe(false);
+    expect(refunds.confirmSettled(ORG, ORDER, K1.toUpperCase(), SETTLED)).toBe(false);
+    expect(refunds.active(ORG, ORDER)?.settlement).toBeNull();
+    expect(refunds.confirmSettled(ORG, OTHER_ORDER, K1, SETTLED)).toBe(false);
     expect(refunds.clear(ORG, ORDER, K1)).toBe(true);
-    expect(refunds.confirmAbandoned(ORG, ORDER, K1)).toBe(true);
-    expect(refunds.active(ORG, ORDER)).toMatchObject({ request: req(ORDER, K1), confirmedAbandoned: true });
-    expect(owner.claim.confirmedAbandoned).toBe(true);
+    expect(refunds.confirmSettled(ORG, ORDER, K1, SETTLED)).toBe(true);
+    expect(refunds.active(ORG, ORDER)).toMatchObject({ request: req(ORDER, K1), settlement: SETTLED });
+    expect(owner.claim.settlement).toBe(SETTLED);
     expect(refunds.active(ORG, ORDER)).toBe(owner.claim);
     owner.finish(settled);
     expect(refunds.active(ORG, ORDER)).toBeUndefined();
-    expect(refunds.confirmAbandoned(ORG, ORDER, K1)).toBe(false);
+    expect(refunds.confirmSettled(ORG, ORDER, K1, SETTLED)).toBe(false);
   });
 });

@@ -21,6 +21,11 @@ settlement invariants. The exact-evidence rule applies to an unsettled request. 
 decided refusal does not show whether a refund moved under its key. `resolveOrderForms` and its
 tests own the per-case staff guidance.
 
+**Amended on 2026-12-29** — *TKT-616 amendment, item 8.* Commerce's staff detail also settles a request when it names the exact key
+as **completed**. Before, only an abandonment did. A refund that succeeded and whose answer was lost thus blocked the order for
+24 hours, and another staff member could not replay it, because Commerce binds the key to the first one. A pending refund still
+settles nothing. The page states Commerce's quantity, and it does not say that the tickets are void.
+
 `POST /staff/authenticate` is **no longer public**: it is guarded like every other unsafe catalog
 operation, by a dedicated `CatalogStaffWriteCredential`. The **conclusion** changed; the
 **reasoning** did not. Decision 1's objection was to placing the *shared*
@@ -560,12 +565,12 @@ so it can expire or be evicted while its replay is in flight.
    of its own.
 8. **Exact evidence before a fresh form for an unsettled request.** A request is its key, quantity
    and reason. An ambiguous answer leaves its request unsettled. Only a success, a coded
-   abandonment, or Commerce's scoped staff detail naming the exact key as abandoned settles an
+   abandonment, or Commerce's scoped staff detail naming the exact key as abandoned or completed settles an
    unsettled request. The expiry or eviction of the saved retry does not. These invariants apply:
    - An ordinary decided refusal of a saved retry settles that retry attempt. The original request
      stays unsettled.
    - A coded abandonment settles its exact key, and a fresh form after it has blank terms. The
-     staff detail can also confirm the exact key as abandoned and settle a saved request, including
+     staff detail can also confirm the exact key as abandoned or completed and settle a saved request, including
      during the call (item 6).
    - An ordinary decided refusal of a dispatch that had no saved retry at admission leaves no
      unsettled request for that action. The page can then show a correction form with the

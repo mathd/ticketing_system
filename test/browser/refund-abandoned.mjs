@@ -27,7 +27,7 @@ import {
   sql,
   submitForm,
 } from './lib/support.mjs';
-import { seedPaidOrder } from './lib/refund-orders.mjs';
+import { seedCapturedOperation, seedPaidOrder } from './lib/refund-orders.mjs';
 
 const BASE = process.env.BASE ?? 'http://localhost:18080';
 const PG = process.env.POSTGRES_CONTAINER;
@@ -48,27 +48,12 @@ function refundLegKey(org, sourceKey, refundKey) {
   return `psp-refund-leg-v1:${createHash('sha256').update(`${org}\0${sourceKey}\0${refundKey}`).digest('hex')}`;
 }
 
-// The captured charge behind an order, as payments records it after checkout.
-function seedCapturedOperation(o, captured) {
-  sql(
-    PG,
-    'payments',
-    `INSERT INTO payment_operations
-       (organizer_id, idempotency_key, request_fingerprint, status, order_id, buyer_id,
-        request_amount, request_currency, provider_payment_ref, provider_state,
-        authorized_amount, captured_amount, provider_state_at)
-     VALUES
-       ('${ORGANIZER}', '${o.chargeKey}', 'browser', 'captured', '${o.order}', '${o.buyer}',
-        ${o.quantity * o.unit}, 'EUR', 'pi_${o.chargeKey}', 'captured', ${captured}, ${captured}, now());`,
-  );
-}
-
 // What the operator command leaves behind (record-refund-outcome ... abandoned):
 // payments holds the captured charge, the old leg still bound, and its marker;
 // commerce holds the abandoned outcome. Seeded by SQL because this spec is about
 // the Back Office; the command itself is covered against real PostgreSQL.
 function seedAbandonment(o, refund) {
-  seedCapturedOperation(o, o.quantity * o.unit);
+  seedCapturedOperation(PG, o, o.quantity * o.unit);
   sql(
     PG,
     'payments',
@@ -283,7 +268,7 @@ try {
   const controlKey = await saveUnresolvedRefund(controlOrder, 'control');
   // A captured amount below the refund: payments refuses the leg with an ordinary
   // 409, which commerce passes on as a generic 409 with no code.
-  seedCapturedOperation(controlOrder, 1);
+  seedCapturedOperation(PG, controlOrder, 1);
   await submitForm(page, retryForm().getByRole('button', { name: 'Retry the same refund' }));
   const controlAlert = (await page.getByRole('alert').innerText()).trim();
   check('control: the generic refusal is shown', controlAlert.includes('refund unresolved'), controlAlert);

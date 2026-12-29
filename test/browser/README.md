@@ -17,7 +17,7 @@ Put helpers under [lib](lib/). Use the supplied `BASE` and container IDs.
 | Reservation retries | [Countdown expiry](countdown-expired-reserve.mjs), [expired first response](expired-first-reserve.mjs), [request ownership](reserve-request-ownership.mjs), [spent seat hold](seated-spent-reserve.mjs) |
 | Customer recovery | [password reset](reset-password.mjs) |
 | Staff authoring and concurrency | [event builder](event-builder.mjs), [channel revisions](channel-revision.mjs), [allocations](slot-allocations.mjs) |
-| Order operations | [refund redirect](refund-redirected.mjs), [redelivery](order-resend.mjs) |
+| Order operations | [refund redirect](refund-redirected.mjs), [completed refund with a lost answer](refund-completed.mjs), [redelivery](order-resend.mjs) |
 | Device storage, entry, exit and sync | [scanner entry point](scanner.mjs), [camera helper](lib/scanner-camera.mjs) |
 
 Submit the rendered control and assert the result. A browser request listener cannot see a

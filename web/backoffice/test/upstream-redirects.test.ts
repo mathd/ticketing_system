@@ -186,9 +186,9 @@ describe('Back Office upstream calls do not follow a redirect (wire)', () => {
       status: 'completed',
       refunds: [{ refund_id: REFUND, idempotency_key: REFUND_KEY, abandoned: true }],
     }));
-    const { confirmedAbandonedRefundKeys } = await import('../src/lib/commerce');
+    const { readSettledRefunds } = await import('../src/lib/commerce');
 
-    const confirmed = await confirmedAbandonedRefundKeys({
+    const confirmed = await readSettledRefunds({
       orderId: ORDER,
       organizerId: ORGANIZER,
       assertion: ASSERTION,
