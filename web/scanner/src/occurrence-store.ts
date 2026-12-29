@@ -29,8 +29,8 @@ export const OCCURRENCE_DB = 'gate-occurrences'
 export const OCCURRENCE_DB_VERSION = 3
 export const PENDING_LEASE_MS = 30_000
 export const LEASE_RENEWAL_MS = 10_000
-/** How long the device keeps a scan record after Access gave its reconcile result (ADR-085 §2.5). */
-export const RECONCILED_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+/** How long the device keeps a scan record that Access has: an online acceptance or a reconcile result (ADR-085 §2.5). */
+export const RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 const CLEANUP_BATCH = 100
 
 export const STORE = {
@@ -210,9 +210,10 @@ export const keyIdentity = (key: IDBValidKey) => JSON.stringify(key)
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-/** True for a row that carries a result that Access gave: it is on the server, or the server refused it. */
-const isReconciled = (raw: unknown): raw is Record<string, unknown> & { occurrenceId: IDBValidKey } =>
-  isObject(raw) && (raw.state === 'SYNCED' || raw.state === 'RESOLVED') && RECONCILE_RESULTS.includes(raw.result as ReconcileResult)
+/** True for a row that the retention covers: Access accepted the scan online, or it gave a reconcile result. */
+const canExpire = (raw: unknown): raw is Record<string, unknown> & { occurrenceId: IDBValidKey } =>
+  isObject(raw) && (raw.state === 'ACTUATED'
+    || ((raw.state === 'SYNCED' || raw.state === 'RESOLVED') && RECONCILE_RESULTS.includes(raw.result as ReconcileResult)))
 
 export function classifyLegacyState(value: unknown): LegacyClass {
   const state = isObject(value) ? value.state : undefined
@@ -281,10 +282,10 @@ export interface OccurrenceStore extends DecisionWriter {
   renewOwnedPending(): Promise<number>
   recoverDeadOwners(): Promise<RecoveryReport>
   /**
-   * Dates each record that Access reconciled since the last cleanup, deletes the ones that have their date for the
-   * retention time, and returns the number of deleted records. A record without a reconcile result is never deleted.
+   * Dates each record that Access accepted online or reconciled since the last cleanup, deletes the ones that have their
+   * date for the retention time, and returns the number of deleted records. No other record is ever deleted.
    */
-  deleteOldReconciled(): Promise<number>
+  deleteOldRecords(): Promise<number>
   queued(): Promise<{ entries: QueuedEntry[]; warnings: StorageWarning[] }>
 
   readNotices(): Promise<NoticeView[]>
@@ -599,20 +600,20 @@ export function createOccurrenceStore(options: OccurrenceStoreOptions): Occurren
       return report
     },
 
-    async deleteOldReconciled() {
-      requireMode('deleteOldReconciled', ['ready'])
-      const cutoff = now() - RECONCILED_RETENTION_MS
+    async deleteOldRecords() {
+      requireMode('deleteOldRecords', ['ready'])
+      const cutoff = now() - RETENTION_MS
       // No date yet, or an unreadable one: the row is due for its date.
-      const reconciledTime = (raw: Record<string, unknown>) => typeof raw.reconciledAt === 'string' ? Date.parse(raw.reconciledAt) : NaN
-      const due = (raw: Record<string, unknown>) => !(reconciledTime(raw) > cutoff)
-      const candidates = await runTransaction(db, 'deleteOldReconciled.list', STORE.occurrences, 'readonly', undefined, async (tx) =>
-        (await requestDone(tx.objectStore(STORE.occurrences).getAll())).flatMap((raw) => isReconciled(raw) && due(raw) ? [raw.occurrenceId] : []))
+      const retentionTime = (raw: Record<string, unknown>) => typeof raw.retentionFrom === 'string' ? Date.parse(raw.retentionFrom) : NaN
+      const due = (raw: Record<string, unknown>) => !(retentionTime(raw) > cutoff)
+      const candidates = await runTransaction(db, 'deleteOldRecords.list', STORE.occurrences, 'readonly', undefined, async (tx) =>
+        (await requestDone(tx.objectStore(STORE.occurrences).getAll())).flatMap((raw) => canExpire(raw) && due(raw) ? [raw.occurrenceId] : []))
 
       let deleted = 0
       // Small transactions: a scan that arrives during the cleanup waits for one batch at most.
       for (let from = 0; from < candidates.length; from += CLEANUP_BATCH) {
         if (mode !== 'ready') break
-        deleted += await runTransaction(db, 'deleteOldReconciled', [STORE.occurrences, STORE.legacyClasses, STORE.recoveryNotices], 'readwrite', DEFAULT, async (tx) => {
+        deleted += await runTransaction(db, 'deleteOldRecords', [STORE.occurrences, STORE.legacyClasses, STORE.recoveryNotices], 'readwrite', DEFAULT, async (tx) => {
           const os = tx.objectStore(STORE.occurrences)
           const classes = tx.objectStore(STORE.legacyClasses)
           const notices = tx.objectStore(STORE.recoveryNotices)
@@ -622,12 +623,12 @@ export function createOccurrenceStore(options: OccurrenceStoreOptions): Occurren
             const raw: unknown = await requestDone(os.get(key))
             const legacy = await requestDone(classes.get(key) as IDBRequest<LegacyClassRecord | undefined>)
             const notice = await requestDone(notices.get(key) as IDBRequest<RecoveryNotice | undefined>)
-            if (!isReconciled(raw) || !due(raw)) continue
+            if (!canExpire(raw) || !due(raw)) continue
             if (legacy ? HELD_CLASSES.includes(legacy.legacyClass) : !readCurrentRecord(raw).ok) continue
-            if (Number.isNaN(reconciledTime(raw))) {
-              // The first cleanup after the result starts the retention. The sync does not write this date, so it leaves a
+            if (Number.isNaN(retentionTime(raw))) {
+              // The first cleanup after the answer starts the retention. The sync does not write this date, so it leaves a
               // row that differs from the queued one in its state and its result only.
-              os.put({ ...raw, reconciledAt: iso() })
+              os.put({ ...raw, retentionFrom: iso() })
               continue
             }
             // The operator still has to see this notice, and it names the record.

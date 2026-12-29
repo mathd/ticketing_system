@@ -51,8 +51,8 @@ type RecordBase = {
   state: OccurrenceState
   actuated: boolean
   result?: ReconcileResult
-  /** The first cleanup after the result. The retention starts here (ADR-085 §2.5). */
-  reconciledAt?: string
+  /** The first cleanup after the answer of Access. The retention starts here (ADR-085 §2.5). */
+  retentionFrom?: string
   ownerId: string
   /** Epoch milliseconds. Advisory: an expired lease alone never proves page death. */
   leaseExpiresAt: number

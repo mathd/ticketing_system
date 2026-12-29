@@ -139,9 +139,9 @@ revocation data. This describes the cost of deletion, not an operator procedure.
 
 #### Retention of scan records
 
-The device deletes a scan record about 30 days after the sync gave its result. It never deletes a record that the sync did not finish, a held
-record, or a scan that was accepted online. Nobody has to do anything. The rules are in
-[ADR-085 §2.5](../adr/ADR-085-scanner-local-outcome-model.md#25-retention-of-reconciled-records-2026-12-28-owner-decision).
+The device deletes a scan record about 30 days after the scan was accepted online or the sync gave its result. It never deletes a record
+that the sync did not finish, a held record, or a scan that was refused online. Nobody has to do anything. The rules are in
+[ADR-085 §2.5](../adr/ADR-085-scanner-local-outcome-model.md#25-retention-of-scan-records-2026-12-28-owner-decision).
 
 #### Held records, export and acknowledgement
 

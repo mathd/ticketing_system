@@ -119,10 +119,10 @@ export function createStorageController(options: StorageControllerOptions): Stor
     connection.cleanup = undefined
   }
 
-  /** Deletes old reconciled records, then arms the next run. A failure changes nothing for the operator: the next run tries again. */
+  /** Deletes old records, then arms the next run. A failure changes nothing for the operator: the next run tries again. */
   const scheduleCleanup = (connection: Connection, store: OccurrenceStore, delay: number) => {
     connection.cleanup = globalThis.setTimeout(() => {
-      void store.deleteOldReconciled().catch(() => undefined).then(() => {
+      void store.deleteOldRecords().catch(() => undefined).then(() => {
         if (active(connection)) scheduleCleanup(connection, store, cleanupIntervalMs)
       })
     }, delay)
