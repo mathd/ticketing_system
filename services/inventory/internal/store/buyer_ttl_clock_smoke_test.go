@@ -42,7 +42,7 @@ const grantTTL = 500 * time.Millisecond
 func dbNow(t *testing.T, ctx context.Context, db *sql.DB) time.Time {
 	t.Helper()
 	var now time.Time
-	if err := db.QueryRowContext(ctx, `SELECT clock_timestamp()`, ).Scan(&now); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
 		t.Fatal(err)
 	}
 	return now
@@ -200,11 +200,9 @@ func liveInDB(t *testing.T, ctx context.Context, db *sql.DB, id uuid.UUID) {
 }
 
 const (
-	gaPoolLock    = "inventory_kind,closure_status FROM inventory_pools WHERE slot_id=$1 AND organizer_id=$2 FOR UPDATE"
+	statePoolLock = "inventory_kind,closure_status FROM inventory_pools WHERE slot_id=$1 AND organizer_id=$2 FOR UPDATE"
 	convertLock   = "SELECT 1 FROM inventory_pools WHERE slot_id=$1 FOR UPDATE"
 	drawDownLock  = "SELECT 1 /* grp-draw pool lock */ FROM inventory_pools WHERE slot_id=$1 FOR UPDATE"
-	seatedPoolLck = "orphan_prevention_enabled,closure_status"
-
 )
 
 // waitPast is how long the blocker keeps the lock beyond the mark: 4x the TTL, so that under
@@ -231,7 +229,7 @@ func TestBuyerGrantTTLSurvivesPoolLockWait(t *testing.T) {
 			c, _, err := st.CreateHold(ctx, org, slot, uuid.New(), 1, 1000, "EUR", "", "ttl-ga")
 			done <- res{c, err}
 		}()
-		awaitLockWaiter(t, ctx, db, gaPoolLock, mark.Add(waitPast))
+		awaitLockWaiter(t, ctx, db, statePoolLock, mark.Add(waitPast))
 		holdUntil(t, ctx, db, blocker, mark, waitPast)
 
 		r := <-done
@@ -324,7 +322,7 @@ func TestBuyerGrantTTLSurvivesPoolLockWait(t *testing.T) {
 			h, err := st.CreateSeatHold(ctx, org, slot, uuid.New(), []string{"A/1/1", "A/1/2"}, 1000, "EUR", "ttl-seat")
 			done <- res{h, err}
 		}()
-		awaitLockWaiter(t, ctx, db, seatedPoolLck, mark.Add(waitPast))
+		awaitLockWaiter(t, ctx, db, statePoolLock, mark.Add(waitPast))
 		holdUntil(t, ctx, db, blocker, mark, waitPast)
 
 		r := <-done
@@ -350,7 +348,7 @@ func TestBuyerGrantTTLSurvivesPoolLockWait(t *testing.T) {
 			h, err := st.CreateBestAvailableSeatHold(ctx, org, slot, uuid.New(), 2, 1000, "EUR", "ttl-best")
 			done <- res{h, err}
 		}()
-		awaitLockWaiter(t, ctx, db, seatedPoolLck, mark.Add(waitPast))
+		awaitLockWaiter(t, ctx, db, statePoolLock, mark.Add(waitPast))
 		holdUntil(t, ctx, db, blocker, mark, waitPast)
 
 		r := <-done
@@ -403,7 +401,7 @@ func TestBuyerHoldReplayReportsAdvancingServerTime(t *testing.T) {
 		c, r, err := st.CreateHold(ctx, org, slot, first.TicketTypeID, 1, 1000, "EUR", "", "replay-key")
 		done <- res{c, r, err}
 	}()
-	awaitLockWaiter(t, ctx, db, gaPoolLock, mark.Add(waitPast))
+	awaitLockWaiter(t, ctx, db, statePoolLock, mark.Add(waitPast))
 	holdUntil(t, ctx, db, blocker, mark, waitPast)
 
 	r := <-done
@@ -485,7 +483,7 @@ func TestBuyerHoldReplayJudgesLivenessOnTransactionStartTime(t *testing.T) {
 	// The replay's transaction must be queued BEFORE the hold lapses -- otherwise it would
 	// begin with a transaction timestamp already past the expiry and both clocks would agree,
 	// making the test vacuous. This is the same reason the grant tests handshake.
-	awaitLockWaiter(t, ctx, db, gaPoolLock, *first.ExpiresAt)
+	awaitLockWaiter(t, ctx, db, statePoolLock, *first.ExpiresAt)
 	// Cross the hold's expiry in real time while the replay stays queued, with margin on
 	// the far side too: release a full second after the hold lapsed.
 	holdUntil(t, ctx, db, blocker, *first.ExpiresAt, time.Second)

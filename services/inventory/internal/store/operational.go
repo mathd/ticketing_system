@@ -178,14 +178,7 @@ func (p *Postgres) PlaceOperationalHold(ctx context.Context, org, slot uuid.UUID
 		return OperationalHold{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var capacity, confirmed int32
-	var target sql.NullInt32
-	var lifecycle, closure, kind string
-	// closure_status stays last before FROM (lock-handshake pattern; see CreateHold).
-	err = tx.QueryRowContext(ctx, `SELECT capacity,confirmed_quantity,target_capacity,lifecycle_status,inventory_kind,closure_status FROM inventory_pools WHERE slot_id=$1 AND organizer_id=$2 FOR UPDATE`, slot, org).Scan(&capacity, &confirmed, &target, &lifecycle, &kind, &closure)
-	if errors.Is(err, sql.ErrNoRows) {
-		return OperationalHold{}, false, ErrNotFound
-	}
+	pool, err := lockPool(ctx, tx, org, slot)
 	if err != nil {
 		return OperationalHold{}, false, err
 	}
@@ -193,13 +186,8 @@ func (p *Postgres) PlaceOperationalHold(ctx context.Context, org, slot uuid.UUID
 	// consume capacity with no seat rows, selling fungible tickets over reserved seats
 	// (TKT-80 AC2). Convert/release act on holds placed here, so they are transitively
 	// covered — this Place entry point is the guard.
-	if kind == "seated" {
+	if pool.kind == "seated" {
 		return OperationalHold{}, false, ErrPoolKindMismatch
-	}
-	// Staff holds are new demand too: a draining cut (TKT-76) bounds them by the target.
-	limit := capacity
-	if target.Valid {
-		limit = target.Int32
 	}
 	prior, found, err := registryLookup(ctx, tx, org, key, fp)
 	if err != nil {
@@ -210,18 +198,18 @@ func (p *Postgres) PlaceOperationalHold(ctx context.Context, org, slot uuid.UUID
 		return h, true, p.commitAvailability(tx, slot)
 	}
 	// Same replay-then-guard order as CreateHold: a staff hold is a new hold too (TKT-75 AC2).
-	if err = guardOffering(lifecycle, closure); err != nil {
+	if err = guardOffering(pool.lifecycle, pool.closure); err != nil {
 		return OperationalHold{}, false, err
 	}
 	if err = sweepExpired(ctx, tx, slot); err != nil {
 		return OperationalHold{}, false, err
 	}
-	var held int32
-	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(quantity),0) FROM claims WHERE pool_id=$1 AND `+liveClaims, slot).Scan(&held); err != nil {
+	// Staff holds are new demand too: a draining cut (TKT-76) bounds them by the target.
+	headroom, err := pool.headroom(ctx, tx)
+	if err != nil {
 		return OperationalHold{}, false, err
 	}
-	// int64 math: three valid int32 counters can wrap a 32-bit sum (ai-review finding 4).
-	if int64(confirmed)+int64(held)+int64(qty) > int64(limit) {
+	if int64(qty) > headroom {
 		return OperationalHold{}, false, ErrUnavailable
 	}
 	h := OperationalHold{ID: uuid.New(), OrganizerID: org, PoolID: slot, Quantity: qty, Purpose: purpose, Label: label, Status: "held"}
@@ -278,7 +266,7 @@ func (p *Postgres) ReleaseOperational(ctx context.Context, org, id uuid.UUID, qt
 		return OperationalHold{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err = tx.ExecContext(ctx, `SELECT 1 FROM inventory_pools WHERE slot_id=$1 FOR UPDATE`, pool); err != nil {
+	if err = lockPoolRow(ctx, tx, pool); err != nil {
 		return OperationalHold{}, false, err
 	}
 	prior, found, err := registryLookup(ctx, tx, org, key, fp)
@@ -293,18 +281,7 @@ func (p *Postgres) ReleaseOperational(ctx context.Context, org, id uuid.UUID, qt
 	if err != nil {
 		return OperationalHold{}, false, err
 	}
-	if c.Status != "held" || qty > c.Quantity {
-		return OperationalHold{}, false, ErrConflict
-	}
-	status, remaining := "held", c.Quantity-qty
-	if qty == c.Quantity {
-		// Whole release: the claim keeps its original quantity for the record and turns
-		// terminal; nothing remains counted against capacity.
-		status, remaining = "released", 0
-		_, err = tx.ExecContext(ctx, `UPDATE claims SET status='released',updated_at=now() WHERE id=$1`, id)
-	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE claims SET quantity=quantity-$1,updated_at=now() WHERE id=$2`, qty, id)
-	}
+	status, remaining, err := carve(ctx, tx, c, qty)
 	if err != nil {
 		return OperationalHold{}, false, err
 	}
@@ -371,7 +348,7 @@ func (p *Postgres) ConvertOperational(ctx context.Context, org, id, ticketType, 
 		return ConvertResult{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err = tx.ExecContext(ctx, `SELECT 1 FROM inventory_pools WHERE slot_id=$1 FOR UPDATE`, pool); err != nil {
+	if err = lockPoolRow(ctx, tx, pool); err != nil {
 		return ConvertResult{}, false, err
 	}
 	res, fp, found, err := convertReplay(ctx, tx, org, id, key, unitAmount, currency, fingerprint)
@@ -390,30 +367,11 @@ func (p *Postgres) ConvertOperational(ctx context.Context, org, id, ticketType, 
 	if c.PoolID != expectedSlot {
 		return ConvertResult{}, false, ErrConflict
 	}
-	if c.Status != "held" || qty > c.Quantity {
-		return ConvertResult{}, false, ErrConflict
-	}
-	child := Claim{ID: uuid.New(), OrganizerID: org, PoolID: pool, TicketTypeID: ticketType, Quantity: qty, UnitAmount: unitAmount, Currency: currency, Status: "held", Kind: "buyer"}
-	// clock_timestamp(), not now(): a buyer TTL is a duration GRANTED, so it must be
-	// anchored to insert time. now() freezes at transaction start, and this transaction
-	// took the pool lock first (ADR-010) -- under contention the wait falls between the
-	// two and is charged to the buyer's TTL, so a hold can be returned already expired.
-	// RETURNING moves with it: server_time is the buyer's reference for the countdown
-	// (expires_at - server_time), so a transaction-start server_time would overstate the
-	// remaining time by exactly the wait. TKT-148; ADR-024's clock split.
-	err = tx.QueryRowContext(ctx, `INSERT INTO claims(id,organizer_id,pool_id,ticket_type_id,quantity,unit_amount,currency,status,expires_at,idempotency_key,request_fingerprint,claim_kind,staff_scope)
-		VALUES($1,$2,$3,$4,$5,$6,$7,'held',clock_timestamp()+$8::interval,$9,$10,'buyer',true) RETURNING expires_at,clock_timestamp()`,
-		child.ID, org, pool, ticketType, qty, unitAmount, currency, p.ttl.String(), key, fp).Scan(&child.ExpiresAt, &child.ServerTime)
+	status, remaining, err := carve(ctx, tx, c, qty)
 	if err != nil {
-		return ConvertResult{}, false, idempotencyConflict(err)
+		return ConvertResult{}, false, err
 	}
-	status, remaining := "held", c.Quantity-qty
-	if qty == c.Quantity {
-		status, remaining = "released", 0
-		_, err = tx.ExecContext(ctx, `UPDATE claims SET status='released',updated_at=now() WHERE id=$1`, id)
-	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE claims SET quantity=quantity-$1,updated_at=now() WHERE id=$2`, qty, id)
-	}
+	child, err := p.insertBuyerHold(ctx, tx, buyerClaim{org: org, slot: pool, ticketType: ticketType, quantity: qty, unitAmount: unitAmount, currency: currency, key: key, fingerprint: fp, staff: true})
 	if err != nil {
 		return ConvertResult{}, false, err
 	}

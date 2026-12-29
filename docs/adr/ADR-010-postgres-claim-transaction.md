@@ -348,3 +348,26 @@ settles a kept cut" consequence that the TKT-674 shaping recorded.
 
 **Unchanged exclusion.** The GA replay expiry in `CreateHold` still does not reconcile and does
 not check its row count, as the TKT-627 amendment states.
+
+## Amendment — one copy of the claim steps (2026-12-29)
+
+The pool lock, the capacity check, the channel check, the buyer insert and the carve of a hold were copied in each writer.
+A correction reached one copy and not the others: TKT-662 repaired the named-seat replay long after the best-available
+one had the same guard. These steps now exist once, in `services/inventory/internal/store/pool.go`:
+
+| Step | Function | Used by |
+|---|---|---|
+| Lock the pool, read it, and refuse another organizer | `lockPool` | every writer that receives a slot from a caller. Seated provisioning and the offering events keep their own lock statements. |
+| Lock the pool of a known claim | `lockPoolRow` | release, conversion, transition, refund return, provisioning, reconciliation |
+| Limit and demand | `lockedPool.headroom` | every writer that adds demand |
+| Window, seller, code | `admitChannel` | `CreateHold`, `PlaceGroupReservation` |
+| Buyer claim with its TTL | `insertBuyerHold` | all five buyer grants |
+| Take quantity out of a hold | `carve` | release, conversion, draw-down |
+
+`CreateSeatHold` and `CreateBestAvailableSeatHold` are now one transaction, `holdSeats` in `seat_holds.go`. They differ
+only in how the seats are chosen and in the comparison of a replay with the named seats.
+
+- The decision of this ADR does not change: the pool lock is first, the replay is before the offering guard, and capacity
+  is last. Each writer still has its own sequence of the steps. There is no generic claim engine.
+- The draw-down keeps its own lock statement, because a contention test must tell it from the other waiters.
+- Function and line references in the earlier amendments, and in ADR-031, name the code of their date.

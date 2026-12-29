@@ -35,12 +35,7 @@ func (p *Postgres) AdjustCapacity(ctx context.Context, org, slot uuid.UUID, newC
 		return CapacityAdjustment{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var capacity, confirmed int32
-	var lifecycle string
-	err = tx.QueryRowContext(ctx, `SELECT capacity,confirmed_quantity,lifecycle_status FROM inventory_pools WHERE slot_id=$1 AND organizer_id=$2 FOR UPDATE`, slot, org).Scan(&capacity, &confirmed, &lifecycle)
-	if errors.Is(err, sql.ErrNoRows) {
-		return CapacityAdjustment{}, false, ErrNotFound
-	}
+	pool, err := lockPool(ctx, tx, org, slot)
 	if err != nil {
 		return CapacityAdjustment{}, false, err
 	}
@@ -54,7 +49,7 @@ func (p *Postgres) AdjustCapacity(ctx context.Context, org, slot uuid.UUID, newC
 	}
 	// Replay-then-guard, like every staff op. Archival is terminal; a closed pool stays
 	// adjustable — closure is reversible and a capacity fix may precede reopening.
-	if lifecycle == "archived" {
+	if pool.lifecycle == "archived" {
 		return CapacityAdjustment{}, false, ErrSlotArchived
 	}
 	if err = sweepExpired(ctx, tx, slot); err != nil {
@@ -63,11 +58,12 @@ func (p *Postgres) AdjustCapacity(ctx context.Context, org, slot uuid.UUID, newC
 	// The sweep reconciles a draining cut, so the pre-sweep read is stale: re-read under
 	// the same lock so capacity_before records the settled, operator-visible value
 	// (ai-review finding 2).
+	var capacity, confirmed int32
 	if err = tx.QueryRowContext(ctx, `SELECT capacity,confirmed_quantity FROM inventory_pools WHERE slot_id=$1`, slot).Scan(&capacity, &confirmed); err != nil {
 		return CapacityAdjustment{}, false, err
 	}
-	var held int32
-	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(quantity),0) FROM claims WHERE pool_id=$1 AND `+liveClaims, slot).Scan(&held); err != nil {
+	held, err := liveHeld(ctx, tx, slot)
+	if err != nil {
 		return CapacityAdjustment{}, false, err
 	}
 	// Demand never exceeds int32 capacity (pool invariant), so the cast is safe;

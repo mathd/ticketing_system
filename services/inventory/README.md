@@ -9,7 +9,7 @@ For a wrong availability count, first distinguish a stale display from a failed 
 | A published slot is missing | [Catalog consumer](internal/consumer/consumer.go) → [Catalog reads](internal/consumer/catalog.go) → `Provision` or `ProvisionSeated`. For closures check [offering state](internal/store/offering.go). Check [quarantine and parking](../../docs/runbooks/domain-events.md) before replay. |
 | A count or seat looks stale | [Availability](internal/availability/cache.go), [seat occupancy](internal/seatoccupancy/cache.go) and [invalidation](internal/store/availability_invalidation.go) |
 | A hold succeeds or fails unexpectedly | `CreateHold` and `Transition` in [store.go](internal/store/store.go). Check the pool lock and live claims under [ADR-010](../../docs/adr/ADR-010-postgres-claim-transaction.md). |
-| An assigned or best-available seat fails | [Seat selection](internal/store/seat_claims.go) → `finishSeatHold` in the router → [Catalog pins](../catalog/README.md). A committed hold can still need a pin retry. See [ADR-031](../../docs/adr/ADR-031-seat-claim-pin-coordination.md). |
+| An assigned or best-available seat fails | [Seat selection](internal/store/seat_holds.go) → `finishSeatHold` in the router → [Catalog pins](../catalog/README.md). A committed hold can still need a pin retry. See [ADR-031](../../docs/adr/ADR-031-seat-claim-pin-coordination.md). |
 | Staff change the pool | [Capacity](internal/store/capacity.go), [channel allocations](internal/store/channel_allocations.go), [operational holds](internal/store/operational.go) and [group reservations](internal/store/reservations.go) |
 
 On a seated retry, trace the stored claim through `expireSeatedReplay` and `finishSeatHold`.

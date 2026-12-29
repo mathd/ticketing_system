@@ -71,7 +71,7 @@ func (p *Postgres) ReturnRefundedCapacity(ctx context.Context, org, claimID, ref
 		return RefundCapacityReturn{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err = tx.ExecContext(ctx, `SELECT 1 FROM inventory_pools WHERE slot_id=$1 FOR UPDATE`, pool); err != nil {
+	if err = lockPoolRow(ctx, tx, pool); err != nil {
 		return RefundCapacityReturn{}, err
 	}
 

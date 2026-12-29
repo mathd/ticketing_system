@@ -941,9 +941,9 @@ const (
 	// the table name would find any pool lock
 	// (docs/learnings/2026-07-16-lock-handshakes-pin-the-exact-statement.md).
 	transitionPoolLock = "SELECT 1 FROM inventory_pools WHERE slot_id=$1 FOR UPDATE"
-	// drawDownChildInsert is the start of DrawDownGroupReservation's child INSERT. The
-	// INSERT in CreateHold ends its column list with reseller_scope, not staff_scope.
-	drawDownChildInsert = "INSERT INTO claims(id,organizer_id,pool_id,ticket_type_id,quantity,unit_amount,currency,status,expires_at,idempotency_key,request_fingerprint,claim_kind,channel_code,presale_code,staff_scope)"
+	// drawDownChildInsert is the start of insertBuyerHold's INSERT. No other buyer hold runs in
+	// these fixtures, so a waiter on it is the draw-down's child.
+	drawDownChildInsert = "INSERT INTO claims(id,organizer_id,pool_id,ticket_type_id,quantity,unit_amount,currency,status,expires_at,idempotency_key,request_fingerprint,claim_kind,channel_code,presale_code,reseller_scope,staff_scope)"
 )
 
 // presaleRace is one organizer with three pools. Each pool has a gated allocation on

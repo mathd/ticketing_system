@@ -221,10 +221,10 @@ func TestCapacityAdjustmentDuringHoldBurstStaysOversellFree(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
-	// The hold path selects closure_status under FOR UPDATE; the adjust path selects
-	// confirmed_quantity,lifecycle_status — distinguishable queue members.
-	holdLike := "%closure_status FROM inventory_pools%FOR UPDATE%"
-	adjustLike := "%confirmed_quantity,lifecycle_status FROM inventory_pools%FOR UPDATE%"
+	// The hold and the adjustment take the pool lock with one statement (lockPool), so the text does not tell them
+	// apart. The count does: the test starts each member only after the one before it waits. An adjustment that skips
+	// the lock never becomes the second waiter.
+	poolLock := "%closure_status FROM inventory_pools%FOR UPDATE%"
 
 	// Every request goroutine below reports on t (a status assertion, or a contract
 	// violation via the Async validators), and t.Error after the test function has
@@ -254,7 +254,7 @@ func TestCapacityAdjustmentDuringHoldBurstStaysOversellFree(t *testing.T) {
 		code, _ := postWithKeyAsync(t, inventory+"/holds", "adjq-first-"+slot, map[string]any{"organizer_id": organizerID, "slot_id": slot, "quantity": 1})
 		holdDone <- code
 	}()
-	waitQueued(holdLike, 1)
+	waitQueued(poolLock, 1)
 
 	adjustDone := make(chan []byte, 1)
 	workers.Add(1)
@@ -264,7 +264,7 @@ func TestCapacityAdjustmentDuringHoldBurstStaysOversellFree(t *testing.T) {
 			map[string]any{"organizer_id": organizerID, "capacity": 2, "actor": "staff:amy", "reason": "storm damage"})
 		adjustDone <- body
 	}()
-	waitQueued(adjustLike, 1)
+	waitQueued(poolLock, 2)
 
 	var rejected atomic.Int32
 	for i := 0; i < 5; i++ {
@@ -279,7 +279,7 @@ func TestCapacityAdjustmentDuringHoldBurstStaysOversellFree(t *testing.T) {
 			}
 		}(i)
 	}
-	waitQueued(holdLike, 6) // first hold + 5 burst holds, all queued behind the cut
+	waitQueued(poolLock, 7) // the first hold, the cut, and 5 burst holds behind it
 
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)

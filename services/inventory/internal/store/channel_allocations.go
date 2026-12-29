@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -207,7 +206,7 @@ type ChannelAvailability struct {
 // The comparison sits inside the existing locked read on purpose (ADR-010): a
 // precondition checked before the transaction is exactly the race it claims to close,
 // because the set can change between that check and the lock. It costs no extra round
-// trip — the revision is read by the same SELECT that already reads capacity.
+// trip — the revision is read by the SELECT that takes the pool lock.
 //
 // A successful replace bumps the revision exactly once, before the commit. Only this
 // function does: it is the sole writer of channel_allocations, and moving the revision
@@ -240,13 +239,7 @@ func (p *Postgres) ReplaceChannelAllocations(ctx context.Context, org, slot uuid
 	//
 	// inventory_kind rides along for the same reason: the seated refusal below must
 	// decide on the kind as of THIS lock, and a pool cannot change kind under it.
-	var capacity int32
-	var revision int64
-	var kind string
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(target_capacity, capacity), allocation_revision, inventory_kind FROM inventory_pools WHERE slot_id=$1 AND organizer_id=$2 FOR UPDATE`, slot, org).Scan(&capacity, &revision, &kind)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
+	pool, err := lockPool(ctx, tx, org, slot)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +247,7 @@ func (p *Postgres) ReplaceChannelAllocations(ctx context.Context, org, slot uuid
 	// so a stale set is refused for being stale rather than for whatever its old caps
 	// happen to violate — the operator's remedy is to reload, and a cap message would
 	// send them to fix a row that is not the problem.
-	if expectedRevision != nil && *expectedRevision != revision {
+	if expectedRevision != nil && *expectedRevision != pool.allocationRevision {
 		return nil, ErrAllocationRevisionMismatch
 	}
 	// A seated pool cannot carry channel allocations (TKT-176). An allocation is a
@@ -287,7 +280,7 @@ func (p *Postgres) ReplaceChannelAllocations(ctx context.Context, org, slot uuid
 	// ignores the allocation — the exact divergence the refusal exists to end — with no
 	// way to fix it short of hand-editing the database. Refusing to add, while allowing
 	// to clear, is monotonic towards the invariant from either starting state.
-	if kind == "seated" && len(allocs) > 0 {
+	if pool.kind == "seated" && len(allocs) > 0 {
 		return nil, fmt.Errorf("channel allocations are not supported on seated pools: %w", ErrPoolKindMismatch)
 	}
 	// Window ordering, in Go, BEFORE any consumption query or write (TKT-307).
@@ -313,7 +306,7 @@ func (p *Postgres) ReplaceChannelAllocations(ctx context.Context, org, slot uuid
 			return nil, AllocationWindowReversed(a.Channel)
 		}
 	}
-	if total > int64(capacity) {
+	if total > int64(pool.limit()) {
 		return nil, ErrAllocationCapsExceedCapacity
 	}
 	for _, a := range allocs {

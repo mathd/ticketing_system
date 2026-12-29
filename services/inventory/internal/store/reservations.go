@@ -45,26 +45,14 @@ func (p *Postgres) PlaceGroupReservation(ctx context.Context, org, slot uuid.UUI
 		return GroupReservation{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var capacity, confirmed int32
-	var target sql.NullInt32
-	var lifecycle, closure, kind string
-	// closure_status stays last before FROM (lock-handshake pattern; see CreateHold).
-	err = tx.QueryRowContext(ctx, `SELECT capacity,confirmed_quantity,target_capacity,lifecycle_status,inventory_kind,closure_status FROM inventory_pools WHERE slot_id=$1 AND organizer_id=$2 FOR UPDATE`, slot, org).Scan(&capacity, &confirmed, &target, &lifecycle, &kind, &closure)
-	if errors.Is(err, sql.ErrNoRows) {
-		return GroupReservation{}, false, ErrNotFound
-	}
+	pool, err := lockPool(ctx, tx, org, slot)
 	if err != nil {
 		return GroupReservation{}, false, err
 	}
 	// A seated pool holds seat-by-seat only (TKT-80 AC2); draw-down acts on reservations
 	// placed here, so this Place entry point is the guard.
-	if kind == "seated" {
+	if pool.kind == "seated" {
 		return GroupReservation{}, false, ErrPoolKindMismatch
-	}
-	// Reservations are new demand: a draining cut (TKT-76) bounds them by the target.
-	limit := capacity
-	if target.Valid {
-		limit = target.Int32
 	}
 	prior, found, err := registryLookup(ctx, tx, org, key, fp)
 	if err != nil {
@@ -75,7 +63,7 @@ func (p *Postgres) PlaceGroupReservation(ctx context.Context, org, slot uuid.UUI
 		return h, true, p.commitAvailability(tx, slot)
 	}
 	// Same replay-then-guard order as every staff op (TKT-75 AC2).
-	if err = guardOffering(lifecycle, closure); err != nil {
+	if err = guardOffering(pool.lifecycle, pool.closure); err != nil {
 		return GroupReservation{}, false, err
 	}
 	// The explicit expiry must still be in the future at decision time
@@ -92,103 +80,36 @@ func (p *Postgres) PlaceGroupReservation(ctx context.Context, org, slot uuid.UUI
 	if err = sweepExpired(ctx, tx, slot); err != nil {
 		return GroupReservation{}, false, err
 	}
-	// The channel's SALES WINDOW is judged BEFORE any capacity arithmetic, exactly
-	// as in CreateHold and for the same reason (TKT-238 ai-review finding 1): a
-	// window is a property of the requested channel, capacity is a property of the
-	// pool, and checking capacity first made a closed channel read as a sellout
-	// precisely when the pool was busiest.
+	// The channel is judged as in CreateHold, because a placement creates NEW consumption. A placement carries no
+	// credential, so without the seller check it would consume a bound allocation freely (TKT-246).
 	//
-	// PlaceGroupReservation IS gated because it creates NEW consumption.
-	// DrawDownGroupReservation is deliberately NOT (ADR-054): a draw-down is
-	// quantity-neutral — it inserts a child and decrements the source in one
-	// pool-locked transaction, consuming nothing new — and ADR-027 already settled
-	// the analogous case for release_at, on the clause that transfers exactly:
-	// "the source already consumed it". Gating it would strand capacity an agency
-	// was granted inside the window.
-	var chCap int32
-	var haveAllocation bool
-	var requiresCode bool
-	var soldBy uuid.NullUUID
-	if channel != "" {
-		var windowIsOpen bool
-		err = tx.QueryRowContext(ctx, `SELECT cap, requires_code, sold_by, (`+windowOpen+`) FROM channel_allocations WHERE pool_id=$1 AND channel_code=$2 AND `+activeAllocation, slot, channel).Scan(&chCap, &requiresCode, &soldBy, &windowIsOpen)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			// No active allocation: the code-less capacity refusal, as before.
-			// There is no channel here to be closed.
-			haveAllocation = false
-		case err != nil:
-			return GroupReservation{}, false, err
-		default:
-			haveAllocation = true
-			if !windowIsOpen {
-				return GroupReservation{}, false, ErrChannelWindowClosed
-			}
-			// WHO may sell this — the same predicate, in the same slot in the same
-			// order, as CreateHold (TKT-246). See sellerAdmits and CreateHold's
-			// comment for why window -> seller -> code -> capacity.
-			//
-			// This path is here BECAUSE it is the one nobody was going to change.
-			// TKT-240's post-mortem named the failure exactly: "every layer reasoned
-			// about the path being changed", and two sibling paths shipped a hole for
-			// that reason alone. A group placement takes a channel and carries no
-			// credential, so without this it would consume a bound allocation freely
-			// — the guard would bind only the caller that happened to be under
-			// review. Placement is gated because it creates NEW consumption;
-			// draw-down is not, for the reason stated above it.
-			if !sellerAdmits(soldBy, o.reseller) {
-				return GroupReservation{}, false, ErrUnavailable
-			}
-			// The unlock code, after the window and before capacity — the same
-			// precedence CreateHold documents (TKT-239 / ADR-064).
-			//
-			// Placement IS gated for the same reason it is window-gated: it creates
-			// NEW consumption. Draw-down is not, and must not be: a draw-down is
-			// quantity-neutral, so it redeems nothing new either.
-			//
-			// As in CreateHold, redeemPresaleCode judges this channel's window again
-			// after the code lock, which can wait, and a channel that closed during
-			// that wait answers the uniform ErrPresaleCodeInvalid (TKT-544 D9).
-			if requiresCode {
-				if err = redeemPresaleCode(ctx, tx, org, slot, channel, presaleCode, qty); err != nil {
-					return GroupReservation{}, false, err
-				}
-			}
-		}
-	}
-	if !requiresCode {
-		presaleCode = ""
-	}
-
-	var held int32
-	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(quantity),0) FROM claims WHERE pool_id=$1 AND `+liveClaims, slot).Scan(&held); err != nil {
+	// DrawDownGroupReservation is deliberately NOT gated (ADR-054, ADR-064): a draw-down is
+	// quantity-neutral, so it consumes and redeems nothing new. A gate there would strand
+	// capacity that an agency was granted inside the window.
+	admission, err := admitChannel(ctx, tx, org, slot, channel, presaleCode, o.reseller, qty)
+	if err != nil {
 		return GroupReservation{}, false, err
 	}
-	// int64 math: three valid int32 counters can wrap a 32-bit sum.
-	if int64(confirmed)+int64(held)+int64(qty) > int64(limit) {
+	// Reservations are new demand: a draining cut (TKT-76) bounds them by the target.
+	headroom, err := pool.headroom(ctx, tx)
+	if err != nil {
+		return GroupReservation{}, false, err
+	}
+	if int64(qty) > headroom {
 		return GroupReservation{}, false, ErrUnavailable
 	}
 	if channel != "" {
 		// A channel reservation needs an active allocation with headroom (ADR-024).
-		// The window was decided above; what remains is the cap, which is capacity
-		// arithmetic and belongs beside the pool's.
-		if !haveAllocation {
-			return GroupReservation{}, false, ErrUnavailable
-		}
-		var consumed int64
-		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(`+consumedQuantity+`),0) FROM claims WHERE pool_id=$1 AND channel_code=$2 AND `+consumingClaims, slot, channel).Scan(&consumed); err != nil {
+		if err = admission.checkCap(ctx, tx, slot, qty); err != nil {
 			return GroupReservation{}, false, err
-		}
-		if consumed+int64(qty) > int64(chCap) {
-			return GroupReservation{}, false, ErrUnavailable
 		}
 	} else {
 		// An unchanneled reservation may not eat capacity reserved for active allocations.
-		var reserved int64
-		if err = tx.QueryRowContext(ctx, reservedForChannelsSQL, slot).Scan(&reserved); err != nil {
+		reserved, err := reservedForChannels(ctx, tx, slot)
+		if err != nil {
 			return GroupReservation{}, false, err
 		}
-		if int64(confirmed)+int64(held)+int64(qty)+reserved > int64(limit) {
+		if int64(qty) > headroom-reserved {
 			return GroupReservation{}, false, ErrUnavailable
 		}
 	}
@@ -202,7 +123,7 @@ func (p *Postgres) PlaceGroupReservation(ctx context.Context, org, slot uuid.UUI
 	// moves it and redeems nothing.
 	err = tx.QueryRowContext(ctx, `INSERT INTO claims(id,organizer_id,pool_id,quantity,status,expires_at,idempotency_key,request_fingerprint,claim_kind,channel_code,reservation_counterparty,presale_code,staff_scope)
 		VALUES($1,$2,$3,$4,'held',$5,$6,$7,'reservation',NULLIF($8,''),$9,NULLIF($10,''),true) RETURNING expires_at,now()`,
-		h.ID, org, slot, qty, expiresAt, key, fp, channel, counterparty, presaleCode).Scan(&h.ExpiresAt, &h.ServerTime)
+		h.ID, org, slot, qty, expiresAt, key, fp, channel, counterparty, admission.presaleCode).Scan(&h.ExpiresAt, &h.ServerTime)
 	if err != nil {
 		return GroupReservation{}, false, idempotencyConflict(err)
 	}
@@ -304,45 +225,15 @@ func (p *Postgres) DrawDownGroupReservation(ctx context.Context, org, id, ticket
 	if c.PoolID != expectedSlot {
 		return ConvertResult{}, false, ErrConflict
 	}
-	if c.Status != "held" || qty > c.Quantity {
-		return ConvertResult{}, false, ErrConflict
-	}
-	child := Claim{ID: uuid.New(), OrganizerID: org, PoolID: pool, TicketTypeID: ticketType, Quantity: qty, UnitAmount: unitAmount, Currency: currency, Status: "held", Channel: channel, Kind: "buyer"}
-	// The child INHERITS the source's presale code (TKT-239 ai-review finding 1).
-	//
-	// The first version of this deliberately did not, reasoning that the source and
-	// its children would double-count. That reasoning was WRONG and running it
-	// proved so: a draw-down DECREMENTS the source by exactly qty, or releases it
-	// whole (a released source keeps its quantity for the record but no longer
-	// counts), so a committed draw-down preserves the code's counted usage. Citing
-	// both is conservative, not duplicative.
-	//
-	// Without the citation the units stay consumed while the redemption count
-	// forgets them: drawing a 10-unit reservation fully down took usage from 10 to
-	// ZERO and let the same "capped at 10" code grant 10 more. Measured: 20 units
-	// from a cap of 10.
-	// clock_timestamp(), not now(): a buyer TTL is a duration GRANTED, so it must be
-	// anchored to insert time. now() freezes at transaction start, and this transaction
-	// took the pool lock first (ADR-010) -- under contention the wait falls between the
-	// two and is charged to the buyer's TTL, so a hold can be returned already expired.
-	// RETURNING moves with it: server_time is the buyer's reference for the countdown
-	// (expires_at - server_time), so a transaction-start server_time would overstate the
-	// remaining time by exactly the wait. TKT-148; ADR-024's clock split.
-	err = tx.QueryRowContext(ctx, `INSERT INTO claims(id,organizer_id,pool_id,ticket_type_id,quantity,unit_amount,currency,status,expires_at,idempotency_key,request_fingerprint,claim_kind,channel_code,presale_code,staff_scope)
-		VALUES($1,$2,$3,$4,$5,$6,$7,'held',clock_timestamp()+$8::interval,$9,$10,'buyer',NULLIF($11,''),NULLIF($12,''),true) RETURNING expires_at,clock_timestamp()`,
-		child.ID, org, pool, ticketType, qty, unitAmount, currency, p.ttl.String(), key, fp, channel, sourcePresaleCode).Scan(&child.ExpiresAt, &child.ServerTime)
+	status, remaining, err := carve(ctx, tx, c, qty)
 	if err != nil {
-		return ConvertResult{}, false, idempotencyConflict(err)
+		return ConvertResult{}, false, err
 	}
-	status, remaining := "held", c.Quantity-qty
-	if qty == c.Quantity {
-		// Whole draw: the claim keeps its original quantity for the record and turns
-		// terminal; the child now reserves what the source reserved.
-		status, remaining = "released", 0
-		_, err = tx.ExecContext(ctx, `UPDATE claims SET status='released',updated_at=now() WHERE id=$1`, id)
-	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE claims SET quantity=quantity-$1,updated_at=now() WHERE id=$2`, qty, id)
-	}
+	// The child INHERITS the source's channel and presale code (ADR-064 §6). That counts nothing twice: a draw-down
+	// takes exactly qty from the source, or releases it whole. Without the code, the units stay consumed while the
+	// redemption count forgets them, and a code capped at 10 could grant 20.
+	child, err := p.insertBuyerHold(ctx, tx, buyerClaim{org: org, slot: pool, ticketType: ticketType, quantity: qty, unitAmount: unitAmount, currency: currency,
+		channel: channel, presaleCode: sourcePresaleCode, key: key, fingerprint: fp, staff: true})
 	if err != nil {
 		return ConvertResult{}, false, err
 	}

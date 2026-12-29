@@ -360,7 +360,7 @@ func (p *Postgres) Provision(ctx context.Context, eventID, slotID, organizerID u
 	// The overwrite guard covers claims, confirmed quantity, AND adjustment history
 	// (claim_history.pool_id is non-NULL only on adjustment records): inventory owns
 	// capacity after any staff adjustment (ADR-005 amendment).
-	if _, err = tx.ExecContext(ctx, `SELECT 1 FROM inventory_pools WHERE slot_id=$1 FOR UPDATE`, slotID); err != nil {
+	if err = lockPoolRow(ctx, tx, slotID); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE inventory_pools SET capacity=$1, updated_at=now()
@@ -561,30 +561,14 @@ func (p *Postgres) CreateHold(ctx context.Context, org, slot, ticketType uuid.UU
 		return Claim{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var capacity, confirmed int32
-	var target sql.NullInt32
-	var lifecycle, closure, kind string
-	// closure_status stays the LAST column before FROM: the lock-handshake tests pin the
-	// pool-lock statement by the LIKE pattern "%closure_status FROM inventory_pools%FOR
-	// UPDATE%" (docs/learnings/2026-07-16-lock-handshakes-pin-the-exact-statement.md), so
-	// new columns go before it, never between it and FROM.
-	err = tx.QueryRowContext(ctx, `SELECT capacity,confirmed_quantity,target_capacity,lifecycle_status,inventory_kind,closure_status FROM inventory_pools WHERE slot_id=$1 AND organizer_id=$2 FOR UPDATE`, slot, org).Scan(&capacity, &confirmed, &target, &lifecycle, &kind, &closure)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Claim{}, false, ErrNotFound
-	}
+	pool, err := lockPool(ctx, tx, org, slot)
 	if err != nil {
 		return Claim{}, false, err
 	}
 	// A seated pool is claimed seat-by-seat (CreateSeatHold), never through the GA
 	// quantity path — else fungible tickets would sell over reserved seats (AC2).
-	if kind == "seated" {
+	if pool.kind == "seated" {
 		return Claim{}, false, ErrPoolKindMismatch
-	}
-	// A draining cut (TKT-76) admits against the requested target, not the clamped
-	// ceiling — new demand may never grow past what the organizer asked for.
-	limit := capacity
-	if target.Valid {
-		limit = target.Int32
 	}
 	var existing Claim
 	var fp string
@@ -593,9 +577,8 @@ func (p *Postgres) CreateHold(ctx context.Context, org, slot, ticketType uuid.UU
 	// = NULL is unknown, which would find nothing and place a second hold on every
 	// public retry. The lookup and the uniqueness must agree exactly or a replay
 	// becomes a duplicate claim.
-	// ONE fingerprint for this request, computed HERE — before the requiresCode
-	// normalisation at "an ungated allocation ignores the code" below clears
-	// presaleCode. Both the replay comparison and the INSERT use this value.
+	// ONE fingerprint for this request, computed HERE — before admitChannel drops
+	// a code that the channel does not need. Both the replay comparison and the INSERT use this value.
 	//
 	// Computing it twice is what TKT-296 D1 was: the comparison ran before the
 	// clear and saw the code, the INSERT ran after and did not, so a first request
@@ -655,201 +638,57 @@ func (p *Postgres) CreateHold(ctx context.Context, org, slot, ticketType uuid.UU
 	}
 	// Offering guard sits AFTER idempotency replay: replaying a pre-closure hold
 	// returns its original outcome — a replay is not a new hold (TKT-75 AC2).
-	if err = guardOffering(lifecycle, closure); err != nil {
+	if err = guardOffering(pool.lifecycle, pool.closure); err != nil {
 		return Claim{}, false, err
 	}
 	if err = sweepExpired(ctx, tx, slot); err != nil {
 		return Claim{}, false, err
 	}
-	// The channel's SALES WINDOW is judged before any capacity arithmetic
-	// (TKT-238 ai-review finding 1).
-	//
-	// Precedence, not tidiness. A window is a property of the requested channel;
-	// capacity is a property of the pool. Checking capacity first made the same
-	// request answer `channel_window_closed` while the pool had room and the
-	// code-less "insufficient capacity" once it did not — so a closed presale
-	// read as a sellout exactly when the on-sale was busiest. Worse, the load
-	// harness classifies a code-less 409 as an expected capacity rejection, so a
-	// run against a closed channel could be accepted as contention evidence.
-	//
-	// Verified before fixing: with pool headroom the refusal was the window; with
-	// an operational hold consuming the pool it became "insufficient capacity"
-	// for an otherwise identical request.
-	//
-	// Still under the pool FOR UPDATE and still on clock_timestamp(): moving it
-	// earlier changes which refusal wins, never when the boundary is judged.
-	var channelWindowOpen = true
-	var chCap int32
-	var haveAllocation bool
-	var requiresCode bool
-	var soldBy uuid.NullUUID
-	if channel != "" {
-		err = tx.QueryRowContext(ctx,
-			`SELECT cap, requires_code, sold_by, (`+windowOpen+`) FROM channel_allocations WHERE pool_id=$1 AND channel_code=$2 AND `+activeAllocation,
-			slot, channel).Scan(&chCap, &requiresCode, &soldBy, &channelWindowOpen)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			// No ACTIVE allocation for this channel — released, or never
-			// configured. That stays the code-less capacity refusal it has always
-			// been: there is no channel here to be closed.
-			haveAllocation = false
-		case err != nil:
-			return Claim{}, false, err
-		default:
-			haveAllocation = true
-			if !channelWindowOpen {
-				return Claim{}, false, ErrChannelWindowClosed
-			}
-			// WHO may sell this, judged after the window and before the code and
-			// the capacity arithmetic (TKT-246, amending ADR-024).
-			//
-			// The order is the whole point, and each boundary was argued:
-			//
-			//   window -> seller -> code -> capacity
-			//
-			// Before capacity, for TKT-238's reason: authorization is a property of
-			// the requested channel and capacity is a property of the pool, so a
-			// gated channel must not read as a sellout precisely when the on-sale is
-			// busiest. After the window, because a closed channel is selling to
-			// nobody -- answering "you are not the seller" to a request a valid
-			// seller would also have been refused is both misleading AND an oracle:
-			// it tells an unauthorized caller that the channel is bound rather than
-			// closed. Before the code for the same reason the window precedes the
-			// code: no point redeeming a scarce unlock code against an allocation
-			// the caller may not consume at all -- redeemPresaleCode MUTATES, and a
-			// refusal after it would burn a redemption on a caller who was never
-			// eligible.
-			//
-			// The refusal is ErrUnavailable, deliberately NOT a distinct sentinel.
-			// A "seller mismatch" code would tell an unauthenticated prober that
-			// this channel exists and is bound to someone else -- the enumeration
-			// oracle that presale_code_invalid was made uniform to prevent
-			// (openapi.yaml, TKT-239). sold_by is not guessable and must not become
-			// discoverable through a refusal.
-			if !sellerAdmits(soldBy, o.reseller) {
-				return Claim{}, false, ErrUnavailable
-			}
-			// The unlock code is judged AFTER the channel's window and BEFORE any
-			// capacity arithmetic (TKT-239 / ADR-064).
-			//
-			// Window first: a closed channel is not selling to anyone, so "wrong
-			// code" would be a misleading answer to a request that a valid code
-			// would also have refused. Capacity last, for the reason TKT-238's
-			// ai-review established — a channel-property refusal must not be
-			// masked by a full pool, or a gated presale reads as a sellout exactly
-			// when the on-sale is busiest.
-			//
-			// redeemPresaleCode takes the presale_codes ROW LOCK. The pool lock
-			// above does NOT serialize a code: a code spans slots, so two holds on
-			// different pools take different pool locks. See its comment.
-			//
-			// That lock can WAIT, so the window judged above can be stale when it
-			// returns. redeemPresaleCode judges this channel's window again after
-			// the lock, at the same instant as the code's window (TKT-544). A
-			// channel that closed during that wait answers the uniform
-			// ErrPresaleCodeInvalid, not ErrChannelWindowClosed: only a code with a
-			// row can wait, so a distinct answer would name the code (D9).
-			if requiresCode {
-				if err := redeemPresaleCode(ctx, tx, org, slot, channel, presaleCode, qty); err != nil {
-					return Claim{}, false, err
-				}
-			}
-		}
-	}
-	if !requiresCode {
-		// A code presented to an ungated allocation is NOT an error — it is
-		// ignored, and deliberately not recorded. Recording it would let a caller
-		// write arbitrary strings into an attribution column that reporting reads,
-		// on a path where nothing validates them.
-		presaleCode = ""
-	}
-
-	var held int32
-	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(quantity),0) FROM claims WHERE pool_id=$1 AND `+liveClaims, slot).Scan(&held); err != nil {
+	// The channel is judged before any capacity: see admitChannel for the order and its reasons.
+	admission, err := admitChannel(ctx, tx, org, slot, channel, presaleCode, o.reseller, qty)
+	if err != nil {
 		return Claim{}, false, err
 	}
-	// int64 math: three valid int32 counters can wrap a 32-bit sum (ai-review finding 4).
-	//
-	// The global bound is computed here and applied on both paths, but the public
-	// path applies it only AFTER it classifies the refusal (TKT-341). Refusing here
-	// first answered the code-less refusal when the global headroom was below the
-	// quantity and the public headroom was already zero, which is a sellout.
-	globalShort := int64(confirmed)+int64(held)+int64(qty) > int64(limit)
+	headroom, err := pool.headroom(ctx, tx)
+	if err != nil {
+		return Claim{}, false, err
+	}
 	if channel != "" {
-		// Every capacity refusal of a channel request stays the code-less
-		// ErrUnavailable, never ErrSoldOut (TKT-246, ADR-082): a distinct code would
-		// tell a prober which channels exist and who sells them. The window and
-		// presale refusals above keep their own sentinels.
-		if globalShort {
+		if int64(qty) > headroom {
 			return Claim{}, false, ErrUnavailable
 		}
-		// The allocation and its window were read above, before the pool-capacity
-		// check, so a closed window refuses as a closed window whatever the pool
-		// looks like. What remains here is the CAP check, which is genuinely
-		// capacity arithmetic and belongs beside the pool's.
-		//
-		// An absent active allocation is the code-less capacity refusal: there is
-		// no channel here to be closed. That keeps "closed window" and "no such
-		// channel" distinct, which selecting the predicate rather than filtering
-		// on it is what makes possible.
-		if !haveAllocation {
-			return Claim{}, false, ErrUnavailable
-		}
-		var consumed int64
-		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(`+consumedQuantity+`),0) FROM claims WHERE pool_id=$1 AND channel_code=$2 AND `+consumingClaims, slot, channel).Scan(&consumed); err != nil {
+		if err = admission.checkCap(ctx, tx, slot, qty); err != nil {
 			return Claim{}, false, err
-		}
-		if consumed+int64(qty) > int64(chCap) {
-			return Claim{}, false, ErrUnavailable
 		}
 	} else {
 		// A public hold may not eat capacity still reserved for active allocations.
-		var reserved int64
-		if err = tx.QueryRowContext(ctx, reservedForChannelsSQL, slot).Scan(&reserved); err != nil {
+		reserved, err := reservedForChannels(ctx, tx, slot)
+		if err != nil {
 			return Claim{}, false, err
 		}
 		// ONE expression for admission and for the sellout classification (ADR-082).
 		// A demand term that a later change adds to admission (for example ADR-075's
-		// pending captures) must go here, and then it moves both.
-		publicRemaining := int64(limit) - int64(confirmed) - int64(held) - reserved
-		// Zero OR LESS: a draining cut or oversized allocations can make the
-		// headroom negative, and that is a sellout too.
+		// pending captures) must go here or in headroom, and then it moves both.
+		publicRemaining := headroom - reserved
+		// Zero OR LESS: a draining cut or oversized allocations can make it negative,
+		// and that is a sellout too. It is decided before a shortage of the whole pool,
+		// or a sellout would answer the code-less refusal (TKT-341).
 		if publicRemaining <= 0 {
 			return Claim{}, false, ErrSoldOut
 		}
 		// A partial shortage is not a sellout: the buyer can buy fewer now.
 		//
-		// globalShort is implied by the headroom check while reservedForChannelsSQL
-		// clamps every allocation at zero (GREATEST). It stays as the oversell bound
-		// that does not depend on that clamp or on activeAllocation's clock.
-		if int64(qty) > publicRemaining || globalShort {
+		// The second condition follows from the first one while reservedForChannelsSQL
+		// clamps every allocation at zero (GREATEST). It stays as the oversell bound that
+		// does not depend on that clamp or on activeAllocation's clock.
+		if int64(qty) > publicRemaining || int64(qty) > headroom {
 			return Claim{}, false, ErrUnavailable
 		}
 	}
-	c := Claim{ID: uuid.New(), OrganizerID: org, PoolID: slot, TicketTypeID: ticketType, Quantity: qty, UnitAmount: unitAmount, Currency: currency, Status: "held", Channel: channel, Kind: "buyer"}
-	// clock_timestamp(), not now(): a buyer TTL is a duration GRANTED to a buyer, so it is
-	// anchored to INSERT time, not transaction-start time. now() freezes when the
-	// transaction begins, and every grant path takes the pool row lock before inserting
-	// (ADR-010), so under contention the lock wait sits between the two and is silently
-	// charged to the buyer's TTL. A hold that queued longer than its TTL was handed back
-	// already expired: liveClaims would not count it and the seat was free for someone
-	// else -- worst on an on-sale, which is exactly when holds matter (TKT-148).
-	//
-	// RETURNING moves with the anchor, and that is not cosmetic. server_time is the
-	// buyer's clock-skew reference: the storefront countdown is expires_at - server_time
-	// (web/storefront/src/components/HoldPicker.tsx), commerce gates conversion on the
-	// same pair, and Claim.expired() is that comparison. Anchoring expires_at while
-	// returning a transaction-start server_time trades a hold that is born dead for one
-	// that OVERSTATES its remaining time by the length of the wait.
-	//
-	// The read side deliberately stays on now(): liveClaims and every capacity read want
-	// one consistent snapshot per transaction, a grant wants real time. ADR-024 records
-	// the split and the argument that the two clocks cannot combine into an oversell --
-	// clock_timestamp() >= now(), so this can only move an expiry later.
-	err = tx.QueryRowContext(ctx, `INSERT INTO claims(id,organizer_id,pool_id,ticket_type_id,quantity,unit_amount,currency,status,expires_at,idempotency_key,request_fingerprint,claim_kind,channel_code,presale_code,reseller_scope)
-		VALUES($1,$2,$3,$4,$5,$6,$7,'held',clock_timestamp()+$8::interval,$9,$10,'buyer',NULLIF($11,''),NULLIF($12,''),$13) RETURNING expires_at,clock_timestamp()`, c.ID, org, slot, ticketType, qty, unitAmount, currency, p.ttl.String(), key, requestFP, channel, presaleCode, resellerScope(o.reseller)).Scan(&c.ExpiresAt, &c.ServerTime)
+	c, err := p.insertBuyerHold(ctx, tx, buyerClaim{org: org, slot: slot, ticketType: ticketType, quantity: qty, unitAmount: unitAmount, currency: currency,
+		channel: channel, presaleCode: admission.presaleCode, key: key, fingerprint: requestFP, reseller: o.reseller})
 	if err != nil {
-		return Claim{}, false, idempotencyConflict(err)
+		return Claim{}, false, err
 	}
 	if err = appendHistory(ctx, tx, org, c.ID, nil, "create", "buyer", "public_hold", qty, qty, "held", nil, nil); err != nil {
 		return Claim{}, false, err
@@ -893,7 +732,7 @@ func (p *Postgres) Transition(ctx context.Context, org, id uuid.UUID, target str
 		return Claim{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err = tx.ExecContext(ctx, `SELECT 1 FROM inventory_pools WHERE slot_id=$1 FOR UPDATE`, pool); err != nil {
+	if err = lockPoolRow(ctx, tx, pool); err != nil {
 		return Claim{}, err
 	}
 	var c Claim
