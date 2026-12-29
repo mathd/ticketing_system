@@ -377,7 +377,7 @@ func TestAResumedZeroOrderIsAnswered202AndNothingElseHappens(t *testing.T) {
 	}
 }
 
-// The control for the test above, and the half of claimOrder's rule that must NOT change: a PAID
+// The control for the test above, and the half of ClaimCheckout's rule that must NOT change: a PAID
 // resumed order still has its updated_at refreshed, because a live paid replay owns its in-flight
 // work and recovery must not claim it underneath. The replay is made to stop at the finalize
 // (inventory refuses, 409) so that nothing else writes the row: any movement of updated_at is the

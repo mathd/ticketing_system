@@ -64,10 +64,10 @@ func TestParkedReleasePendingGetsTheSameAnswerFromBothPaths(t *testing.T) {
 			db, ctx := exchangeAPIDB(t)
 			f := seedExchangeSource(t, db, ctx, "parked-answer-"+tc.name+"-"+uuid.NewString(), 1, 2500)
 
-			// Any non-empty token reaches claimOrder now (TKT-301): commerce treats the
+			// Any non-empty token reaches ClaimCheckout now (TKT-301): commerce treats the
 			// payment token as opaque and payments alone judges it. This used to need
 			// fakepsp.TokenSuccess, because checkout refused anything outside the local
-			// simulator's vocabulary with 400 "invalid checkout" before claimOrder was
+			// simulator's vocabulary with 400 "invalid checkout" before ClaimCheckout was
 			// reached — which made a made-up token render the replay path unreachable and
 			// the comparison vacuous. What still matters is that the token is NON-EMPTY;
 			// that is the one thing commerce still refuses on its own.
@@ -129,7 +129,7 @@ func TestParkedReleasePendingGetsTheSameAnswerFromBothPaths(t *testing.T) {
 			}
 
 			// Path B — the replay branch, reached through the real checkout handler with the
-			// matching idempotency key and fingerprint, so claimOrder returns the existing
+			// matching idempotency key and fingerprint, so ClaimCheckout returns the existing
 			// order rather than creating one.
 			r := chi.NewRouter()
 			r.Post("/reservations/{id}/checkout", srv.checkout)
@@ -211,7 +211,7 @@ func sameJSONAnswer(t *testing.T, a, b []byte) bool {
 // THAT USES IT -- and assert at the boundary the value crosses on its way out.
 //
 // So this one never mentions answerRecovered. It drives the real checkout handler and
-// constructs the actual race: the order is `created` when claimOrder reads it, and the
+// constructs the actual race: the order is `created` when ClaimCheckout reads it, and the
 // payments stub parks it as release_pending mid-request -- exactly what a recovery pass
 // winning the race does. The guarded UPDATE that follows is scoped to
 // ('created','payment_unknown','confirmation_pending'), so it matches zero rows, and the
@@ -233,7 +233,7 @@ func TestCheckoutConsultsTheParkedTruthWhenItsGuardedWriteLoses(t *testing.T) {
 		`UPDATE reservations SET status='finalizing' WHERE id=$1`, f.reservation); err != nil {
 		t.Fatal(err)
 	}
-	// `created`, NOT release_pending: claimOrder must find a live order and let the
+	// `created`, NOT release_pending: ClaimCheckout must find a live order and let the
 	// request proceed. If it were already parked the replay branch would answer first and
 	// this test would prove nothing about the guarded-write path.
 	if _, err := db.ExecContext(ctx, `

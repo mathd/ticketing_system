@@ -18,7 +18,7 @@ import (
 
 // TKT-292. A parked order in a RESUMABLE status re-entered the money path.
 //
-// `checkout` read `recoveryParked` from claimOrder and consulted it in exactly one place:
+// `checkout` read `recoveryParked` from ClaimCheckout and consulted it in exactly one place:
 // inside the `release_pending` branch. A parked `created`, `payment_unknown` or
 // `confirmation_pending` order matched no replay branch and fell through to the
 // orchestration — buyer PII, the `order.created` fact, the inventory finalize, and
@@ -94,7 +94,7 @@ func TestAParkedResumableOrderIsRefusedBeforeTheMoneyPath(t *testing.T) {
 			const name, email, token = "Parked Resumer", "parked-resume@example.test", "pm_parked_resume"
 			key := "checkout-parked-" + status + "-" + uuid.NewString()
 
-			// The order is minted by the REAL claimOrder on a first request rather than
+			// The order is minted by the REAL ClaimCheckout on a first request rather than
 			// hand-written, so its idempotency key, fingerprint and attribution columns are
 			// whatever production writes. A hand-built row is how a fixture ends up
 			// repairing its own precondition (AGENTS.md).
@@ -147,7 +147,7 @@ func TestAParkedResumableOrderIsRefusedBeforeTheMoneyPath(t *testing.T) {
 			inventory.reset()
 			payments.reset()
 
-			// The request under test: byte-identical to the minting one, so claimOrder
+			// The request under test: byte-identical to the minting one, so ClaimCheckout
 			// returns the existing order rather than answering 409 on a fingerprint clash.
 			rec := submitCheckout(t, r, reservation, name, email, token, key)
 
@@ -319,7 +319,7 @@ func TestAnUnparkedResumableOrderStillResumesCheckout(t *testing.T) {
 
 // submitCheckout submits one checkout through the real router. The idempotency key and the
 // buyer fields are the caller's, so two calls with the same values are the same request as
-// far as claimOrder's fingerprint is concerned — which is how a replay is expressed here.
+// far as ClaimCheckout's fingerprint is concerned — which is how a replay is expressed here.
 func submitCheckout(t *testing.T, r chi.Router, reservation uuid.UUID, name, email, token, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	body := fmt.Sprintf(`{"reservation_id":%q,"name":%q,"email":%q,"payment_token":%q}`,
@@ -333,8 +333,8 @@ func submitCheckout(t *testing.T, r chi.Router, reservation uuid.UUID, name, ema
 	return rec
 }
 
-// orderIDFor returns the order the real claimOrder minted against this reservation. Read
-// rather than computed: claimOrder derives the id from the organizer and the idempotency
+// orderIDFor returns the order the real ClaimCheckout minted against this reservation. Read
+// rather than computed: ClaimCheckout derives the id from the organizer and the idempotency
 // key (uuid.NewSHA1), and recomputing it here would make the test agree with a copy of the
 // implementation instead of with the row.
 func orderIDFor(t *testing.T, db *sql.DB, ctx context.Context, reservation uuid.UUID) uuid.UUID {

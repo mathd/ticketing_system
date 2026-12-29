@@ -237,7 +237,7 @@ func TestNoProductionCodeUpdatesOrderAttribution(t *testing.T) {
 		allowed += ok
 		for _, assignment := range bad {
 			t.Errorf("%s updates orders.customer_id:\n\tUPDATE orders SET %s\n"+
-				"Attribution is written once, on the INSERT in claimOrder, and must survive "+
+				"Attribution is written once, on the INSERT in ClaimCheckout, and must survive "+
 				"completion and recovery untouched — an order can be completed minutes after "+
 				"the request that established it is gone. The ONE exception is the claim "+
 				"(TKT-223), which must keep its guest_order_ref / completed / NULL-or-same "+

@@ -105,7 +105,7 @@ func TestBindOrderRefundReplayReturnsTheSameRefund(t *testing.T) {
 		t.Fatalf("rows = %d, want 1", rows)
 	}
 
-	// Same key, different body: a conflict, exactly as claimOrder treats a reused
+	// Same key, different body: a conflict, exactly as ClaimCheckout treats a reused
 	// checkout key.
 	conflicting := request(c, "refund-1", 2)
 	if _, err := BindOrderRefund(ctx, db, conflicting); !errors.Is(err, ErrRefundConflict) {

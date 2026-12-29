@@ -278,7 +278,7 @@ func BindOrderRefund(ctx context.Context, db *sql.DB, in RefundRequest) (Refund,
 }
 
 // refundFingerprint is what makes a reused idempotency key with a different body a
-// conflict rather than a silent replay of somebody else's refund, exactly as claimOrder
+// conflict rather than a silent replay of somebody else's refund, exactly as ClaimCheckout
 // treats a reused checkout key.
 func refundFingerprint(in RefundRequest) string {
 	sum := sha256.Sum256([]byte(in.OrderID.String() + "\x00" + strconv.Itoa(int(in.Quantity)) + "\x00" + in.Actor + "\x00" + in.Reason))

@@ -24,7 +24,7 @@ import (
 
 // TKT-319. Checkout resumed an order whose recovery claim had EXPIRED, and did not fence it off.
 //
-// Before the fix, claimOrder refused only a LIVE lease (server.go:1392-1394). An expired lease
+// Before the fix, ClaimCheckout refused only a LIVE lease (server.go:1392-1394). An expired lease
 // left recovery_claim_id set. The claim-fenced writes compare the claim id, not the lease:
 // ReleaseStuckOrder matches `id AND recovery_claim_id` (store/recovery.go:152), and so do other
 // statements in store/recovery.go, including ParkForReconciliation (:197). Some recovery writes
@@ -33,7 +33,7 @@ import (
 // checkout had read it as unparked and committed. The fix clears such a claim under the same row
 // lock (server.go:1401-1405), so the stale worker's claim-fenced writes match no row (ADR-016, TKT-319).
 //
-// THE SCHEDULE IS FORCED. afterCheckoutClaim parks checkout after claimOrder has committed and
+// THE SCHEDULE IS FORCED. afterCheckoutClaim parks checkout after ClaimCheckout has committed and
 // before the park-marker guard (server.go:1814). The test then makes the stale claimant's write
 // with the OLD token, reads the row, and only then lets checkout continue. Nothing sleeps. The
 // waits in the test body have deadlines. Cleanup cancels the request and joins it before the
@@ -74,7 +74,7 @@ func staleLeaseShapes() []staleLeaseShape {
 	}
 }
 
-// expiredLease is a lease that lapsed a minute ago by the Go clock. claimOrder compares the lease
+// expiredLease is a lease that lapsed a minute ago by the Go clock. ClaimCheckout compares the lease
 // with time.Now(), so the fixture uses the same clock.
 func expiredLease() sql.NullTime {
 	return sql.NullTime{Time: time.Now().Add(-time.Minute), Valid: true}
@@ -102,7 +102,7 @@ func TestAStaleClaimantCannotParkAnOrderCheckoutTookOverFromAnExpiredClaim(t *te
 				// running stops at its next call that takes the request context.
 				reqCtx, cancelReq := context.WithCancel(context.Background())
 
-				// The seam. Checkout signals once after claimOrder commits, then waits for permission.
+				// The seam. Checkout signals once after ClaimCheckout commits, then waits for permission.
 				// The wait also ends when the request is cancelled.
 				reached := make(chan struct{}, 1)
 				proceed := make(chan struct{})
@@ -147,11 +147,11 @@ func TestAStaleClaimantCannotParkAnOrderCheckoutTookOverFromAnExpiredClaim(t *te
 					t.Fatal("checkout never reached the seam")
 				}
 
-				// Parked after claimOrder committed and before the guard. The budget must be untouched:
+				// Parked after ClaimCheckout committed and before the guard. The budget must be untouched:
 				// taking a claim spends no attempt and moves no schedule.
 				atSeam := readRecoveryRow(t, db, ctx, so.order)
 				if changed := budgetChanges(seeded, atSeam); len(changed) > 0 || atSeam.status != status {
-					t.Fatalf("claimOrder changed the row before the guard: status %q, budget %v", atSeam.status, changed)
+					t.Fatalf("ClaimCheckout changed the row before the guard: status %q, budget %v", atSeam.status, changed)
 				}
 
 				// The stale claimant. It holds the OLD token, and this release is the write that parks.
@@ -162,7 +162,7 @@ func TestAStaleClaimantCannotParkAnOrderCheckoutTookOverFromAnExpiredClaim(t *te
 
 				if !errors.Is(err, commercestore.ErrRecoveryConflict) {
 					t.Fatalf("a release with the OLD claim token returned err=%v (parked=%v), want ErrRecoveryConflict. "+
-						"Checkout had committed claimOrder while the expired claim was still on the row, "+
+						"Checkout had committed ClaimCheckout while the expired claim was still on the row, "+
 						"so the stale claimant still owned it.", err, parked)
 				}
 				if parked {
@@ -201,7 +201,7 @@ func TestAStaleClaimantCannotParkAnOrderCheckoutTookOverFromAnExpiredClaim(t *te
 }
 
 // TKT-319 COS4. An expired claim left by a worker that died must not refuse the buyer. No stale
-// writer runs here. Checkout's own claimOrder takes the claim, and checkout still completes the
+// writer runs here. Checkout's own ClaimCheckout takes the claim, and checkout still completes the
 // order, as it did before this ticket.
 func TestAnExpiredClaimFromADeadWorkerStillResumesCheckout(t *testing.T) {
 	for _, status := range parkableResumableStatuses {
@@ -389,7 +389,7 @@ func budgetChanges(before, after recoveryRow) []string {
 }
 
 // staleFingerprint is executeCheckout's fingerprint for the buyer above (server.go, executeCheckout).
-// claimOrder compares it on a replay, so the seeded order must carry the value the request sends.
+// ClaimCheckout compares it on a replay, so the seeded order must carry the value the request sends.
 func staleFingerprint(reservation uuid.UUID) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s\n%s\n%s\n%s",
 		reservation, staleBuyerName, strings.ToLower(staleBuyerEmail), staleBuyerToken))))
@@ -409,8 +409,8 @@ func staleCheckout(ctx context.Context, r chi.Router, reservation uuid.UUID, key
 	return rec
 }
 
-// seedStaleClaim mints the order through the REAL claimOrder, then writes the recovery state a
-// claimant leaves behind: a claim, a lease, an attempt count and an optional park marker. claimOrder
+// seedStaleClaim mints the order through the REAL ClaimCheckout, then writes the recovery state a
+// claimant leaves behind: a claim, a lease, an attempt count and an optional park marker. ClaimCheckout
 // is called directly, not through the handler, so no orchestration runs and no stub sees a request.
 // The caller reads the row back and proves each field before checkout runs (assertStaleSeed).
 func seedStaleClaim(t *testing.T, db *sql.DB, ctx context.Context, srv *Server, reservation uuid.UUID,
@@ -421,9 +421,11 @@ func seedStaleClaim(t *testing.T, db *sql.DB, ctx context.Context, srv *Server, 
 		t.Fatal(err)
 	}
 	so := staleOrder{key: "stale-" + uuid.NewString(), claim: uuid.New()}
-	so.order, _, _, _, err = srv.claimOrder(ctx, x, so.key, staleFingerprint(reservation), uuid.NullUUID{})
+	claim, err := commercestore.ClaimCheckout(ctx, db, commercestore.CheckoutRequest{ReservationID: x.ID, OrganizerID: x.OrganizerID,
+		Amount: x.Amount, Key: so.key, Fingerprint: staleFingerprint(reservation)})
+	so.order = claim.OrderID
 	if err != nil {
-		t.Fatalf("claimOrder minted no order: %v", err)
+		t.Fatalf("ClaimCheckout minted no order: %v", err)
 	}
 	var parkedAt sql.NullTime
 	if parked {

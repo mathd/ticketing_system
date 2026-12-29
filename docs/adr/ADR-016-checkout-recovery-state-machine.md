@@ -1262,6 +1262,19 @@ An order with the outcome `not_attempted` has no payment operation, so there is 
 absent after the unpark, which is the evidence of the first time, and recovery does the release again. Without that
 outcome, an absent operation still parks a `reconciliation_required` order.
 
+## Amendment (2026-12-29) — the durable steps of checkout are in the store
+
+The SQL of checkout was in the HTTP handler. It is now in `services/commerce/internal/store/checkout.go`, beside the SQL
+of recovery, because both move the same rows. The statements and their guards did not change. The earlier amendments use
+the old names: `claimOrder` is `ClaimCheckout`, `markUnknown` is `MarkPaymentUnknown`, `markTerminalFailure` is
+`FailCheckout`, and the two `...InvalidInstrument` functions have a capital letter.
+
+Checkout and recovery now record an order fact with one function, `RecordOrderFact`. Checkout had its own copy, which
+inserted with `ON CONFLICT DO NOTHING` and then read the time in a second statement.
+
+The handler still decides the order of the steps and the HTTP answers. The residual "Paid recovery journal" above is still
+open.
+
 ## References
 
 - [ADR-011 — Checkout finalization and canonical money journal](./ADR-011-checkout-journal-protocol.md) (recovery story amended by this ADR)

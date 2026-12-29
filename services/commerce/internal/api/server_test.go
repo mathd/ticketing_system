@@ -72,7 +72,7 @@ func TestReserveRejectsNonStrictJSON(t *testing.T) {
 }
 
 func TestCheckoutClaimProblemDoesNotLeakDetails(t *testing.T) {
-	code, message := checkoutClaimProblem(errCheckoutConflict)
+	code, message := checkoutClaimProblem(commercestore.ErrCheckoutConflict)
 	if code != http.StatusConflict || message != "checkout conflicts with an existing request" {
 		t.Fatalf("conflict mapping = %d %q", code, message)
 	}

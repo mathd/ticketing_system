@@ -18,7 +18,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	apispec "ticketing/services/commerce/api"
 	"ticketing/services/commerce/internal/accessadmission"
@@ -34,13 +33,6 @@ import (
 	"ticketing/shared/httpx"
 	"ticketing/shared/organizerassertion"
 )
-
-var errCheckoutConflict = errors.New("checkout request conflicts with existing order")
-
-// errRecoveryInProgress reports that the recovery runner holds this order under a live
-// lease. Unlike errCheckoutConflict this is transient: the lease lapses, and the buyer's
-// retry then either finds the order resolved or claims it cleanly.
-var errRecoveryInProgress = errors.New("order is being recovered; retry shortly")
 
 type Server struct {
 	db                                           *sql.DB
@@ -92,7 +84,7 @@ type Server struct {
 	// thing instead, so the default is enforcement.
 	limiters *customerLimiters
 	limOnce  sync.Once
-	// afterCheckoutClaim is a TKT-319 test seam. It runs once claimOrder has committed,
+	// afterCheckoutClaim is a TKT-319 test seam. It runs once ClaimCheckout has committed,
 	// before the park-marker guard in executeCheckout. Nil in production.
 	afterCheckoutClaim func()
 }
@@ -1396,20 +1388,13 @@ func (s *Server) publishOwed(ctx context.Context, order uuid.UUID) {
 	}
 }
 
-func (s *Server) guestReference(ctx context.Context, order uuid.UUID) (uuid.UUID, error) {
-	var ref uuid.UUID
-	err := s.db.QueryRowContext(ctx, `SELECT guest_order_ref FROM orders WHERE id=$1 AND status='completed'`, order).Scan(&ref)
-	return ref, err
-}
+// fact records an order fact and submits it to the journal of payments. The first stored time is the time of the fact, so
+// a replay submits the same bytes.
 func (s *Server) fact(ctx context.Context, x reservation, order uuid.UUID, typ string) error {
-	fid := uuid.NewSHA1(uuid.NameSpaceOID, []byte(order.String()+":"+typ))
-	_, e := s.db.ExecContext(ctx, `INSERT INTO order_facts(fact_id,order_id,organizer_id,buyer_id,fact_type,amount,currency) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`, fid, order, x.OrganizerID, x.BuyerID, typ, x.Amount, x.Currency)
-	if e != nil {
-		return e
-	}
-	var occurred time.Time
-	if e := s.db.QueryRowContext(ctx, `SELECT occurred_at FROM order_facts WHERE fact_id=$1`, fid).Scan(&occurred); e != nil {
-		return e
+	fid, occurred, err := commercestore.RecordOrderFact(ctx, s.db, commercestore.StuckOrder{
+		OrderID: order, OrganizerID: x.OrganizerID, BuyerID: x.BuyerID, Amount: x.Amount, Currency: x.Currency}, typ)
+	if err != nil {
+		return err
 	}
 	code, _, e := s.call(ctx, http.MethodPost, s.paymentsURL+"/internal/facts", "", map[string]any{"fact_id": fid, "organizer_id": x.OrganizerID, "fact_type": typ, "buyer_id": x.BuyerID, "amount": x.Amount, "currency": x.Currency, "occurred_at": occurred, "payload": map[string]string{"order_id": order.String()}}, peercred.Payments)
 	if e != nil || code != 200 {
@@ -1418,113 +1403,11 @@ func (s *Server) fact(ctx context.Context, x reservation, order uuid.UUID, typ s
 	return nil
 }
 
-// claimOrder returns the order id, its current status, whether recovery has PARKED it, and
-// whether THIS call inserted the row (TKT-285, D21: a newly inserted order cannot have a
-// payment operation, a resumed one can).
-// Parked is read here rather than re-queried because this is the only place that already
-// holds the row lock, and a replay branch that answers from durable evidence needs to know
-// whether any worker can still act on that evidence (ai-review F2).
-// claimOrder takes `customer` — the verified attribution, or an invalid NullUUID
-// for a guest — and writes it on the INSERT that creates the order row.
-//
-// Written HERE and nowhere else, deliberately. The attribution has to survive the
-// request that established it: an order can be completed minutes later by the
-// recovery runner (ADR-016), long after the assertion expired and the storefront
-// session is gone. Carrying it forward from the handler would mean recovery has no
-// idea who bought, and there is no second source to ask.
-//
-// A replay finds the existing row and does NOT update it. That is what makes
-// attribution immutable under idempotency: a second request bearing a different
-// (or absent) assertion cannot repoint a completed purchase at someone else, and
-// cannot promote a guest order into an attributed one. The first claim decides.
-func (s *Server) claimOrder(ctx context.Context, x reservation, key, fingerprint string, customer uuid.NullUUID) (uuid.UUID, string, bool, bool, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return uuid.Nil, "", false, false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, x.ID.String()); err != nil {
-		return uuid.Nil, "", false, false, err
-	}
-	inserted := false
-	var id uuid.UUID
-	var storedKey, storedFingerprint, status string
-	var recoveryClaim uuid.NullUUID
-	var recoveryLease, recoveryParked sql.NullTime
-	// FOR UPDATE, and the recovery columns are read here rather than ignored: the
-	// recovery runner decides from a payments lookup that is only durable evidence while
-	// no one else can charge this order. Reading the row without locking it would let
-	// this replay bind a charge in the window between recovery's lookup and its release.
-	err = tx.QueryRowContext(ctx, `SELECT id,idempotency_key,request_fingerprint,status,recovery_claim_id,recovery_lease_until,recovery_parked_at FROM orders WHERE reservation_id=$1 FOR UPDATE`, x.ID).
-		Scan(&id, &storedKey, &storedFingerprint, &status, &recoveryClaim, &recoveryLease, &recoveryParked)
-	if errors.Is(err, sql.ErrNoRows) {
-		id = uuid.NewSHA1(uuid.NameSpaceOID, []byte("order:"+x.OrganizerID.String()+":"+key))
-		// Channel and reseller attribution are COPIED FROM THE RESERVATION rather
-		// than from the request (TKT-240). The reservation is where the credential's
-		// scope was applied, so this survives a replay and a recovery identically --
-		// and there is no request field a caller could set to attribute a sale to a
-		// reseller that did not make it. Settlement (ADR-048) splits by these.
-		_, err = tx.ExecContext(ctx, `INSERT INTO orders(id,reservation_id,status,idempotency_key,request_fingerprint,customer_id,channel_code,reseller_id) SELECT $1,$2,'created',$3,$4,$5,r.channel_code,r.reseller_id FROM reservations r WHERE r.id=$2`, id, x.ID, key, fingerprint, customer)
-		status = "created"
-		inserted = err == nil
-	} else if err == nil {
-		if storedKey != key || storedFingerprint != fingerprint {
-			return uuid.Nil, "", false, false, errCheckoutConflict
-		}
-		// A recovery pass holds this order under an unexpired lease. It may already have
-		// asked payments whether a charge exists and been told no; binding one now would
-		// turn that true answer into a false one, and the seat would be released out from
-		// under a captured payment. Recovery's decision is bounded by its lease, so the
-		// buyer can retry once it lapses.
-		if recoveryClaim.Valid && recoveryLease.Valid && recoveryLease.Time.After(time.Now()) {
-			return uuid.Nil, "", false, false, errRecoveryInProgress
-		}
-		// The live case returned above, so a claim left here has an expired or NULL lease. Clear
-		// it under the row lock this transaction holds, before commit, so after this the stale
-		// worker's claim-fenced writes match no row and cannot park, release or abandon the order
-		// through the store; external calls, such as the inventory release, are not covered whether
-		// they come before or after the steal (ADR-016, TKT-319). Attempts, schedule, last error and
-		// the park marker are left alone.
-		if recoveryClaim.Valid {
-			if _, err = tx.ExecContext(ctx, `UPDATE orders SET recovery_claim_id=NULL, recovery_lease_until=NULL WHERE id=$1`, id); err != nil {
-				return uuid.Nil, "", false, false, err
-			}
-		}
-		// Reopening an existing order is fresh activity on it. Without this the row keeps
-		// the timestamp of the checkout that died, stays past recovery's grace period,
-		// and recovery can claim it while this request is live — the grace period only
-		// protects orders whose updated_at actually moves.
-		//
-		// Scoped to the statuses that actually RESUME orchestration (TKT-116). A retry
-		// landing on release_pending or reconciliation_required returns from a replay
-		// branch below without touching anything downstream, so there is no in-flight work
-		// to protect — while refreshing updated_at would push the order back inside
-		// recovery's 2-minute grace window on every retry, leaving the release that IS
-		// outstanding permanently unclaimable and the buyer looping on the same answer.
-		//
-		// NOT for a zero-total order (TKT-285, D21). Checkout answers a resumed zero order 202
-		// without doing any work, so there is no in-flight request to protect, and refreshing the
-		// timestamp would let a buyer who replays every 30 seconds keep recovery from ever
-		// claiming it: the same reasoning as release_pending above.
-		if _, err = tx.ExecContext(ctx, `UPDATE orders SET updated_at=now() WHERE id=$1 AND status IN ('created','payment_unknown','confirmation_pending') AND $2::bigint <> 0`, id, x.Amount); err != nil {
-			return uuid.Nil, "", false, false, err
-		}
-	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		return uuid.Nil, "", false, false, errCheckoutConflict
-	}
-	if err != nil {
-		return uuid.Nil, "", false, false, err
-	}
-	return id, status, recoveryParked.Valid, inserted, tx.Commit()
-}
-
 func checkoutClaimProblem(err error) (int, string) {
-	if errors.Is(err, errCheckoutConflict) {
+	if errors.Is(err, commercestore.ErrCheckoutConflict) {
 		return http.StatusConflict, "checkout conflicts with an existing request"
 	}
-	if errors.Is(err, errRecoveryInProgress) {
+	if errors.Is(err, commercestore.ErrRecoveryInProgress) {
 		// 409 like the conflict above, but the distinct message matters: this one clears
 		// on its own once the recovery lease lapses.
 		return http.StatusConflict, "this order is being recovered; retry shortly"
@@ -1546,38 +1429,11 @@ func paymentOutcomeProblem(code int) (int, string, bool) {
 	return 0, "", false
 }
 
-// markUnknown reports whether the guarded order write landed. A zero-row update means
-// the order moved on underneath a slow checkout — since TKT-115 the recovery runner
-// actively transitions rows to reconciliation_required/refunded, so a swallowed miss
-// would answer an optimistic 202 for money that is being reconciled (ai-review A1).
-func (s *Server) markUnknown(ctx context.Context, reservationID, orderID uuid.UUID) bool {
-	_, _ = s.db.ExecContext(ctx, `UPDATE reservations SET status='unknown' WHERE id=$1 AND status IN ('held','finalizing','unknown')`, reservationID)
-	res, err := s.db.ExecContext(ctx, `UPDATE orders SET status='payment_unknown',updated_at=now() WHERE id=$1 AND status IN ('created','payment_unknown','confirmation_pending')`, orderID)
-	if err != nil {
-		return false
-	}
-	n, _ := res.RowsAffected()
-	return n == 1
-}
-
-// recoveredOrder is the durable state that decides the answer after a lost guarded write. Both
-// values come from one statement, so an answer never mixes two moments.
-type recoveredOrder struct {
-	status string
-	parked bool
-}
-
-func (s *Server) readRecovered(ctx context.Context, order uuid.UUID) (recoveredOrder, error) {
-	var o recoveredOrder
-	err := s.db.QueryRowContext(ctx, `SELECT status, recovery_parked_at IS NOT NULL FROM orders WHERE id=$1`, order).Scan(&o.status, &o.parked)
-	return o, err
-}
-
 // answerRecovered re-reads an order a guarded status write missed and answers the
 // recovery truth when there is one; false means the caller's optimistic answer stands
 // (the miss was a plain write failure, and 202-with-a-hint remains the honest default).
 func (s *Server) answerRecovered(ctx context.Context, w http.ResponseWriter, x reservation, order uuid.UUID) bool {
-	o, err := s.readRecovered(ctx, order)
+	o, err := commercestore.ReadCheckoutState(ctx, s.db, order)
 	if err != nil {
 		return false
 	}
@@ -1589,10 +1445,10 @@ func (s *Server) answerRecovered(ctx context.Context, w http.ResponseWriter, x r
 // it, and the refusal shows that no charge is in flight. pending is the 202 status when the read
 // fails, or when the row can still be resumed and nothing else is known.
 func (s *Server) answerLostRefusalWrite(ctx context.Context, w http.ResponseWriter, x reservation, order uuid.UUID, pending string) {
-	o, err := s.readRecovered(ctx, order)
+	o, err := commercestore.ReadCheckoutState(ctx, s.db, order)
 	if err == nil {
-		if o.parked && classifyRecovered(o.status) == recoveredOptimistic {
-			writeAwaitingReconciliation(w, order, o.status)
+		if o.Parked && classifyRecovered(o.Status) == recoveredOptimistic {
+			writeAwaitingReconciliation(w, order, o.Status)
 			return
 		}
 		if s.answerRecoveredState(ctx, w, x, order, o) {
@@ -1604,8 +1460,8 @@ func (s *Server) answerLostRefusalWrite(ctx context.Context, w http.ResponseWrit
 
 // answerRecoveredState writes the answer that the durable state owes, and reports whether it owes
 // one.
-func (s *Server) answerRecoveredState(ctx context.Context, w http.ResponseWriter, x reservation, order uuid.UUID, o recoveredOrder) bool {
-	status, class := o.status, classifyRecovered(o.status)
+func (s *Server) answerRecoveredState(ctx context.Context, w http.ResponseWriter, x reservation, order uuid.UUID, o commercestore.CheckoutState) bool {
+	status, class := o.Status, classifyRecovered(o.Status)
 	// Parking is a durable attribute, not a status, so classifyRecovered cannot see it:
 	// it maps the status VOCABULARY and its test pins that mapping against the CHECK
 	// constraint. Normalising here keeps that function answering one question about one
@@ -1626,7 +1482,7 @@ func (s *Server) answerRecoveredState(ctx context.Context, w http.ResponseWriter
 	//
 	// TestParkedReleasePendingGetsTheSameAnswerFromBothPaths pins the release_pending answer
 	// against the replay branch.
-	if class == recoveredPending && o.parked {
+	if class == recoveredPending && o.Parked {
 		class = recoveredReconciling
 	}
 	switch class {
@@ -1634,7 +1490,7 @@ func (s *Server) answerRecoveredState(ctx context.Context, w http.ResponseWriter
 		// Recovery resolved the payment as captured and completed the order — the tickets
 		// exist. Answering the optimistic 202 here would tell a buyer their payment is
 		// unknown while their tickets are issued (ai-review pass 2, F3).
-		ref, e := s.guestReference(ctx, order)
+		ref, e := commercestore.GuestReference(ctx, s.db, order)
 		if e != nil {
 			write(w, 503, map[string]string{"error": "ticket issuance pending; retry checkout"})
 			return true
@@ -1644,7 +1500,7 @@ func (s *Server) answerRecoveredState(ctx context.Context, w http.ResponseWriter
 		return true
 	case recoveredTerminal:
 		// Report the terminal truth, not payment_unknown — but journal it first. Not every
-		// terminal status arrives with its fact already written: markTerminalFailure commits
+		// terminal status arrives with its fact already written: FailCheckout commits
 		// the status BEFORE s.fact and answers 503 when the journal is down, precisely so the
 		// buyer retries into the replay branch that re-asserts the fact before giving a
 		// buyer-final answer. Answering 402/408 here without that replay would end the
@@ -1734,75 +1590,6 @@ func classifyRecovered(status string) recoveredClass {
 	return recoveredOptimistic
 }
 
-func (s *Server) markTerminalFailure(ctx context.Context, reservationID, orderID uuid.UUID, status string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err = tx.ExecContext(ctx, `UPDATE reservations SET status='failed' WHERE id=$1 AND status IN ('held','finalizing','unknown')`, reservationID); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE orders SET status=$2,updated_at=now() WHERE id=$1 AND status IN ('created','payment_unknown','confirmation_pending')`, orderID, status); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-// recordInvalidInstrument makes the refused token the durable outcome of the order, before its hold
-// is released (ADR-016). It reports whether exactly one row changed. A parked row is not changed:
-// unpark-order refuses a terminal order, so a finished order must not keep the marker. A
-// confirmation_pending order follows a capture, so a refusal is no proof for it.
-func (s *Server) recordInvalidInstrument(ctx context.Context, order uuid.UUID) bool {
-	res, err := s.db.ExecContext(ctx, `UPDATE orders SET status='release_pending',terminal_outcome='invalid_instrument',updated_at=now()
-		WHERE id=$1 AND status IN ('created','payment_unknown') AND recovery_parked_at IS NULL`, order)
-	if err != nil {
-		slog.Default().ErrorContext(ctx, "record invalid payment token", "order_id", order, "err", err)
-		return false
-	}
-	n, _ := res.RowsAffected()
-	return n == 1
-}
-
-// finishInvalidInstrument writes the terminal status of a refused token and fails the reservation.
-// It reports whether both changed, and changes nothing otherwise: recovery then finishes the order.
-// It updates the order first, as recovery does, so the two cannot deadlock. It clears a claim that
-// recovery took in the meantime, so the writes of that pass match no row.
-func (s *Server) finishInvalidInstrument(ctx context.Context, reservationID, order uuid.UUID) bool {
-	done, err := s.tryFinishInvalidInstrument(ctx, reservationID, order)
-	if err != nil {
-		slog.Default().ErrorContext(ctx, "finish invalid payment token", "order_id", order, "err", err)
-	}
-	return done
-}
-
-func (s *Server) tryFinishInvalidInstrument(ctx context.Context, reservationID, order uuid.UUID) (bool, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx, `UPDATE orders SET status='invalid_instrument',recovery_claim_id=NULL,recovery_lease_until=NULL,updated_at=now()
-		WHERE id=$1 AND status='release_pending' AND recovery_parked_at IS NULL`, order)
-	if err != nil {
-		return false, err
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return false, nil
-	}
-	res, err = tx.ExecContext(ctx, `UPDATE reservations SET status='failed' WHERE id=$1 AND status IN ('finalizing','unknown')`, reservationID)
-	if err != nil {
-		return false, err
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return false, nil
-	}
-	if err := tx.Commit(); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
 func terminalCheckoutCode(status string) int {
 	if status == "timeout" {
 		return http.StatusRequestTimeout
@@ -1873,7 +1660,8 @@ func (s *Server) checkout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reservation, key string, in checkoutRequest, customer uuid.NullUUID) {
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s\n%s\n%s\n%s", in.ReservationID, strings.TrimSpace(in.Name), strings.ToLower(strings.TrimSpace(in.Email)), in.PaymentToken))))
-	order, orderStatus, recoveryParked, inserted, err := s.claimOrder(r.Context(), x, key, fingerprint, customer)
+	claim, err := commercestore.ClaimCheckout(r.Context(), s.db, commercestore.CheckoutRequest{
+		ReservationID: x.ID, OrganizerID: x.OrganizerID, Amount: x.Amount, Key: key, Fingerprint: fingerprint, Customer: customer})
 	if err != nil {
 		code, message := checkoutClaimProblem(err)
 		if code == http.StatusInternalServerError {
@@ -1882,13 +1670,14 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 		write(w, code, map[string]string{"error": message})
 		return
 	}
+	order, orderStatus := claim.OrderID, claim.Status
 	if s.afterCheckoutClaim != nil {
 		// TKT-319 test seam: a test parks checkout here so a recovery write can land between
-		// claimOrder's commit and the guard below. Nil in production.
+		// ClaimCheckout's commit and the guard below. Nil in production.
 		s.afterCheckoutClaim()
 	}
 	if orderStatus == "completed" {
-		ref, e := s.guestReference(r.Context(), order)
+		ref, e := commercestore.GuestReference(r.Context(), s.db, order)
 		if e != nil {
 			write(w, 503, map[string]string{"error": "ticket issuance pending; retry checkout"})
 			return
@@ -1938,8 +1727,8 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 		// release_pending row without an outcome as a bug. Only the inventory release is
 		// outstanding. Falling through would re-journal order.created and finalize a claim
 		// recovery is concurrently releasing — or, once inventory had released it, hand the
-		// buyer a misleading 409 "hold expired" (TKT-116). claimOrder narrows this but
-		// cannot close it: errRecoveryInProgress fires only while the lease is LIVE.
+		// buyer a misleading 409 "hold expired" (TKT-116). ClaimCheckout narrows this but
+		// cannot close it: ErrRecoveryInProgress fires only while the lease is LIVE.
 		//
 		// 202 echoing the durable status, not 402/408 from terminal_outcome: from here the
 		// release can still find a CONFIRMED claim and park the order for reconciliation
@@ -1961,7 +1750,7 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 		// status alone, and ClaimStuckOrders excludes parked rows, so no worker will ever
 		// pick it up again. Parked means a human must act — the same thing
 		// reconciliation_required tells buyers, so it gets the same answer.
-		if recoveryParked {
+		if claim.Parked {
 			writeAwaitingReconciliation(w, order, orderStatus)
 			return
 		}
@@ -2001,7 +1790,7 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 	// after a write that failed. There "a charge was sent, outcome unknown" is the honest answer
 	// and "awaiting reconciliation" is not. The refusal path knows that no charge is in flight,
 	// and answerLostRefusalWrite gives its parked rows this same answer (TKT-661).
-	if recoveryParked {
+	if claim.Parked {
 		writeAwaitingReconciliation(w, order, orderStatus)
 		return
 	}
@@ -2010,15 +1799,15 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 	// payment operation, and only recovery classifies an order by operation evidence (ADR-016).
 	// Checkout keeps no second classifier. It answers 202 with the durable status and does
 	// NOTHING else: no lookup, no buyer_pii, no fact, no finalize, no status change, and no
-	// call to inventory or payments. claimOrder also leaves updated_at alone for such an order,
+	// call to inventory or payments. ClaimCheckout also leaves updated_at alone for such an order,
 	// so a replaying buyer cannot postpone recovery's grace period. Only an order THIS request
 	// inserted can skip the PSP below: payments binds an operation only after commerce inserts
 	// the order, so a new order cannot have one.
-	if x.Amount == 0 && !inserted {
+	if x.Amount == 0 && !claim.Inserted {
 		write(w, 202, map[string]any{"order_id": order, "status": orderStatus})
 		return
 	}
-	if _, err = s.db.ExecContext(r.Context(), `INSERT INTO buyer_pii(buyer_id,name,email) VALUES($1,$2,$3) ON CONFLICT(buyer_id) DO UPDATE SET name=EXCLUDED.name,email=EXCLUDED.email`, x.BuyerID, in.Name, in.Email); err != nil {
+	if err = commercestore.SaveBuyer(r.Context(), s.db, x.BuyerID, in.Name, in.Email); err != nil {
 		write(w, 500, map[string]string{"error": "persist buyer"})
 		return
 	}
@@ -2031,7 +1820,7 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 		write(w, 409, map[string]string{"error": "hold expired"})
 		return
 	}
-	if _, err = s.db.ExecContext(r.Context(), `UPDATE reservations SET status='finalizing' WHERE id=$1 AND status IN ('held','finalizing')`, x.ID); err != nil {
+	if err = commercestore.MarkReservationFinalizing(r.Context(), s.db, x.ID); err != nil {
 		write(w, 500, map[string]string{"error": "persist checkout"})
 		return
 	}
@@ -2059,7 +1848,7 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 	charge := map[string]any{"order_id": order, "organizer_id": x.OrganizerID, "buyer_id": x.BuyerID, "amount": x.Amount, "currency": x.Currency, "payment_token": in.PaymentToken, "settlement": plan}
 	code, body, err := s.call(r.Context(), http.MethodPost, s.paymentsURL+"/internal/charges", key, charge, peercred.Payments)
 	if err != nil {
-		if !s.markUnknown(r.Context(), x.ID, order) && s.answerRecovered(r.Context(), w, x, order) {
+		if !commercestore.MarkPaymentUnknown(r.Context(), s.db, x.ID, order) && s.answerRecovered(r.Context(), w, x, order) {
 			return
 		}
 		write(w, 202, map[string]any{"order_id": order, "status": "payment_unknown"})
@@ -2071,7 +1860,7 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 	// state gives no answer, this 409 still says only that the result is uncertain, not that the write
 	// committed.
 	if code == http.StatusConflict && peerevidence.IsChargeWindowExpired(body) {
-		if !s.markUnknown(r.Context(), x.ID, order) && s.answerRecovered(r.Context(), w, x, order) {
+		if !commercestore.MarkPaymentUnknown(r.Context(), s.db, x.ID, order) && s.answerRecovered(r.Context(), w, x, order) {
 			return
 		}
 		writeAwaitingReconciliation(w, order, "payment_unknown")
@@ -2106,9 +1895,15 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 	// proof that no claim is left.
 	if code == http.StatusBadRequest {
 		refused := peerevidence.IsChargeRefusal(body)
-		if refused && !s.recordInvalidInstrument(r.Context(), order) {
-			s.answerLostRefusalWrite(r.Context(), w, x, order, "payment_unknown")
-			return
+		if refused {
+			recorded, err := commercestore.RecordInvalidInstrument(r.Context(), s.db, order)
+			if err != nil {
+				slog.Default().ErrorContext(r.Context(), "record invalid payment token", "order_id", order, "err", err)
+			}
+			if !recorded {
+				s.answerLostRefusalWrite(r.Context(), w, x, order, "payment_unknown")
+				return
+			}
 		}
 		releaseCode, _, releaseErr := s.call(r.Context(), http.MethodPost, fmt.Sprintf("%s/internal/holds/%s/release?organizer_id=%s", s.inventoryURL, x.HoldID, x.OrganizerID), "", nil, peercred.Internal)
 		if releaseErr != nil || releaseCode != 200 {
@@ -2122,7 +1917,11 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 				write(w, 503, map[string]string{"error": "journal unavailable"})
 				return
 			}
-			if !s.finishInvalidInstrument(r.Context(), x.ID, order) {
+			done, err := commercestore.FinishInvalidInstrument(r.Context(), s.db, x.ID, order)
+			if err != nil {
+				slog.Default().ErrorContext(r.Context(), "finish invalid payment token", "order_id", order, "err", err)
+			}
+			if !done {
 				s.answerLostRefusalWrite(r.Context(), w, x, order, "release_pending")
 				return
 			}
@@ -2140,7 +1939,7 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 		if code == http.StatusRequestTimeout {
 			terminalStatus = "timeout"
 		}
-		if err := s.markTerminalFailure(r.Context(), x.ID, order, terminalStatus); err != nil {
+		if err := commercestore.FailCheckout(r.Context(), s.db, x.ID, order, terminalStatus); err != nil {
 			write(w, 500, map[string]string{"error": "persist failure"})
 			return
 		}
@@ -2155,7 +1954,7 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 	}
 	// Only a body that says captured is a payment (TKT-661, ADR-069).
 	if code != 200 || !peerevidence.IsChargeCapture(body) {
-		if !s.markUnknown(r.Context(), x.ID, order) && s.answerRecovered(r.Context(), w, x, order) {
+		if !commercestore.MarkPaymentUnknown(r.Context(), s.db, x.ID, order) && s.answerRecovered(r.Context(), w, x, order) {
 			return
 		}
 		write(w, 202, map[string]any{"order_id": order, "status": "payment_unknown"})
@@ -2179,11 +1978,9 @@ func (s *Server) executeCheckout(w http.ResponseWriter, r *http.Request, x reser
 func (s *Server) completeCheckout(w http.ResponseWriter, r *http.Request, x reservation, order uuid.UUID) {
 	code, _, err := s.call(r.Context(), http.MethodPost, fmt.Sprintf("%s/internal/holds/%s/confirm?organizer_id=%s", s.inventoryURL, x.HoldID, x.OrganizerID), "", nil, peercred.Internal)
 	if err != nil || code != 200 {
-		res, execErr := s.db.ExecContext(r.Context(), `UPDATE orders SET status='confirmation_pending',updated_at=now() WHERE id=$1 AND status IN ('created','payment_unknown','confirmation_pending')`, order)
-		if execErr == nil {
-			if n, _ := res.RowsAffected(); n != 1 && s.answerRecovered(r.Context(), w, x, order) {
-				return
-			}
+		moved, markErr := commercestore.MarkConfirmationPending(r.Context(), s.db, order)
+		if markErr == nil && !moved && s.answerRecovered(r.Context(), w, x, order) {
+			return
 		}
 		write(w, 202, map[string]any{"order_id": order, "status": "confirmation_pending"})
 		return

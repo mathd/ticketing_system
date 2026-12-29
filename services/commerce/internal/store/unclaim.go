@@ -30,7 +30,7 @@ var ErrOrderNotDetachable = errors.New("order is not detachable")
 var ErrDetachmentNotDescribed = errors.New("detachment needs a non-empty actor and reason")
 
 // detachOrderStatement is the SECOND of exactly two production statements
-// permitted to write orders.customer_id outside claimOrder's INSERT.
+// permitted to write orders.customer_id outside ClaimCheckout's INSERT.
 //
 // Kept as a const for the same reason claimGuestOrderStatement is:
 // attribution_invariant_test.go allowlists both BY TEXT and asserts the count is

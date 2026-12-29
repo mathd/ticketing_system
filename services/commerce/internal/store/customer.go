@@ -421,7 +421,7 @@ func CustomerOrders(ctx context.Context, db *sql.DB, customer uuid.UUID, after W
 var ErrOrderNotClaimable = errors.New("order is not claimable")
 
 // claimGuestOrderStatement is the ONE production statement permitted to write
-// orders.customer_id outside claimOrder's INSERT.
+// orders.customer_id outside ClaimCheckout's INSERT.
 //
 // Kept as a const because attribution_invariant_test.go allowlists it BY TEXT and
 // asserts it appears exactly once: the guard TKT-221 added exists to stop a
