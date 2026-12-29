@@ -50,7 +50,10 @@ The IndexedDB request queue is scoped to storage key and database name, per corr
 
 #### 7.4 Legacy rows need an explicit classification, owner ADR-085 D13-3 of TKT-556
 
-Delivery status: TKT-558 implements M01/M02 classification, retained export and held-row acknowledgement.
+**Ended on 2026-12-29 by [ADR-085 §2.6](../ADR-085-scanner-local-outcome-model.md#26-no-pre-upgrade-records-2026-12-29-owner-decision)
+(owner decision).** The text below is the record of the earlier rule. The scanner now refuses a pre-upgrade database that has records.
+
+Delivery status until then: TKT-558 implemented M01/M02 classification, retained export and held-row acknowledgement.
 
 **Amended on 2026-12-28 (ADR-085 §2.5, owner decision):** the device keeps a pre-upgrade QUEUED row, its id and its class for 30 days
 after its sync, and then deletes them. The export lists a retired id only during that time. Where the text below says that the row, the id or

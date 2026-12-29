@@ -111,22 +111,6 @@ describe('retention of scan records', () => {
     expect([await ids(), await ids(STORE.recoveryNotices)]).toEqual([[], []])
   })
 
-  it('deletes a reconciled pre-upgrade row with its class, and never a held one', async () => {
-    const a = page()
-    await a.ready()
-    for (const legacyClass of ['M01', 'M02', 'other', 'unclassifiable']) {
-      const { recordFormat: _format, ...legacy } = synced(legacyClass, daysAgo(60)) as Record<string, unknown>
-      await rawPut(dbName, STORE.occurrences, legacy)
-      await rawPut(dbName, STORE.legacyClasses, { occurrenceId: legacyClass, legacyClass, sourceVersion: 2 })
-    }
-    // A pre-upgrade scan that still waits for its sync. No state check of the current format protects it.
-    await rawPut(dbName, STORE.occurrences, { ...synced('waiting', daysAgo(60)), state: 'QUEUED' })
-    await rawPut(dbName, STORE.legacyClasses, { occurrenceId: 'waiting', legacyClass: 'M02', sourceVersion: 2 })
-    const kept = ['M01', 'unclassifiable', 'waiting']
-    expect(await a.store().deleteOldRecords()).toBe(2)
-    expect([await ids(), await ids(STORE.legacyClasses)]).toEqual([kept, kept])
-  })
-
   // Two tabs list the same row before either writes. The first one dates it. The second one must not take that for an old
   // date, or a record would go at once and not after 30 days.
   it('does not delete a row that another tab dates at the same time', async () => {

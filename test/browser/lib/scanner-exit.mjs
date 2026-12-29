@@ -77,7 +77,7 @@ export async function exitJourneys({ browser, BASE, PG, token, fixture, facts, c
       IDBDatabase.prototype.transaction = function (...args) {
         const tx = Reflect.apply(native, this, args);
         if (this.name === 'gate-occurrences' && tx.mode === 'readonly'
-          && tx.objectStoreNames.contains('occurrences') && tx.objectStoreNames.contains('legacy_classes')) {
+          && tx.objectStoreNames.length === 1 && tx.objectStoreNames.contains('occurrences')) {
           tx.addEventListener('complete', () => { window.__exitQueueReads++; });
         }
         return tx;

@@ -21,8 +21,8 @@ it.each(['entry', 'exit'] as const)('keeps captured %s through queue listing and
   await page.coordinator.persist(scan.occurrenceId)
   const queued = { ...record, direction, state: 'QUEUED', localOutcome: { family: 'queue', cause: 'transport_failure' }, decidedAt }
   expect(await rawGet(dbName, STORE.occurrences, scan.occurrenceId)).toStrictEqual(queued)
-  const plan = planReconcileBatches((await store.queued()).entries)
-  expect(plan.batches.flatMap((batch) => batch.occurrences)).toStrictEqual([
+  const batches = planReconcileBatches((await store.queued()).entries)
+  expect(batches.flatMap((batch) => batch.occurrences)).toStrictEqual([
     { occurrence_id: scan.occurrenceId, qr_payload: scan.qrPayload, occurred_at: scan.occurredAt, event_type: direction },
   ])
   expect(await rawGet(dbName, STORE.occurrences, scan.occurrenceId)).toStrictEqual(queued)
@@ -48,7 +48,7 @@ it('keeps Exit and the absent decision time through actual page-loss recovery an
   const c = createTestPage({ dbName, now: () => now })
   await c.ready()
   expect(await c.store().readNotices()).toStrictEqual([notice])
-  expect(planReconcileBatches((await store.queued()).entries).batches[0].occurrences[0].event_type).toBe('exit')
+  expect(planReconcileBatches((await store.queued()).entries)[0].occurrences[0].event_type).toBe('exit')
 })
 
 it.each([undefined, null, '', 'EXIT', 'other', 1])('rejects a present corrupt current direction %s without legacy fallback', async (direction) => {

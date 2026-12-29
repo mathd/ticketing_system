@@ -66,8 +66,7 @@ it.each(rows.flatMap(row => columns.map(column => ({ ...row, column }))))('$addr
   }
   const pendingProtected = column === 'T' || column === 'F-throw' || column === 'F-abort'
   const eligible = column === 'P-uncommitted' || outcome.family === 'queue' && !pendingProtected
-  const plan = planReconcileBatches((await observer.store().queued()).entries)
-  const wire = plan.batches.flatMap(batch => batch.occurrences)
+  const wire = planReconcileBatches((await observer.store().queued()).entries).flatMap(batch => batch.occurrences)
   expect(wire).toContainEqual({ occurrence_id: control.scan.occurrenceId, qr_payload: control.scan.qrPayload, occurred_at: control.scan.occurredAt, event_type: 'entry' })
   const expectedWire = { occurrence_id: target.scan.occurrenceId, qr_payload: target.scan.qrPayload, occurred_at: target.scan.occurredAt, event_type: 'exit' }
   if (eligible) expect(wire).toContainEqual(expectedWire)
@@ -95,7 +94,7 @@ it.each(['S', 'C', 'T', 'V', 'P'])('committed Exit mark / %s stays intact withou
   now = 40000
   const b = createTestPage({ dbName, now: () => now }); await b.ready()
   expect(await rawGet(dbName, STORE.occurrences, target.scan.occurrenceId)).toStrictEqual(marked)
-  expect(planReconcileBatches((await b.store().queued()).entries).batches).toEqual([])
+  expect(planReconcileBatches((await b.store().queued()).entries)).toEqual([])
 })
 
 it('refuses an actual late queue repair after an in-flight Exit mark commits', async () => {

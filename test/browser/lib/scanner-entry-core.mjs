@@ -1,7 +1,7 @@
 import { createPrivateKey, randomUUID, sign } from 'node:crypto';
 import { installTransportMutation } from './scanner-mutations.mjs';
 import { createServer } from 'node:http';
-import { assert, pair, submit, read, scanPath, reconcilePath, installProbe, arm, matched, release, blank, seedLegacy } from './scanner-controls.mjs';
+import { assert, pair, submit, read, scanPath, reconcilePath, installProbe, arm, matched, release } from './scanner-controls.mjs';
 import { ORGANIZER, sql } from './support.mjs';
 
 export async function entryCore({ browser, BASE, PG, QR_SEED, QR_KID, token, check }) {

@@ -7,12 +7,10 @@
 // owns the page owner lock and never releases it.
 //
 // Version 3 is a storage barrier. The version-2 reader cannot open this
-// database, so it never sees a new-format row. The upgrade stamps every
-// existing row with a legacy class from its stored state only. It does not
-// change the row.
+// database, so it never sees a new-format row. This code does not read rows of
+// version 1 or 2: the upgrade refuses a database that has them (§7.4).
 
 import type { DecisionWriter, FinalDecision, PageCoordinator, TerminalDecision, TransitionResult } from './occurrence-coordinator'
-import { encodeHeldSnapshot } from './occurrence-export'
 import {
   RECONCILE_RESULTS,
   RECORD_FORMAT,
@@ -37,21 +35,14 @@ export const STORE = {
   occurrences: 'occurrences',
   revocations: 'revocations',
   revocationMeta: 'revocation_meta',
-  legacyClasses: 'legacy_classes',
   recoveryNotices: 'recovery_notices',
-  heldDisposals: 'held_disposals',
-  exportReceipts: 'export_receipts',
 } as const
 export const REQUIRED_STORES: readonly string[] = Object.values(STORE)
-
 /**
- * M01: pre-upgrade PENDING, held. M02: pre-upgrade QUEUED, syncs as before.
- * other: pre-upgrade ACTUATED, SYNCED or RESOLVED, kept in its state.
- * unclassifiable: a valid key with an unknown state, held.
+ * Stores of the held and pre-upgrade records, which this code no longer has. They stay empty. An earlier version-3 scanner
+ * refuses a database without them, so a rollback would stop every device whose database this code created.
  */
-export type LegacyClass = 'M01' | 'M02' | 'other' | 'unclassifiable'
-export type LegacyClassRecord = { occurrenceId: IDBValidKey; legacyClass: LegacyClass; sourceVersion: 1 | 2 }
-export const HELD_CLASSES: readonly LegacyClass[] = ['M01', 'unclassifiable']
+const ROLLBACK_STORES = [['legacy_classes', 'occurrenceId'], ['held_disposals', 'occurrenceId'], ['export_receipts', 'receiptId']] as const
 
 export type RecoveryNotice = {
   occurrenceId: string
@@ -68,28 +59,8 @@ export type NoticeView = {
   syncState: string
 }
 
-export type HeldDisposal = {
-  occurrenceId: IDBValidKey
-  disposition: 'operator_acknowledged_without_sync'
-  acknowledgedAt: string
-  receiptId: string
-}
-export type ExportReceipt = {
-  receiptId: string
-  exportedAt: string
-  /** The exact held rows the export contained, in its field-presence encoding. */
-  held: Array<{ occurrenceId: IDBValidKey; snapshot: string }>
-}
-
-export type QueuedEntry =
-  | { format: 1; key: string; record: CurrentRecord }
-  | { format: 0; key: IDBValidKey; legacyClass: 'M02'; raw: Record<string, unknown> }
+export type QueuedEntry = { key: string; record: CurrentRecord }
 export type StorageWarning = { key: IDBValidKey; problem: string }
-
-export type DisposalSnapshot = {
-  held: Array<{ key: IDBValidKey; legacyClass: LegacyClass; raw: unknown; disposal: HeldDisposal | undefined }>
-  legacyQueued: Array<{ key: IDBValidKey; raw: unknown }>
-}
 
 export type RecoveryReport = {
   recovered: string[]
@@ -105,11 +76,7 @@ export type ActuationResult =
 export type ReconcileApplyResult =
   | { status: 'applied'; retired: number; alreadyApplied: number }
   | { status: 'invalid'; why: string }
-  | { status: 'incompatible'; key: IDBValidKey }
-
-export type AcknowledgeResult =
-  | { status: 'acknowledged'; count: number }
-  | { status: 'refused'; why: string }
+  | { status: 'incompatible'; key: string }
 
 export type StoreMode = 'initializing' | 'ready' | 'draining' | 'closed'
 
@@ -204,9 +171,6 @@ async function refusing<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 
-/** A stable identity for an IndexedDB key, for maps inside one transaction. */
-export const keyIdentity = (key: IDBValidKey) => JSON.stringify(key)
-
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -215,51 +179,35 @@ const canExpire = (raw: unknown): raw is Record<string, unknown> & { occurrenceI
   isObject(raw) && (raw.state === 'ACTUATED'
     || ((raw.state === 'SYNCED' || raw.state === 'RESOLVED') && RECONCILE_RESULTS.includes(raw.result as ReconcileResult)))
 
-export function classifyLegacyState(value: unknown): LegacyClass {
-  const state = isObject(value) ? value.state : undefined
-  if (state === 'PENDING') return 'M01'
-  if (state === 'QUEUED') return 'M02'
-  if (state === 'ACTUATED' || state === 'SYNCED' || state === 'RESOLVED') return 'other'
-  return 'unclassifiable'
-}
-
 /**
- * The version-3 upgrade. Creates every missing store and stamps each existing
- * occurrence with its legacy class, from its stored state only. A real storage
- * failure aborts the whole upgrade and leaves the previous version unchanged.
+ * Creates the stores of version 3. A database of version 1 or 2 that has scan records is refused: the abort leaves the
+ * old version and its records unchanged. One without records upgrades, so its revocation list stays.
  */
-function upgrade(request: IDBOpenDBRequest, oldVersion: number) {
+function upgrade(request: IDBOpenDBRequest, oldVersion: number, onOldRecords: () => void) {
   const db = request.result
   const tx = request.transaction
   if (!tx) throw new Error('upgrade without a version-change transaction')
   if (!db.objectStoreNames.contains(STORE.occurrences)) db.createObjectStore(STORE.occurrences, { keyPath: 'occurrenceId' })
   if (!db.objectStoreNames.contains(STORE.revocations)) db.createObjectStore(STORE.revocations, { keyPath: 'ticketID' })
   if (!db.objectStoreNames.contains(STORE.revocationMeta)) db.createObjectStore(STORE.revocationMeta, { keyPath: 'key' })
-  if (!db.objectStoreNames.contains(STORE.legacyClasses)) db.createObjectStore(STORE.legacyClasses, { keyPath: 'occurrenceId' })
   if (!db.objectStoreNames.contains(STORE.recoveryNotices)) db.createObjectStore(STORE.recoveryNotices, { keyPath: 'occurrenceId' })
-  if (!db.objectStoreNames.contains(STORE.heldDisposals)) db.createObjectStore(STORE.heldDisposals, { keyPath: 'occurrenceId' })
-  if (!db.objectStoreNames.contains(STORE.exportReceipts)) db.createObjectStore(STORE.exportReceipts, { keyPath: 'receiptId' })
-  if (oldVersion !== 1 && oldVersion !== 2) return
-
-  const classes = tx.objectStore(STORE.legacyClasses)
-  const cursorRequest = tx.objectStore(STORE.occurrences).openCursor()
-  cursorRequest.onsuccess = () => {
-    const cursor = cursorRequest.result
-    if (!cursor) return
-    const record: LegacyClassRecord = {
-      occurrenceId: cursor.primaryKey,
-      legacyClass: classifyLegacyState(cursor.value),
-      sourceVersion: oldVersion,
-    }
-    classes.put(record)
-    cursor.continue()
+  for (const [name, keyPath] of ROLLBACK_STORES) if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath })
+  if (oldVersion === 0) return
+  const count = tx.objectStore(STORE.occurrences).count()
+  count.onsuccess = () => {
+    if (count.result === 0) return
+    onOldRecords()
+    tx.abort()
   }
 }
 
-/** Starts the version-3 open. The caller owns the request: it can abandon it and close a late connection. */
-export function requestOccurrenceDatabase(factory: IDBFactory, dbName: string): IDBOpenDBRequest {
+/**
+ * Starts the version-3 open. The caller owns the request: it can abandon it and close a late connection.
+ * onOldRecords runs before the request fails, when the database has scan records of an older scanner.
+ */
+export function requestOccurrenceDatabase(factory: IDBFactory, dbName: string, onOldRecords: () => void): IDBOpenDBRequest {
   const request = factory.open(dbName, OCCURRENCE_DB_VERSION)
-  request.onupgradeneeded = (event) => upgrade(request, event.oldVersion)
+  request.onupgradeneeded = (event) => upgrade(request, event.oldVersion, onOldRecords)
   return request
 }
 
@@ -278,7 +226,7 @@ export interface OccurrenceStore extends DecisionWriter {
   reserveActuation(occurrenceId: string): Promise<ActuationResult>
   persistDecision(decision: FinalDecision): Promise<TransitionResult>
   enrichDenial(decision: TerminalDecision, reason: string): Promise<TransitionResult>
-  applyReconcileResults(submitted: readonly IDBValidKey[], results: ReadonlyArray<{ occurrence_id: string; result: string }>): Promise<ReconcileApplyResult>
+  applyReconcileResults(submitted: readonly string[], results: ReadonlyArray<{ occurrence_id: string; result: string }>): Promise<ReconcileApplyResult>
   renewOwnedPending(): Promise<number>
   recoverDeadOwners(): Promise<RecoveryReport>
   /**
@@ -290,10 +238,6 @@ export interface OccurrenceStore extends DecisionWriter {
 
   readNotices(): Promise<NoticeView[]>
   acknowledgeNotice(occurrenceId: string): Promise<'acknowledged' | 'alreadySame' | 'missing'>
-
-  readDisposalSnapshot(): Promise<DisposalSnapshot>
-  commitExportReceipt(receipt: ExportReceipt): Promise<void>
-  acknowledgeHeld(receiptId: string, keys: readonly IDBValidKey[]): Promise<AcknowledgeResult>
 
   isRevoked(ticketID: string): Promise<boolean>
   mergeRevoked(ticketIDs: string[]): Promise<void>
@@ -484,12 +428,8 @@ export function createOccurrenceStore(options: OccurrenceStoreOptions): Occurren
 
     async applyReconcileResults(submitted, results) {
       // Validate the whole response before any write (I7, TKT-558 D17).
-      const submittedKeys = new Map<string, IDBValidKey>()
-      for (const key of submitted) {
-        if (typeof key !== 'string') return { status: 'invalid', why: 'a submitted key is not a string id' }
-        if (submittedKeys.has(key)) return { status: 'invalid', why: 'a submitted id repeats' }
-        submittedKeys.set(key, key)
-      }
+      const submittedKeys = new Set(submitted)
+      if (submittedKeys.size !== submitted.length) return { status: 'invalid', why: 'a submitted id repeats' }
       const planned = new Map<string, ReconcileResult>()
       for (const entry of results) {
         if (!submittedKeys.has(entry.occurrence_id)) return { status: 'invalid', why: 'a result names an id that was not submitted' }
@@ -500,24 +440,16 @@ export function createOccurrenceStore(options: OccurrenceStoreOptions): Occurren
       if (planned.size !== submittedKeys.size) return { status: 'invalid', why: 'a submitted id has no result' }
       requireMode('applyReconcileResults', ['initializing', 'ready', 'draining'])
 
-      return refusing(() => runTransaction(db, 'applyReconcileResults', [STORE.occurrences, STORE.legacyClasses], 'readwrite', STRICT, async (tx): Promise<ReconcileApplyResult> => {
+      return refusing(() => runTransaction(db, 'applyReconcileResults', STORE.occurrences, 'readwrite', STRICT, async (tx): Promise<ReconcileApplyResult> => {
         const os = tx.objectStore(STORE.occurrences)
-        const classes = tx.objectStore(STORE.legacyClasses)
         const writes: Record<string, unknown>[] = []
         let alreadyApplied = 0
         for (const [id, result] of planned) {
           const raw = await requestDone(os.get(id))
-          const legacy = await requestDone(classes.get(id) as IDBRequest<LegacyClassRecord | undefined>)
           const retired = result === 'recorded' || result === 'synced' ? 'SYNCED' : 'RESOLVED'
-          let eligible = false
-          if (legacy) {
-            eligible = legacy.legacyClass === 'M02' && isObject(raw) && raw.state === 'QUEUED'
-          } else {
-            const read = readCurrentRecord(raw)
-            eligible = read.ok && read.record.state === 'QUEUED'
-          }
-          if (eligible) {
-            writes.push({ ...(raw as Record<string, unknown>), state: retired, result })
+          const read = readCurrentRecord(raw)
+          if (read.ok && read.record.state === 'QUEUED') {
+            writes.push({ ...read.record, state: retired, result })
             continue
           }
           if (isObject(raw) && raw.state === retired && raw.result === result) {
@@ -557,13 +489,11 @@ export function createOccurrenceStore(options: OccurrenceStoreOptions): Occurren
     async recoverDeadOwners() {
       requireMode('recoverDeadOwners', ['initializing', 'ready'])
       const report: RecoveryReport = { recovered: [], liveOwner: [], notEligible: [], failed: [] }
-      const candidates = await runTransaction(db, 'recoverDeadOwners.list', [STORE.occurrences, STORE.legacyClasses], 'readonly', undefined, async (tx) => {
+      const candidates = await runTransaction(db, 'recoverDeadOwners.list', STORE.occurrences, 'readonly', undefined, async (tx) => {
         const rows = await requestDone(tx.objectStore(STORE.occurrences).getAll())
-        const legacyKeys = await requestDone(tx.objectStore(STORE.legacyClasses).getAllKeys())
-        const legacy = new Set(legacyKeys.map(keyIdentity))
         return rows.flatMap((raw) => {
           const read = readCurrentRecord(raw)
-          if (!read.ok || legacy.has(keyIdentity(read.record.occurrenceId))) return []
+          if (!read.ok) return []
           const row = read.record
           return row.state === 'PENDING' && row.ownerId !== coordinator.ownerId ? [{ occurrenceId: row.occurrenceId, ownerId: row.ownerId }] : []
         })
@@ -572,13 +502,12 @@ export function createOccurrenceStore(options: OccurrenceStoreOptions): Occurren
       for (const candidate of candidates) {
         try {
           const outcome = await coordinator.lock.runIfOwnerAbsent(candidate.ownerId, () =>
-            runTransaction(db, 'recoverDeadOwners', [STORE.occurrences, STORE.recoveryNotices, STORE.legacyClasses], 'readwrite', STRICT, async (tx) => {
+            runTransaction(db, 'recoverDeadOwners', [STORE.occurrences, STORE.recoveryNotices], 'readwrite', STRICT, async (tx) => {
               const os = tx.objectStore(STORE.occurrences)
               const raw = await requestDone(os.get(candidate.occurrenceId))
-              const legacy = await requestDone(tx.objectStore(STORE.legacyClasses).get(candidate.occurrenceId))
               const read = readCurrentRecord(raw)
               // Re-read every predicate under the dead owner's lock.
-              if (legacy !== undefined || !read.ok) return false
+              if (!read.ok) return false
               const row = read.record
               if (row.state !== 'PENDING' || row.ownerId !== candidate.ownerId || row.ownerId === coordinator.ownerId) return false
               const reloadPredecessor = coordinator.recoverOwnerId !== undefined && row.ownerId === coordinator.recoverOwnerId
@@ -613,18 +542,16 @@ export function createOccurrenceStore(options: OccurrenceStoreOptions): Occurren
       // Small transactions: a scan that arrives during the cleanup waits for one batch at most.
       for (let from = 0; from < candidates.length; from += CLEANUP_BATCH) {
         if (mode !== 'ready') break
-        deleted += await runTransaction(db, 'deleteOldRecords', [STORE.occurrences, STORE.legacyClasses, STORE.recoveryNotices], 'readwrite', DEFAULT, async (tx) => {
+        deleted += await runTransaction(db, 'deleteOldRecords', [STORE.occurrences, STORE.recoveryNotices], 'readwrite', DEFAULT, async (tx) => {
           const os = tx.objectStore(STORE.occurrences)
-          const classes = tx.objectStore(STORE.legacyClasses)
           const notices = tx.objectStore(STORE.recoveryNotices)
           let count = 0
           for (const key of candidates.slice(from, from + CLEANUP_BATCH)) {
             // Read every predicate again in the transaction that deletes.
             const raw: unknown = await requestDone(os.get(key))
-            const legacy = await requestDone(classes.get(key) as IDBRequest<LegacyClassRecord | undefined>)
             const notice = await requestDone(notices.get(key) as IDBRequest<RecoveryNotice | undefined>)
             if (!canExpire(raw) || !due(raw)) continue
-            if (legacy ? HELD_CLASSES.includes(legacy.legacyClass) : !readCurrentRecord(raw).ok) continue
+            if (!readCurrentRecord(raw).ok) continue
             if (Number.isNaN(retentionTime(raw))) {
               // The first cleanup after the answer starts the retention. The sync does not write this date, so it leaves a
               // row that differs from the queued one in its state and its result only.
@@ -634,7 +561,6 @@ export function createOccurrenceStore(options: OccurrenceStoreOptions): Occurren
             // The operator still has to see this notice, and it names the record.
             if (notice && notice.acknowledgedAt === undefined) continue
             os.delete(key)
-            classes.delete(key)
             notices.delete(key)
             count += 1
           }
@@ -645,27 +571,19 @@ export function createOccurrenceStore(options: OccurrenceStoreOptions): Occurren
     },
 
     async queued() {
-      return runTransaction(db, 'queued', [STORE.occurrences, STORE.legacyClasses], 'readonly', undefined, async (tx) => {
+      return runTransaction(db, 'queued', STORE.occurrences, 'readonly', undefined, async (tx) => {
         const os = tx.objectStore(STORE.occurrences)
         const keys = await requestDone(os.getAllKeys())
         const rows = await requestDone(os.getAll())
-        const classes = await requestDone(tx.objectStore(STORE.legacyClasses).getAll() as IDBRequest<LegacyClassRecord[]>)
-        const legacy = new Map(classes.map((entry) => [keyIdentity(entry.occurrenceId), entry.legacyClass]))
         const entries: QueuedEntry[] = []
         const warnings: StorageWarning[] = []
         rows.forEach((raw, index) => {
-          const key = keys[index]
-          const legacyClass = legacy.get(keyIdentity(key))
-          if (legacyClass !== undefined) {
-            if (legacyClass === 'M02' && isObject(raw) && raw.state === 'QUEUED') entries.push({ format: 0, key, legacyClass, raw })
-            return
-          }
           const read = readCurrentRecord(raw)
           if (!read.ok) {
-            warnings.push({ key, problem: read.problem })
+            warnings.push({ key: keys[index], problem: read.problem })
             return
           }
-          if (read.record.state === 'QUEUED') entries.push({ format: 1, key: read.record.occurrenceId, record: read.record })
+          if (read.record.state === 'QUEUED') entries.push({ key: read.record.occurrenceId, record: read.record })
         })
         return { entries, warnings }
       })
@@ -700,60 +618,6 @@ export function createOccurrenceStore(options: OccurrenceStoreOptions): Occurren
         os.put({ ...notice, acknowledgedAt: iso() } satisfies RecoveryNotice)
         return 'acknowledged' as const
       })
-    },
-
-    async readDisposalSnapshot() {
-      return runTransaction(db, 'readDisposalSnapshot', [STORE.occurrences, STORE.legacyClasses, STORE.heldDisposals], 'readonly', undefined, async (tx) => {
-        const classes = await requestDone(tx.objectStore(STORE.legacyClasses).getAll() as IDBRequest<LegacyClassRecord[]>)
-        const snapshot: DisposalSnapshot = { held: [], legacyQueued: [] }
-        for (const entry of classes) {
-          if (!HELD_CLASSES.includes(entry.legacyClass) && entry.legacyClass !== 'M02') continue
-          const raw = await requestDone(tx.objectStore(STORE.occurrences).get(entry.occurrenceId))
-          if (entry.legacyClass === 'M02') {
-            snapshot.legacyQueued.push({ key: entry.occurrenceId, raw })
-          } else {
-            const disposal = await requestDone(tx.objectStore(STORE.heldDisposals).get(entry.occurrenceId) as IDBRequest<HeldDisposal | undefined>)
-            snapshot.held.push({ key: entry.occurrenceId, legacyClass: entry.legacyClass, raw, disposal })
-          }
-        }
-        return snapshot
-      })
-    },
-
-    async commitExportReceipt(receipt) {
-      await runTransaction(db, 'commitExportReceipt', STORE.exportReceipts, 'readwrite', STRICT, (tx) => {
-        tx.objectStore(STORE.exportReceipts).add(receipt)
-      })
-    },
-
-    async acknowledgeHeld(receiptId, keys) {
-      if (keys.length === 0) return { status: 'refused', why: 'no held record is selected' }
-      return refusing(() => runTransaction(db, 'acknowledgeHeld', [STORE.exportReceipts, STORE.occurrences, STORE.legacyClasses, STORE.heldDisposals], 'readwrite', STRICT, async (tx): Promise<AcknowledgeResult> => {
-        const refuse = (why: string) => { throw new Refusal<AcknowledgeResult>({ status: 'refused', why }) }
-        const receipt = await requestDone(tx.objectStore(STORE.exportReceipts).get(receiptId) as IDBRequest<ExportReceipt | undefined>)
-        if (!receipt) refuse('no committed export receipt')
-        const covered = new Map(receipt!.held.map((entry) => [keyIdentity(entry.occurrenceId), entry.snapshot]))
-        const seen = new Set<string>()
-        const acknowledgedAt = iso()
-        const writes: HeldDisposal[] = []
-        for (const key of keys) {
-          const id = keyIdentity(key)
-          if (seen.has(id)) refuse('a selected record repeats')
-          seen.add(id)
-          const legacy = await requestDone(tx.objectStore(STORE.legacyClasses).get(key) as IDBRequest<LegacyClassRecord | undefined>)
-          if (!legacy || !HELD_CLASSES.includes(legacy.legacyClass)) refuse('a selected record is not held')
-          const snapshot = covered.get(id)
-          if (snapshot === undefined) refuse('a selected record is not in the export')
-          const raw = await requestDone(tx.objectStore(STORE.occurrences).get(key))
-          if (raw === undefined || encodeHeldSnapshot(key, raw) !== snapshot) refuse('a selected record changed after the export')
-          writes.push({ occurrenceId: key, disposition: 'operator_acknowledged_without_sync', acknowledgedAt, receiptId })
-        }
-        for (const disposal of writes) {
-          const existing = await requestDone(tx.objectStore(STORE.heldDisposals).get(disposal.occurrenceId) as IDBRequest<HeldDisposal | undefined>)
-          if (!existing) tx.objectStore(STORE.heldDisposals).put(disposal)
-        }
-        return { status: 'acknowledged', count: writes.length }
-      }))
     },
 
     async isRevoked(ticketID) {

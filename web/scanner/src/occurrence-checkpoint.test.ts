@@ -1,11 +1,9 @@
 import { afterEach, expect, it } from 'vitest'
-import { prepareExport } from './occurrence-export'
 import { readCurrentRecord } from './occurrence-model'
-import { planReconcileBatches } from './reconcile-batch'
 import { STORE } from './occurrence-store'
 import { instrumentTransactions, type Instrument } from './test/idb-instrument'
 import { createTestPage, destroyAllPages, mintOn } from './test/page-fixture'
-import { rawGet, rawPut, seedDatabase, V2_STORES } from './test/raw-db'
+import { rawGet } from './test/raw-db'
 
 let instrument: Instrument | undefined
 afterEach(() => { instrument?.restore(); instrument = undefined; destroyAllPages() })
@@ -60,49 +58,4 @@ it('commits pre-send refusal cancellation and excludes it after page loss (C1-2)
   await b.ready()
   expect(await rawGet(dbName, STORE.occurrences, scan.occurrenceId)).toStrictEqual(expected)
   expect((await b.store().queued()).entries).toEqual([])
-})
-
-it.each(['top', 'nested'] as const)('exports and binds a literal own __proto__ field at the %s level (C1-3)', async (level) => {
-  const dbName = `proto-${crypto.randomUUID()}`
-  const literal = JSON.parse('{"occurrenceId":"held","state":"UNKNOWN","__proto__":{"original":"top"},"extra":{"__proto__":{"original":"nested"}}}')
-  await seedDatabase(dbName, 2, V2_STORES, { occurrences: [literal] })
-  const a = createTestPage({ dbName })
-  await a.ready()
-  const prepared = prepareExport(await a.store().readDisposalSnapshot(), {
-    exportId: 'receipt', exportedAt: DECIDED, databaseName: dbName, databaseVersion: 3,
-  })
-  const fields = JSON.parse(prepared.contents).held[0].fields
-  expect(Object.hasOwn(fields, '__proto__')).toBe(true)
-  expect(fields.__proto__).toStrictEqual({ presence: 'value', value: { original: 'top' } })
-  expect(fields.extra).toStrictEqual(JSON.parse('{"presence":"value","value":{"__proto__":{"original":"nested"}}}'))
-  await a.store().commitExportReceipt(prepared.receipt)
-  const changed = JSON.parse(level === 'top'
-    ? '{"occurrenceId":"held","state":"UNKNOWN","__proto__":{"original":"changed"},"extra":{"__proto__":{"original":"nested"}}}'
-    : '{"occurrenceId":"held","state":"UNKNOWN","__proto__":{"original":"top"},"extra":{"__proto__":{"original":"changed"}}}')
-  await rawPut(dbName, STORE.occurrences, changed)
-  expect(await a.store().acknowledgeHeld('receipt', ['held'])).toMatchObject({ status: 'refused' })
-  expect((await a.store().readDisposalSnapshot()).held[0].disposal).toBeUndefined()
-})
-
-it.each(['object', 'array'] as const)('keeps a cyclic legacy %s local while planning valid peers and shared acyclic values (C1-4)', async (kind) => {
-  const dbName = `cycle-${crypto.randomUUID()}`
-  const cyclic: Record<string, unknown> | unknown[] = kind === 'object' ? {} : []
-  if (Array.isArray(cyclic)) cyclic.push(cyclic)
-  else cyclic.self = cyclic
-  const shared = { value: 'shared' }
-  await seedDatabase(dbName, 2, V2_STORES, { occurrences: [
-    { occurrenceId: 'bad', occurredAt: DECIDED, qrPayload: cyclic, state: 'QUEUED' },
-    { occurrenceId: 'control', occurredAt: DECIDED, qrPayload: 'credential', state: 'QUEUED' },
-    { occurrenceId: 'shared', occurredAt: DECIDED, qrPayload: [shared, shared], state: 'QUEUED' },
-  ] })
-  const a = createTestPage({ dbName })
-  await a.ready()
-  expect(planReconcileBatches((await a.store().queued()).entries)).toStrictEqual({
-    unsendable: [{ key: 'bad', reason: 'qrPayload cannot be sent exactly' }],
-    batches: [
-      { keys: ['control'], occurrences: [{ occurrence_id: 'control', occurred_at: DECIDED, qr_payload: 'credential' }], isolated: false },
-      { keys: ['shared'], occurrences: [{ occurrence_id: 'shared', occurred_at: DECIDED, qr_payload: [{ value: 'shared' }, { value: 'shared' }] }], isolated: true },
-    ],
-  })
-  expect((await rawGet(dbName, STORE.occurrences, 'bad') as Record<string, unknown>).state).toBe('QUEUED')
 })

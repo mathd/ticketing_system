@@ -131,36 +131,34 @@ lease expires. A failure to repair needs an operator. Keep the page open.
 
 An old scanner bundle cannot open the upgraded version 3 database. It fails with its storage warning
 and does not send new scans or reconciliation. Existing version 3 records wait for the compatible
-client. Do not roll back by clearing browser data. If an upgrade cannot read a record, expected but
-not verified on a physical damaged device, the upgrade aborts and storage remains unavailable.
-Get a technician. **Do not clear site data.** Deleting the local database loses all local scans,
-unsynced work, held originals, recovery notices, export receipts, acknowledgement metadata and
-revocation data. This describes the cost of deletion, not an operator procedure.
+client. Do not roll back by clearing browser data. **Do not clear site data.** Deleting the local
+database loses all local scans, unsynced work, recovery notices and revocation data. This describes
+the cost of deletion, not an operator procedure.
+
+#### Records of an older scanner version
+
+`This device has scan records from an older scanner version. They stay on this device and will not sync.
+Do not clear the browser data. Get an operator.` means the device last ran a scanner from before the
+version 3 storage, and it still has scan records. The current scanner does not read them. It changes
+nothing and does not scan. A device without old records upgrades and shows no message.
+
+A technician decides what the records are worth:
+
+1. To sync them, serve the last scanner version that reads them, commit `e4c98fd6`, to this device. Open it,
+   pair the device and use **Sync queued scans**. It shows the records that cannot sync, and it can export
+   them. The current scanner can then open the database.
+2. If nobody needs them, clear the site data of the scanner and pair the device again.
+
+A version 3 database can also have such a row, from an upgrade before 2026-12-29. The scanner then works, and it
+shows `Local record ... cannot be read` for each row. The row stays on the device and does not sync.
 
 #### Retention of scan records
 
 The device deletes a scan record about 30 days after the scan was accepted online or the sync gave its result. It never deletes a record
-that the sync did not finish, a held record, or a scan that was refused online. Nobody has to do anything. The rules are in
+that the sync did not finish, a record that it cannot read, or a scan that was refused online. Nobody has to do anything. The rules are in
 [ADR-085 §2.5](../adr/ADR-085-scanner-local-outcome-model.md#25-retention-of-scan-records-2026-12-28-owner-decision).
 
-#### Held records, export and acknowledgement
-
-Pre-upgrade pending records and unclassifiable records are held. The count and warning appear on
-paired and unpaired pages. Held records never sync. **Export local records** requests a local JSON
-download with the original fields, ticket credentials and precise claimed times. It distinguishes
-an absent field from an own undefined field. The export can contain credentials. Keep the file private.
-The browser cannot confirm that the file was saved.
-
-Select the held records reviewed by the operator. **Acknowledge selected held records** becomes
-available only after an export request and its local receipt commit. Acknowledgement lowers the
-unresolved count, retains the original rows and never makes them eligible for sync. A failed export,
-receipt or acknowledgement leaves them unresolved. Export again after an export failure.
-
-Pre-upgrade queued records remain eligible for sync. Some can record false admissions, and their
-original cause cannot be reconstructed. Their exact IDs, claimed times and current states remain in
-the export for 30 days after sync retirement. They do not have an acknowledgement or disposal control. An odd
-record that the server always refuses stays queued and retries indefinitely. Its export remains
-available even when the held count is zero. Other valid queued records can still sync.
+#### Recovery notices
 
 Every compatible page shows all unacknowledged recovery notices, including after another page syncs
 the record. Each notice gives the occurrence ID, claimed time, type, uncertain recovery cause and
@@ -340,7 +338,7 @@ owner and cannot authorize recovery.
 
 The current client shows each strict-reader warning with the unreadable record key and problem.
 The record stays local and will not sync. Current-format missing or corrupt direction never defaults
-to Entry or falls back to legacy. Existing version-3 TKT-558 and TKT-559 Entry-only tabs silently
+to Entry. Existing version-3 TKT-558 and TKT-559 Entry-only tabs silently
 exclude Exit from sync and recovery. Their store warnings are not visible in those old Apps. Refresh
 them to recover or sync Exit. The version-2 database barrier remains in force. Do not delete the
 database to make an old client work.
@@ -432,6 +430,6 @@ only the limitations that it fixes.
 |---|---|---|
 | 1, TKT-556 (documentation only) | ADR-085, the ADR-025 §3 and ADR-066 §8 amendment notes, this section | Nothing in the scanner. |
 | 0, Access and gateway, **shipped (TKT-557)** | Device lookup answers `401` (not enrolled), `503` (lookup unavailable) or `500` (lookup failed) on scans, reconciliation and the voided feed; bounded pre-decision `503` (PROVISIONAL 500 ms, TKT-560 qualifies it); panic recovery with an exact `500`; write-timeout and `sslmode=disable` startup checks | The Entry client now keeps `401` and `500` terminal. Exactly `502`/`503`/`504` can select the offline instruction. Sync keeps eligible scans and the feed keeps its list and completed-pull time on these errors. Venue use after TKT-558 waits for TKT-560 Done and the owner's bound and offline-spill selection. |
-| 2, Entry outcome core, shipped in TKT-558 | Terminal `401`, `409`/`422`, `500` and unreadable answers; repair of failed writes; storage version 3 barrier; held legacy scans with a count, a warning, an export and an acknowledgement; recovery notices on every page | Re-pair and rescan after a `401`. The export file contains ticket credentials: keep it safe and do not share it. Scans queued by main before the upgrade still sync, and some of them can be false admissions; their ids are in the export. This untimed core was followed by TKT-559. Its Entry clock now prevents offline fallback at or after 30 s; an earlier classified fallback retains occurrence U. |
+| 2, Entry outcome core, shipped in TKT-558 | Terminal `401`, `409`/`422`, `500` and unreadable answers; repair of failed writes; storage version 3 barrier; recovery notices on every page. The hold, export and sync of pre-upgrade scans were removed on 2026-12-29 | Re-pair and rescan after a `401`. This untimed core was followed by TKT-559. Its Entry clock now prevents offline fallback at or after 30 s; an earlier classified fallback retains occurrence U. |
 | 3, Entry scan time, shipped in TKT-559 | 3 s send limit and 30 s decision limit, two clocks, stopped-scan and slow-answer results | A scan stopped by the limit is never synced. A crash after a failed write can still recover the scan; the next page shows a recovery notice. |
 | 4, Pass Exit mode, shipped in TKT-399 | Entry/Exit mode, Exit results with "the holder may leave", revoked-ticket Exit with no record | A revoked ticket's Exit is not recorded, so the next Entry on a requires-exit pass can answer `exit_required`. |

@@ -124,7 +124,7 @@ it.each((['entry','exit'] as const).flatMap(direction=>producers.map(producer=>(
   else if(producer==='unexpected-close'||producer==='versionchange'||producer==='deletion')await changedConnection(page,producer,()=>{})
   else if(producer==='renewal'){const renewal=vi.spyOn(page.store(),'renewOwnedPending');await waitFor(()=>expect(renewal).toHaveBeenCalled())}
   else {
-    if(producer==='exception')vi.spyOn(page.store(),'readDisposalSnapshot').mockRejectedValue(new DOMException('diagnostic read failure','UnknownError'))
+    if(producer==='exception')vi.spyOn(page.store(),'readNotices').mockRejectedValue(new DOMException('diagnostic read failure','UnknownError'))
     fireEvent(window,new Event('online'));await act(async()=>{await page.coordinator.repairAll()})
   }
   expect(page.coordinator.latched(occurrenceId)).toBe(first)

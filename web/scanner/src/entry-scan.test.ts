@@ -238,7 +238,7 @@ it.each(['commit', 'mint-abort', 'queue-abort'] as const)('keeps a known local r
   if (schedule === 'mint-abort') expect(queue).toEqual([])
   else {
     expect(queue).toHaveLength(1)
-    expect(queue[0]).toMatchObject({ format: 1, record: { state: 'QUEUED', localDecision: 'revocation_refused',
+    expect(queue[0]).toMatchObject({ record: { state: 'QUEUED', localDecision: 'revocation_refused',
       localOutcome: { family: 'queue', cause: 'local_refusal' } } })
     expect(Object.hasOwn((queue[0] as { record: object }).record, 'direction')).toBe(false)
   }

@@ -411,6 +411,15 @@ describe('reconcile retirement', () => {
     expect((await a.store().applyReconcileResults(ids, ids.map((id) => ({ occurrence_id: id, result: 'recorded' })))).status).toBe('applied')
   })
 
+  it('refuses a submission that repeats an id', async () => {
+    const a = page()
+    await a.ready()
+    const [id] = await queued(a, 1)
+    const before = await rawGet(dbName, STORE.occurrences, id)
+    expect(await a.store().applyReconcileResults([id, id], [{ occurrence_id: id, result: 'recorded' }])).toEqual({ status: 'invalid', why: 'a submitted id repeats' })
+    expect(await rawGet(dbName, STORE.occurrences, id)).toStrictEqual(before)
+  })
+
   it('retires no row of a batch whose write aborts, then retires the whole batch on retry (TKT-558 D17b)', async () => {
     const a = page()
     await a.ready()
@@ -531,21 +540,12 @@ describe('durability options (TKT-558 D14)', () => {
       await persistLatched(a, queue(scan.occurrenceId, transport))
       instrumentOnly()
       await a.store().applyReconcileResults([scan.occurrenceId], [{ occurrence_id: scan.occurrenceId, result: 'recorded' }])
-    }, [STORE.occurrences, STORE.legacyClasses]],
+    }, [STORE.occurrences]],
     ['notice acknowledgement', async (a) => {
       await rawPut(dbName, STORE.recoveryNotices, { occurrenceId: 'n1', cause: 'uncertain_recovery', recoveredAt: decided })
       instrumentOnly()
       await a.store().acknowledgeNotice('n1')
     }, [STORE.recoveryNotices]],
-    ['export receipt', async (a) => { await a.store().commitExportReceipt({ receiptId: 'r1', exportedAt: decided, held: [] }) }, [STORE.exportReceipts]],
-    ['held acknowledgement', async (a) => {
-      await rawPut(dbName, STORE.occurrences, { occurrenceId: 'h1', state: 'PENDING' })
-      await rawPut(dbName, STORE.legacyClasses, { occurrenceId: 'h1', legacyClass: 'M01', sourceVersion: 2 })
-      const { encodeHeldSnapshot } = await import('./occurrence-export')
-      await a.store().commitExportReceipt({ receiptId: 'r1', exportedAt: decided, held: [{ occurrenceId: 'h1', snapshot: encodeHeldSnapshot('h1', { occurrenceId: 'h1', state: 'PENDING' }) }] })
-      instrumentOnly()
-      await a.store().acknowledgeHeld('r1', ['h1'])
-    }, [STORE.exportReceipts, STORE.occurrences, STORE.legacyClasses, STORE.heldDisposals]],
   ]
 
   let active: Instrument | undefined

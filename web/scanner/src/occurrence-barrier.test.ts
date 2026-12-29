@@ -80,7 +80,6 @@ describe('frozen version-2 reader (MX-01)', () => {
 describe('old reader, new A, new B (COS-5)', () => {
   it('keeps both new pages not ready while the old reader is open, then upgrades without replaying input (I5-01, RD-02, RD-03)', async () => {
     const old = await openOld('old-page')
-    const legacy = await old.mint('legacy-qr', '2026-10-18T08:00:00.000Z')
     const a = await loadPage()
     const b = await loadPage()
     a.storage.start()
@@ -91,20 +90,30 @@ describe('old reader, new A, new B (COS-5)', () => {
       expect(page.storage.state().status).toBe('opening')
       expect(page.storage.readyStore()).toBeNull()
     }
-    // The old page still works on version 2 and sees only its own rows.
-    expect(await old.queued()).toEqual([])
-    expect(await old.get(legacy.occurrenceId)).toMatchObject({ state: 'PENDING', ownerId: 'old-page' })
-
     old.close()
     await eventually(() => isReady(a) && isReady(b), 'A and B ready')
-    // No stopped input was stored or replayed: only the held legacy row exists.
-    expect(await rawGetAll(DB, STORE.occurrences)).toStrictEqual([await rawLegacy(legacy.occurrenceId)])
-    expect(await rawGetAll(DB, STORE.legacyClasses)).toEqual([{ occurrenceId: legacy.occurrenceId, legacyClass: 'M01', sourceVersion: 2 }])
+    // No stopped input was stored or replayed.
+    expect(await rawGetAll(DB, STORE.occurrences)).toEqual([])
     // A fresh presentation on A works.
     const scan = captured()
     a.storage.coordinator.register(scan)
     await a.storage.readyStore()!.mintNormal(scan.occurrenceId)
-    expect((await rawGetAll(DB, STORE.occurrences)).length).toBe(2)
+    expect((await rawGetAll(DB, STORE.occurrences)).length).toBe(1)
+  })
+
+  it('refuses the records of the old reader and leaves them to it', async () => {
+    const old = await openOld('old-page')
+    const record = await old.mint('old-qr', '2026-10-18T08:00:00.000Z')
+    const stored = await rawGetAll(DB, STORE.occurrences)
+    old.close()
+    const a = await loadPage()
+    a.storage.start()
+    await eventually(() => a.storage.state().status === 'failed', 'A refused')
+    expect(a.storage.state()).toEqual({ status: 'failed', generation: 1, cause: 'old_records' })
+    expect(await rawGetAll(DB, STORE.occurrences)).toStrictEqual(stored)
+    // The database is still version 2, so the old scanner can open it and sync.
+    const again = await openOld('old-page-again')
+    expect(await again.get(record.occurrenceId)).toMatchObject({ qrPayload: 'old-qr' })
   })
 
   it('bars the old reader after the upgrade, so it never reads a new-format row (I5-06)', async () => {
@@ -142,8 +151,7 @@ describe('readiness prerequisites', () => {
   })
 
   it.each([
-    ['recovery', [STORE.occurrences, STORE.legacyClasses]],
-    ['held read', [STORE.occurrences, STORE.legacyClasses, STORE.heldDisposals]],
+    ['recovery', [STORE.occurrences]],
     ['notice read', [STORE.recoveryNotices, STORE.occurrences]],
   ])('stays not ready while the %s is held (RD-01b)', async (_name, stores) => {
     const a = await loadPage()
@@ -178,8 +186,3 @@ describe('abandoned opens (RD-04, RD-05)', () => {
     later.close()
   })
 })
-
-async function rawLegacy(occurrenceId: string) {
-  const all = await rawGetAll(DB, STORE.occurrences) as Array<{ occurrenceId: string }>
-  return all.find((row) => row.occurrenceId === occurrenceId)
-}

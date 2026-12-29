@@ -10,6 +10,8 @@ ADR-066 §8.
 **§2.5 added on 2026-12-28 and extended on 2026-12-29 (owner decisions):** the device deletes a scan record 30 days after Access
 answered it, by a reconcile result or by an online acceptance.
 
+**§2.6 added on 2026-12-29 (owner decision):** the scanner does not read pre-upgrade records any more. This ends §7.4.
+
 This ADR records the accepted model and its staged delivery. TKT-557 delivered the Access and
 gateway response contract, TKT-558 the Entry core, TKT-559 the time contract, and TKT-399 the
 Exit behavior. The delivered time and Exit commits are `3752a96a` and `371e44b3`, both ancestors
@@ -72,7 +74,7 @@ Option 2 has four sub-choices with real alternatives:
   pre-decision 503, ADR-085 D24 of TKT-556 as amended by ADR-085 D33 of TKT-556-ADR-085 D37 of TKT-556 and ADR-085 D39 of TKT-556.
 - **Live 401.** Queue as on main, or terminal. The owner chose terminal, ADR-085 D13-1 of TKT-556.
 - **Legacy QUEUED rows at upgrade.** Sync as on main, with possible false facts, or hold all of them,
-  with re-entry risk. The owner chose sync, ADR-085 D31 of TKT-556.
+  with re-entry risk. The owner chose sync, ADR-085 D31 of TKT-556. §2.6 ended it.
 
 ## Decision
 
@@ -155,12 +157,12 @@ The device kept each scan record for good, and it read all of them after each sc
 record 30 days after Access answered it. The answer is a reconcile result (`recorded`, `synced`, `conflict` or `rejected`) or an
 online acceptance (`ACTUATED`, added on 2026-12-29). Access has the fact in each case, and an `ACTUATED` record never syncs.
 
-- **Any other record is never deleted**, however old it is. That includes a pending or queued scan, a held record, an unreadable
+- **Any other record is never deleted**, however old it is. That includes a pending or queued scan, an unreadable
   row and a local terminal decision, such as an online refusal.
 - The 30 days start at the first cleanup after the answer, which writes `retentionFrom`. They do not start at the scan, and the sync does
   not write the date. The record thus stays a few hours longer than 30 days, and never less.
-- A record whose recovery notice the operator did not acknowledge stays. When the record goes, its acknowledged notice and its
-  pre-upgrade class go with it.
+- A record whose recovery notice the operator did not acknowledge stays. When the record goes, its acknowledged notice
+  goes with it.
 - The cleanup runs 10 minutes after storage is ready and then every 6 hours. It first reads all records in one read. Then it deletes at
   most 100 of them in one transaction. A scan can have to wait for that read or for one batch.
 - The lease renewal of every 10 seconds now reads only the scans of its own page.
@@ -169,6 +171,21 @@ online acceptance (`ACTUATED`, added on 2026-12-29). Access has the fact in each
 rollback would stop every device that has it. On a simulated database (fake-indexeddb, on a server) with 10,000 records, a scan that
 waited for three full reads took 0.3 s, against the write limit of 3 s. No real device was measured. If a device is too slow, an
 index is the next step, with its own decision about the rollback.
+
+#### 2.6 No pre-upgrade records (2026-12-29, owner decision)
+
+§7.4 kept the scans of database versions 1 and 2: it held the pending ones, synced the queued ones, and gave the operator an export
+and an acknowledgement. The owner states that no real scanner holds such records. This is a statement of the owner, and no device was
+inspected. The code for these records is removed: the classes, the export, the acknowledgement and the special sync rules.
+
+- **A version 1 or 2 database with one record or more is refused.** The upgrade aborts, so the old version and its records stay as they
+  were. The page names the reason, and it does not scan. A device that the owner's statement missed thus stops visibly and loses nothing.
+- **A version 1 or 2 database without records upgrades** and keeps its revocation list.
+- **An old row in a version 3 database** stays. The scanner shows it as unreadable, does not send it and does not delete it.
+- **The database stays at version 3**, and a new one still gets the three stores of the removed code, empty. An earlier version 3 scanner
+  refuses a database without them, so a rollback would stop every device whose database is new. A later database version can remove them.
+
+The technician steps are in the [scanner runbook](../runbooks/scanner.md#records-of-an-older-scanner-version).
 
 ### 3. Decision time, operator result, and the full outcome table
 

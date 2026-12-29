@@ -2,7 +2,7 @@
 //
 // Storage starts independently of scan input. A scan is accepted only while
 // the state is ready: a compatible version-3 connection is open, the page owner
-// lock is held, recovery ran, the initial held and notice reads completed and
+// lock is held, recovery ran, the initial notice read completed and
 // every pending repair attempt settled. A repair attempt can fail; readiness
 // records the result and keeps the target protected. Before ready, a presented
 // credential ends with S01 and nothing is stored for later.
@@ -22,7 +22,6 @@ import {
   createOccurrenceStore,
   missingStores,
   requestOccurrenceDatabase,
-  type DisposalSnapshot,
   type NoticeView,
   type OccurrenceStore,
   type RecoveryReport,
@@ -30,7 +29,7 @@ import {
 } from './occurrence-store'
 
 export type ReadinessProgress = { opened: boolean; lock: boolean; recovered: boolean; reads: boolean; repairs: boolean }
-export type StorageFailureCause = 'lock_unavailable' | 'open_failed' | 'incompatible_schema' | 'unexpected_close' | 'storage_error'
+export type StorageFailureCause = 'lock_unavailable' | 'open_failed' | 'old_records' | 'incompatible_schema' | 'unexpected_close' | 'storage_error'
 
 export type StorageReadiness =
   | { status: 'idle' }
@@ -42,7 +41,6 @@ export type StorageReadiness =
 
 export type InitialReads = {
   recovery: RecoveryReport
-  disposal: DisposalSnapshot
   notices: NoticeView[]
   queueWarnings: StorageWarning[]
   repairs: PersistReport[]
@@ -183,9 +181,9 @@ export function createStorageController(options: StorageControllerOptions): Stor
     publish({ status: 'failed', generation: connection.generation, cause: 'unexpected_close' })
   }
 
-  const open = (connection: Connection): Promise<IDBDatabase> =>
+  const open = (connection: Connection, onOldRecords: () => void): Promise<IDBDatabase> =>
     new Promise((resolve, reject) => {
-      const request = requestOccurrenceDatabase(factory(), dbName)
+      const request = requestOccurrenceDatabase(factory(), dbName, onOldRecords)
       connection.request = request
       request.onblocked = () => {
         // Progress only. Readiness never derives from a blocked event (RD-03).
@@ -218,10 +216,11 @@ export function createStorageController(options: StorageControllerOptions): Stor
     lock.catch(() => undefined)
 
     let db: IDBDatabase
+    let openFailure: StorageFailureCause = 'open_failed'
     try {
-      db = await open(connection)
+      db = await open(connection, () => { openFailure = 'old_records' })
     } catch (error) {
-      if (!(error instanceof AbandonedOpen) && active(connection)) fail(connection, 'open_failed')
+      if (!(error instanceof AbandonedOpen) && active(connection)) fail(connection, openFailure)
       return
     }
     connection.db = db
@@ -244,7 +243,6 @@ export function createStorageController(options: StorageControllerOptions): Stor
       if (!active(connection)) return
       progress.recovered = true
       publishProgress()
-      const disposal = await store.readDisposalSnapshot()
       const notices = await store.readNotices()
       const { warnings } = await store.queued()
       if (!active(connection)) return
@@ -255,7 +253,7 @@ export function createStorageController(options: StorageControllerOptions): Stor
       if (!active(connection)) return
       progress.repairs = true
       publishProgress()
-      initial = { recovery, disposal, notices, queueWarnings: warnings, repairs }
+      initial = { recovery, notices, queueWarnings: warnings, repairs }
     } catch {
       if (active(connection)) fail(connection, 'storage_error')
       return

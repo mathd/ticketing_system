@@ -7,7 +7,7 @@ import type { ScanDirection } from './occurrence-model'
 import { type OccurrenceStore, type QueuedEntry } from './occurrence-store'
 import { planReconcileBatches } from './reconcile-batch'
 import { OccurrenceRecords } from './OccurrenceRecords'
-import { CANNOT_REPAIR, presentResult, readableTime, REPAIR_NEEDED, STORAGE_UNAVAILABLE, STORAGE_UNREADY } from './scan-result'
+import { CANNOT_REPAIR, presentResult, readableTime, OLD_RECORDS, REPAIR_NEEDED, STORAGE_UNAVAILABLE, STORAGE_UNREADY } from './scan-result'
 import { useScannerCamera } from './use-scanner-camera'
 
 const reconcileURL = '/api/access/scans/reconciliations'
@@ -404,8 +404,8 @@ function App() {
       if (life.live && life.attempt?.id === attempt) flushSync(() => endAttempt(life, attempt))
     }
     if (!store || !entries?.length) return
-    const plan = planReconcileBatches(entries)
-    const warnings = plan.unsendable.map((row) => `Pre-upgrade record ${String(row.key)} could not sync. It remains queued and listed in the export.`)
+    const batches = planReconcileBatches(entries)
+    const warnings: string[] = []
     const captured = pairing()
     if (!captured.token) return
     let recorded = 0
@@ -418,7 +418,7 @@ function App() {
       ])
     }
     publishWarnings()
-    for (const [index, batch] of plan.batches.entries()) {
+    for (const [index, batch] of batches.entries()) {
       if (!applicable(life, store) || !isPairing(captured)) return
       const controller = new AbortController()
       const timer = window.setTimeout(() => controller.abort(), reconcileTimeoutMs)
@@ -440,18 +440,12 @@ function App() {
           if (isPairing(captured)) clearPairing('This device is not paired. Enter its pairing token to sync the queued scans.', captured)
           return
         }
-        if (response.status === 422 && batch.isolated) {
-          if (!isPairing(captured)) return
-          warnings.push(`Pre-upgrade record ${String(batch.keys[0])} could not sync. It remains queued and listed in the export.`)
-          publishWarnings()
-          continue
-        }
         if (!response.ok) {
           if (isPairing(captured)) void reportSyncFailure(life, store, 'unreadable')
           return
         }
         try {
-          data = decodeReconcileResponse(await response.json(), new Set(batch.keys.map(String)))
+          data = decodeReconcileResponse(await response.json(), new Set(batch.keys))
         } catch {
           if (applicable(life, store) && isPairing(captured)) void reportSyncFailure(life, store, 'unreadable')
           return
@@ -648,7 +642,8 @@ function App() {
     {reconcileWarnings.map((warning) => <p role="alert" key={warning}>{warning}</p>)}
     {batchDiagnostic && <p role="alert">{writeDiagnosticText}</p>}
     {!ready && <p role="alert">{STORAGE_UNREADY}</p>}
-    {(storageFailure || readiness.status === 'failed' || readiness.status === 'closed') && <p role="alert">{STORAGE_UNAVAILABLE}</p>}
+    {(storageFailure || readiness.status === 'failed' || readiness.status === 'closed') && <p role="alert">{
+      readiness.status === 'failed' && readiness.cause === 'old_records' ? OLD_RECORDS : STORAGE_UNAVAILABLE}</p>}
     {warnings.some((warning) => warning.kind === 'write_needs_repair') && <p role="alert">{REPAIR_NEEDED}</p>}
     {warnings.some((warning) => warning.kind === 'cannot_repair') && <p role="alert">{CANNOT_REPAIR}</p>}
     {(!ready || storageFailure || warnings.length > 0) && <button type="button" onClick={() => void retryStorage()} disabled={readiness.status === 'draining'}>Retry storage</button>}

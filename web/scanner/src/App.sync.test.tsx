@@ -7,7 +7,7 @@ import type { CurrentRecord as OccurrenceRecord } from './occurrence-model'
 import type { OccurrenceStore, QueuedEntry } from './occurrence-store'
 import type { StorageController } from './occurrence-readiness'
 import { BOUND_MS, bounded, createTestPage, destroyAllPages, mintOn, type TestPage } from './test/page-fixture'
-import { rawGetAll, rawPut, seedDatabase, V2_STORES } from './test/raw-db'
+import { rawGetAll, rawPut } from './test/raw-db'
 import { instrumentTransactions, type Instrument } from './test/idb-instrument'
 import { STORE } from './occurrence-store'
 const runtime = vi.hoisted(() => ({ storage: null as StorageController | null }))
@@ -381,11 +381,21 @@ function holdReconciles() {
   })
 }
 
+/** Aborts each write of a scan decision in its real transaction. The sync write uses the same store and is not touched. */
+function abortDecisionWrites(instrument: Instrument) {
+  const store = page.store()
+  const persist = store.persistDecision.bind(store)
+  vi.spyOn(store, 'persistDecision').mockImplementation((decision) => {
+    instrument.inject('abort', { stores: [STORE.occurrences], mode: 'readwrite', durability: 'strict' })
+    return persist(decision)
+  })
+}
+
 function holdNextQueueRead() {
   const result = deferred<OccurrenceRecord[]>()
   const started = deferred<void>()
   queueReads.holdNext = {
-    result: result.promise.then(records => ({ entries: records.map((record): QueuedEntry => ({ format: 1, key: record.occurrenceId, record })), warnings: [] })),
+    result: result.promise.then(records => ({ entries: records.map((record): QueuedEntry => ({ key: record.occurrenceId, record })), warnings: [] })),
     started: () => started.resolve(),
   }
   return { result, started: started.promise }
@@ -2256,7 +2266,7 @@ describe('shared queue refresh, carried failures and sync lifecycle (TKT-512)', 
       try {
         const { scan } = await mintOn(page)
         page.coordinator.latch({ kind: 'queue', occurrenceId: scan.occurrenceId, outcome: { family: 'queue', cause: 'transport_failure' }, decidedAt: '2026-10-20T12:00:01.000Z' })
-        for (let attempt = 0; attempt < 6; attempt += 1) instrument.inject('abort', { stores: ['occurrences'], mode: 'readwrite', durability: 'strict' })
+        abortDecisionWrites(instrument)
         expect((await page.coordinator.persist(scan.occurrenceId)).durable).toBe('failed')
         const fetchMock = stubFetch(body => Promise.resolve(recordedResponse(body)))
         fireEvent.click(screen.getByRole('button', { name: 'Sync queued scans' }))
@@ -2823,18 +2833,19 @@ describe('shared queue refresh, carried failures and sync lifecycle (TKT-512)', 
         return vi.spyOn(IDBObjectStore.prototype, method).mockImplementation(function (this: IDBObjectStore, ...args) {
           requests.push({ tx: this.transaction, store: this.name, method })
           const request = original.apply(this, args)
-          if (this.name === STORE.legacyClasses) {
-            if (method === 'getAllKeys') recoveryRead.resolve(this.transaction)
-            else queueRead.resolve(this.transaction)
+          // The queue read takes the keys and then the rows. The recovery list takes the rows only.
+          if (method === 'getAll' && this.name === STORE.occurrences) {
+            const keysRead = requests.some(entry => entry.tx === this.transaction && entry.method === 'getAllKeys')
+            ;(keysRead ? queueRead : recoveryRead).resolve(this.transaction)
           }
           return request
         })
       })
       const base = instrument.calls.length
       let recoveryAt = -1
-      const recovery = instrument.hold({ stores: [STORE.occurrences, STORE.legacyClasses], mode: 'readonly',
+      const recovery = instrument.hold({ stores: [STORE.occurrences], mode: 'readonly',
         when: call => instrument.calls.indexOf(call) >= base }, 5_000)
-      const queue = instrument.hold({ stores: [STORE.occurrences, STORE.legacyClasses], mode: 'readonly',
+      const queue = instrument.hold({ stores: [STORE.occurrences], mode: 'readonly',
         when: call => recoveryAt >= base && instrument.calls.indexOf(call) > recoveryAt }, 5_000)
       const sent: boolean[] = []
       const fetchMock = stubFetch(body => {
@@ -2851,7 +2862,7 @@ describe('shared queue refresh, carried failures and sync lifecycle (TKT-512)', 
         recoveryAt = instrument.calls.indexOf(recoveryCall)
         expect(await boundedReal(recoveryRead.promise, 'recovery request signature')).toBe(recoveryCall.tx)
         expect(signature(recoveryCall.tx)).toStrictEqual([
-          'occurrences.getAll', 'legacy_classes.getAllKeys',
+          'occurrences.getAll',
         ])
         expect(queueReads.started).toBe(reads)
         expect(recoveryCall.events).not.toContain('complete')
@@ -2870,7 +2881,7 @@ describe('shared queue refresh, carried failures and sync lifecycle (TKT-512)', 
         expect(queueReads.started).toBe(reads + 1)
         expect(await boundedReal(queueRead.promise, 'queue request signature')).toBe(queueCall.tx)
         expect(signature(queueCall.tx)).toStrictEqual([
-          'occurrences.getAllKeys', 'occurrences.getAll', 'legacy_classes.getAll',
+          'occurrences.getAllKeys', 'occurrences.getAll',
         ])
         const queueAt = instrument.calls.indexOf(queueCall)
         const logged = (entry: string) => instrument.log.findIndex(line => line === entry || line.startsWith(`${entry} `))
@@ -3074,7 +3085,7 @@ describe('shared queue refresh, carried failures and sync lifecycle (TKT-512)', 
       await readsSettled()
       const instrument: Instrument = instrumentTransactions()
       try {
-        const hold = instrument.hold({ stores: [STORE.occurrences, STORE.legacyClasses], mode: 'readwrite', durability: 'strict' }, 5_000)
+        const hold = instrument.hold({ stores: [STORE.occurrences], mode: 'readwrite', durability: 'strict' }, 5_000)
         stubFetch((body) => Promise.resolve(recordedResponse(body)))
         fireEvent.click(screen.getByRole('button', { name: 'Sync queued scans' }))
         const call = await bounded(hold.started, 'held application')
@@ -3196,7 +3207,7 @@ describe('shared queue refresh, carried failures and sync lifecycle (TKT-512)', 
       const [row] = await storedRows() as OccurrenceRecord[]
       const instrument: Instrument = instrumentTransactions()
       try {
-        const hold = instrument.hold({ stores: [STORE.occurrences, STORE.legacyClasses], mode: 'readwrite', durability: 'strict' }, 5_000)
+        const hold = instrument.hold({ stores: [STORE.occurrences], mode: 'readwrite', durability: 'strict' }, 5_000)
         const fetchMock = stubFetch((body) => Promise.resolve(recordedResponse(body)))
         fireEvent.click(screen.getByRole('button', { name: 'Sync queued scans' }))
         const call = await bounded(hold.started, 'held application')
@@ -3313,54 +3324,6 @@ describe('shared queue refresh, carried failures and sync lifecycle (TKT-512)', 
       expect(await storedRows()).toStrictEqual(outcome === 'valid body' ? [terminalRow(row, 'recorded')] : [row])
     })
 
-    // A legacy row whose credential is not a string goes alone in its own request. The row sorts first, so it is sent first.
-    // Its 422 under a replaced pairing ends the pass. A 422 under the current pairing reports the row and continues.
-    it('an isolated legacy 422 that arrives after a replacement reports nothing, unpairs nothing and sends nothing more', async () => {
-      page.destroy()
-      dbName = `app-sync-legacy-${crypto.randomUUID()}`
-      const time = '2026-10-02T10:00:00.123Z'
-      const odd = { occurrenceId: 'a-odd', qrPayload: 42, occurredAt: time, state: 'QUEUED', actuated: false, createdAt: time }
-      const control = { occurrenceId: 'z-control', qrPayload: 'qr-z-control', occurredAt: time, state: 'QUEUED', actuated: false, createdAt: time }
-      await seedDatabase(dbName, 2, V2_STORES, { occurrences: [odd, control] })
-      page = createTestPage({ dbName }); runtime.storage = page.storage; await page.ready()
-      const seeded = await storedRows() as OccurrenceRecord[]
-      const seededClasses = await rawGetAll(dbName, STORE.legacyClasses)
-      const sent: Array<{ token: string; raw: string }> = []
-      const answers: Array<(response: Response) => void> = []
-      stubFetch((_body, init) => {
-        sent.push({ token: (init.headers as Record<string, string>)['X-Scanner-Token'], raw: init.body as string })
-        return new Promise<Response>((resolve) => { answers.push(resolve) })
-      })
-      render(<App />)
-      fireEvent.click(await screen.findByRole('button', { name: 'Sync queued scans' }))
-      await waitFor(() => expect(sent).toHaveLength(1), { timeout: BOUND_MS })
-      const oddWire = `{"occurrences":[{"qr_payload":42,"occurrence_id":"a-odd","occurred_at":"${time}"}]}`
-      expect(sent[0]).toStrictEqual({ token: 'paired-device-token', raw: oddWire })
-      commitPairing('replacement-token')
-      await readsSettled()
-      await act(async () => { answers[0](new Response('{"error":"refused"}', { status: 422 })) })
-      await readsSettled()
-      expect(sent).toHaveLength(1)
-      expect(localStorage.getItem('scanner.device-token')).toBe('replacement-token')
-      expect(screen.queryByText(/This device is not paired/)).toBeNull()
-      expect(screen.queryByText(/^Pre-upgrade record a-odd could not sync/)).toBeNull()
-      expect(screen.queryByText(/^Completed batches:/)).toBeNull()
-      expect(screen.queryByText(/^Synced /)).toBeNull()
-      expect(await storedRows()).toStrictEqual(seeded)
-      expect(await rawGetAll(dbName, STORE.legacyClasses)).toStrictEqual(seededClasses)
-      // Control: under the replacement token, the same refusal reports its row, and the pass goes on to the control row.
-      fireEvent.click(screen.getByRole('button', { name: 'Sync queued scans' }))
-      await waitFor(() => expect(sent).toHaveLength(2), { timeout: BOUND_MS })
-      expect(sent[1]).toStrictEqual({ token: 'replacement-token', raw: oddWire })
-      await act(async () => { answers[1](new Response('{"error":"refused"}', { status: 422 })) })
-      await waitFor(() => expect(sent).toHaveLength(3), { timeout: BOUND_MS })
-      expect(sent[2]).toStrictEqual({ token: 'replacement-token', raw: `{"occurrences":[{"qr_payload":"qr-z-control","occurrence_id":"z-control","occurred_at":"${time}"}]}` })
-      await act(async () => { answers[2](new Response(JSON.stringify({ results: [{ occurrence_id: 'z-control', result: 'recorded' }] }), { status: 200 })) })
-      await screen.findByText('Synced 1 offline scan(s).', {}, { timeout: BOUND_MS })
-      expect(screen.getByText('Pre-upgrade record a-odd could not sync. It remains queued and listed in the export.')).toBeDefined()
-      expect(await storedRows()).toStrictEqual([seeded[0], { ...seeded[1], state: 'SYNCED', result: 'recorded' }])
-    })
-
     it('cleanup during a held initial read starts no request when that read later settles', async () => {
       render(<App />)
       stubFetch(() => Promise.reject(new TypeError('not yet')))
@@ -3419,7 +3382,7 @@ describe('shared queue refresh, carried failures and sync lifecycle (TKT-512)', 
       const [row] = await storedRows() as OccurrenceRecord[]
       const instrument: Instrument = instrumentTransactions()
       try {
-        const hold = instrument.hold({ stores: [STORE.occurrences, STORE.legacyClasses], mode: 'readwrite', durability: 'strict' }, 5_000)
+        const hold = instrument.hold({ stores: [STORE.occurrences], mode: 'readwrite', durability: 'strict' }, 5_000)
         const fetchMock = stubFetch((body) => Promise.resolve(recordedResponse(body)))
         fireEvent.click(screen.getByRole('button', { name: 'Sync queued scans' }))
         const call = await bounded(hold.started, 'held application')
@@ -3472,7 +3435,7 @@ describe('shared queue refresh, carried failures and sync lifecycle (TKT-512)', 
       try {
         const { scan } = await mintOn(page)
         page.coordinator.latch({ kind: 'terminal', occurrenceId: scan.occurrenceId, outcome: { family: 'terminal', cause: 'local_failure', requestMayHaveBeenSent: false }, decidedAt: '2026-10-20T12:00:02.000Z' })
-        for (let attempt = 0; attempt < 8; attempt += 1) instrument.inject('abort', { stores: ['occurrences'], mode: 'readwrite', durability: 'strict' })
+        abortDecisionWrites(instrument)
         expect((await page.coordinator.persist(scan.occurrenceId)).durable).toBe('failed')
         const protectedBefore = (await storedRows() as OccurrenceRecord[]).find((row) => row.occurrenceId === scan.occurrenceId)
         expect(protectedBefore).toMatchObject({ state: 'PENDING', occurrenceId: scan.occurrenceId, qrPayload: scan.qrPayload })

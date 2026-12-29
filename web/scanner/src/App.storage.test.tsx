@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import App from './App'
 import { instrumentTransactions, type Instrument } from './test/idb-instrument'
-import { rawGet, openRaw } from './test/raw-db'
+import { rawGet, openRaw, seedDatabase, V2_STORES } from './test/raw-db'
 import { ownerLockName } from './occurrence-lock'
 import type { StorageController } from './occurrence-readiness'
 import { createTestPage, destroyAllPages, type TestPage } from './test/page-fixture'
@@ -78,6 +78,24 @@ it('disables new scan and camera inputs until an explicit storage retry succeeds
   expect(scans).toEqual([])
   await scan('fresh'); await screen.findByRole('heading', { name: 'Accepted' })
   expect(scans).toHaveLength(1); failure.mockRestore()
+})
+
+it.each([null, 'token-a'])('names the records of an older scanner, sends nothing and says it again after a retry (paired=%s)', async (token) => {
+  if (!token) localStorage.clear()
+  page.destroy()
+  const old = { occurrenceId: 'old', state: 'QUEUED', qrPayload: 'old-credential', occurredAt: '2026-10-18T12:34:56.123Z', actuated: false }
+  await seedDatabase(`${dbName}-old`, 2, V2_STORES, { occurrences: [old] })
+  page = createTestPage({ dbName: `${dbName}-old` }); runtime.storage = page.storage
+  render(<App />)
+  const text = 'This device has scan records from an older scanner version. They stay on this device and will not sync. Do not clear the browser data. Get an operator.'
+  await screen.findByText(text)
+  expect(screen.queryByText('Storage is unavailable or incompatible. Keep this page open and retry storage.')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Sync queued scans' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Retry storage' }))
+  await waitFor(() => expect(page.storage.state()).toMatchObject({ status: 'failed', generation: 2 }))
+  await screen.findByText(text)
+  expect(vi.mocked(fetch)).not.toHaveBeenCalled()
+  expect(await rawGetAll(`${dbName}-old`, STORE.occurrences)).toStrictEqual([old])
 })
 
 it('sends nothing on an aborted mint and accepts a fresh presentation with the same owner', async () => {

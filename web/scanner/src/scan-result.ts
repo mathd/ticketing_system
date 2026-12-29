@@ -4,6 +4,7 @@ export const ACCEPT_INSTRUCTION = 'Entry accepted. Admit.'
 export const OFFLINE_INSTRUCTION = 'Admit per venue offline policy.'
 export const STORAGE_UNREADY = 'Scanner storage is not ready. No ticket was checked.'
 export const STORAGE_UNAVAILABLE = 'Storage is unavailable or incompatible. Keep this page open and retry storage.'
+export const OLD_RECORDS = 'This device has scan records from an older scanner version. They stay on this device and will not sync. Do not clear the browser data. Get an operator.'
 export const REPAIR_NEEDED = 'The outcome write needs repair. Keep this page open and retry storage.'
 export const CANNOT_REPAIR = 'The saved scan could not be repaired. Get an operator.'
 

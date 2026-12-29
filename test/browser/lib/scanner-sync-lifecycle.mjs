@@ -111,12 +111,12 @@ const setSuppressed = (page, types) => setSuppression(page, Object.fromEntries(t
 const clearSuppression = (page) => setSuppression(page, {});
 const scanResult = (page) => page.locator('[aria-label="Scan result"]').textContent();
 
-// The production queue read: getAllKeys and getAll on occurrences, then getAll on legacy classes.
-const isQueueRead = (entry) => entry.mode === 'readonly' && entry.stores.includes('occurrences')
-  && entry.stores.includes('legacy_classes') && entry.requests.includes('occurrences.getAllKeys')
-  && entry.requests.includes('occurrences.getAll') && entry.requests.includes('legacy_classes.getAll');
-// The recovery-list read of the initial storage prelude. It reads legacy class keys, which the queue read does not.
-const isRecoveryList = (entry) => entry.mode === 'readonly' && entry.requests.includes('legacy_classes.getAllKeys');
+// The production queue read: getAllKeys and getAll on occurrences.
+const isQueueRead = (entry) => entry.mode === 'readonly' && entry.requests.includes('occurrences.getAllKeys')
+  && entry.requests.includes('occurrences.getAll');
+// The recovery-list read of the initial storage prelude. It reads the rows without their keys.
+const isRecoveryList = (entry) => entry.mode === 'readonly' && entry.requests.includes('occurrences.getAll')
+  && !entry.requests.includes('occurrences.getAllKeys');
 // A strict readwrite transaction on occurrences only. The ordering checks confirm its get and put separately.
 const isStrictRepair = (entry) => entry.durability === 'strict' && entry.mode === 'readwrite'
   && entry.stores.length === 1 && entry.stores[0] === 'occurrences';
