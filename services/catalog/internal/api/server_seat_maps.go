@@ -39,17 +39,10 @@ func (s *Server) PublishSeatMap(w http.ResponseWriter, r *http.Request, seatMapI
 		return
 	}
 	if needsEmit {
-		if err := s.pub.SeatMapPublished(r.Context(), m); err != nil {
-			s.log.ErrorContext(r.Context(), "seat-map domain event emission failed; re-POST publish to retry",
-				"seat_map_id", m.ID, "err", err)
+		if err := s.emitter.SeatMap(r.Context(), m); err != nil {
 			writeJSON(w, http.StatusInternalServerError,
 				Error{Error: "seat map is published but the domain event was not emitted; retry publish"})
 			return
-		}
-		if err := s.seatMaps.MarkSeatMapEventEmitted(r.Context(), m.ID); err != nil {
-			// Ack'd but unmarked: a publish retry may re-emit — the at-least-once
-			// contract, consumers de-duplicate on the deterministic id.
-			s.log.ErrorContext(r.Context(), "seat-map event emitted but not marked", "seat_map_id", m.ID, "err", err)
 		}
 	}
 	writeJSON(w, http.StatusOK, seatMapPayload(m))
@@ -86,15 +79,10 @@ func (s *Server) EditSeatMap(w http.ResponseWriter, r *http.Request, seatMapId S
 		return
 	}
 	if needsEmit {
-		if err := s.pub.SeatMapPublished(r.Context(), m); err != nil {
-			s.log.ErrorContext(r.Context(), "edited seat-map event emission failed; re-POST publish of the new version to retry",
-				"seat_map_id", m.ID, "version", m.Version, "err", err)
+		if err := s.emitter.SeatMap(r.Context(), m); err != nil {
 			writeJSON(w, http.StatusInternalServerError,
 				Error{Error: "the new version is published but its domain event was not emitted; retry by publishing the new version"})
 			return
-		}
-		if err := s.seatMaps.MarkSeatMapEventEmitted(r.Context(), m.ID); err != nil {
-			s.log.ErrorContext(r.Context(), "edited seat-map event emitted but not marked", "seat_map_id", m.ID, "err", err)
 		}
 	}
 	writeJSON(w, http.StatusCreated, seatMapPayload(m))

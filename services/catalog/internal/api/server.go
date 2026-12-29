@@ -27,6 +27,7 @@ import (
 	"ticketing/shared/contract"
 
 	apispec "ticketing/services/catalog/api"
+	"ticketing/services/catalog/internal/emission"
 	"ticketing/services/catalog/internal/events"
 	"ticketing/services/catalog/internal/store"
 
@@ -141,8 +142,9 @@ type Server struct {
 	// Every write and seat-map read uses a separate dependency, so only those
 	// four handlers can reach cached data. A structural test pins the split.
 	public publicReader
-	pub    events.Publisher
-	log    *slog.Logger
+	// emitter sends the domain events that a committed write owes.
+	emitter *emission.Emitter
+	log     *slog.Logger
 	// internalCredential guards the hand-mounted /internal/* routes. It is the
 	// SHARED service token: whatever holds it reaches every service.
 	internalCredential string
@@ -203,7 +205,7 @@ func newServer(st handlerStore, pub events.Publisher, log *slog.Logger, internal
 		staff:                st,
 		displayName:          st,
 		venues:               st,
-		pub:                  pub,
+		emitter:              emission.New(pub, st, log),
 		log:                  log,
 		public:               pr,
 		internalCredential:   internalCredential,

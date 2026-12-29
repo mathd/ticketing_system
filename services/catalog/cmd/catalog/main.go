@@ -22,6 +22,7 @@ import (
 	"go.opentelemetry.io/otel"
 
 	"ticketing/services/catalog/internal/api"
+	"ticketing/services/catalog/internal/emission"
 	"ticketing/services/catalog/internal/events"
 	"ticketing/services/catalog/internal/store"
 	"ticketing/shared/cmdline"
@@ -261,8 +262,9 @@ func run() error {
 		return fmt.Errorf("staff login telemetry: %w", err)
 	}
 
+	st := store.NewPostgres(db)
 	apiHandler, err := api.NewRouter(
-		api.NewServer(store.NewPostgres(db), publisher, log, internalToken, staffWriteToken).
+		api.NewServer(st, publisher, log, internalToken, staffWriteToken).
 			WithOrganizerAssertionSigner(assertionSigner).
 			WithStaffLoginTelemetry(staffLoginTelemetry),
 		validateResponses)
@@ -291,6 +293,18 @@ func run() error {
 		Handler: obs.Middleware(serviceName, obs.RequestLogger(log, r)),
 	}
 	httpConfig.Apply(srv)
+
+	// The relay sends the domain events that a handler left owed. It stops before db and nc close.
+	relayCtx, stopRelay := context.WithCancel(ctx)
+	relayDone := make(chan struct{})
+	go func() {
+		defer close(relayDone)
+		emission.NewRelay(st, emission.New(publisher, st, log), emission.RelayInterval, log).Run(relayCtx)
+	}()
+	defer func() {
+		stopRelay()
+		<-relayDone
+	}()
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()

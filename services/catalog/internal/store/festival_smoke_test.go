@@ -138,6 +138,50 @@ func TestFestivalPublishPreflightRollsBackAllMembers(t *testing.T) {
 	}
 }
 
+// An archive must not overtake a closure event that a member still owes (ADR-018).
+func TestFestivalArchiveRefusesAMemberThatOwesItsClosureEvent(t *testing.T) {
+	ctx, db, st := festivalSmokeStore(t)
+	orgID, _, _, dayID := seedFestivalDay(t, ctx, db, true)
+	festival, err := st.CreateFestival(ctx, FestivalInput{OrganizerID: orgID, Name: LocalizedText{"en": "f", "fr": "f"}, SharedCapacity: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.AttachDayToFestival(ctx, orgID, festival.ID, dayID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.PublishFestival(ctx, orgID, festival.ID); err != nil {
+		t.Fatal(err)
+	}
+	closed, _, _, err := st.CloseSlot(ctx, orgID, dayID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statuses := func() (festivalStatus, dayStatus string) {
+		t.Helper()
+		if err := db.QueryRowContext(ctx, `SELECT f.status,p.status FROM festivals f JOIN performances p ON p.capacity_group_id=f.id WHERE f.id=$1`, festival.ID).Scan(&festivalStatus, &dayStatus); err != nil {
+			t.Fatal(err)
+		}
+		return festivalStatus, dayStatus
+	}
+	_, err = st.ArchiveFestival(ctx, orgID, festival.ID)
+	var conflict *GroupTransitionConflict
+	if !errors.As(err, &conflict) || !errors.Is(err, ErrClosurePending) || conflict.PerformanceID != dayID {
+		t.Fatalf("archive with an owed closure = %v, want ErrClosurePending for %s", err, dayID)
+	}
+	if f, d := statuses(); f != "published" || d != "published" {
+		t.Fatalf("refused archive left festival=%s day=%s", f, d)
+	}
+	if err = st.MarkClosureEmitted(ctx, dayID, closed.Closure.Version); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.ArchiveFestival(ctx, orgID, festival.ID); err != nil {
+		t.Fatalf("archive after the closure event: %v", err)
+	}
+	if f, d := statuses(); f != "archived" || d != "archived" {
+		t.Fatalf("archive left festival=%s day=%s", f, d)
+	}
+}
+
 func TestFestivalPublishArchiveRaceIsConsistent(t *testing.T) {
 	ctx, db, st := festivalSmokeStore(t)
 	orgID, _, _, dayID := seedFestivalDay(t, ctx, db, true)

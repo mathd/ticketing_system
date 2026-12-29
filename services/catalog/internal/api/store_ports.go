@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"ticketing/services/catalog/internal/emission"
 	"ticketing/services/catalog/internal/store"
 )
 
@@ -31,7 +32,6 @@ type seatMapStore interface {
 	AddSeatMapRow(ctx context.Context, in store.SeatMapRowInput) (store.SeatMapRow, error)
 	AddSeatMapSeat(ctx context.Context, in store.SeatMapSeatInput) (store.SeatMapSeat, error)
 	PublishSeatMap(ctx context.Context, organizerID, id uuid.UUID) (store.SeatMap, bool, error)
-	MarkSeatMapEventEmitted(ctx context.Context, id uuid.UUID) error
 	EditSeatMap(ctx context.Context, in store.EditSeatMapInput) (store.SeatMap, bool, error)
 	GetSeatMapGeometry(ctx context.Context, seatMapID uuid.UUID) (store.SeatMapGeometry, error)
 	ListVenueSeatMaps(ctx context.Context, venueID uuid.UUID) ([]store.SeatMap, error)
@@ -41,16 +41,13 @@ type seatMapStore interface {
 
 type lifecycleStore interface {
 	PublishPerformance(ctx context.Context, organizerID, id uuid.UUID) (store.Performance, bool, error)
-	MarkPerformanceEventEmitted(ctx context.Context, id uuid.UUID) error
 	ArchivePerformance(ctx context.Context, organizerID, id uuid.UUID) (store.Performance, bool, bool, error)
-	MarkPerformanceArchiveEmitted(ctx context.Context, id uuid.UUID) error
 	CloseSlot(ctx context.Context, organizerID, id uuid.UUID, reason *string) (store.Performance, bool, bool, error)
 	ReopenSlot(ctx context.Context, organizerID, id uuid.UUID) (store.Performance, bool, bool, error)
-	MarkClosureEmitted(ctx context.Context, id uuid.UUID, version int32) error
-	PublishSeries(ctx context.Context, organizerID, id uuid.UUID) ([]store.SeriesTransition, error)
-	ArchiveSeries(ctx context.Context, organizerID, id uuid.UUID) ([]store.SeriesTransition, error)
-	PublishFestival(ctx context.Context, organizerID, id uuid.UUID) ([]store.SeriesTransition, error)
-	ArchiveFestival(ctx context.Context, organizerID, id uuid.UUID) ([]store.SeriesTransition, error)
+	PublishSeries(ctx context.Context, organizerID, id uuid.UUID) ([]store.OwedPerformance, error)
+	ArchiveSeries(ctx context.Context, organizerID, id uuid.UUID) ([]store.OwedPerformance, error)
+	PublishFestival(ctx context.Context, organizerID, id uuid.UUID) ([]store.OwedPerformance, error)
+	ArchiveFestival(ctx context.Context, organizerID, id uuid.UUID) ([]store.OwedPerformance, error)
 }
 
 type channelStore interface {
@@ -88,6 +85,7 @@ type venueReadStore interface {
 }
 
 type handlerStore interface {
+	emission.Marker
 	authoringStore
 	seatMapStore
 	lifecycleStore

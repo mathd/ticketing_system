@@ -1081,21 +1081,21 @@ func (f *fakeStore) MarkClosureEmitted(_ context.Context, id uuid.UUID, version 
 	return nil
 }
 
-func (f *fakeStore) PublishSeries(ctx context.Context, organizerID, id uuid.UUID) ([]store.SeriesTransition, error) {
+func (f *fakeStore) PublishSeries(ctx context.Context, organizerID, id uuid.UUID) ([]store.OwedPerformance, error) {
 	f.recordOrganizer("PublishSeries", organizerID)
 	if row, ok := f.series[id]; ok && row.OrganizerID != organizerID {
 		return nil, store.ErrNotFound
 	}
 	return f.transitionSeries(ctx, id, "published")
 }
-func (f *fakeStore) ArchiveSeries(ctx context.Context, organizerID, id uuid.UUID) ([]store.SeriesTransition, error) {
+func (f *fakeStore) ArchiveSeries(ctx context.Context, organizerID, id uuid.UUID) ([]store.OwedPerformance, error) {
 	f.recordOrganizer("ArchiveSeries", organizerID)
 	if row, ok := f.series[id]; ok && row.OrganizerID != organizerID {
 		return nil, store.ErrNotFound
 	}
 	return f.transitionSeries(ctx, id, "archived")
 }
-func (f *fakeStore) transitionSeries(_ context.Context, id uuid.UUID, target string) ([]store.SeriesTransition, error) {
+func (f *fakeStore) transitionSeries(_ context.Context, id uuid.UUID, target string) ([]store.OwedPerformance, error) {
 	s, ok := f.series[id]
 	if !ok {
 		return nil, store.ErrNotFound
@@ -1106,19 +1106,19 @@ func (f *fakeStore) transitionSeries(_ context.Context, id uuid.UUID, target str
 	for _, m := range s.Members {
 		p := f.performances[m.PerformanceID]
 		if target == "published" && p.Status == "archived" {
-			return nil, &store.SeriesTransitionConflict{PerformanceID: p.ID, Reason: "archived member cannot be published", Cause: store.ErrIllegalTransition}
+			return nil, &store.GroupTransitionConflict{PerformanceID: p.ID, Reason: "archived member cannot be published", Cause: store.ErrIllegalTransition}
 		}
 		if target == "published" && !f.hasTicketType(p.ID) {
-			return nil, &store.SeriesTransitionConflict{PerformanceID: p.ID, Reason: "member has no ticket type", Cause: store.ErrNotSellable}
+			return nil, &store.GroupTransitionConflict{PerformanceID: p.ID, Reason: "member has no ticket type", Cause: store.ErrNotSellable}
 		}
 		if target == "archived" && p.Status == "draft" {
-			return nil, &store.SeriesTransitionConflict{PerformanceID: p.ID, Reason: "draft member cannot be archived", Cause: store.ErrIllegalTransition}
+			return nil, &store.GroupTransitionConflict{PerformanceID: p.ID, Reason: "draft member cannot be archived", Cause: store.ErrIllegalTransition}
 		}
 		if target == "archived" && f.closureEmitted[p.ID] < p.Closure.Version {
-			return nil, &store.SeriesTransitionConflict{PerformanceID: p.ID, Reason: "member has an owed closure event", Cause: store.ErrClosurePending}
+			return nil, &store.GroupTransitionConflict{PerformanceID: p.ID, Reason: "member has an owed closure event", Cause: store.ErrClosurePending}
 		}
 	}
-	out := []store.SeriesTransition{}
+	out := []store.OwedPerformance{}
 	for _, m := range s.Members {
 		p := f.performances[m.PerformanceID]
 		if target == "published" && p.Status == "draft" {
@@ -1132,12 +1132,12 @@ func (f *fakeStore) transitionSeries(_ context.Context, id uuid.UUID, target str
 			p.ArchivedAt = &now
 		}
 		f.performances[p.ID] = p
-		out = append(out, store.SeriesTransition{Performance: p, PublishNeedsEmit: !f.emitted[p.ID], ArchiveNeedsEmit: target == "archived" && !f.archiveEmitted[p.ID]})
+		out = append(out, store.OwedPerformance{Performance: p, Owed: store.OwedEvents{Publication: !f.emitted[p.ID], Archive: target == "archived" && !f.archiveEmitted[p.ID]}})
 	}
 	return out, nil
 }
 
-func (f *fakeStore) PublishFestival(ctx context.Context, organizerID, id uuid.UUID) ([]store.SeriesTransition, error) {
+func (f *fakeStore) PublishFestival(ctx context.Context, organizerID, id uuid.UUID) ([]store.OwedPerformance, error) {
 	f.recordOrganizer("PublishFestival", organizerID)
 	if row, ok := f.festivals[id]; ok && row.OrganizerID != organizerID {
 		return nil, store.ErrNotFound
@@ -1145,7 +1145,7 @@ func (f *fakeStore) PublishFestival(ctx context.Context, organizerID, id uuid.UU
 	return f.transitionFestival(ctx, id, "published")
 }
 
-func (f *fakeStore) ArchiveFestival(ctx context.Context, organizerID, id uuid.UUID) ([]store.SeriesTransition, error) {
+func (f *fakeStore) ArchiveFestival(ctx context.Context, organizerID, id uuid.UUID) ([]store.OwedPerformance, error) {
 	f.recordOrganizer("ArchiveFestival", organizerID)
 	if row, ok := f.festivals[id]; ok && row.OrganizerID != organizerID {
 		return nil, store.ErrNotFound
@@ -1153,7 +1153,7 @@ func (f *fakeStore) ArchiveFestival(ctx context.Context, organizerID, id uuid.UU
 	return f.transitionFestival(ctx, id, "archived")
 }
 
-func (f *fakeStore) transitionFestival(_ context.Context, id uuid.UUID, target string) ([]store.SeriesTransition, error) {
+func (f *fakeStore) transitionFestival(_ context.Context, id uuid.UUID, target string) ([]store.OwedPerformance, error) {
 	festival, ok := f.festivals[id]
 	if !ok {
 		return nil, store.ErrNotFound
@@ -1164,19 +1164,19 @@ func (f *fakeStore) transitionFestival(_ context.Context, id uuid.UUID, target s
 	for _, memberID := range festival.MemberIDs {
 		p := f.performances[memberID]
 		if target == "published" && p.Status == "archived" {
-			return nil, &store.FestivalTransitionConflict{PerformanceID: p.ID, Reason: "archived member cannot be published", Cause: store.ErrIllegalTransition}
+			return nil, &store.GroupTransitionConflict{PerformanceID: p.ID, Reason: "archived member cannot be published", Cause: store.ErrIllegalTransition}
 		}
 		if target == "published" && p.Status == "draft" && !f.hasTicketType(p.ID) {
-			return nil, &store.FestivalTransitionConflict{PerformanceID: p.ID, Reason: "member has no ticket type", Cause: store.ErrNotSellable}
+			return nil, &store.GroupTransitionConflict{PerformanceID: p.ID, Reason: "member has no ticket type", Cause: store.ErrNotSellable}
 		}
 		if target == "archived" && p.Status == "draft" {
-			return nil, &store.FestivalTransitionConflict{PerformanceID: p.ID, Reason: "draft member cannot be archived", Cause: store.ErrIllegalTransition}
+			return nil, &store.GroupTransitionConflict{PerformanceID: p.ID, Reason: "draft member cannot be archived", Cause: store.ErrIllegalTransition}
 		}
 		if target == "archived" && p.Status == "published" && f.closureEmitted[p.ID] < p.Closure.Version {
-			return nil, &store.FestivalTransitionConflict{PerformanceID: p.ID, Reason: "member has an owed closure event", Cause: store.ErrClosurePending}
+			return nil, &store.GroupTransitionConflict{PerformanceID: p.ID, Reason: "member has an owed closure event", Cause: store.ErrClosurePending}
 		}
 	}
-	out := make([]store.SeriesTransition, 0, len(festival.MemberIDs))
+	out := make([]store.OwedPerformance, 0, len(festival.MemberIDs))
 	for _, memberID := range festival.MemberIDs {
 		p := f.performances[memberID]
 		if target == "published" && p.Status == "draft" {
@@ -1190,9 +1190,9 @@ func (f *fakeStore) transitionFestival(_ context.Context, id uuid.UUID, target s
 		capacity := festival.SharedCapacity
 		p.SharedCapacity = &capacity
 		f.performances[p.ID] = p
-		out = append(out, store.SeriesTransition{
-			Performance: p, PublishNeedsEmit: !f.emitted[p.ID],
-			ArchiveNeedsEmit: target == "archived" && !f.archiveEmitted[p.ID],
+		out = append(out, store.OwedPerformance{
+			Performance: p, Owed: store.OwedEvents{Publication: !f.emitted[p.ID],
+				Archive: target == "archived" && !f.archiveEmitted[p.ID]},
 		})
 	}
 	festival.Status = target
@@ -1831,6 +1831,86 @@ func TestPublishRetriesEmissionAfterFailure(t *testing.T) {
 	}
 	if len(e.pub.published) != 1 {
 		t.Fatalf("retry should emit exactly once, got %d", len(e.pub.published))
+	}
+}
+
+// Each transition that could not send an event answers 500 with one body, which says what to retry. A handler that went
+// on after that answer would add the slot to the body.
+func TestATransitionWithAnUnsentEventAnswersOnlyWhatToRetry(t *testing.T) {
+	slot := func(publish bool) func(*env) (string, uuid.UUID) {
+		return func(e *env) (string, uuid.UUID) {
+			_, id := e.createFixture(publish)
+			return "/performances/" + id.String(), id
+		}
+	}
+	closed := func(e *env) (string, uuid.UUID) {
+		path, id := slot(true)(e)
+		if rec := e.do("POST", path+"/close", nil); rec.Code != http.StatusOK {
+			t.Fatalf("close: %d %s", rec.Code, rec.Body)
+		}
+		return path, id
+	}
+	group := func(kind string, publish bool) func(*env) (string, uuid.UUID) {
+		return func(e *env) (string, uuid.UUID) {
+			var path string
+			var id uuid.UUID
+			if kind == "series" {
+				var eventID uuid.UUID
+				eventID, id = e.createFixture(false)
+				series := decode[Series](t, e.do("POST", "/series", SeriesCreate{EventId: eventID, Name: LocalizedString{"en": "Run", "fr": "Série"}}))
+				path = "/series/" + series.Id.String()
+				e.do("POST", path+"/performances", SeriesPerformanceAttach{PerformanceId: id, Position: 1})
+			} else {
+				venueID, eventID := e.dayEnv()
+				id = e.createFestivalDay(venueID, eventID, 1).Id
+				festival := decode[Festival](t, e.do("POST", "/festivals", FestivalCreate{Name: LocalizedString{"en": "Fest", "fr": "Fest"}, SharedCapacity: 1000}))
+				path = "/festivals/" + festival.Id.String()
+				e.do("POST", path+"/days", FestivalDayAttach{PerformanceId: id})
+			}
+			if publish {
+				if rec := e.do("POST", path+"/publish", nil); rec.Code != http.StatusOK {
+					t.Fatalf("publish %s: %d %s", kind, rec.Code, rec.Body)
+				}
+			}
+			return path, id
+		}
+	}
+	owePublication := func(e *env, id uuid.UUID) { e.store.emitted[id] = false; e.pub.failNext = true }
+	refuseArchive := func(e *env, _ uuid.UUID) { e.pub.failArchiveNext = true }
+	refuseClosure := func(e *env, _ uuid.UUID) { e.pub.failClosureNext = true }
+	for _, tc := range []struct {
+		name   string
+		setUp  func(*env) (path string, id uuid.UUID)
+		refuse func(*env, uuid.UUID)
+		verb   string
+		want   string
+	}{
+		{"publish", slot(false), owePublication, "publish", "performance is published but the domain event was not emitted; retry publish"},
+		{"archive, publication", slot(true), owePublication, "archive", "performance is archived but its publication event was not emitted; retry archive"},
+		{"archive", slot(true), refuseArchive, "archive", "performance is archived but the archive event was not emitted; retry archive"},
+		{"close, publication", slot(true), owePublication, "close", "slot state changed but its publication event was not emitted; retry close"},
+		{"close", slot(true), refuseClosure, "close", "slot state changed but the closure event was not emitted; retry close"},
+		{"reopen, publication", closed, owePublication, "reopen", "slot state changed but its publication event was not emitted; retry reopen"},
+		{"reopen", closed, refuseClosure, "reopen", "slot state changed but the closure event was not emitted; retry reopen"},
+		{"publish series", group("series", false), owePublication, "publish", "series is published but a member event is still owed; retry publish"},
+		{"archive series, publication", group("series", true), owePublication, "archive", "series is archived but a member publication event is still owed; retry archive"},
+		{"archive series", group("series", true), refuseArchive, "archive", "series is archived but a member archive event is still owed; retry archive"},
+		{"publish festival", group("festival", false), owePublication, "publish", "festival is published but a member event is still owed; retry publish"},
+		{"archive festival, publication", group("festival", true), owePublication, "archive", "festival is archived but a member publication event is still owed; retry archive"},
+		{"archive festival", group("festival", true), refuseArchive, "archive", "festival is archived but a member archive event is still owed; retry archive"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			path, id := tc.setUp(e)
+			tc.refuse(e, id)
+			rec := e.do("POST", path+"/"+tc.verb, nil)
+			if want := `{"error":"` + tc.want + `"}`; rec.Code != http.StatusInternalServerError || strings.TrimSpace(rec.Body.String()) != want {
+				t.Errorf("answer = %d %s\nwant 500 %s", rec.Code, rec.Body, want)
+			}
+			if rec = e.do("POST", path+"/"+tc.verb, nil); rec.Code != http.StatusOK {
+				t.Errorf("retry = %d %s", rec.Code, rec.Body)
+			}
+		})
 	}
 }
 

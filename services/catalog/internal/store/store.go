@@ -109,23 +109,15 @@ func ComposeSeatIdentity(section, row, seat string) (string, error) {
 	return identity, nil
 }
 
-type SeriesTransitionConflict struct {
+// GroupTransitionConflict names the member that stops a series or a festival transition.
+type GroupTransitionConflict struct {
 	PerformanceID uuid.UUID
 	Reason        string
 	Cause         error
 }
 
-func (e *SeriesTransitionConflict) Error() string { return e.Reason }
-func (e *SeriesTransitionConflict) Unwrap() error { return e.Cause }
-
-type FestivalTransitionConflict struct {
-	PerformanceID uuid.UUID
-	Reason        string
-	Cause         error
-}
-
-func (e *FestivalTransitionConflict) Error() string { return e.Reason }
-func (e *FestivalTransitionConflict) Unwrap() error { return e.Cause }
+func (e *GroupTransitionConflict) Error() string { return e.Reason }
+func (e *GroupTransitionConflict) Unwrap() error { return e.Cause }
 
 // Slot kinds (ADR-005 amendment / US-009). A performance is one kind of dated
 // slot; festival days and park operating days share the same machinery.
@@ -530,12 +522,6 @@ type FestivalInput struct {
 	OrganizerID    uuid.UUID
 	Name           LocalizedText
 	SharedCapacity int32
-}
-
-type SeriesTransition struct {
-	Performance      Performance
-	PublishNeedsEmit bool
-	ArchiveNeedsEmit bool
 }
 
 type SeriesAggregate struct {

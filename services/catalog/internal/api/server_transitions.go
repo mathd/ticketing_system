@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"ticketing/services/catalog/internal/emission"
 	"ticketing/services/catalog/internal/store"
 
 	"github.com/google/uuid"
@@ -18,8 +19,8 @@ import (
 // PublishPerformance is idempotent on the resource and at-least-once on the
 // event: the domain event is emitted only while unacknowledged
 // (event_emitted_at null), so a failed emission is retried by re-POSTing
-// publish. Crash between DB commit and ack remains the recorded US-004
-// deferral (ADR-009).
+// publish, or by the relay (package emission) when nobody retries, for example
+// after a crash between the commit and the ack (ADR-009).
 //
 // **Organizer-scoped since TKT-251 — TKT-199 is closed.** The organizer comes
 // from the verified assertion via organizerFor, never from the request, and the
@@ -39,19 +40,10 @@ func (s *Server) PublishPerformance(w http.ResponseWriter, r *http.Request, perf
 		s.writeStoreError(w, r, err)
 		return
 	}
-	if needsEmit {
-		if err := s.pub.PerformancePublished(r.Context(), p); err != nil {
-			s.log.ErrorContext(r.Context(), "domain event emission failed; re-POST publish to retry",
-				"performance_id", p.ID, "err", err)
-			writeJSON(w, http.StatusInternalServerError,
-				Error{Error: "performance is published but the domain event was not emitted; retry publish"})
-			return
-		}
-		if err := s.lifecycle.MarkPerformanceEventEmitted(r.Context(), p.ID); err != nil {
-			// Ack'd but unmarked: the next publish retry may re-emit — that
-			// is the at-least-once contract, consumers de-duplicate on id.
-			s.log.ErrorContext(r.Context(), "event emitted but not marked", "performance_id", p.ID, "err", err)
-		}
+	if !s.emitOwed(w, r, p, store.OwedEvents{Publication: needsEmit}, map[emission.Event]string{
+		emission.Publication: "performance is published but the domain event was not emitted; retry publish",
+	}) {
+		return
 	}
 	writeJSON(w, http.StatusOK, performanceToAPI(p))
 }
@@ -69,34 +61,24 @@ func (s *Server) ArchivePerformance(w http.ResponseWriter, r *http.Request, perf
 		s.writeStoreError(w, r, err)
 		return
 	}
-	if publishNeedsEmit {
-		if err := s.pub.PerformancePublished(r.Context(), p); err != nil {
-			s.log.ErrorContext(r.Context(), "owed publication event emission failed", "performance_id", p.ID, "err", err)
-			writeJSON(w, http.StatusInternalServerError, Error{Error: "performance is archived but its publication event was not emitted; retry archive"})
-			return
-		}
-	}
-	if archiveNeedsEmit {
-		if err := s.pub.PerformanceArchived(r.Context(), p); err != nil {
-			s.log.ErrorContext(r.Context(), "archive event emission failed", "performance_id", p.ID, "err", err)
-			writeJSON(w, http.StatusInternalServerError, Error{Error: "performance is archived but the archive event was not emitted; retry archive"})
-			return
-		}
-	}
-	// Mark only after every owed event has been emitted. A failure between
-	// emissions therefore retries the already-emitted publication too; its
-	// deterministic id makes that safe at the stream.
-	if publishNeedsEmit {
-		if err := s.lifecycle.MarkPerformanceEventEmitted(r.Context(), p.ID); err != nil {
-			s.log.ErrorContext(r.Context(), "publication event emitted but not marked", "performance_id", p.ID, "err", err)
-		}
-	}
-	if archiveNeedsEmit {
-		if err := s.lifecycle.MarkPerformanceArchiveEmitted(r.Context(), p.ID); err != nil {
-			s.log.ErrorContext(r.Context(), "archive event emitted but not marked", "performance_id", p.ID, "err", err)
-		}
+	if !s.emitOwed(w, r, p, store.OwedEvents{Publication: publishNeedsEmit, Archive: archiveNeedsEmit}, map[emission.Event]string{
+		emission.Publication: "performance is archived but its publication event was not emitted; retry archive",
+		emission.Archive:     "performance is archived but the archive event was not emitted; retry archive",
+	}) {
+		return
 	}
 	writeJSON(w, http.StatusOK, performanceToAPI(p))
+}
+
+// emitOwed sends the events that p owes. When one was not sent, it answers 500 with the caller's text for that event and
+// returns false. The transition is committed in each case: a retry or the relay sends the event.
+func (s *Server) emitOwed(w http.ResponseWriter, r *http.Request, p store.Performance, owed store.OwedEvents, failed map[emission.Event]string) bool {
+	event, err := s.emitter.Performance(r.Context(), p, owed)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, Error{Error: failed[event]})
+		return false
+	}
+	return true
 }
 
 func (s *Server) PublishSeries(w http.ResponseWriter, r *http.Request, seriesId SeriesId) {
@@ -104,23 +86,9 @@ func (s *Server) PublishSeries(w http.ResponseWriter, r *http.Request, seriesId 
 	if !ok {
 		return
 	}
-	items, err := s.lifecycle.PublishSeries(r.Context(), organizerID, seriesId)
-	if err != nil {
-		s.writeSeriesTransitionError(w, r, err)
-		return
+	if performances, ok := s.transitionGroup(w, r, organizerID, seriesId, "series", s.lifecycle.PublishSeries, publishGroupFailures); ok {
+		writeJSON(w, http.StatusOK, SeriesLifecycleResult{SeriesId: seriesId, Performances: performances})
 	}
-	for _, item := range items {
-		if item.PublishNeedsEmit {
-			if err = s.pub.PerformancePublished(r.Context(), item.Performance); err != nil {
-				writeJSON(w, http.StatusInternalServerError, Error{Error: "series is published but a member event is still owed; retry publish"})
-				return
-			}
-			if markErr := s.lifecycle.MarkPerformanceEventEmitted(r.Context(), item.Performance.ID); markErr != nil {
-				s.log.ErrorContext(r.Context(), "series publication emitted but not marked", "performance_id", item.Performance.ID, "err", markErr)
-			}
-		}
-	}
-	s.writeSeriesResult(w, seriesId, items)
 }
 
 func (s *Server) ArchiveSeries(w http.ResponseWriter, r *http.Request, seriesId SeriesId) {
@@ -128,54 +96,9 @@ func (s *Server) ArchiveSeries(w http.ResponseWriter, r *http.Request, seriesId 
 	if !ok {
 		return
 	}
-	items, err := s.lifecycle.ArchiveSeries(r.Context(), organizerID, seriesId)
-	if err != nil {
-		s.writeSeriesTransitionError(w, r, err)
-		return
+	if performances, ok := s.transitionGroup(w, r, organizerID, seriesId, "series", s.lifecycle.ArchiveSeries, archiveGroupFailures); ok {
+		writeJSON(w, http.StatusOK, SeriesLifecycleResult{SeriesId: seriesId, Performances: performances})
 	}
-	for _, item := range items {
-		if item.PublishNeedsEmit {
-			if err = s.pub.PerformancePublished(r.Context(), item.Performance); err != nil {
-				writeJSON(w, http.StatusInternalServerError, Error{Error: "series is archived but a member publication event is still owed; retry archive"})
-				return
-			}
-			if markErr := s.lifecycle.MarkPerformanceEventEmitted(r.Context(), item.Performance.ID); markErr != nil {
-				s.log.ErrorContext(r.Context(), "series publication emitted but not marked", "performance_id", item.Performance.ID, "err", markErr)
-			}
-		}
-		if item.ArchiveNeedsEmit {
-			if err = s.pub.PerformanceArchived(r.Context(), item.Performance); err != nil {
-				writeJSON(w, http.StatusInternalServerError, Error{Error: "series is archived but a member archive event is still owed; retry archive"})
-				return
-			}
-			if markErr := s.lifecycle.MarkPerformanceArchiveEmitted(r.Context(), item.Performance.ID); markErr != nil {
-				s.log.ErrorContext(r.Context(), "series archive emitted but not marked", "performance_id", item.Performance.ID, "err", markErr)
-			}
-		}
-	}
-	s.writeSeriesResult(w, seriesId, items)
-}
-
-func (s *Server) writeSeriesResult(w http.ResponseWriter, id uuid.UUID, items []store.SeriesTransition) {
-	performances := make([]Performance, 0, len(items))
-	for _, item := range items {
-		performances = append(performances, performanceToAPI(item.Performance))
-	}
-	writeJSON(w, http.StatusOK, SeriesLifecycleResult{SeriesId: id, Performances: performances})
-}
-
-func (s *Server) writeSeriesTransitionError(w http.ResponseWriter, r *http.Request, err error) {
-	var conflict *store.SeriesTransitionConflict
-	if errors.As(err, &conflict) {
-		id := conflict.PerformanceID
-		writeJSON(w, http.StatusConflict, SeriesTransitionConflict{Error: "series transition blocked", Reason: conflict.Reason, BlockingPerformanceId: &id})
-		return
-	}
-	if errors.Is(err, store.ErrEmptySeries) {
-		writeJSON(w, http.StatusConflict, SeriesTransitionConflict{Error: "series transition blocked", Reason: "series has no members"})
-		return
-	}
-	s.writeStoreError(w, r, err)
 }
 
 func (s *Server) PublishFestival(w http.ResponseWriter, r *http.Request, festivalId FestivalId) {
@@ -183,23 +106,9 @@ func (s *Server) PublishFestival(w http.ResponseWriter, r *http.Request, festiva
 	if !ok {
 		return
 	}
-	items, err := s.lifecycle.PublishFestival(r.Context(), organizerID, festivalId)
-	if err != nil {
-		s.writeFestivalTransitionError(w, r, err)
-		return
+	if performances, ok := s.transitionGroup(w, r, organizerID, festivalId, "festival", s.lifecycle.PublishFestival, publishGroupFailures); ok {
+		writeJSON(w, http.StatusOK, FestivalLifecycleResult{FestivalId: festivalId, Performances: performances})
 	}
-	for _, item := range items {
-		if item.PublishNeedsEmit {
-			if err = s.pub.PerformancePublished(r.Context(), item.Performance); err != nil {
-				writeJSON(w, http.StatusInternalServerError, Error{Error: "festival is published but a member event is still owed; retry publish"})
-				return
-			}
-			if markErr := s.lifecycle.MarkPerformanceEventEmitted(r.Context(), item.Performance.ID); markErr != nil {
-				s.log.ErrorContext(r.Context(), "festival publication emitted but not marked", "performance_id", item.Performance.ID, "err", markErr)
-			}
-		}
-	}
-	s.writeFestivalResult(w, festivalId, items)
 }
 
 func (s *Server) ArchiveFestival(w http.ResponseWriter, r *http.Request, festivalId FestivalId) {
@@ -207,54 +116,49 @@ func (s *Server) ArchiveFestival(w http.ResponseWriter, r *http.Request, festiva
 	if !ok {
 		return
 	}
-	items, err := s.lifecycle.ArchiveFestival(r.Context(), organizerID, festivalId)
-	if err != nil {
-		s.writeFestivalTransitionError(w, r, err)
-		return
+	if performances, ok := s.transitionGroup(w, r, organizerID, festivalId, "festival", s.lifecycle.ArchiveFestival, archiveGroupFailures); ok {
+		writeJSON(w, http.StatusOK, FestivalLifecycleResult{FestivalId: festivalId, Performances: performances})
 	}
-	for _, item := range items {
-		if item.PublishNeedsEmit {
-			if err = s.pub.PerformancePublished(r.Context(), item.Performance); err != nil {
-				writeJSON(w, http.StatusInternalServerError, Error{Error: "festival is archived but a member publication event is still owed; retry archive"})
-				return
-			}
-			if markErr := s.lifecycle.MarkPerformanceEventEmitted(r.Context(), item.Performance.ID); markErr != nil {
-				s.log.ErrorContext(r.Context(), "festival publication emitted but not marked", "performance_id", item.Performance.ID, "err", markErr)
-			}
-		}
-		if item.ArchiveNeedsEmit {
-			if err = s.pub.PerformanceArchived(r.Context(), item.Performance); err != nil {
-				writeJSON(w, http.StatusInternalServerError, Error{Error: "festival is archived but a member archive event is still owed; retry archive"})
-				return
-			}
-			if markErr := s.lifecycle.MarkPerformanceArchiveEmitted(r.Context(), item.Performance.ID); markErr != nil {
-				s.log.ErrorContext(r.Context(), "festival archive emitted but not marked", "performance_id", item.Performance.ID, "err", markErr)
-			}
-		}
-	}
-	s.writeFestivalResult(w, festivalId, items)
 }
 
-func (s *Server) writeFestivalResult(w http.ResponseWriter, id uuid.UUID, items []store.SeriesTransition) {
+// The answers for a group whose member event was not sent. The kind of the group goes before each text.
+var (
+	publishGroupFailures = map[emission.Event]string{
+		emission.Publication: " is published but a member event is still owed; retry publish",
+	}
+	archiveGroupFailures = map[emission.Event]string{
+		emission.Publication: " is archived but a member publication event is still owed; retry archive",
+		emission.Archive:     " is archived but a member archive event is still owed; retry archive",
+	}
+)
+
+// transitionGroup moves every member of a series or a festival, and then sends the events that the members owe. It
+// answers each failure itself and returns false. Each handler reads the organizer itself: the contract test finds the
+// organizer-scoped handlers by that call.
+func (s *Server) transitionGroup(w http.ResponseWriter, r *http.Request, organizerID, id uuid.UUID, kind string,
+	transition func(ctx context.Context, organizerID, id uuid.UUID) ([]store.OwedPerformance, error), failed map[emission.Event]string) ([]Performance, bool) {
+	items, err := transition(r.Context(), organizerID, id)
+	var conflict *store.GroupTransitionConflict
+	switch {
+	case errors.As(err, &conflict):
+		writeJSON(w, http.StatusConflict, SeriesTransitionConflict{Error: kind + " transition blocked", Reason: conflict.Reason, BlockingPerformanceId: &conflict.PerformanceID})
+		return nil, false
+	case errors.Is(err, store.ErrEmptySeries), errors.Is(err, store.ErrEmptyFestival):
+		writeJSON(w, http.StatusConflict, SeriesTransitionConflict{Error: kind + " transition blocked", Reason: kind + " has no members"})
+		return nil, false
+	case err != nil:
+		s.writeStoreError(w, r, err)
+		return nil, false
+	}
 	performances := make([]Performance, 0, len(items))
 	for _, item := range items {
+		if event, err := s.emitter.Performance(r.Context(), item.Performance, item.Owed); err != nil {
+			writeJSON(w, http.StatusInternalServerError, Error{Error: kind + failed[event]})
+			return nil, false
+		}
 		performances = append(performances, performanceToAPI(item.Performance))
 	}
-	writeJSON(w, http.StatusOK, FestivalLifecycleResult{FestivalId: id, Performances: performances})
-}
-
-func (s *Server) writeFestivalTransitionError(w http.ResponseWriter, r *http.Request, err error) {
-	var conflict *store.FestivalTransitionConflict
-	if errors.As(err, &conflict) {
-		id := conflict.PerformanceID
-		writeJSON(w, http.StatusConflict, SeriesTransitionConflict{Error: "festival transition blocked", Reason: conflict.Reason, BlockingPerformanceId: &id})
-		return
-	}
-	if errors.Is(err, store.ErrEmptyFestival) {
-		writeJSON(w, http.StatusConflict, SeriesTransitionConflict{Error: "festival transition blocked", Reason: "festival has no members"})
-		return
-	}
-	s.writeStoreError(w, r, err)
+	return performances, true
 }
 
 // CloseSlot sets the orthogonal closure attribute to closed and emits the
@@ -278,7 +182,7 @@ func (s *Server) CloseSlot(w http.ResponseWriter, r *http.Request, performanceId
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.emitClosure(w, r, p, publishNeedsEmit, closureNeedsEmit, s.pub.SlotClosed, "close")
+	s.emitClosure(w, r, p, publishNeedsEmit, closureNeedsEmit, "close")
 }
 
 // ReopenSlot mirrors CloseSlot for the reverse transition.
@@ -292,40 +196,17 @@ func (s *Server) ReopenSlot(w http.ResponseWriter, r *http.Request, performanceI
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.emitClosure(w, r, p, publishNeedsEmit, closureNeedsEmit, s.pub.SlotReopened, "reopen")
+	s.emitClosure(w, r, p, publishNeedsEmit, closureNeedsEmit, "reopen")
 }
 
-// emitClosure emits any owed publication first, then the closure event, marking
-// each only after it is emitted — the publication-before-closure ordering and
-// at-least-once discipline that ArchivePerformance already uses. A failure
-// between emissions retries the already-emitted publication too; its
-// deterministic id makes that safe at the stream.
-func (s *Server) emitClosure(w http.ResponseWriter, r *http.Request, p store.Performance,
-	publishNeedsEmit, closureNeedsEmit bool, emitClosureEvent func(context.Context, store.Performance) error, verb string) {
-	if publishNeedsEmit {
-		if err := s.pub.PerformancePublished(r.Context(), p); err != nil {
-			s.log.ErrorContext(r.Context(), "owed publication event emission failed", "performance_id", p.ID, "err", err)
-			writeJSON(w, http.StatusInternalServerError,
-				Error{Error: "slot state changed but its publication event was not emitted; retry " + verb})
-			return
-		}
-		if err := s.lifecycle.MarkPerformanceEventEmitted(r.Context(), p.ID); err != nil {
-			s.log.ErrorContext(r.Context(), "publication event emitted but not marked", "performance_id", p.ID, "err", err)
-		}
+// emitClosure sends any owed publication first and then the closure event, so a closure never overtakes the publication.
+func (s *Server) emitClosure(w http.ResponseWriter, r *http.Request, p store.Performance, publishNeedsEmit, closureNeedsEmit bool, verb string) {
+	if s.emitOwed(w, r, p, store.OwedEvents{Publication: publishNeedsEmit, Closure: closureNeedsEmit}, map[emission.Event]string{
+		emission.Publication: "slot state changed but its publication event was not emitted; retry " + verb,
+		emission.Closure:     "slot state changed but the closure event was not emitted; retry " + verb,
+	}) {
+		writeJSON(w, http.StatusOK, performanceToAPI(p))
 	}
-	if closureNeedsEmit {
-		if err := emitClosureEvent(r.Context(), p); err != nil {
-			s.log.ErrorContext(r.Context(), "closure event emission failed; retry to re-emit",
-				"performance_id", p.ID, "verb", verb, "err", err)
-			writeJSON(w, http.StatusInternalServerError,
-				Error{Error: "slot state changed but the closure event was not emitted; retry " + verb})
-			return
-		}
-		if err := s.lifecycle.MarkClosureEmitted(r.Context(), p.ID, p.Closure.Version); err != nil {
-			s.log.ErrorContext(r.Context(), "closure event emitted but not marked", "performance_id", p.ID, "err", err)
-		}
-	}
-	writeJSON(w, http.StatusOK, performanceToAPI(p))
 }
 
 func (s *Server) CreateTicketType(w http.ResponseWriter, r *http.Request, params CreateTicketTypeParams) {

@@ -102,6 +102,7 @@ var publicReadEffect = map[string]PublicReadScope{
 // completeness check below can tell "this is a read" from "nobody classified
 // this write yet" — the distinction the whole guard exists to force.
 var readOnlyStoreMethods = map[string]bool{
+	"ListOwedPerformances": true, "ListOwedSeatMaps": true,
 	"ListVenues": true, "ListVenueSeatMaps": true, "ListSeatMapVersions": true,
 	"ListSeatMapPins": true, "GetSeatMapGeometry": true, "GetTicketType": true,
 	"ResolveTicketTypePrice": true, "ResolveTicketTypeFees": true,

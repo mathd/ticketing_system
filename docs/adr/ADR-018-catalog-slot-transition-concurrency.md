@@ -59,6 +59,9 @@ We adopt Option 3. Two rules, scoped narrowly:
    owed-marker pattern — never publish while holding the transaction). This is ADR-015 §4/§6
    applied to the direct per-slot path.
 
+   When nobody retries, the relay of [ADR-009](./ADR-009-contract-first-apis.md) (amendment of 2026-12-29) sends the
+   owed event.
+
    A purely **monotonic** one-way transition whose event id cannot be invalidated by a racing
    transition (draft→published) stays correct under the plain conditional `UPDATE`, and stays
    lock-free. Reference impls: `ArchivePerformance` (locked) and `PublishPerformance`

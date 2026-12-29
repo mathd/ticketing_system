@@ -4,6 +4,20 @@ Local Compose procedures. Run commands from the repository root. Configuration c
 [configuration](../configuration.md); safety and approval rules remain in [AGENTS.md](../../AGENTS.md).
 Load only the section needed for the operation. Historical examples retain their ticket IDs.
 
+## A published performance without inventory
+
+Catalog commits a publication first and then sends its event. When the send fails, the publish request answers 500 and the
+row still owes the event. A relay in Catalog sends each owed event within about 30 seconds after NATS accepts messages
+again ([ADR-009](../adr/ADR-009-contract-first-apis.md), amendment of 2026-12-29). Nobody has to publish again, but it does no harm.
+
+| Catalog log | Meaning |
+|---|---|
+| WARN `sent domain events that a handler left owed` | The relay sent events. `rows` is the number of performances and seat maps. |
+| ERROR `domain event not sent; it is still owed` | NATS did not accept the event, or the row cannot become an event. `event`, `performance_id` and `err` name it. It repeats every 15 seconds. |
+| ERROR `list owed domain events` | The relay cannot read the Catalog database. |
+
+For a repeated `not sent` error on every row, check [NATS](nats.md). For one row only, read `err`: the row is corrupt.
+
 ## Access failed-event recovery
 
 The [Access consumer](../../services/access/internal/consumer/consumer.go) handles

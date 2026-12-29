@@ -61,21 +61,13 @@ func (p *Postgres) PublishSeatMap(ctx context.Context, organizerID, id uuid.UUID
 		   AND EXISTS (SELECT 1 FROM seat_map_seats s WHERE s.seat_map_id = seat_maps.id)`, id, organizerID); err != nil {
 		return SeatMap{}, false, fmt.Errorf("publish seat map: %w", err)
 	}
-	var m SeatMap
-	var publishedAt sql.NullTime
-	var emittedAt sql.NullTime
-	err := p.db.QueryRowContext(ctx,
-		`SELECT id, organizer_id, venue_id, name, version, status, published_at, event_emitted_at, created_at, orphan_prevention_enabled
-		 FROM seat_maps WHERE id = $1 AND organizer_id = $2`, id, organizerID).
-		Scan(&m.ID, &m.OrganizerID, &m.VenueID, &m.Name, &m.Version, &m.Status, &publishedAt, &emittedAt, &m.CreatedAt, &m.OrphanPreventionEnabled)
+	m, owed, err := scanSeatMapEvent(p.db.QueryRowContext(ctx,
+		`SELECT `+seatMapEventColumns+` FROM seat_maps WHERE id = $1 AND organizer_id = $2`, id, organizerID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return SeatMap{}, false, fmt.Errorf("seat map: %w", ErrNotFound)
 	}
 	if err != nil {
 		return SeatMap{}, false, fmt.Errorf("read seat map: %w", err)
-	}
-	if publishedAt.Valid {
-		m.PublishedAt = &publishedAt.Time
 	}
 	if m.Status != "published" {
 		// A draft that did not flip was refused for having no seats (TKT-318). Any
@@ -85,6 +77,22 @@ func (p *Postgres) PublishSeatMap(ctx context.Context, organizerID, id uuid.UUID
 			return SeatMap{}, false, ErrSeatMapSeatless
 		}
 		return SeatMap{}, false, ErrIllegalTransition
+	}
+	return m, owed, nil
+}
+
+// seatMapEventColumns is the projection that scanSeatMapEvent reads: a version without its geometry.
+const seatMapEventColumns = `id, organizer_id, venue_id, name, version, status, published_at, event_emitted_at, created_at, orphan_prevention_enabled`
+
+// scanSeatMapEvent also says whether the row still owes its publication event.
+func scanSeatMapEvent(s rowScanner) (SeatMap, bool, error) {
+	var m SeatMap
+	var publishedAt, emittedAt sql.NullTime
+	if err := s.Scan(&m.ID, &m.OrganizerID, &m.VenueID, &m.Name, &m.Version, &m.Status, &publishedAt, &emittedAt, &m.CreatedAt, &m.OrphanPreventionEnabled); err != nil {
+		return SeatMap{}, false, err
+	}
+	if publishedAt.Valid {
+		m.PublishedAt = &publishedAt.Time
 	}
 	return m, !emittedAt.Valid, nil
 }

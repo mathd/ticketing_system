@@ -63,8 +63,24 @@ We adopt **contract-first APIs**:
     - Two pinned generators join the toolchain; contributors must run `make generate` after
       spec changes (the gate tells them when they forget).
     - Publish-after-commit without an outbox means a crash between DB commit and JetStream ack
-      can lose an emission — **recorded deferral**, owned by US-004's reliability/journal work
-      (ADR-007 anticipated per-service outboxes "in later stories").
+      can lose an emission. This was a recorded deferral. **Closed on 2026-12-29**, see the amendment.
+
+## Amendment, 2026-12-29: the relay sends an event that stayed owed
+
+Catalog committed a publication and then sent its event with the context of the request. After a crash or a
+disconnected caller, the performance was public without an inventory pool until somebody published it again. The row
+already recorded the debt (`event_emitted_at`, `archive_emitted_at`, `closure_emitted_version`), but nothing read it.
+
+- A relay in the Catalog process (`services/catalog/internal/emission`) reads those markers at start and every 15
+  seconds, and it sends each event that is owed for more than 15 seconds. It covers performances and seat-map versions.
+- The handler still sends the event at once, and it still answers 500 when that fails. The handlers and the relay use
+  one emitter, so both send publication, then closure, then archive, and mark each event after the ack.
+- Delivery stays at least once. The event ids are deterministic, and Inventory stores the ids that it consumed. A second
+  sender is thus harmless, and several Catalog instances need no lock.
+- The payload is the row at the time of the send, as for a retried publish. A capacity that changed in between is the
+  capacity of the new pool.
+- We did not add an outbox table with frozen payloads, as Commerce has (ADR-016 §6). The markers and the deterministic
+  ids give the same delivery without a migration. A new kind of Catalog event needs its marker and its case in the relay.
 
 ## References
 
