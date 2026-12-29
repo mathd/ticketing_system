@@ -110,6 +110,8 @@ suppress. An entry with no finding would also hide a later change to the advisor
   (`web/backoffice/Dockerfile`); neither file imports the package.
   On 2026-12-21 (TKT-690) we executed this search again with Astro 7.5.2, on the host `dist` trees and
   on the files under `/app` of the two built images. It found nothing.
+  On 2026-12-29 we executed it with Astro 7.5.3 on the host `dist` trees only. It found nothing.
+  Astro 7.5.3 still imports the package only in `astro/dist/assets/build/remote.js`.
 - **The guard.** `make check-astro-image-premise` runs `scripts/check-astro-image-premise.mjs` in
   `make check`. The guard evaluates each app config two times: with `NODE_ENV` unset, and with
   `NODE_ENV=production`. `astro build` sets `NODE_ENV=production` before it loads the config, but
@@ -124,7 +126,8 @@ suppress. An entry with no finding would also hide a later change to the advisor
   pipeline, imports `http-cache-semantics`, or imports a module under `astro/dist/`. The last rule
   exists because the loader does not check the initial URL. The guard does not run the hooks of the
   allowed integration and adapter. We read the hooks of `@astrojs/react` 7.1.11 and `@astrojs/node`
-  11.2.1. They add no remote image domains or patterns. We did not execute them. The guard does not
+  11.2.1. They add no remote image domains or patterns. We did not execute them. The hook file of
+  `@astrojs/node` 11.2.2 is identical to that of 11.2.1. The guard does not
   read dependency code. The guard detects honest drift: a change that starts to use Astro image
   optimization without knowledge of this risk. It does not stop a writer who changes the config or
   the imports to evade it. That writer can also remove the guard. The script lists its other limits.

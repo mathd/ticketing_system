@@ -56,18 +56,12 @@ existing volumes, an ADR-007 amendment, and a new check of the PostgreSQL ADR cl
   is held at v0.72.0: v0.73.0 adds `url.query` to server spans and does not redact `token`, so a
   storefront span for `/<locale>/account/reset-password?token=...` would export the raw
   password-reset token (TKT-682 finding R1, follow-up TKT-686).
-- **Versions held behind the latest release (TKT-690, 2026-12-21).** Each version below was selected
-  for S-12. A newer release existed on that date.
-    - `astro` 7.5.2 and `@astrojs/node` 11.2.1, not 7.5.3 and 11.2.2. The newer releases were about
-      two hours old when the update was planned. They change client CSS chunking, the middleware CSP
-      and the server bundles. Astro 7.5.2 passed `check` on #644 and the adapter 11.2.1 on #643, each
-      without the other. The two versions together passed `check` on #670.
-    - `oxlint` 1.98.0, not 1.99.0. 1.99.0 is a new minor release, and the ticket allows only a newer
-      patch. 1.98.0 needs seven line suppressions in `web/scanner/src/App.tsx`, each with its reason.
-      TKT-693 removes them.
-- **Hold: `vite` 8.4.4 in the scanner, not 8.4.5 or 8.4.6 (TKT-718, 2026-12-25).** The Astro apps
-  resolve vite 8.4.4, so the scanner stays on it and the repository has one vite version. 8.4.6
-  also needs rolldown `~1.6.0`, a new minor release of 2026-12-23.
+- **Holds of `astro`, `@astrojs/node`, `oxlint` and `vite` ended (2026-12-29).** The holds were for new
+  releases (TKT-690, TKT-718). The versions are now `astro` 7.5.3, `@astrojs/node` 11.2.2, `oxlint`
+  1.99.0, `vite` 8.4.6 and `@vitejs/plugin-react` 6.4.0. All the web apps resolve `vite` 8.4.6, so
+  the repository keeps one vite version. After an update of `vite` or `astro`, run `pnpm dedupe` and
+  read the lockfile diff: a scanner-only update leaves the Astro apps on the old version. `oxlint`
+  1.100.0 existed on that date, and we did not review it.
 - **kin-openapi v0.154.0 accepts lowercase `t` and `z` in `date-time` (TKT-682).** The `date-time`
   format check follows RFC 3339 §5.6, so the contract validator now accepts `2026-01-02t03:04:05z`.
   The request bodies with `date-time` fields (catalog `POST /performances`, inventory
