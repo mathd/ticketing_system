@@ -299,3 +299,122 @@ func TestStaffAvailabilityReportsThePoolKind(t *testing.T) {
 		t.Fatalf("seated pool reported inventory_kind %q, want %q", seated.InventoryKind, "seated")
 	}
 }
+
+// ADR-023. Commerce reads the price from the catalog at each attempt. A retry after a price change is thus the same staff
+// request: it finds the hold that the first attempt made, at the first price. Each other field still decides.
+func TestStaffSaleReplayAfterAPriceChangeKeepsTheFirstHold(t *testing.T) {
+	type sale func(org, source, ticketType, slot uuid.UUID, qty int32, unitAmount int64, currency, key string) (ConvertResult, bool, error)
+	for _, family := range []struct {
+		name  string
+		setup func(t *testing.T, ctx context.Context, st *Postgres, db *sql.DB, org, slot uuid.UUID, key string) uuid.UUID
+		sale  func(ctx context.Context, st *Postgres) sale
+	}{
+		{"convert", func(t *testing.T, ctx context.Context, st *Postgres, _ *sql.DB, org, slot uuid.UUID, key string) uuid.UUID {
+			op, _, err := st.PlaceOperationalHold(ctx, org, slot, 10, "house", "house", "staff:amy", "contract", key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return op.ID
+		}, func(ctx context.Context, st *Postgres) sale {
+			return func(org, source, ticketType, slot uuid.UUID, qty int32, unitAmount int64, currency, key string) (ConvertResult, bool, error) {
+				return st.ConvertOperational(ctx, org, source, ticketType, slot, qty, unitAmount, currency, "staff:amy", "sale", key)
+			}
+		}},
+		{"draw-down", func(t *testing.T, ctx context.Context, st *Postgres, db *sql.DB, org, slot uuid.UUID, key string) uuid.UUID {
+			res, _, err := st.PlaceGroupReservation(ctx, org, slot, 10, "Acme Travel", dbClockOffset(t, db, "30 days"), "", "staff:amy", "contract", key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return res.ID
+		}, func(ctx context.Context, st *Postgres) sale {
+			return func(org, source, ticketType, slot uuid.UUID, qty int32, unitAmount int64, currency, key string) (ConvertResult, bool, error) {
+				return st.DrawDownGroupReservation(ctx, org, source, ticketType, slot, qty, unitAmount, currency, "staff:amy", "sale", key)
+			}
+		}},
+	} {
+		t.Run(family.name, func(t *testing.T) {
+			ctx, st, db := storeForTest(t, 10*time.Minute)
+			org, slot := provisioned(t, ctx, st, 30)
+			source, other := family.setup(t, ctx, st, db, org, slot, "k-source"), family.setup(t, ctx, st, db, org, slot, "k-other")
+			sell, tt := family.sale(ctx, st), uuid.New()
+
+			// A comped sale has a price too: zero.
+			for key, first := range map[string]int64{"k-paid": 2500, "k-comped": 0} {
+				sold, replay, err := sell(org, source, tt, slot, 2, first, "EUR", key)
+				if err != nil || replay {
+					t.Fatalf("%s: %v replay=%v", key, err, replay)
+				}
+				for _, now := range []int64{first, 3000, 0} {
+					again, replay, err := sell(org, source, tt, slot, 2, now, "EUR", key)
+					if err != nil || !replay {
+						t.Fatalf("%s retried at %d: %v replay=%v, want the first hold", key, now, err, replay)
+					}
+					if again.Child.ID != sold.Child.ID || again.Child.UnitAmount != first || again.Child.Currency != "EUR" ||
+						again.SourceID != source || again.SourceRemaining != sold.SourceRemaining || again.SourceStatus != "held" {
+						t.Fatalf("%s retried at %d = %+v, want hold %s at %d", key, now, again, sold.Child.ID, first)
+					}
+				}
+			}
+
+			// Another request under the same key is still a key reuse, with the old price and with a new one.
+			for name, change := range map[string]struct {
+				source, ticketType, slot uuid.UUID
+				qty                      int32
+			}{
+				"quantity":    {source, tt, slot, 3},
+				"ticket type": {source, uuid.New(), slot, 2},
+				"slot":        {source, tt, uuid.New(), 2},
+				"source":      {other, tt, slot, 2},
+			} {
+				for _, amount := range []int64{2500, 3000} {
+					if _, _, err := sell(org, change.source, change.ticketType, change.slot, change.qty, amount, "EUR", "k-paid"); !errors.Is(err, ErrIdempotency) {
+						t.Errorf("another %s at %d = %v, want ErrIdempotency", name, amount, err)
+					}
+				}
+			}
+			// A key of another staff operation has no such hold, so nothing makes it match.
+			if _, _, err := sell(org, source, tt, slot, 2, 2500, "EUR", "k-source"); !errors.Is(err, ErrIdempotency) {
+				t.Errorf("the key of the placement = %v, want ErrIdempotency", err)
+			}
+			// Another organizer can use the same key. Its sale and its retry never see this organizer's hold.
+			otherOrg, otherSlot := provisioned(t, ctx, st, 30)
+			otherSource := family.setup(t, ctx, st, db, otherOrg, otherSlot, "k-source")
+			for _, wantReplay := range []bool{false, true} {
+				sold, replay, err := sell(otherOrg, otherSource, tt, otherSlot, 2, 4000, "EUR", "k-paid")
+				if err != nil || replay != wantReplay || sold.Child.OrganizerID != otherOrg || sold.Child.UnitAmount != 4000 {
+					t.Fatalf("other organizer = %+v replay=%v err=%v, want its own sale at 4000, replay=%v", sold, replay, err, wantReplay)
+				}
+			}
+			// Two sales of 2 units, and no more.
+			staff, err := st.StaffAvailability(ctx, org, slot)
+			if err != nil || staff.BuyerHeld != 4 || staff.OperationalHeld+staff.ReservationHeld != 16 {
+				t.Fatalf("availability = %+v err=%v, want 4 sold and 16 still held", staff, err)
+			}
+		})
+	}
+}
+
+// The key of one family must not find the hold of the other family.
+func TestStaffSaleReplayDoesNotCrossFamilies(t *testing.T) {
+	ctx, st, db := storeForTest(t, 10*time.Minute)
+	org, slot := provisioned(t, ctx, st, 20)
+	tt := uuid.New()
+	op, _, err := st.PlaceOperationalHold(ctx, org, slot, 5, "house", "house", "staff:amy", "contract", "k-op")
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, _, err := st.PlaceGroupReservation(ctx, org, slot, 5, "Acme Travel", dbClockOffset(t, db, "30 days"), "", "staff:amy", "contract", "k-group")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = st.ConvertOperational(ctx, org, op.ID, tt, slot, 2, 2500, "EUR", "staff:amy", "sale", "k-convert"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = st.DrawDownGroupReservation(ctx, org, group.ID, tt, slot, 2, 2500, "EUR", "staff:amy", "sale", "k-convert"); !errors.Is(err, ErrIdempotency) {
+		t.Fatalf("draw-down with the key of a conversion = %v, want ErrIdempotency", err)
+	}
+	// Even for the same source id, the operation is part of the request.
+	if _, _, err = st.DrawDownGroupReservation(ctx, org, op.ID, tt, slot, 2, 2500, "EUR", "staff:amy", "sale", "k-convert"); !errors.Is(err, ErrIdempotency) {
+		t.Fatalf("draw-down of the converted source = %v, want ErrIdempotency", err)
+	}
+}

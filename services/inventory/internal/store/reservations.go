@@ -223,7 +223,9 @@ func (p *Postgres) DrawDownGroupReservation(ctx context.Context, org, id, ticket
 	if qty <= 0 {
 		return ConvertResult{}, false, fmt.Errorf("quantity must be positive")
 	}
-	fp := groupDrawFingerprint(org, id, ticketType, expectedSlot, qty, unitAmount, currency)
+	fingerprint := func(unitAmount int64, currency string) string {
+		return groupDrawFingerprint(org, id, ticketType, expectedSlot, qty, unitAmount, currency)
+	}
 	pool, err := p.poolOf(ctx, org, id)
 	if err != nil {
 		return ConvertResult{}, false, err
@@ -238,18 +240,11 @@ func (p *Postgres) DrawDownGroupReservation(ctx context.Context, org, id, ticket
 	if _, err = tx.ExecContext(ctx, `SELECT 1 /* grp-draw pool lock */ FROM inventory_pools WHERE slot_id=$1 FOR UPDATE`, pool); err != nil {
 		return ConvertResult{}, false, err
 	}
-	prior, found, err := registryLookup(ctx, tx, org, key, fp)
+	res, fp, found, err := convertReplay(ctx, tx, org, id, key, unitAmount, currency, fingerprint)
 	if err != nil {
 		return ConvertResult{}, false, err
 	}
-	if found && prior.relatedID != nil {
-		var child Claim
-		err = tx.QueryRowContext(ctx, `SELECT id,organizer_id,pool_id,quantity,status,expires_at,clock_timestamp(),now(),ticket_type_id,unit_amount,currency FROM claims WHERE id=$1`, *prior.relatedID).
-			Scan(&child.ID, &child.OrganizerID, &child.PoolID, &child.Quantity, &child.Status, &child.ExpiresAt, &child.ServerTime, &child.snapshotTime, &child.TicketTypeID, &child.UnitAmount, &child.Currency)
-		if err != nil {
-			return ConvertResult{}, false, err
-		}
-		res := ConvertResult{Child: child, SourceID: id, SourceRemaining: prior.quantityAfter, SourceStatus: prior.statusAfter}
+	if found {
 		return res, true, p.commitAvailability(tx, pool)
 	}
 	var c Claim
@@ -354,7 +349,7 @@ func (p *Postgres) DrawDownGroupReservation(ctx context.Context, org, id, ticket
 	if err = appendHistory(ctx, tx, org, id, &child.ID, "draw_down", actor, reason, qty, remaining, status, &key, &fp); err != nil {
 		return ConvertResult{}, false, err
 	}
-	res := ConvertResult{Child: child, SourceID: id, SourceRemaining: remaining, SourceStatus: status}
+	res = ConvertResult{Child: child, SourceID: id, SourceRemaining: remaining, SourceStatus: status}
 	return res, false, p.commitAvailability(tx, pool)
 }
 

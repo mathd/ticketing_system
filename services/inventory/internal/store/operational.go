@@ -318,6 +318,32 @@ func (p *Postgres) ReleaseOperational(ctx context.Context, org, id uuid.UUID, qt
 	return h, false, p.commitAvailability(tx, pool)
 }
 
+// convertReplay finds the outcome of a conversion or a draw-down whose key is already registered, inside the caller's
+// pool-locked transaction. It also returns the fingerprint to store when there is no such outcome.
+//
+// The price is not part of what staff asked for: Commerce reads it from the catalog at each attempt. A registered key
+// is thus compared at the price of the hold that it made, and it answers with that hold. Otherwise a catalog price that
+// changes between a crash and its retry makes the retry a key reuse, and the converted units go to the public pool when
+// their hold expires (ADR-023). Each other field still has to match. The stored bytes do not change.
+func convertReplay(ctx context.Context, tx *sql.Tx, org, source uuid.UUID, key string, unitAmount int64, currency string, fingerprint func(int64, string) string) (ConvertResult, string, bool, error) {
+	var child Claim
+	err := tx.QueryRowContext(ctx, `SELECT c.id,c.organizer_id,c.pool_id,c.quantity,c.status,c.expires_at,clock_timestamp(),now(),COALESCE(c.ticket_type_id,'00000000-0000-0000-0000-000000000000'::uuid),COALESCE(c.unit_amount,0),COALESCE(c.currency,'')
+		FROM claim_history h JOIN claims c ON c.id=h.related_claim_id WHERE h.organizer_id=$1 AND h.idempotency_key=$2`, org, key).
+		Scan(&child.ID, &child.OrganizerID, &child.PoolID, &child.Quantity, &child.Status, &child.ExpiresAt, &child.ServerTime, &child.snapshotTime, &child.TicketTypeID, &child.UnitAmount, &child.Currency)
+	switch {
+	case err == nil:
+		unitAmount, currency = child.UnitAmount, child.Currency
+	case !errors.Is(err, sql.ErrNoRows):
+		return ConvertResult{}, "", false, err
+	}
+	fp := fingerprint(unitAmount, currency)
+	prior, found, err := registryLookup(ctx, tx, org, key, fp)
+	if err != nil || !found {
+		return ConvertResult{}, fp, false, err
+	}
+	return ConvertResult{Child: child, SourceID: source, SourceRemaining: prior.quantityAfter, SourceStatus: prior.statusAfter}, fp, true, nil
+}
+
 // ConvertOperational atomically carves qty out of an operational hold into a normal buyer
 // hold (TTL, ticket type, price) under the pool lock. The swap is quantity-neutral —
 // child + remainder reserve exactly what the source reserved — so converted capacity is
@@ -333,7 +359,9 @@ func (p *Postgres) ConvertOperational(ctx context.Context, org, id, ticketType, 
 	if qty <= 0 {
 		return ConvertResult{}, false, fmt.Errorf("quantity must be positive")
 	}
-	fp := opConvertFingerprint(org, id, ticketType, expectedSlot, qty, unitAmount, currency)
+	fingerprint := func(unitAmount int64, currency string) string {
+		return opConvertFingerprint(org, id, ticketType, expectedSlot, qty, unitAmount, currency)
+	}
 	pool, err := p.poolOf(ctx, org, id)
 	if err != nil {
 		return ConvertResult{}, false, err
@@ -346,18 +374,11 @@ func (p *Postgres) ConvertOperational(ctx context.Context, org, id, ticketType, 
 	if _, err = tx.ExecContext(ctx, `SELECT 1 FROM inventory_pools WHERE slot_id=$1 FOR UPDATE`, pool); err != nil {
 		return ConvertResult{}, false, err
 	}
-	prior, found, err := registryLookup(ctx, tx, org, key, fp)
+	res, fp, found, err := convertReplay(ctx, tx, org, id, key, unitAmount, currency, fingerprint)
 	if err != nil {
 		return ConvertResult{}, false, err
 	}
-	if found && prior.relatedID != nil {
-		var child Claim
-		err = tx.QueryRowContext(ctx, `SELECT id,organizer_id,pool_id,quantity,status,expires_at,clock_timestamp(),now(),ticket_type_id,unit_amount,currency FROM claims WHERE id=$1`, *prior.relatedID).
-			Scan(&child.ID, &child.OrganizerID, &child.PoolID, &child.Quantity, &child.Status, &child.ExpiresAt, &child.ServerTime, &child.snapshotTime, &child.TicketTypeID, &child.UnitAmount, &child.Currency)
-		if err != nil {
-			return ConvertResult{}, false, err
-		}
-		res := ConvertResult{Child: child, SourceID: id, SourceRemaining: prior.quantityAfter, SourceStatus: prior.statusAfter}
+	if found {
 		return res, true, p.commitAvailability(tx, pool)
 	}
 	c, err := lockOperational(ctx, tx, org, id)
@@ -399,7 +420,7 @@ func (p *Postgres) ConvertOperational(ctx context.Context, org, id, ticketType, 
 	if err = appendHistory(ctx, tx, org, id, &child.ID, "convert", actor, reason, qty, remaining, status, &key, &fp); err != nil {
 		return ConvertResult{}, false, err
 	}
-	res := ConvertResult{Child: child, SourceID: id, SourceRemaining: remaining, SourceStatus: status}
+	res = ConvertResult{Child: child, SourceID: id, SourceRemaining: remaining, SourceStatus: status}
 	return res, false, p.commitAvailability(tx, pool)
 }
 

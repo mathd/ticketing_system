@@ -2302,6 +2302,8 @@ func (s *Server) staffSale(w http.ResponseWriter, r *http.Request, invPrefix, in
 			ID         uuid.UUID `json:"hold_id"`
 			SlotID     uuid.UUID `json:"slot_id"`
 			Status     string    `json:"status"`
+			UnitAmount int64     `json:"unit_amount"`
+			Currency   string    `json:"currency"`
 			ExpiresAt  time.Time `json:"expires_at"`
 			ServerTime time.Time `json:"server_time"`
 		} `json:"hold"`
@@ -2338,7 +2340,15 @@ func (s *Server) staffSale(w http.ResponseWriter, r *http.Request, invPrefix, in
 			return
 		}
 	}
-	total := o.Price.Amount * int64(in.Quantity)
+	// The sale is at the price of the hold, not at the price that the catalog gave this attempt: a replay finds the hold
+	// of the first attempt, and the catalog price can have changed since (ADR-023). Inventory omits a zero amount, so a
+	// missing currency is what shows a hold without a price.
+	unit, currency := conv.Hold.UnitAmount, conv.Hold.Currency
+	if currency != "EUR" || unit < 0 || unit > math.MaxInt64/int64(in.Quantity) {
+		write(w, 502, map[string]string{"error": "invalid inventory response"})
+		return
+	}
+	total := unit * int64(in.Quantity)
 	// Namespaced so a staff key can never collide with a public reserve key — and the
 	// two staff families can never collide with each other.
 	id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(ns+in.OrganizerID.String()+":"+key))
@@ -2347,7 +2357,7 @@ func (s *Server) staffSale(w http.ResponseWriter, r *http.Request, invPrefix, in
 	// keep writing a NULL fee snapshot for the same reason they write a NULL
 	// price snapshot), so the two numbers are equal by construction here.
 	_, err = s.db.ExecContext(r.Context(), `INSERT INTO reservations(id,organizer_id,hold_id,slot_id,ticket_type_id,buyer_id,quantity,unit_amount,total_amount,face_value_amount,currency,status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,'held') ON CONFLICT(id) DO NOTHING`,
-		id, in.OrganizerID, conv.Hold.ID, o.PerformanceID, in.TicketTypeID, buyer, in.Quantity, o.Price.Amount, total, o.Price.Currency)
+		id, in.OrganizerID, conv.Hold.ID, o.PerformanceID, in.TicketTypeID, buyer, in.Quantity, unit, total, currency)
 	if err != nil {
 		write(w, 500, map[string]string{"error": "persist reservation"})
 		return
@@ -2356,7 +2366,7 @@ func (s *Server) staffSale(w http.ResponseWriter, r *http.Request, invPrefix, in
 	if code == 200 {
 		status = 200
 	}
-	write(w, status, map[string]any{"reservation_id": id, "hold_id": conv.Hold.ID, "buyer_id": buyer, "amount": total, "currency": o.Price.Currency, "expires_at": conv.Hold.ExpiresAt, "server_time": conv.Hold.ServerTime, "source_remaining": conv.SourceRemaining})
+	write(w, status, map[string]any{"reservation_id": id, "hold_id": conv.Hold.ID, "buyer_id": buyer, "amount": total, "currency": currency, "expires_at": conv.Hold.ExpiresAt, "server_time": conv.Hold.ServerTime, "source_remaining": conv.SourceRemaining})
 }
 
 func (s *Server) deliveryEmail(w http.ResponseWriter, r *http.Request) {

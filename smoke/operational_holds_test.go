@@ -309,3 +309,48 @@ func TestConvertedHoldCompletesPublicCheckout(t *testing.T) {
 		t.Fatalf("history = %+v, want place then convert by staff:smoke", entries)
 	}
 }
+
+// TestStaffSaleRetryAfterAPriceChangeCompletesAtTheFirstPrice is the crash of ADR-023 with a price change in between:
+// Inventory committed the conversion at 2000, Commerce stored nothing, and the catalog now says 2500. The retry through
+// Commerce finds the same hold, and the buyer pays the price of that hold.
+func TestStaffSaleRetryAfterAPriceChangeCompletesAtTheFirstPrice(t *testing.T) {
+	slot, tt := publishedSlot(t, "Operational Reprice Hall", 5)
+	code, body := internalJSON(t, http.MethodPost, inventoryURL+"/internal/operational-holds", "op-place-rp-"+slot,
+		map[string]any{"organizer_id": organizerID, "slot_id": slot, "quantity": 5, "purpose": "house", "label": "house", "actor": "staff:smoke", "reason": "contract"})
+	if code != 201 {
+		t.Fatalf("place operational hold: %d %s", code, body)
+	}
+	var op struct {
+		ID string `json:"hold_id"`
+	}
+	if err := json.Unmarshal(body, &op); err != nil {
+		t.Fatal(err)
+	}
+	key := "op-convert-rp-" + slot
+	if code, body = internalJSON(t, http.MethodPost, fmt.Sprintf("%s/internal/operational-holds/%s/convert", inventoryURL, op.ID), key,
+		map[string]any{"organizer_id": organizerID, "slot_id": slot, "quantity": 2, "ticket_type_id": tt, "unit_amount": 2000, "currency": "EUR", "actor": "staff:smoke", "reason": "walk-up"}); code != 201 {
+		t.Fatalf("the conversion before the crash: %d %s", code, body)
+	}
+	convertURL := fmt.Sprintf("%s/internal/operational-holds/%s/convert", commerceURL, op.ID)
+	sale := map[string]any{"organizer_id": organizerID, "ticket_type_id": tt, "quantity": 2, "actor": "staff:smoke", "reason": "walk-up"}
+	code, body = internalJSON(t, http.MethodPost, convertURL, key, sale)
+	var conv struct {
+		ReservationID   string `json:"reservation_id"`
+		Amount          int64  `json:"amount"`
+		SourceRemaining int32  `json:"source_remaining"`
+	}
+	if err := json.Unmarshal(body, &conv); err != nil || code != 200 || conv.Amount != 4000 || conv.SourceRemaining != 3 {
+		t.Fatalf("retry: %d %s err=%v, want 200 with amount 4000 (2 x 2000) and 3 remaining", code, body, err)
+	}
+	sale["quantity"] = 3
+	if code, body = internalJSON(t, http.MethodPost, convertURL, key, sale); code != 409 {
+		t.Fatalf("another quantity under the same key: %d %s, want 409", code, body)
+	}
+	if code, body = postWithKey(t, gatewayURL+"/api/commerce/orders", "op-order-rp-"+slot,
+		map[string]any{"reservation_id": conv.ReservationID, "name": "Walk Up", "email": "walkup@example.test", "payment_token": "fake-ok"}); code != 200 || !bytes.Contains(body, []byte(`"completed"`)) {
+		t.Fatalf("checkout: %d %s", code, body)
+	}
+	if buyerHeld, opHeld, confirmed, available := staffAvailability(t, slot); buyerHeld != 0 || opHeld != 3 || confirmed != 2 || available != 0 {
+		t.Fatalf("accounting: buyer=%d operational=%d confirmed=%d available=%d, want 0/3/2/0", buyerHeld, opHeld, confirmed, available)
+	}
+}

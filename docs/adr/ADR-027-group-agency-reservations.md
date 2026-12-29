@@ -67,7 +67,8 @@ Pay-later terms, invoicing and dunning are explicitly TKT-34.
 - **Idempotency & audit.** Staff keys register in `claim_history` (actions `reserve`,
   `draw_down`), never the claims key namespace; the child's claims-row key is namespaced
   `grp-draw:<source>:<key>`. The counterparty stays inventory metadata — it never enters
-  the payment journal.
+  the payment journal. A draw-down retry after a catalog price change completes at the
+  first price, as in ADR-023 ("The price of a replay", 2026-12-29).
 
   **Upgrade boundary (TKT-313, TKT-636).** A group placement stores a request fingerprint with
   its key: the SHA-256 digest of the request fields. TKT-313 changed those fields to the framed

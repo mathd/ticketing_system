@@ -6,6 +6,9 @@ Date: 2026-07-16
 
 Accepted (approved at the TKT-77 plan gate, 2026-07-16)
 
+**Amended on 2026-12-29** — *Decision, "The price of a replay" only.* A retry of a staff sale after a catalog price
+change completes at the first price.
+
 ## Context
 
 Operators need house seats, artist allotments and kills held out of public sale, releasable
@@ -53,6 +56,14 @@ partial-operation mechanics, what a conversion produces, and where the audit tra
   `claim_history` (unique partial index), never in the claims-table key namespace; the
   converted child's claims-row key is namespaced with the source id. Replay returns the
   history row's immutable outcome, not the source's current state.
+- **The price of a replay (2026-12-29).** Commerce reads the price at each attempt, and the stored fingerprint contains
+  it. A catalog price change between a crash and its retry thus made the retry a key reuse: 409 until the hold expired,
+  and then the converted units went to the public pool. Inventory now compares a registered key at the price of the hold
+  that the key made, and it answers with that hold. Each other field still has to match. **The first price wins:**
+  Commerce stores and returns the unit amount and currency of the hold, not the price that it read for the retry. It
+  answers 502, and stores nothing, for a hold that has no EUR price. The stored fingerprint bytes do not change, so
+  this also repairs sales from before the change. Deploy Commerce before Inventory, or together: an older Commerce
+  with a newer Inventory stores such a retry at the new price.
 - **Audit.** Append-only `claim_history` records action/actor/reason/quantities for every
   claim mutation, buyer paths included (`create`, `finalize`, `confirm`, `release`,
   `expire` by `system/ttl_elapsed`). History starts at migration 0003 — no invented
