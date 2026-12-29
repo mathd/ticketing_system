@@ -12,7 +12,7 @@ route readers to it. See [authority rules](../README.md#authority-and-freshness)
 | Recovery command or required credential | The matching `runbooks/` file and `configuration.md`; inspect CLI flags, command dispatch, and startup checks |
 | Product intent or design decision | Product document or new/amended ADR; preserve prior decision, status, date, and ticket provenance |
 | Operational or test lesson | One `learnings/YYYY-MM-DD-title.md` plus a short index entry; promote a stable rule to the applicable engineering section |
-| New evidence or sprint record | A dated record with baseline, procedure, result, and limits; link it from `records.md` or the relevant family README |
+| New evidence or sprint record | A dated record with baseline, procedure, result, and limits; link it from `records.md` or the relevant family README. Raw sprint files go to a [release archive](../sprints/README.md#raw-evidence) |
 | New/moved document | Update the task index and incoming links. Keep old section headings as redirects where existing references need them. |
 
 Do not rewrite logs, receipts, signed evidence, or a historical result to match current behavior.

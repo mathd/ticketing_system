@@ -6,8 +6,8 @@ The archived v1 analyzer reported `both_repetitions_meet_target` for the two run
 
 | Run | Samples | p50 | p95 | p99 | Maximum | Scheduler lag p99 / max |
 |---|---:|---:|---:|---:|---:|---:|
-| [Baseline 01](runs/baseline-01/run-20260927T234917112Z-9db69da7/) | 2,000 | 40.0 ms | 53.2 ms | 59.6 ms | 74.3 ms | 0.400 / 6.1 ms |
-| [Baseline 02](runs/baseline-02/run-20260928T000044752Z-f83a75d0/) | 2,000 | 41.7 ms | 58.0 ms | 74.1 ms | 253.2 ms | 2.400 / 11.9 ms |
+| [Baseline 01](https://github.com/mathd/ticketing_system/tree/7ba95e98f4b8e9cfb7cf4e84157239212664a729/docs/evidence/TKT-492/runs/baseline-01/run-20260927T234917112Z-9db69da7/) | 2,000 | 40.0 ms | 53.2 ms | 59.6 ms | 74.3 ms | 0.400 / 6.1 ms |
+| [Baseline 02](https://github.com/mathd/ticketing_system/tree/7ba95e98f4b8e9cfb7cf4e84157239212664a729/docs/evidence/TKT-492/runs/baseline-02/run-20260928T000044752Z-f83a75d0/) | 2,000 | 41.7 ms | 58.0 ms | 74.1 ms | 253.2 ms | 2.400 / 11.9 ms |
 
 The profile requires each measured latency to be below 500 ms. Both recorded maxima are below that threshold. Percentiles describe the distribution.
 
@@ -62,13 +62,13 @@ Owner decision D14 approved a focused supplement for the two limits. It ran on t
 
 | Run | Result | `control-online` | `control-502` | A/B set | A sync requests at pre-A check | Notice sampled after A's checks |
 |---|---|---|---|---|---:|---|
-| [run-20261203T081004646Z-09959181](runs/supplement-2026-12-03/run-20261203T081004646Z-09959181/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
-| [run-20261203T082007371Z-0d1359e9](runs/supplement-2026-12-03/run-20261203T082007371Z-0d1359e9/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
-| [run-20261203T082107728Z-3eea5e3d](runs/supplement-2026-12-03/run-20261203T082107728Z-3eea5e3d/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
-| [run-20261203T082206499Z-6c4b8171](runs/supplement-2026-12-03/run-20261203T082206499Z-6c4b8171/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
-| [run-20261203T082314248Z-98df8507](runs/supplement-2026-12-03/run-20261203T082314248Z-98df8507/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
-| [run-20261203T082414985Z-d51cd457](runs/supplement-2026-12-03/run-20261203T082414985Z-d51cd457/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
-| [run-20261203T082514710Z-76a67479](runs/supplement-2026-12-03/run-20261203T082514710Z-76a67479/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
+| [run-20261203T081004646Z-09959181](https://github.com/mathd/ticketing_system/tree/7ba95e98f4b8e9cfb7cf4e84157239212664a729/docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T081004646Z-09959181/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
+| [run-20261203T082007371Z-0d1359e9](https://github.com/mathd/ticketing_system/tree/7ba95e98f4b8e9cfb7cf4e84157239212664a729/docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082007371Z-0d1359e9/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
+| [run-20261203T082107728Z-3eea5e3d](https://github.com/mathd/ticketing_system/tree/7ba95e98f4b8e9cfb7cf4e84157239212664a729/docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082107728Z-3eea5e3d/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
+| [run-20261203T082206499Z-6c4b8171](https://github.com/mathd/ticketing_system/tree/7ba95e98f4b8e9cfb7cf4e84157239212664a729/docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082206499Z-6c4b8171/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
+| [run-20261203T082314248Z-98df8507](https://github.com/mathd/ticketing_system/tree/7ba95e98f4b8e9cfb7cf4e84157239212664a729/docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082314248Z-98df8507/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
+| [run-20261203T082414985Z-d51cd457](https://github.com/mathd/ticketing_system/tree/7ba95e98f4b8e9cfb7cf4e84157239212664a729/docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082414985Z-d51cd457/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
+| [run-20261203T082514710Z-76a67479](https://github.com/mathd/ticketing_system/tree/7ba95e98f4b8e9cfb7cf4e84157239212664a729/docs/evidence/TKT-492/runs/supplement-2026-12-03/run-20261203T082514710Z-76a67479/) | pass | inconclusive_generator | inconclusive_generator | pass | 0 | exact |
 
 The first run preceded the mutations as a scenario check; the other six followed the last mutation. Each run's `verdict.json` comes from `analyze.mjs --supplement`. Read-back of the saved files in the ticket checkout gave the same verdict. The archived `run_dir` values were changed to repository paths after the run; nothing else in the verdicts changed.
 

@@ -18,10 +18,18 @@ For the sprint `S-3` and the report language `en`:
 |---|---|
 | `docs/sprints/S-3/report.en.json` | The source data ([report-format.md](report-format.md)) |
 | `docs/sprints/S-3/report.en.html` | The rendered report |
-| `docs/sprints/S-3/evidence/<name>` | Optional. A receipt that a board comment cannot hold, such as a gate verdict or a trace |
+| `docs/sprints/S-3/evidence/<name>` | Optional. Only a file that the report or a summary links to, such as a gate verdict. All other raw evidence goes to a release archive ([Raw evidence](#raw-evidence)) |
 
 There is one pair of files for each language. A new version replaces the files in the working tree.
 Git keeps the older versions. Commit the evidence files with the report that cites them.
+
+## Raw evidence
+
+Do not commit logs, samples, traces or compressed receipts that no page links to. Before step 5, put them in one
+`<S-n>-evidence.tar.gz`. Attach it, with its `SHA256SUMS`, to a GitHub release with the tag `evidence-<S-n>` and
+`--latest=false`. The sprint's approval must include that release: it is public. Scan the files for credentials first. Then
+download the archive, check the checksum, add its line to `docs/sprints/evidence.sha256`, and name the release in
+`docs/sprints/README.md`. A digest in the report is the digest of the file in the archive.
 
 ## Steps
 
