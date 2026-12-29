@@ -6,14 +6,9 @@ package main
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
-	"time"
 	_ "time/tzdata" // IANA zones inside distroless images (timezone validation)
 
 	"github.com/go-chi/chi/v5"
@@ -27,24 +22,14 @@ import (
 	"ticketing/services/catalog/internal/store"
 	"ticketing/shared/cmdline"
 	"ticketing/shared/httpx"
-	"ticketing/shared/obs"
 	"ticketing/shared/runtimecfg"
+	"ticketing/shared/service"
 )
 
 const serviceName = "catalog"
 
 func main() {
-	result := execute(os.Args[1:], productionCommandCallbacks(), run)
-	if result.Err != nil {
-		if result.Name == "" {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", serviceName, result.Err)
-		} else {
-			fmt.Fprintf(os.Stderr, "%s %s: %v\n", serviceName, result.Name, result.Err)
-		}
-	}
-	if result.ExitCode != 0 {
-		os.Exit(result.ExitCode)
-	}
+	service.Exit(serviceName, execute(os.Args[1:], productionCommandCallbacks(), run))
 }
 
 // subcommands are the one-shot modes (the registry shape services/access and
@@ -57,7 +42,7 @@ type commandCallbacks struct {
 
 func productionCommandCallbacks() commandCallbacks {
 	return commandCallbacks{
-		migrate: migrate, healthcheck: healthcheck,
+		migrate: service.Migrate(service.OpenDB, store.Migrate), healthcheck: service.Healthcheck("/healthz"),
 		provisionStaff: provisionStaffCommand, validateRules: validateRulesCommand,
 	}
 }
@@ -73,45 +58,6 @@ func commandRegistry(callbacks commandCallbacks) cmdline.Registry {
 		"provision-staff": cmdline.WithArgs(callbacks.provisionStaff),
 		"validate-rules":  cmdline.WithArgs(callbacks.validateRules),
 	}
-}
-
-// migrate applies this service's embedded migrations and exits (ADR-022).
-// It runs as a one-shot job that must complete before the service starts;
-// the server path never migrates. Fail-fast and the 30s deadline are kept
-// from ADR-008 — only the placement changed.
-func migrate() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
-	if err != nil {
-		return fmt.Errorf("open db: %w", err)
-	}
-	defer func() { _ = db.Close() }()
-
-	if err := store.Migrate(ctx, db); err != nil {
-		return fmt.Errorf("migrate: %w", err)
-	}
-	return nil
-}
-
-// healthcheck is the container health probe: distroless images have no
-// shell/curl, so the binary probes itself (compose exec's this subcommand).
-func healthcheck() int {
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://localhost:" + port() + "/healthz")
-	if err != nil || resp.StatusCode != http.StatusOK {
-		return 1
-	}
-	_ = resp.Body.Close()
-	return 0
-}
-
-func port() string {
-	if p := os.Getenv("PORT"); p != "" {
-		return p
-	}
-	return "8080"
 }
 
 // staffWriteTokenEnv names the catalog-only staff-write credential (TKT-191).
@@ -202,37 +148,25 @@ func run() error {
 		// The constructor's errors name the variable's problem and never echo it.
 		return fmt.Errorf("%s / %s: %w", organizerAssertionSigningKeyEnv, organizerAssertionKIDEnv, err)
 	}
-	httpConfig, err := runtimecfg.HTTPFromEnv()
+	config, err := service.ConfigFromEnv()
 	if err != nil {
-		return fmt.Errorf("http configuration: %w", err)
+		return err
 	}
-	validateResponses, err := runtimecfg.ResponseValidationFromEnv()
-	if err != nil {
-		return fmt.Errorf("response validation configuration: %w", err)
-	}
-	dbConfig, err := runtimecfg.DatabaseFromEnv()
-	if err != nil {
-		return fmt.Errorf("database configuration: %w", err)
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := service.SignalContext()
 	defer stop()
 
-	log, shutdown, err := obs.Setup(ctx, serviceName)
+	log, flush, err := service.Telemetry(ctx, serviceName)
 	if err != nil {
-		return fmt.Errorf("otel setup: %w", err)
+		return err
 	}
-	defer func() {
-		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = shutdown(sctx)
-	}()
+	defer flush()
 
-	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
+	db, err := service.OpenDB(os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return fmt.Errorf("open db: %w", err)
 	}
 	defer func() { _ = db.Close() }()
-	dbConfig.Apply(db)
+	config.Database.Apply(db)
 
 	// Migrations ran out-of-band before this process started (ADR-022): the
 	// `migrate` subcommand, as a one-shot job the service depends on.
@@ -267,32 +201,19 @@ func run() error {
 		api.NewServer(st, publisher, log, internalToken, staffWriteToken).
 			WithOrganizerAssertionSigner(assertionSigner).
 			WithStaffLoginTelemetry(staffLoginTelemetry),
-		validateResponses)
+		config.ValidateResponses)
 	if err != nil {
 		return fmt.Errorf("api router: %w", err)
 	}
 
 	r := chi.NewRouter()
 	r.Method(http.MethodGet, "/healthz", httpx.Healthz(serviceName,
-		httpx.Check("db", func() error {
-			pctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			return db.PingContext(pctx)
-		}),
-		httpx.Check("nats", func() error {
-			if !nc.IsConnected() {
-				return errors.New("not connected")
-			}
-			return nil
-		}),
+		service.DBCheck(db),
+		service.NATSCheck(nc.IsConnected),
 	))
 	r.Mount("/", apiHandler)
 
-	srv := &http.Server{
-		Addr:    ":" + port(),
-		Handler: obs.Middleware(serviceName, obs.RequestLogger(log, r)),
-	}
-	httpConfig.Apply(srv)
+	srv := service.NewServer(serviceName, config.HTTP, log, r)
 
 	// The relay sends the domain events that a handler left owed. It stops before db and nc close.
 	relayCtx, stopRelay := context.WithCancel(ctx)
@@ -306,16 +227,5 @@ func run() error {
 		<-relayDone
 	}()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- srv.ListenAndServe() }()
-	log.InfoContext(ctx, "listening", "addr", srv.Addr)
-
-	select {
-	case err := <-errCh:
-		return err
-	case <-ctx.Done():
-		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return srv.Shutdown(sctx)
-	}
+	return service.Serve(ctx, log, srv, nil)
 }

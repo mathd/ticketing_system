@@ -11,10 +11,8 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/signal"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode"
 
@@ -29,25 +27,13 @@ import (
 	"ticketing/shared/httpx"
 	"ticketing/shared/obs"
 	"ticketing/shared/runtimecfg"
+	"ticketing/shared/service"
 )
 
 const serviceName = "payments"
 
 func main() {
-	result := execute(os.Args[1:], productionCommandCallbacks(), run)
-	if result.Err != nil {
-		switch result.Name {
-		case "":
-			fmt.Fprintf(os.Stderr, "%s: %v\n", serviceName, result.Err)
-		case "migrate":
-			fmt.Fprintf(os.Stderr, "%s migrate: %v\n", serviceName, result.Err)
-		default:
-			fmt.Fprintln(os.Stderr, result.Err)
-		}
-	}
-	if result.ExitCode != 0 {
-		os.Exit(result.ExitCode)
-	}
+	service.Exit(serviceName, execute(os.Args[1:], productionCommandCallbacks(), run))
 }
 
 type commandCallbacks struct {
@@ -58,8 +44,8 @@ type commandCallbacks struct {
 
 func productionCommandCallbacks() commandCallbacks {
 	return commandCallbacks{
-		migrate: migrate, verifyConcurrentAppend: verifyConcurrentAppend,
-		verifyJournal: verifyJournal, healthcheck: healthcheck,
+		migrate: service.Migrate(service.OpenDB, paymentstore.Migrate), verifyConcurrentAppend: verifyConcurrentAppend,
+		verifyJournal: verifyJournal, healthcheck: service.Healthcheck("/healthz"),
 		listUnjournaledCaptures: listUnjournaledCaptures, settleRecoveredCaptures: settleRecoveredCaptures,
 	}
 }
@@ -80,32 +66,12 @@ func commandRegistry(callbacks commandCallbacks) cmdline.Registry {
 	}
 }
 
-// migrate applies this service's embedded migrations and exits (ADR-022).
-// It runs as a one-shot job that must complete before the service starts;
-// the server path never migrates. Fail-fast and the 30s deadline are kept
-// from ADR-008 — only the placement changed.
-func migrate() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
-	if err != nil {
-		return fmt.Errorf("open db: %w", err)
-	}
-	defer func() { _ = db.Close() }()
-
-	if err := paymentstore.Migrate(ctx, db); err != nil {
-		return fmt.Errorf("migrate: %w", err)
-	}
-	return nil
-}
-
 func verifyConcurrentAppend() error {
 	keys, err := signingConfig()
 	if err != nil {
 		return err
 	}
-	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
+	db, err := service.OpenDB(os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return err
 	}
@@ -325,7 +291,7 @@ func verifyJournal() error {
 	// needs to know which key is loaded. stderr keeps stdout free for scripting, and
 	// smoke.sh's retired-key assertion is a substring match, so an extra line is safe.
 	logJournalSigningKey(context.Background(), obs.NewLogger(serviceName, os.Stderr), keys)
-	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
+	db, err := service.OpenDB(os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return err
 	}
@@ -420,40 +386,13 @@ func settleRecoveredCaptures() error {
 	return nil
 }
 
-// healthcheck is the container health probe: distroless images have no
-// shell/curl, so the binary probes itself (compose exec's this subcommand).
-func healthcheck() int {
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://localhost:" + port() + "/healthz")
-	if err != nil || resp.StatusCode != http.StatusOK {
-		return 1
-	}
-	_ = resp.Body.Close()
-	return 0
-}
-
-type pingable interface {
-	PingContext(context.Context) error
-}
-
 // healthHandler probes database health for /healthz and /readyz.
 // Payments has no message broker publishers or subscribers (ADR-073),
 // so these endpoints check only database connectivity.
-func healthHandler(db pingable) http.Handler {
+func healthHandler(db interface{ PingContext(context.Context) error }) http.Handler {
 	return httpx.Healthz(serviceName,
-		httpx.Check("db", func() error {
-			pctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			return db.PingContext(pctx)
-		}),
+		service.DBCheck(db),
 	)
-}
-
-func port() string {
-	if p := os.Getenv("PORT"); p != "" {
-		return p
-	}
-	return "8080"
 }
 
 func run() error {
@@ -465,37 +404,25 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	httpConfig, err := runtimecfg.HTTPFromEnv()
+	config, err := service.ConfigFromEnv()
 	if err != nil {
-		return fmt.Errorf("http configuration: %w", err)
+		return err
 	}
-	validateResponses, err := runtimecfg.ResponseValidationFromEnv()
-	if err != nil {
-		return fmt.Errorf("response validation configuration: %w", err)
-	}
-	dbConfig, err := runtimecfg.DatabaseFromEnv()
-	if err != nil {
-		return fmt.Errorf("database configuration: %w", err)
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := service.SignalContext()
 	defer stop()
 
-	log, shutdown, err := obs.Setup(ctx, serviceName)
+	log, flush, err := service.Telemetry(ctx, serviceName)
 	if err != nil {
-		return fmt.Errorf("otel setup: %w", err)
+		return err
 	}
-	defer func() {
-		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = shutdown(sctx)
-	}()
+	defer flush()
 
-	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
+	db, err := service.OpenDB(os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return fmt.Errorf("open db: %w", err)
 	}
 	defer func() { _ = db.Close() }()
-	dbConfig.Apply(db)
+	config.Database.Apply(db)
 	// Migrations ran out-of-band before this process started (ADR-022).
 	keys, err := signingConfig()
 	if err != nil {
@@ -520,24 +447,9 @@ func run() error {
 		Credential:            internalToken,
 		Provider:              provider,
 		StatusReplayRetention: retention,
-	}).Router(log, validateResponses))
+	}).Router(log, config.ValidateResponses))
 
-	srv := &http.Server{
-		Addr:    ":" + port(),
-		Handler: obs.Middleware(serviceName, obs.RequestLogger(log, r)),
-	}
-	httpConfig.Apply(srv)
+	srv := service.NewServer(serviceName, config.HTTP, log, r)
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- srv.ListenAndServe() }()
-	log.InfoContext(ctx, "listening", "addr", srv.Addr)
-
-	select {
-	case err := <-errCh:
-		return err
-	case <-ctx.Done():
-		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return srv.Shutdown(sctx)
-	}
+	return service.Serve(ctx, log, srv, nil)
 }

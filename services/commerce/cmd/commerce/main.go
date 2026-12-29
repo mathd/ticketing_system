@@ -5,15 +5,12 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
-	"os/signal"
 	"strconv"
-	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -36,6 +33,7 @@ import (
 	"ticketing/shared/obs"
 	"ticketing/shared/organizerassertion"
 	"ticketing/shared/runtimecfg"
+	"ticketing/shared/service"
 )
 
 const (
@@ -44,17 +42,7 @@ const (
 )
 
 func main() {
-	result := execute(os.Args[1:], productionCommandCallbacks(), run)
-	if result.Err != nil {
-		if result.Name == "" {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", serviceName, result.Err)
-		} else {
-			fmt.Fprintf(os.Stderr, "%s %s: %v\n", serviceName, result.Name, result.Err)
-		}
-	}
-	if result.ExitCode != 0 {
-		os.Exit(result.ExitCode)
-	}
+	service.Exit(serviceName, execute(os.Args[1:], productionCommandCallbacks(), run))
 }
 
 // subcommands keeps operator commands in the path main executes. The parked-order and
@@ -75,7 +63,7 @@ type commandCallbacks struct {
 
 func productionCommandCallbacks() commandCallbacks {
 	return commandCallbacks{
-		migrate: migrate, healthcheck: healthcheck,
+		migrate: service.Migrate(service.OpenDB, commercestore.Migrate), healthcheck: service.Healthcheck("/healthz"),
 		enrolReseller: enrolReseller, revokeReseller: revokeReseller, listResellers: listResellers,
 		listParked: listParked, unparkOrder: unparkOrder,
 		listWedgedExchanges: listWedgedExchanges, unwindExchange: unwindExchange,
@@ -107,49 +95,6 @@ func commandRegistry(callbacks commandCallbacks) cmdline.Registry {
 		"abandon-exchange":                  cmdline.WithArgs(callbacks.abandonExchange),
 		"requeue-dead-lettered-events":      cmdline.WithoutArgs(callbacks.requeueDeadLetteredEvents),
 	}
-}
-
-// migrate applies this service's embedded migrations and exits (ADR-022).
-// It runs as a one-shot job that must complete before the service starts;
-// the server path never migrates. Fail-fast and the 30s deadline are kept
-// from ADR-008 — only the placement changed.
-//
-// The completion-outbox backfill deliberately does NOT run here: it is data
-// repair, not schema, it is idempotent, and run() reaches it against a schema
-// this job has already migrated.
-func migrate() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
-	if err != nil {
-		return fmt.Errorf("open db: %w", err)
-	}
-	defer func() { _ = db.Close() }()
-
-	if err := commercestore.Migrate(ctx, db); err != nil {
-		return fmt.Errorf("migrate: %w", err)
-	}
-	return nil
-}
-
-// healthcheck is the container health probe: distroless images have no
-// shell/curl, so the binary probes itself (compose exec's this subcommand).
-func healthcheck() int {
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://localhost:" + port() + "/healthz")
-	if err != nil || resp.StatusCode != http.StatusOK {
-		return 1
-	}
-	_ = resp.Body.Close()
-	return 0
-}
-
-func port() string {
-	if p := os.Getenv("PORT"); p != "" {
-		return p
-	}
-	return "8080"
 }
 
 // staffWriteTokenEnv names the back office's commerce credential (TKT-194).
@@ -387,41 +332,29 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	httpConfig, err := runtimecfg.HTTPFromEnv()
+	config, err := service.ConfigFromEnv()
 	if err != nil {
-		return fmt.Errorf("http configuration: %w", err)
-	}
-	validateResponses, err := runtimecfg.ResponseValidationFromEnv()
-	if err != nil {
-		return fmt.Errorf("response validation configuration: %w", err)
-	}
-	dbConfig, err := runtimecfg.DatabaseFromEnv()
-	if err != nil {
-		return fmt.Errorf("database configuration: %w", err)
+		return err
 	}
 	workers, err := workerConfigFromEnv()
 	if err != nil {
 		return fmt.Errorf("worker configuration: %w", err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := service.SignalContext()
 	defer stop()
 
-	log, shutdown, err := obs.Setup(ctx, serviceName)
+	log, flush, err := service.Telemetry(ctx, serviceName)
 	if err != nil {
-		return fmt.Errorf("otel setup: %w", err)
+		return err
 	}
-	defer func() {
-		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = shutdown(sctx)
-	}()
+	defer flush()
 
-	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
+	db, err := service.OpenDB(os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return fmt.Errorf("open db: %w", err)
 	}
 	defer func() { _ = db.Close() }()
-	dbConfig.Apply(db)
+	config.Database.Apply(db)
 	nc, err := nats.Connect(os.Getenv("NATS_URL"),
 		nats.RetryOnFailedConnect(true), nats.MaxReconnects(-1))
 	if err != nil {
@@ -435,17 +368,8 @@ func run() error {
 
 	r := chi.NewRouter()
 	liveness := []httpx.NamedCheck{
-		httpx.Check("db", func() error {
-			pctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			return db.PingContext(pctx)
-		}),
-		httpx.Check("nats", func() error {
-			if !nc.IsConnected() {
-				return errors.New("not connected")
-			}
-			return nil
-		}),
+		service.DBCheck(db),
+		service.NATSCheck(nc.IsConnected),
 	}
 	accessURL := os.Getenv("ACCESS_URL")
 	// Liveness and readiness stop being the same handler here (TKT-163, ADR-062 — they
@@ -508,13 +432,9 @@ func run() error {
 		Publisher:            publisher,
 	})
 	commerceapi.WarnIfResetMailUnconfigured(log, publicURL)
-	r.Mount("/", srvHandler.Router(log, validateResponses))
+	r.Mount("/", srvHandler.Router(log, config.ValidateResponses))
 
-	srv := &http.Server{
-		Addr:    ":" + port(),
-		Handler: obs.Middleware(serviceName, obs.RequestLogger(log, r)),
-	}
-	httpConfig.Apply(srv)
+	srv := service.NewServer(serviceName, config.HTTP, log, r)
 
 	// Commerce's first background worker (ADR-016 §Decision 6). It drains once on
 	// start, which is what recovers events owed by a process that died before
@@ -645,10 +565,6 @@ func run() error {
 	}
 	stopSweeps := start(log, "exchange sweep runner", sweeps.Run)
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- srv.ListenAndServe() }()
-	log.InfoContext(ctx, "listening", "addr", srv.Addr)
-
 	stopWorkers := func() {
 		// Cancellations first: a claimed order mid-refund must release its lease before
 		// the paths it depends on go away, so a successor reclaims it immediately rather
@@ -676,19 +592,11 @@ func run() error {
 		stopMailDrainer()
 	}
 
-	select {
-	case err := <-errCh:
-		stopWorkers()
-		return err
-	case <-ctx.Done():
-		// Stop serving first, then the workers: draining an owed event is useful right
-		// up to exit, and any row still leased is re-claimed once the lease lapses.
-		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		err := srv.Shutdown(sctx)
-		stopWorkers()
-		return err
-	}
+	// Stop serving first, then the workers: draining an owed event is useful right up to exit, and any row still leased
+	// is re-claimed once the lease lapses.
+	err = service.Serve(ctx, log, srv, nil)
+	stopWorkers()
+	return err
 }
 
 // start runs a worker on its own context and returns its stop func. The context is

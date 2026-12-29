@@ -260,6 +260,8 @@ caught it.*
 
 ### The shutdown drain stays a snapshot — decided, not overlooked (TKT-122)
 
+*The function below is `Serve` in `shared/go/service` since 2026-12-29 ([ADR-091](./ADR-091-shared-service-start-and-stop.md)).*
+
 `awaitShutdown` in both services drains `consumerErr` for errors that have **already arrived**, then
 shuts down. A consumer failure that materialises *during* teardown is published to a channel nobody
 reads, and the process exits 0. TKT-122 asked whether to close that window by collecting one

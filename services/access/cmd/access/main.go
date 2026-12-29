@@ -12,8 +12,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -34,6 +32,7 @@ import (
 	"ticketing/shared/httpx"
 	"ticketing/shared/obs"
 	"ticketing/shared/runtimecfg"
+	"ticketing/shared/service"
 )
 
 const serviceName = "access"
@@ -50,17 +49,7 @@ const staffWriteTokenEnv = "ACCESS_STAFF_WRITE_TOKEN"
 const minimumWriteTimeout = 30 * time.Second
 
 func main() {
-	result := execute(os.Args[1:], productionCommandCallbacks(), run)
-	if result.Err != nil {
-		if result.Name == "" {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", serviceName, result.Err)
-		} else {
-			fmt.Fprintf(os.Stderr, "%s %s: %v\n", serviceName, result.Name, result.Err)
-		}
-	}
-	if result.ExitCode != 0 {
-		os.Exit(result.ExitCode)
-	}
+	service.Exit(serviceName, execute(os.Args[1:], productionCommandCallbacks(), run))
 }
 
 // subcommands are the one-shot modes. migrate and lifecycle-backfill are
@@ -75,7 +64,7 @@ type commandCallbacks struct {
 
 func productionCommandCallbacks() commandCallbacks {
 	return commandCallbacks{
-		migrate: migrate, healthcheck: healthcheck,
+		migrate: service.Migrate(openAccessDB, accessstore.Migrate), healthcheck: service.Healthcheck("/readyz"),
 		lifecycleBackfill: backfillLifecycle, verifyLifecycle: verifyLifecycle,
 		sealLifecycleEpoch: sealLifecycleEpoch, setLifecycleMode: setLifecycleMode,
 		keygen:       func() error { return keygen(os.Stdout) },
@@ -132,71 +121,17 @@ func keygen(out io.Writer) error {
 	return err
 }
 
-// signalContext cancels on interrupt, so a long backfill stops cleanly and
-// resumes where it left off rather than being killed mid-ticket.
-func signalContext() (context.Context, context.CancelFunc) {
-	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-}
-
-// migrate applies this service's embedded migrations and exits (ADR-022).
-// It runs as a one-shot job that must complete before the service starts;
-// the server path never migrates. Fail-fast and the 30s deadline are kept
-// from ADR-008 — only the placement changed.
-func migrate() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	// Validated before any dial (TKT-557, D21).
-	db, err := openAccessDB(os.Getenv("DATABASE_URL"))
-	if err != nil {
-		return fmt.Errorf("open db: %w", err)
-	}
-	defer func() { _ = db.Close() }()
-
-	if err := accessstore.Migrate(ctx, db); err != nil {
-		return fmt.Errorf("migrate: %w", err)
-	}
-	return nil
-}
-
-// healthcheck is the container health probe: distroless images have no
-// shell/curl, so the binary probes itself (compose exec's this subcommand).
-func healthcheck() int {
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://localhost:" + port() + "/readyz")
-	if err != nil || resp.StatusCode != http.StatusOK {
-		return 1
-	}
-	_ = resp.Body.Close()
-	return 0
-}
-
-func port() string {
-	if p := os.Getenv("PORT"); p != "" {
-		return p
-	}
-	return "8080"
-}
-
 func run() error {
 	token, err := runtimecfg.InternalTokenFromEnv()
 	if err != nil {
 		return err
 	}
-	httpConfig, err := runtimecfg.HTTPFromEnv()
+	config, err := service.ConfigFromEnv()
 	if err != nil {
+		return err
+	}
+	if err := config.HTTP.RequireWriteTimeoutAtLeast(minimumWriteTimeout); err != nil {
 		return fmt.Errorf("http configuration: %w", err)
-	}
-	if err := httpConfig.RequireWriteTimeoutAtLeast(minimumWriteTimeout); err != nil {
-		return fmt.Errorf("http configuration: %w", err)
-	}
-	validateResponses, err := runtimecfg.ResponseValidationFromEnv()
-	if err != nil {
-		return fmt.Errorf("response validation configuration: %w", err)
-	}
-	dbConfig, err := runtimecfg.DatabaseFromEnv()
-	if err != nil {
-		return fmt.Errorf("database configuration: %w", err)
 	}
 	// Before any resource (TKT-557, D21): the availability ledger is only
 	// valid on the explicit-disable form.
@@ -204,22 +139,18 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("database configuration: %w", err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := service.SignalContext()
 	defer stop()
 
-	log, shutdown, err := obs.Setup(ctx, serviceName)
+	log, flush, err := service.Telemetry(ctx, serviceName)
 	if err != nil {
-		return fmt.Errorf("otel setup: %w", err)
+		return err
 	}
-	defer func() {
-		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = shutdown(sctx)
-	}()
+	defer flush()
 
 	db := stdlib.OpenDB(*dsnConfig)
 	defer func() { _ = db.Close() }()
-	dbConfig.Apply(db)
+	config.Database.Apply(db)
 	// Migrations ran out-of-band before this process started (ADR-022).
 
 	nc, err := nats.Connect(os.Getenv("NATS_URL"),
@@ -382,44 +313,15 @@ func run() error {
 	publicURL := os.Getenv("PUBLIC_BASE_URL")
 	mailer := consumer.NewLogMailer(log)
 	cons := consumer.New(js, st, signer, obs.Client(), commerceURL, token, publicURL, mailer, log, consumerOptions)
-	// One slot per producer below. At capacity 1 the second consumer to fail
-	// blocks on the send, and its error — which may be a genuine failure, not a
-	// shutdown cancellation — is never observable by awaitShutdown (ai-review R1).
-	consumerErr := make(chan error, 2)
-	// Log at the PRODUCER, not only where the error is consumed (TKT-122).
-	// awaitShutdown's drain is a deliberate snapshot: an error arriving after it
-	// goes to a channel nobody reads, and main's stderr print never happens, so
-	// today that failure vanishes with no exit code AND no line anywhere. The
-	// exit code is genuinely not worth blocking shutdown for — compose runs these
-	// services `restart: unless-stopped`, which suppresses restart on an
-	// operator-requested stop whatever the status — but losing the evidence is a
-	// separate cost, and one line buys it back with no latency and no lifecycle
-	// coupling. Same predicate awaitShutdown uses, so a clean unwind stays quiet.
-	reportConsumer := func(err error) error {
-		if err != nil && !isShutdownConsumerError(ctx, err) {
-			log.ErrorContext(ctx, "consumer stopped with an error", "err", err)
-		}
-		return err
-	}
-	go func() { consumerErr <- reportConsumer(cons.Run(ctx)) }()
 	// The slot-policy projector (TKT-87): its DeliverAll durable replays the
 	// publication history, so pass policies backfill on first boot for free.
 	policyCons := consumer.NewPolicyConsumer(js, st, log)
-	go func() { consumerErr <- reportConsumer(policyCons.Run(ctx)) }()
+	consumers := service.Consumers(ctx, log, cons.Run, policyCons.Run)
 
 	r := chi.NewRouter()
 	health := httpx.Healthz(serviceName,
-		httpx.Check("db", func() error {
-			pctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			return db.PingContext(pctx)
-		}),
-		httpx.Check("nats", func() error {
-			if !nc.IsConnected() {
-				return errors.New("not connected")
-			}
-			return nil
-		}),
+		service.DBCheck(db),
+		service.NATSCheck(nc.IsConnected),
 	)
 	r.Method(http.MethodGet, "/healthz", health)
 	r.Method(http.MethodGet, "/readyz", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -459,76 +361,9 @@ func run() error {
 		RedeliveryMailer:  mailer,
 		PublicURL:         publicURL,
 		PerformanceZones:  catalog.Client{HTTP: obs.Client(), BaseURL: catalogURL, Token: token, Log: log},
-	}).Router(log, validateResponses))
+	}).Router(log, config.ValidateResponses))
 
-	srv := &http.Server{
-		Addr:    ":" + port(),
-		Handler: obs.Middleware(serviceName, obs.RequestLogger(log, r)),
-	}
-	httpConfig.Apply(srv)
+	srv := service.NewServer(serviceName, config.HTTP, log, r)
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- srv.ListenAndServe() }()
-	log.InfoContext(ctx, "listening", "addr", srv.Addr)
-
-	return awaitShutdown(ctx, errCh, consumerErr, srv.Shutdown)
-}
-
-// awaitShutdown blocks until the server fails, a consumer fails, or the signal
-// context is canceled, and returns the error the process should exit with.
-// Split out of run() so the both-branches-ready case is testable at all: run()
-// itself needs Postgres, NATS and a bound port.
-func awaitShutdown(ctx context.Context, srvErr, consumerErr <-chan error, shutdown func(context.Context) error) error {
-	select {
-	case err := <-srvErr:
-		return err
-	case err := <-consumerErr:
-		// A Run tail that unwound because we asked it to is not a failure.
-		// Reporting it exited non-zero on roughly half of clean shutdowns,
-		// since this branch and ctx.Done() go ready together on SIGTERM and
-		// select picks between them at random (TKT-98).
-		if !isShutdownConsumerError(ctx, err) {
-			return err
-		}
-	case <-ctx.Done():
-	}
-	// Both paths above arrive here on a shutdown-caused exit, and either can
-	// leave a second consumer's error still queued — consumerErr is shared and
-	// a select takes one value. Drain everything that has arrived so a genuine
-	// failure racing the signal still takes the process down, whichever branch
-	// won the flip (ai-review R1).
-	//
-	// A snapshot, deliberately: it cannot see an error that arrives after the
-	// drain. Closing that last window means blocking shutdown until both
-	// consumers have terminated, which trades a missed exit code on an
-	// operator-requested stop for a stop a wedged consumer can delay.
-	//
-	// TKT-122 weighed that trade and kept the snapshot — see ADR-034 §"The
-	// shutdown drain stays a snapshot": `restart: unless-stopped` suppresses
-	// restart on an operator stop whatever the exit code, so the status feeds
-	// nothing. The error a late failure produces is no longer lost, though: the
-	// producing goroutine above logs it before sending.
-drained:
-	for {
-		select {
-		case err := <-consumerErr:
-			if !isShutdownConsumerError(ctx, err) {
-				return err
-			}
-		default:
-			break drained
-		}
-	}
-	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	return shutdown(sctx)
-}
-
-// isShutdownConsumerError reports whether err is a consumer's Run unwinding
-// because this process's signal context was canceled. errors.Is rather than a
-// match on the "consumer stopped" prefix: the policy projector has a third
-// cancellation exit — cons.Info during the initial backlog drain — that returns
-// a nats-wrapped context.Canceled carrying no prefix at all.
-func isShutdownConsumerError(ctx context.Context, err error) bool {
-	return ctx.Err() != nil && errors.Is(err, context.Canceled)
+	return service.Serve(ctx, log, srv, consumers)
 }

@@ -14,6 +14,8 @@ import (
 	"ticketing/services/access/internal/lifecyclejob"
 	accessstore "ticketing/services/access/internal/store"
 	"ticketing/shared/runtimecfg"
+
+	"ticketing/shared/service"
 )
 
 // Lifecycle trail configuration (ADR-021). The key material is deliberately
@@ -166,7 +168,7 @@ func writableStore(db *sql.DB) (*accessstore.Postgres, error) {
 // scales with history. It gets no overall deadline; it gets resumability and
 // cancellation instead.
 func backfillLifecycle() error {
-	ctx, stop := signalContext()
+	ctx, stop := service.SignalContext()
 	defer stop()
 
 	db, err := openDB()

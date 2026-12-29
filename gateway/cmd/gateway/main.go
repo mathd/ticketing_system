@@ -15,16 +15,15 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"os/signal"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"ticketing/shared/cmdline"
 	"ticketing/shared/httpx"
 	"ticketing/shared/obs"
 	"ticketing/shared/runtimecfg"
+	"ticketing/shared/service"
 )
 
 const serviceName = "gateway"
@@ -171,13 +170,7 @@ func edgeDenied(w http.ResponseWriter, _ *http.Request) {
 }
 
 func main() {
-	result := execute(os.Args[1:], productionCommandCallbacks(), run)
-	if result.Err != nil {
-		fmt.Fprintf(os.Stderr, "%s: %v\n", serviceName, result.Err)
-	}
-	if result.ExitCode != 0 {
-		os.Exit(result.ExitCode)
-	}
+	service.Exit(serviceName, execute(os.Args[1:], productionCommandCallbacks(), run))
 }
 
 type commandCallbacks struct {
@@ -186,7 +179,7 @@ type commandCallbacks struct {
 
 func productionCommandCallbacks() commandCallbacks {
 	return commandCallbacks{
-		healthcheck: healthcheck,
+		healthcheck: service.Healthcheck("/healthz"),
 	}
 }
 
@@ -198,26 +191,6 @@ func commandRegistry(callbacks commandCallbacks) cmdline.Registry {
 	return cmdline.Registry{
 		"healthcheck": cmdline.ExitStatus(callbacks.healthcheck),
 	}
-}
-
-func healthcheck() int {
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://localhost:" + port() + "/healthz")
-	if err != nil {
-		return 1
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return 1
-	}
-	return 0
-}
-
-func port() string {
-	if p := os.Getenv("PORT"); p != "" {
-		return p
-	}
-	return "8080"
 }
 
 // minimumWriteTimeout is the smallest HTTP_WRITE_TIMEOUT the gateway accepts
@@ -234,35 +207,20 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := service.SignalContext()
 	defer stop()
 
-	log, shutdown, err := obs.Setup(ctx, serviceName)
+	log, flush, err := service.Telemetry(ctx, serviceName)
 	if err != nil {
-		return fmt.Errorf("otel setup: %w", err)
+		return err
 	}
-	defer func() {
-		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = shutdown(sctx)
-	}()
+	defer flush()
 
 	registerHealthRoutes(mux, log)
 
 	srv := newServer(httpConfig, mux, log)
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- srv.ListenAndServe() }()
-	log.InfoContext(ctx, "listening", "addr", srv.Addr)
-
-	select {
-	case err := <-errCh:
-		return err
-	case <-ctx.Done():
-		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return srv.Shutdown(sctx)
-	}
+	return service.Serve(ctx, log, srv, nil)
 }
 
 // newServer builds the gateway's HTTP server around mux and applies the
@@ -270,12 +228,7 @@ func run() error {
 // so a test that calls it gets the production middleware chain and timeouts
 // (TKT-632).
 func newServer(httpConfig runtimecfg.HTTP, mux *http.ServeMux, log *slog.Logger) *http.Server {
-	srv := &http.Server{
-		Addr:    ":" + port(),
-		Handler: obs.Middleware(serviceName, obs.RequestLogger(log, securityHeaders(denyEncodedSeparators(mux)))),
-	}
-	httpConfig.Apply(srv)
-	return srv
+	return service.NewServer(serviceName, httpConfig, log, securityHeaders(denyEncodedSeparators(mux)))
 }
 
 // buildGateway resolves the gateway's HTTP and proxy configuration and
