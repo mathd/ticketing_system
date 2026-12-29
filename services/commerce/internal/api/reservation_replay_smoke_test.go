@@ -449,3 +449,72 @@ func TestAnInsertLoserIsAnsweredFromTheWinnersRow(t *testing.T) {
 		})
 	}
 }
+
+// A new reservation stores what it answers, on the CLAIMED quantity. The seated request names one
+// seat twice, and Inventory claims two seats, so the buyer pays for two.
+func TestANewReservationStoresTheClaimedQuantityAndItsTotal(t *testing.T) {
+	db, _ := exchangeAPIDB(t)
+	for _, tc := range []struct{ name, terms string }{
+		{"GA", `"quantity":2`},
+		{"seated", `"seat_identities":["A/1/2","A/1/1","A/1/2"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			org, slot, ticketType, hold := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+			key := "new-reservation-" + uuid.NewString()
+			id := reservationID(org, key, nil)
+			t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM reservations WHERE id=$1`, id) })
+			up := newReplayUpstreams(t, org, slot, hold)
+			s := newTestServer(db, http.DefaultClient, up.catalog.URL, up.inventory.URL, "", "secret")
+
+			row := storedRow{hold: hold, buyer: uuid.NewSHA1(uuid.NameSpaceOID, []byte("buyer:"+id.String())), qty: 2, total: 2000, face: 1800, currency: "EUR",
+				snapshot: "stored", passedOn: 200, breakdown: `[{"fee_code":"booking","basis":"per_ticket_fixed","incidence":"passed_on","amount":200,"currency":"EUR"}]`}
+			if tc.name == "seated" {
+				row.seats = replayStoredSeats
+			}
+			want := expectedReply{reservation: id, hold: hold, buyer: row.buyer, currency: "EUR", row: row}
+			body := `{"organizer_id":"` + org.String() + `","ticket_type_id":"` + ticketType.String() + `",` + tc.terms + `}`
+			assertStoredReply(t, postReserve(s, key, body), want)
+
+			var quantity, unit, total, face int64
+			if err := db.QueryRow(`SELECT quantity,unit_amount,total_amount,face_value_amount FROM reservations WHERE id=$1 AND hold_id=$2 AND slot_id=$3 AND status='held'`,
+				id, hold, slot).Scan(&quantity, &unit, &total, &face); err != nil {
+				t.Fatal(err)
+			}
+			if got := [4]int64{quantity, unit, total, face}; got != [4]int64{2, 900, 2000, 1800} {
+				t.Errorf("stored quantity, unit, total, face = %v", got)
+			}
+			// The retry reads that row and gives the same answer.
+			assertStoredReply(t, postReserve(s, key, body), want)
+		})
+	}
+}
+
+// A partner's retry carries the channel and the reseller of its credential again. Inventory
+// fingerprints the request, so a replay without them is refused as a different one (TKT-246).
+func TestAPartnerReplayCarriesItsSellerScope(t *testing.T) {
+	db, _ := exchangeAPIDB(t)
+	org, slot, ticketType := uuid.New(), uuid.New(), uuid.New()
+	scope := &partnerScope{CredentialID: uuid.New(), ResellerID: uuid.New(), OrganizerID: org, ChannelCode: "reseller-acme"}
+	key := "partner-replay-" + uuid.NewString()
+	id := reservationID(org, key, scope)
+	row := legacyGARow("EUR")
+	row.channel = &scope.ChannelCode
+	seedReservation(t, db, id, org, slot, ticketType, row)
+	t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM reservations WHERE id=$1`, id) })
+	up := newReplayUpstreams(t, org, slot, row.hold)
+	s := newTestServer(db, http.DefaultClient, up.catalog.URL, up.inventory.URL, "", "secret")
+
+	req := httptest.NewRequest(http.MethodPost, "/partners/reservations", strings.NewReader(replayReserveBody(org, ticketType, false)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", key)
+	res := httptest.NewRecorder()
+	s.reserveWithScope(res, req, scope)
+
+	assertStoredReply(t, res, expectedReply{reservation: id, hold: row.hold, buyer: row.buyer, currency: "EUR", row: row})
+	if catalog, inventory := up.calls(); len(catalog) != 0 || len(inventory) != 1 || inventory[0] != "/internal/holds" {
+		t.Fatalf("Catalog calls %v, Inventory calls %v, want none and one /internal/holds", catalog, inventory)
+	}
+	if body := up.inventoryBody(0); body["channel"] != scope.ChannelCode || body["reseller_id"] != scope.ResellerID.String() {
+		t.Errorf("the replayed hold names channel %v and reseller %v", body["channel"], body["reseller_id"])
+	}
+}

@@ -293,7 +293,7 @@ func TestLargeComposedReservationPassesResponseContract(t *testing.T) {
 		"expires_at":     now.Add(10 * time.Minute),
 		"server_time":    now,
 	}
-	addFeeFields(out, faceValue, composition)
+	addFeeFields(out, faceValue, composition.Items, composition.PassedOnTotal)
 
 	handler, err := contract.RequestValidator(apispec.Spec, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		write(w, http.StatusCreated, out)

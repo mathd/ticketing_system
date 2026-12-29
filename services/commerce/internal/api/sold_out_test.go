@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -168,5 +169,14 @@ func TestASeatedReserveNeverForwardsSoldOut(t *testing.T) {
 	res := reserveSeats(t, s, soldOutTestPrefix+"seated", `["A/1/1"]`)
 	if strings.Contains(res.Body.String(), "sold_out") {
 		t.Fatalf("a seated reserve answered %d %s, want no sold_out", res.Code, res.Body.String())
+	}
+}
+
+// A quantity sale of a seated slot can never succeed, so its refusal has a code of its own (TKT-240).
+func TestAQuantitySaleOfASeatedSlotIsNamed(t *testing.T) {
+	res := reservePublicGA(t, soldOutStack(t, http.StatusConflict, `{"error":"claim kind does not match pool kind"}`))
+	var got struct{ Code string }
+	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || res.Code != http.StatusConflict || got.Code != "seated_pool_unsupported" {
+		t.Fatalf("answered %d %s, want 409 seated_pool_unsupported", res.Code, res.Body.String())
 	}
 }

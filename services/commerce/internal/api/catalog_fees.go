@@ -432,29 +432,32 @@ func composedTotal(faceValue, passedOn int64) (int64, error) {
 // The database CHECK cross-references face_value and total_amount against the
 // columns, so an envelope contradicting the row it explains is unrepresentable.
 func feeSnapshotEnvelope(f feeResolution, c feeComposition, faceValue, total int64) ([]byte, error) {
-	return json.Marshal(map[string]any{
-		"resolution":     json.RawMessage(f.raw),
-		"breakdown":      c.Items,
-		"face_value":     faceValue,
-		"passed_on_fees": c.PassedOnTotal,
-		"absorbed_fees":  c.AbsorbedTotal,
-		"total_amount":   total,
-	})
+	return json.Marshal(feeSnapshot{Resolution: f.raw, Breakdown: c.Items, FaceValue: faceValue,
+		PassedOnFees: c.PassedOnTotal, AbsorbedFees: c.AbsorbedTotal, TotalAmount: total})
 }
 
-// addFeeFields adds the buyer-facing split to a fresh reservation response.
+// feeSnapshot is the document in reservations.fee_resolution_snapshot, for the writer and the reader.
+type feeSnapshot struct {
+	Resolution   json.RawMessage    `json:"resolution"`
+	Breakdown    []feeBreakdownItem `json:"breakdown"`
+	FaceValue    int64              `json:"face_value"`
+	PassedOnFees int64              `json:"passed_on_fees"`
+	AbsorbedFees int64              `json:"absorbed_fees"`
+	TotalAmount  int64              `json:"total_amount"`
+}
+
+// addFeeFields adds the buyer-facing split to a reservation response.
 //
 // Every field is OPTIONAL in the contract, and that is not laziness: the response
 // validator fails closed (ADR-028), so a newly required field would turn every
 // pre-existing valid reservation response into a 500. `seats` is the precedent —
 // it could not be required either, for exactly this reason.
-func addFeeFields(out map[string]any, faceValue int64, c feeComposition) {
+func addFeeFields(out map[string]any, faceValue int64, items []feeBreakdownItem, passedOn int64) {
 	out["face_value"] = faceValue
-	out["passed_on_fees"] = c.PassedOnTotal
+	out["passed_on_fees"] = passedOn
 	// Present even when empty: an absent array and an empty one are different
 	// documents, and a consumer branching on presence would read "no fee
 	// information" instead of "no fees".
-	items := c.Items
 	if items == nil {
 		items = []feeBreakdownItem{}
 	}
@@ -471,19 +474,11 @@ func addStoredFeeFields(out map[string]any, faceValue int64, snapshot []byte) er
 	if len(snapshot) == 0 {
 		return nil
 	}
-	var env struct {
-		Breakdown    []feeBreakdownItem `json:"breakdown"`
-		PassedOnFees int64              `json:"passed_on_fees"`
-	}
-	if err := json.Unmarshal(snapshot, &env); err != nil {
+	var stored feeSnapshot
+	if err := json.Unmarshal(snapshot, &stored); err != nil {
 		return err
 	}
-	if env.Breakdown == nil {
-		env.Breakdown = []feeBreakdownItem{}
-	}
-	out["face_value"] = faceValue
-	out["passed_on_fees"] = env.PassedOnFees
-	out["fee_breakdown"] = env.Breakdown
+	addFeeFields(out, faceValue, stored.Breakdown, stored.PassedOnFees)
 	return nil
 }
 
