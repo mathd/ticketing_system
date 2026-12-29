@@ -126,7 +126,7 @@ jobs:
       # pnpmfile hooks off, and the registry and the lockfile directory pinned, so
       # no runner setting can change what the audit reports. Trivy drops an expired
       # entry by itself, so repository-scan needs no such step. This step stays
-      # last; `scan-allowlist.mjs wiring` refuses a change.
+      # last; `make check-workflows` refuses a change.
       - run: node scripts/scan-allowlist.mjs audit
 
   repository-scan:

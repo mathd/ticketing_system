@@ -7,8 +7,7 @@ plus the gate self-test (see [Parallel parts in CI](#parallel-parts-in-ci)).
 
 ```text
 deps -> check-generate -> check-dep-drift -> check-build-list-lag
--> check-security-workflow-trigger -> check-scan-allowlist
--> check-hermetic-workflow-trigger -> check-check-workflow-trigger
+-> check-workflows -> check-scan-allowlist
 -> check-adr-numbers -> check-markdown-links -> check-hooks -> check-go-toolchain
 -> lint -> check-astro-image-premise -> check-go-standalone -> test -> build -> smoke
 ```

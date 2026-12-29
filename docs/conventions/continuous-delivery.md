@@ -96,34 +96,25 @@ gh api --method DELETE repos/mathd/ticketing_system/rulesets/<id>
 ```
 
 Nothing compares the live ruleset with the file automatically. Compare them by hand after each
-change. The gate checks only the static invariants. `make check-check-workflow-trigger` reads the
-files line by line, without a YAML library. In `check.yaml` it accepts only one block-style shape,
-and it refuses as unsupported anything it cannot read plainly:
+change. The gate checks only the static invariants. `make check-workflows`
+(`scripts/check-workflows.mjs`) reads the workflows as YAML and accepts only this:
 
-- `on:` holds exactly `push` (only the text `branches: [main]`) and an empty `pull_request`. There
-  is no workflow-level `defaults:` or `env:`.
-- Each required context is the reported name of a `check.yaml` job: its `name:` when set, else its
-  job id.
-- That job is the verdict job. It holds only `name`, `runs-on`, `steps`, `permissions`,
-  `timeout-minutes`, `needs` and `if`. Its `if:` is exactly `always()`. Its `needs:` is one flow
-  list on one line that names exactly the part jobs. At least one step is exactly
-  `run: ./scripts/gate-parts-verdict.sh '${{ toJSON(needs) }}'`.
+- In `check.yaml`, `on:` holds exactly `push` to `main` and an unfiltered `pull_request`.
+- Each required context is the reported name of one job in `check.yaml`: its `name:` when set, else
+  its job id. No other job in any workflow reports that name. An expression `name:` is refused only
+  if its literal prefix could still make it a required context.
+- That job is the verdict job. Its `if:` is exactly `always()`, its `needs:` lists each part job
+  once, and one step is exactly `run: ./scripts/gate-parts-verdict.sh '${{ toJSON(needs) }}'`.
 - The part jobs are `gate-static`, with a step exactly `run: make check-ci-static`, and one
   `gate-smoke-<part>` for each part in `SMOKE_ALL_PARTS` in `scripts/smoke.sh`, with a step exactly
-  `run: make check-ci-smoke-<part>`. Each holds only `name`, `runs-on`, `steps`, `permissions` and
-  `timeout-minutes`.
-- The steps of the verdict and part jobs hold only `name`, `uses`, `with`, `run` and `id`, so
-  `if:`, `continue-on-error`, `shell:` and `env:` are refused. Each step key's own value is one
-  plain line. The guard does not read the inputs below `with:`, so it accepts any action input (see
-  the threat model below).
-- In `check.yaml`, flow style, quoted keys, duplicate keys, merge keys, a second YAML document, and
-  a multi-line or block scalar in a step are refused as unsupported.
-- No other job in any workflow reports the same name. In the other workflows the guard reads only
-  job ids and names. A job must be block style, and its `name:` must be a plain one-line scalar or
-  a simply quoted string (a double-quoted string with no backslash). A quoted key is read there,
-  but a double-quoted key with a backslash is refused in every workflow, because YAML can decode
-  an escape to another key. A single-quoted string takes a backslash literally. An expression
-  `name:` is refused only if its literal prefix could still make it a required context.
+  `run: make check-ci-smoke-<part>`.
+- In `hermetic.yaml`, the `paths:` of `pull_request` cover each input of the production images, and
+  `hermetic-smoke` runs `make smoke-hermetic`.
+- In `security.yaml`, `pull_request` has no filter, and the scans keep the inputs that
+  [ADR-081](../adr/ADR-081-reviewed-expiring-vulnerability-scan-exceptions.md) lists.
+- The jobs and steps above hold only keys from a short list, so `if:`, `needs:`,
+  `continue-on-error`, `shell:` and `env:` are refused where they are not named here. Each
+  workflow is one YAML document with no duplicate key, anchor or alias.
 
 Threat model: the guard is a tripwire against accidental or careless edits to `check.yaml` and the
 ruleset. It does not, and cannot, stop a writer who changes the Makefile `check` or `check-ci-*`

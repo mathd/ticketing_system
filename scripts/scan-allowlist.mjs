@@ -1,11 +1,10 @@
 #!/usr/bin/env node
-// Checks the vulnerability scan allowlist, its pnpm mirror and their wiring, and
+// Checks the vulnerability scan allowlist and its pnpm mirror, and
 // runs the pnpm audit for CI (TKT-335, ADR-081).
 //
 //   node scripts/scan-allowlist.mjs check [--now] [--root DIR]
 //   node scripts/scan-allowlist.mjs audit [--root DIR]
 //   node scripts/scan-allowlist.mjs sync [--root DIR]
-//   node scripts/scan-allowlist.mjs wiring [--workflow FILE] [--root DIR]
 //
 // `check` reads the committed files, and its verdict does not depend on the
 // clock: it refuses a bad schema, a bad date, a lifetime that is not 1 to 30
@@ -28,8 +27,9 @@
 // entry that `check --now` accepted cannot expire while pnpm runs. The settings
 // that pnpm still reads come from the repository files that `check` controls.
 //
-// `wiring` checks, by parsing the workflow, that the pnpm-audit job ends with
-// `audit` and that the Trivy step keeps its inputs.
+// `checkWiring` checks, by parsing the workflow, that the pnpm-audit job ends with
+// `audit` and that the Trivy step keeps its inputs. scripts/check-workflows.mjs
+// calls it.
 //
 // `sync` writes `auditConfig.ignoreGhsas` in pnpm-workspace.yaml from the
 // allowlist. It refuses to write from an allowlist that `check` refuses.
@@ -116,7 +116,7 @@ function readText(root, name, problems) {
 }
 
 // One YAML document with no feature that the two parsers can read differently.
-function parseStrict(name, text, problems, { wholeFile }) {
+export function parseStrict(name, text, problems, { wholeFile }) {
   if (/^%/m.test(text)) {
     problems.push(`${name}: a YAML directive is not allowed`);
     return undefined;
@@ -480,11 +480,11 @@ const TRIVY_INPUTS = {
   trivyignores: ALLOWLIST,
 };
 
-function isObject(value) {
+export function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function allowedKeys(where, object, allowed, problems) {
+export function allowedKeys(where, object, allowed, problems) {
   for (const key of Object.keys(object)) {
     if (!allowed.includes(key)) problems.push(`${where} key "${key}" is not allowed`);
   }
@@ -576,7 +576,7 @@ export function checkWiring(text) {
 function usage(message) {
   console.error(`scan-allowlist: ${message}`);
   console.error(
-    'usage: scan-allowlist.mjs check [--now] [--root DIR] | audit [--root DIR] | sync [--root DIR] | wiring [--workflow FILE] [--root DIR]',
+    'usage: scan-allowlist.mjs check [--now] [--root DIR] | audit [--root DIR] | sync [--root DIR]',
   );
   return 2;
 }
@@ -585,11 +585,9 @@ export function main(argv) {
   const [command, ...rest] = argv;
   let root = process.cwd();
   let expiry = false;
-  let workflow;
   for (let i = 0; i < rest.length; i += 1) {
     if (rest[i] === '--root' && i + 1 < rest.length) root = rest[++i];
     else if (rest[i] === '--now' && command === 'check') expiry = true;
-    else if (rest[i] === '--workflow' && command === 'wiring' && i + 1 < rest.length) workflow = rest[++i];
     else return usage(`unknown option ${rest[i]}`);
   }
   if (command === 'check') {
@@ -606,23 +604,6 @@ export function main(argv) {
     const print = result.code === 0 ? console.log : console.error;
     for (const line of result.message.split('\n')) print(line.startsWith('scan allowlist') ? line : `scan allowlist audit: ${line}`);
     return result.code;
-  }
-  if (command === 'wiring') {
-    const path = workflow ?? join(root, WORKFLOW);
-    let text;
-    try {
-      text = readFileSync(path, 'utf8');
-    } catch (error) {
-      console.error(`scan allowlist wiring failed: cannot read ${path} (${error.message})`);
-      return 1;
-    }
-    const problems = checkWiring(text);
-    if (problems.length > 0) {
-      for (const problem of problems) console.error(`scan allowlist wiring failed: ${problem}`);
-      return 1;
-    }
-    console.log(`scan allowlist wiring: ${path} ends pnpm-audit with the audit wrapper and gives Trivy the allowlist`);
-    return 0;
   }
   if (command === 'sync') {
     try {

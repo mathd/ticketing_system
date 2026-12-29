@@ -12,8 +12,8 @@
 #     part in scripts/smoke.sh SMOKE_ALL_PARTS (a missing part is a part that did
 #     not run; an extra job is a job this verdict does not describe), and
 #   - every one of them has the result `success` (not failure, cancelled or skipped).
-# scripts/check-check-workflow-trigger.sh checks the same set statically, in the
-# gate. This is the runtime half: it reads what GitHub actually ran.
+# scripts/check-workflows.mjs checks the same set statically, in the gate. This is
+# the runtime half: it reads what GitHub actually ran.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

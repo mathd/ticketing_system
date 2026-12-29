@@ -19,7 +19,7 @@ GOLANGCI := $(BIN)/golangci-lint-$(GOLANGCI_VERSION)
 # The smoke stack runs isolated (own compose project + shifted ports);
 # lifecycle and env live in scripts/smoke.sh.
 
-.PHONY: env-bootstrap check lint test build smoke smoke-hermetic browser onsale-load-full lint-go lint-ts test-go test-ts build-go build-ts build-gate-linux generate check-generate check-dep-drift check-build-list-lag check-go-standalone check-security-workflow-trigger check-scan-allowlist check-hermetic-workflow-trigger check-check-workflow-trigger check-adr-numbers check-markdown-links check-hooks check-go-toolchain check-astro-image-premise check-all check-ci-static check-smoke-part gate-lock-held check-required-env up down clean
+.PHONY: env-bootstrap check lint test build smoke smoke-hermetic browser onsale-load-full lint-go lint-ts test-go test-ts build-go build-ts build-gate-linux generate check-generate check-dep-drift check-build-list-lag check-go-standalone check-workflows check-scan-allowlist check-adr-numbers check-markdown-links check-hooks check-go-toolchain check-astro-image-premise check-all check-ci-static check-smoke-part gate-lock-held check-required-env up down clean
 
 # `make check` IS the wrapper. It holds .gate.lock so nothing edits the tree
 # mid-run (TKT-240), captures the log, and writes .gate.verdict from the exit
@@ -30,7 +30,7 @@ GOLANGCI := $(BIN)/golangci-lint-$(GOLANGCI_VERSION)
 check:
 	@./scripts/gate.sh
 
-check-all: gate-lock-held deps check-generate check-dep-drift check-build-list-lag check-security-workflow-trigger check-scan-allowlist check-hermetic-workflow-trigger check-check-workflow-trigger check-adr-numbers check-markdown-links check-hooks check-go-toolchain lint check-astro-image-premise check-go-standalone test build smoke
+check-all: gate-lock-held deps check-generate check-dep-drift check-build-list-lag check-workflows check-scan-allowlist check-adr-numbers check-markdown-links check-hooks check-go-toolchain lint check-astro-image-premise check-go-standalone test build smoke
 
 # CI runs the gate as parallel jobs (ADR-086). Each job runs one part through the
 # same wrapper and lock. `static` is check-all itself with SMOKE_PARTS=none, so it
@@ -91,9 +91,12 @@ check-build-list-lag:
 check-go-standalone: lint-go
 	@./scripts/check-go-standalone.sh $(GO_MODULES)
 
-## ---- workflow triggers ----
-check-security-workflow-trigger:
-	@./scripts/check-security-workflow-trigger.sh
+## ---- GitHub workflows ----
+# Keeps the required `check` context, the hermetic build and the security scans
+# from being skipped or green without their work (TKT-324, ADR-081, ADR-086).
+check-workflows:
+	@node --test scripts/check-workflows.test.mjs
+	@node scripts/check-workflows.mjs
 
 ## ---- vulnerability scan allowlist (TKT-335, ADR-081) ----
 # Only the checks of the committed files, whose verdict does not depend on the
@@ -110,18 +113,10 @@ check-scan-allowlist:
 # http-cache-semantics has no fixed release. The accepted risk in
 # docs/conventions/security.md depends on one premise: the web apps do not use
 # Astro image optimization. This guard fails when that premise stops being true.
-# It imports each app's astro.config.mjs, so it runs after deps (and after lint,
-# outside the check-all span that gate-selftest seed 12i edits).
+# It imports each app's astro.config.mjs, so it runs after deps.
 check-astro-image-premise:
 	@node --test scripts/check-astro-image-premise.test.mjs
 	@node scripts/check-astro-image-premise.mjs
-
-check-hermetic-workflow-trigger:
-	@./scripts/check-hermetic-workflow-trigger.sh
-
-# The main ruleset requires the `check` context; this keeps it reporting (TKT-324).
-check-check-workflow-trigger:
-	@./scripts/check-check-workflow-trigger.sh
 
 ## ---- ADR registry (an ADR number is a reference target) ----
 # Two ADRs both numbered 055 made every bare `ADR-055` citation in code,

@@ -5,8 +5,11 @@ Date: 2026-11-09
 ## Status
 
 Accepted (owner request, 2026-11-09: reduce CI time and accept more risk to get it). Amends the
-single-job `check` shape that TKT-324 put in `check.yaml` and in
-`scripts/check-check-workflow-trigger.sh`.
+single-job `check` shape that TKT-324 put in `check.yaml` and in its guard.
+
+Amended 2026-12-29: one guard, `scripts/check-workflows.mjs`, replaces the three shell guards of
+`check.yaml`, `hermetic.yaml` and `security.yaml`. See
+[Amendment](#amendment-2026-12-29-one-workflow-guard).
 
 ## Context
 
@@ -72,7 +75,7 @@ over them.
 3. **Verdict.** `check` needs exactly the five part jobs, has `if: always()`, and runs
    `scripts/gate-parts-verdict.sh '${{ toJSON(needs) }}'`. The script fails unless the needed jobs
    are exactly the expected parts and each has the result `success`.
-4. **Guard.** `scripts/check-check-workflow-trigger.sh` now refuses a `check` job without
+4. **Guard.** `scripts/check-workflows.mjs` refuses a `check` job without
    `if: always()`, with a `needs:` that is not exactly the parts, or without the verdict step. It
    refuses a missing part job, a part job with `if:`, `needs:` or `continue-on-error`, and a part
    job that does not run its own target. It reads the part list from `SMOKE_ALL_PARTS`.
@@ -113,9 +116,24 @@ over them.
 - Not done here: a Go build cache for the hermetic Docker builds (about 150 s per run), and a
   matrix split of the hermetic run.
 
+## Amendment 2026-12-29: one workflow guard
+
+Three shell scripts read the workflows with line patterns (806 lines). They could not interpret all
+of YAML, so they refused each spelling that they did not know, and about 100 self-test seeds proved
+those refusals, each with its own `make` run.
+
+`scripts/check-workflows.mjs` reads the files with the `yaml` package, which
+`scripts/scan-allowlist.mjs` already used. A spelling can no longer hide a value, so the spelling
+rules are gone: quoted keys, flow style and an extra step of several lines are now accepted. The
+rules about events, jobs, steps, names, paths and the Makefile are the same or stricter. Each rule
+has a case in `scripts/check-workflows.test.mjs`. The gate self-test keeps two seeds, which prove
+that the make target fails.
+
+The guard needs `node_modules`, so it runs after `deps`.
+
 ## References
 
 - TKT-324 (the required-context guard), TKT-42 (host-built smoke), ADR-030 (smoke coverage gate)
 - `.github/workflows/check.yaml`, `scripts/gate.sh`, `scripts/smoke.sh`,
-  `scripts/gate-parts-verdict.sh`, `scripts/check-check-workflow-trigger.sh`
+  `scripts/gate-parts-verdict.sh`, `scripts/check-workflows.mjs`
 - [Continuous delivery](../conventions/continuous-delivery.md), [Testing](../testing.md)

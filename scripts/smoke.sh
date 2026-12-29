@@ -23,7 +23,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # Both e2e parts provision the stack credentials first.
 # `none` starts no stack: CI's static job runs `make check-all` with it.
 #
-# SMOKE_ALL_PARTS is the one list. scripts/check-check-workflow-trigger.sh reads it
+# SMOKE_ALL_PARTS is the one list. scripts/check-workflows.mjs reads it
 # and refuses a check.yaml that does not run every part in a job of its own.
 SMOKE_ALL_PARTS="services-inventory services-rest e2e e2e-slow"
 # The slow tests: they wait on Grafana evaluation intervals, Prometheus rate()

@@ -8,16 +8,15 @@
 # main ruleset requires the `check` job (`.github/rulesets/main.json`), and a
 # skipped workflow leaves a required check pending forever. Docs-only diffs can
 # also fail `make check` (`check-markdown-links`, `check-adr-numbers`).
-# `make check-check-workflow-trigger` refuses a path filter here.
+# `make check-workflows` refuses a path filter here.
 #
 # Parts (ADR-086). The gate runs as five jobs at the same time: `gate-static` is
 # `make check-all` with no smoke part, and each `gate-smoke-<part>` runs one part of
 # scripts/smoke.sh on its own stack. `check` is the required context: it needs every
 # part, runs with `if: always()` (GitHub counts a SKIPPED required check as passed,
 # so without it one failed part would skip `check` and the PR would merge green),
-# and fails unless every part succeeded. `make check-check-workflow-trigger` refuses
-# any other shape, and a part list that does not match SMOKE_ALL_PARTS.
-# YAML anchors are not used: the guard reads this file line by line and refuses them.
+# and fails unless every part succeeded. `make check-workflows` refuses any other
+# shape, a part list that does not match SMOKE_ALL_PARTS, and YAML anchors.
 name: check
 
 on:
