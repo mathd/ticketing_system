@@ -399,7 +399,7 @@ func TestCheckoutReplayAgainstRecoveredOrders(t *testing.T) {
 //
 // It answers 202 (not 402/408) deliberately: from release_pending the release can still
 // find a CONFIRMED claim and park the order for reconciliation (runner.releaseAndFail), so
-// the buyer-visible outcome is not yet final. 202 is also exactly what answerRecovered
+// the buyer-visible outcome is not yet final. 202 is also exactly what Service.Recovered
 // already returns for this state, so both paths agree without changing either.
 func TestCheckoutReplayAtReleasePendingAnswersPendingWithoutFinalize(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

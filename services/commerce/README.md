@@ -9,7 +9,7 @@ Match [OpenAPI](api/openapi.yaml) to `registerRoutes` in [server.go](internal/ap
 1. Start at `reserve` for a public reservation. Check [partner requests](internal/api/partner.go)
    and `staffSale` for other producers. Catalog resolves [prices](internal/api/catalog_pricing.go)
    and [fees](internal/api/catalog_fees.go). [Inventory](../inventory/README.md) decides the hold.
-2. Follow `checkout` → `executeCheckout` → `completeCheckout` in the server. Compare
+2. Follow `checkout` in the server → `Service.Checkout` in [the checkout service](internal/checkout/service.go). Compare
    [order state](internal/store/store.go) with [Payments](../payments/README.md) operations.
    A missing response can leave a payment unresolved. Check [recovery](internal/recovery/runner.go)
    and [ADR-016](../../docs/adr/ADR-016-checkout-recovery-state-machine.md) before changing retries.

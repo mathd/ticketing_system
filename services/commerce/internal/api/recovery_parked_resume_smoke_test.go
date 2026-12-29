@@ -27,7 +27,7 @@ import (
 //
 // THE ASSERTION IS THE ABSENCE OF THE CALLS, NOT THE STATUS CODE. This is the ticket's own
 // COS and it is not pedantry: a refusal written as an extension of the parked normalisation
-// in answerRecovered would answer 409 too, and would answer it AFTER charging. A test that
+// in Service.Recovered would answer 409 too, and would answer it AFTER charging. A test that
 // checked only `rec.Code == 409` would pass against exactly the defect this closes. So each
 // parked case counts what inventory and payments received, and reads back the two rows the
 // orchestration would have left behind.

@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	commerceevents "ticketing/services/commerce/internal/events"
 )
 
 // TKT-285. A checkout whose persisted GROSS total is zero skips the provider: no charge, no
@@ -90,7 +93,7 @@ func (z *zeroStack) charges() int {
 
 // newZeroStack wires the real checkout handler. confirmStatus is what inventory answers to
 // the confirm call, so a case can make the completion tail's first step fail.
-func newZeroStack(t *testing.T, db *sql.DB, confirmStatus int) *zeroStack {
+func newZeroStack(t *testing.T, db *sql.DB, confirmStatus int, publishers ...commerceevents.Publisher) *zeroStack {
 	t.Helper()
 	z := &zeroStack{operation: http.StatusNotFound, confirm: confirmStatus}
 	payments := newCountingStub(t, func(_ *countingStub, w http.ResponseWriter, r *http.Request) {
@@ -137,7 +140,7 @@ func newZeroStack(t *testing.T, db *sql.DB, confirmStatus int) *zeroStack {
 		}
 		_, _ = w.Write([]byte(`{}`))
 	})
-	srv := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok")
+	srv := newTestServer(db, http.DefaultClient, "", inventory.server.URL, payments.server.URL, "tok", publishers...)
 	r := chi.NewRouter()
 	r.Post("/reservations/{id}/checkout", srv.checkout)
 	z.h = r
@@ -156,7 +159,12 @@ func (z *zeroStack) lookups() int {
 
 func (z *zeroStack) checkout(t *testing.T, reservation uuid.UUID, key string) (int, map[string]any) {
 	t.Helper()
-	body := fmt.Sprintf(`{"reservation_id":%q,"name":"Free Buyer","email":"free@example.test","payment_token":"fake-ok"}`, reservation)
+	return z.checkoutAs(t, reservation, key, "free@example.test")
+}
+
+func (z *zeroStack) checkoutAs(t *testing.T, reservation uuid.UUID, key, email string) (int, map[string]any) {
+	t.Helper()
+	body := fmt.Sprintf(`{"reservation_id":%q,"name":"Free Buyer","email":%q,"payment_token":"fake-ok"}`, reservation, email)
 	req := httptest.NewRequest(http.MethodPost, "/reservations/"+reservation.String()+"/checkout", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", key)
@@ -246,7 +254,7 @@ func TestAZeroTotalCheckoutCompletesWithoutACharge(t *testing.T) {
 // order.completed — the order is not complete, and the recovery runner will finish it.
 //
 // The paid case is the control the extraction owes: the tail was one block inside
-// executeCheckout, existing paid tests exercise the recovery runner and not this arm, and an
+// Service.Checkout, existing paid tests exercise the recovery runner and not this arm, and an
 // extraction can silently reorder confirm and the fact.
 func TestAConfirmFailureLeavesAnOrderPendingWithoutACompletionFact(t *testing.T) {
 	for _, tc := range []struct {
@@ -438,5 +446,39 @@ func TestAJournalRefusingAFactAbortsCheckoutAndLeavesTheOrderRecoverable(t *test
 				t.Fatalf("completion outbox rows = %d, want 0", n)
 			}
 		})
+	}
+}
+
+type brokenOncePublisher struct{ calls int }
+
+func (p *brokenOncePublisher) PublishRaw(context.Context, string, uuid.UUID, []byte) error {
+	p.calls++
+	if p.calls == 1 {
+		return errors.New("nats down")
+	}
+	return nil
+}
+
+// The completion event goes out with the checkout, so the buyer does not wait for the drainer. A broker that is down does
+// not fail the checkout, and a repeat sends the event again until it is out. The repeat is the same request when only the
+// case and the spaces of the email differ.
+func TestACheckoutSendsItsCompletionEventOnce(t *testing.T) {
+	db, ctx := exchangeAPIDB(t)
+	_, reservation := seedCheckoutableAt(t, db, ctx, 0)
+	broker := &brokenOncePublisher{}
+	z := newZeroStack(t, db, http.StatusOK, broker)
+	key := "event-" + uuid.NewString()
+	code, first := z.checkout(t, reservation, key)
+	if code != http.StatusOK || broker.calls != 1 {
+		t.Fatalf("checkout with a broker that is down = %d %v after %d publish call(s), want 200 after 1", code, first, broker.calls)
+	}
+	for i, wantCalls := range []int{2, 2} {
+		code, again := z.checkoutAs(t, reservation, key, " Free@Example.TEST ")
+		if code != http.StatusOK || again["guest_order_ref"] != first["guest_order_ref"] || broker.calls != wantCalls {
+			t.Errorf("repeat %d = %d %v after %d publish calls, want the same order after %d", i+1, code, again, broker.calls, wantCalls)
+		}
+	}
+	if code, body := z.checkoutAs(t, reservation, key, "other@example.test"); code != http.StatusConflict {
+		t.Errorf("another email under the same key = %d %v, want 409", code, body)
 	}
 }

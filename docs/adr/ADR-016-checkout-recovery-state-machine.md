@@ -1272,8 +1272,12 @@ the old names: `claimOrder` is `ClaimCheckout`, `markUnknown` is `MarkPaymentUnk
 Checkout and recovery now record an order fact with one function, `RecordOrderFact`. Checkout had its own copy, which
 inserted with `ON CONFLICT DO NOTHING` and then read the time in a second statement.
 
-The handler still decides the order of the steps and the HTTP answers. The residual "Paid recovery journal" above is still
-open.
+The steps themselves are in `services/commerce/internal/checkout`. The service returns an outcome, and `writeCheckout` in
+the API is the one place that turns it into an HTTP answer. A repeat of a checkout and a checkout that lost its write to
+recovery used two copies of the answers for a durable status, and they once disagreed (TKT-280). Both now use
+`Service.stored`. The earlier amendments call them the replay branch and `answerRecovered`.
+
+The residual "Paid recovery journal" above is still open.
 
 ## References
 

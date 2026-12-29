@@ -279,7 +279,7 @@ func TestAnExchangeUpgradeChargesTheSuppliedInstrument(t *testing.T) {
 // Routed through Router(nil, true) on purpose: ADR-028's response validator rewrites a body
 // whose `code` the contract does not declare to a 500, and a bare chi router would hide that.
 //
-// The partner route reaches the same executeCheckout (partner.go), so it gets the same
+// The partner route reaches the same Service.Checkout (partner.go), so it gets the same
 // answer (D8, R1-5). Its row authenticates with a real enrolled credential.
 func TestAPaymentsTokenRefusalIsAnswered400NotParkedForRecovery(t *testing.T) {
 	const recorded = "release_pending invalid_instrument finalizing"
@@ -983,7 +983,7 @@ func refusalState(t *testing.T, db *sql.DB, ctx context.Context, reservation uui
 	return state
 }
 
-// tokenRefusalRoute is one route that reaches executeCheckout: the public POST /orders and
+// tokenRefusalRoute is one route that reaches Service.Checkout: the public POST /orders and
 // the partner POST /partners/orders.
 type tokenRefusalRoute struct {
 	name    string

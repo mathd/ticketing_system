@@ -513,5 +513,5 @@ func (s *Server) confirmWithScope(w http.ResponseWriter, r *http.Request, scope 
 		return
 	}
 	internalKey := partnerIdempotencyKey(scope.OrganizerID, scope.ResellerID, key)
-	s.executeCheckout(w, r, x.reservation, internalKey, in, customer)
+	s.sell(w, r, x.reservation, internalKey, in, customer)
 }

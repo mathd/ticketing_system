@@ -33,7 +33,7 @@ import (
 // checkout had read it as unparked and committed. The fix clears such a claim under the same row
 // lock (server.go:1401-1405), so the stale worker's claim-fenced writes match no row (ADR-016, TKT-319).
 //
-// THE SCHEDULE IS FORCED. afterCheckoutClaim parks checkout after ClaimCheckout has committed and
+// THE SCHEDULE IS FORCED. AfterClaim parks checkout after ClaimCheckout has committed and
 // before the park-marker guard (server.go:1814). The test then makes the stale claimant's write
 // with the OLD token, reads the row, and only then lets checkout continue. Nothing sleeps. The
 // waits in the test body have deadlines. Cleanup cancels the request and joins it before the
@@ -108,7 +108,7 @@ func TestAStaleClaimantCannotParkAnOrderCheckoutTookOverFromAnExpiredClaim(t *te
 				proceed := make(chan struct{})
 				var openOnce sync.Once
 				openSeam := func() { openOnce.Do(func() { close(proceed) }) }
-				srv.afterCheckoutClaim = func() {
+				srv.checkouts.AfterClaim = func() {
 					select {
 					case reached <- struct{}{}:
 					default:
@@ -388,7 +388,7 @@ func budgetChanges(before, after recoveryRow) []string {
 	return out
 }
 
-// staleFingerprint is executeCheckout's fingerprint for the buyer above (server.go, executeCheckout).
+// staleFingerprint is the fingerprint of checkout.Request for the buyer above.
 // ClaimCheckout compares it on a replay, so the seeded order must carry the value the request sends.
 func staleFingerprint(reservation uuid.UUID) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s\n%s\n%s\n%s",

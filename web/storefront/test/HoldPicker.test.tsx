@@ -1445,7 +1445,7 @@ describe('expired first reservation response', () => {
     ],
     [
       // Commerce answers 202 payment_unknown when the charge outcome is undecided
-      // (services/commerce/internal/api/server.go, executeCheckout). The bridge forwards it
+      // (services/commerce/internal/checkout/service.go). The bridge forwards it
       // verbatim; HoldPicker takes the response.ok branch, fails decodeOrderResult, and
       // lands in catch with paymentChecking while Inventory keeps the claim finalizing.
       '202 payment_unknown',

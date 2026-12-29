@@ -50,7 +50,7 @@ of `orders.status` — `classifyRecovered`, `claimOrder`, `markUnknown`, `markTe
 checkout replay branches, `CompleteOrder`, `BackfillCompletionOutbox`, and the three recovery claim
 queries — keeps behaving exactly as it did, because none of them can see a new token. That is a
 property of the decision, not a claim about the implementation, and
-`TestClassifyRecoveredCoversTheStatusVocabulary` still pins the vocabulary at nine.
+`TestClassifyCoversTheStatusVocabulary` still pins the vocabulary at nine.
 
 ### 2. Partial refunds get their own payments identity: `payment_refund_legs`
 

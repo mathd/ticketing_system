@@ -25,7 +25,7 @@ import (
 // ever advance: ReleaseStuckOrder sets the marker and deliberately leaves the status alone,
 // and ClaimStuckOrders excludes parked rows. Parked means a human must act.
 //
-// The replay branch says so (409 "order awaiting payment reconciliation"). answerRecovered
+// The replay branch says so (409 "order awaiting payment reconciliation"). Recovered
 // said 202 for the same row, because its only query read `status` and never the marker —
 // and 202 promises that something will advance this order, which is false once the row is
 // parked.
@@ -38,7 +38,7 @@ import (
 // derived from the requirement (a parked order tells every caller a human must act) rather
 // than from what either path currently returns.
 //
-// THE TIER IS THE POINT (AGENTS.md). answerRecovered reads the database. The ordinary API
+// THE TIER IS THE POINT (AGENTS.md). Recovered reads the database. The ordinary API
 // tests in this package build servers with a nil db and cannot construct
 // "release_pending + recovery_parked_at set", which is the entire precondition. The store
 // tier has the row but no handler, so it cannot observe what a caller is told. Only a
@@ -117,16 +117,19 @@ func TestParkedReleasePendingGetsTheSameAnswerFromBothPaths(t *testing.T) {
 
 			srv := newTestServer(db, http.DefaultClient, "", "", "", "tok")
 
-			// Path A — answerRecovered, called directly. This is the guarded-write loser's
+			// Path A — Recovered, called directly. This is the guarded-write loser's
 			// answer: the path a checkout takes when recovery won the race for its order.
 			x, err := srv.loadPublicCheckout(ctx, f.reservation)
 			if err != nil {
 				t.Fatal(err)
 			}
 			recA := httptest.NewRecorder()
-			if !srv.answerRecovered(ctx, recA, x, f.order) {
-				t.Fatal("answerRecovered declined to answer for a release_pending order")
+			out, decided := srv.checkouts.Recovered(ctx, x.sale(), f.order)
+			if !decided {
+				t.Fatal("Recovered declined to answer for a release_pending order")
 			}
+
+			writeCheckout(recA, out)
 
 			// Path B — the replay branch, reached through the real checkout handler with the
 			// matching idempotency key and fingerprint, so ClaimCheckout returns the existing
@@ -145,7 +148,7 @@ func TestParkedReleasePendingGetsTheSameAnswerFromBothPaths(t *testing.T) {
 			// THE REQUIREMENT: one durable state, one answer. Compare the paths to each
 			// other first — this is the assertion that cannot drift.
 			if recA.Code != recB.Code {
-				t.Fatalf("the two paths disagree about one durable state: answerRecovered=%d, replay=%d\n  A: %s\n  B: %s",
+				t.Fatalf("the two paths disagree about one durable state: Recovered=%d, replay=%d\n  A: %s\n  B: %s",
 					recA.Code, recB.Code, recA.Body.String(), recB.Body.String())
 			}
 			if !sameJSONAnswer(t, recA.Body.Bytes(), recB.Body.Bytes()) {
@@ -204,13 +207,13 @@ func sameJSONAnswer(t *testing.T, a, b []byte) bool {
 	return fmt.Sprintf("%v", av) == fmt.Sprintf("%v", bv)
 }
 
-// TKT-280, ai-review [high]. The test above proves answerRecovered ANSWERS correctly; it
+// TKT-280, ai-review [high]. The test above proves Recovered ANSWERS correctly; it
 // calls it directly, so deleting every call site in checkout would leave it green while
 // real buyers went back to the optimistic 202. That is the AGENTS.md wiring rule (TKT-202):
 // ask which edit your test catches -- breaking the mechanism, or REMOVING IT FROM THE PLACE
 // THAT USES IT -- and assert at the boundary the value crosses on its way out.
 //
-// So this one never mentions answerRecovered. It drives the real checkout handler and
+// So this one never mentions Recovered. It drives the real checkout handler and
 // constructs the actual race: the order is `created` when ClaimCheckout reads it, and the
 // payments stub parks it as release_pending mid-request -- exactly what a recovery pass
 // winning the race does. The guarded UPDATE that follows is scoped to
@@ -218,7 +221,7 @@ func sameJSONAnswer(t *testing.T, a, b []byte) bool {
 // handler must consult the durable truth instead of answering its optimistic 202.
 //
 // The assertion is on the HANDLER's response. Nothing here can be satisfied by editing
-// instrumentation, and removing the answerRecovered call at the guarded-write site turns
+// instrumentation, and removing the Recovered call at the guarded-write site turns
 // it red.
 func TestCheckoutConsultsTheParkedTruthWhenItsGuardedWriteLoses(t *testing.T) {
 	db, ctx := exchangeAPIDB(t)

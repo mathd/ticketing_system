@@ -17,8 +17,6 @@ var commerceContract = contractlint.ServiceConfig{
 		StatusArg:  1,
 		ReturnedStatuses: map[string][]int{
 			"persistenceReadProblem": {http.StatusNotFound, http.StatusServiceUnavailable},
-			"checkoutClaimProblem":   {http.StatusConflict, http.StatusInternalServerError},
-			"paymentOutcomeProblem":  {http.StatusConflict},
 			"refundProblem": {
 				http.StatusNotFound,
 				http.StatusConflict,
@@ -29,7 +27,6 @@ var commerceContract = contractlint.ServiceConfig{
 			},
 			"exchangeProblem":      {http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusInternalServerError},
 			"voidProblem":          {http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError},
-			"terminalCheckoutCode": {http.StatusPaymentRequired, http.StatusRequestTimeout},
 		},
 	},
 	// reserveWithScope only writes 403 when its scope argument is non-nil. The documented
