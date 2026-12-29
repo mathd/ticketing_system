@@ -30,6 +30,10 @@ func ExchangeChargeKey(exchangeID uuid.UUID, attempt int32) string {
 	return key
 }
 
+// ExchangeRefundKey is the Payments refund key of an exchange's downgrade. Settlement sends it, and the unwind looks it up,
+// so the two must build the same bytes. It names a refund leg and not an operation, so ReservedCheckoutKey does not need it.
+func ExchangeRefundKey(exchangeID uuid.UUID) string { return "exchange-refund:" + exchangeID.String() }
+
 // ReplacementOrderKey is the idempotency key of an exchange's replacement order.
 func ReplacementOrderKey(exchangeID uuid.UUID) string {
 	return ReplacementOrderKeyPrefix + exchangeID.String()

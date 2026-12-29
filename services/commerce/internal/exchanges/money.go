@@ -39,7 +39,7 @@ func (s *Service) moveDifference(ctx context.Context, ex commercestore.Exchange,
 	}
 	code, body, err := s.Call(ctx, http.MethodPost, s.PaymentsURL+"/internal/psp/partial-refund", "", map[string]any{
 		"organizer_id": ex.OrganizerID, "idempotency_key": ex.PaymentSourceKey,
-		"refund_key": "exchange-refund:" + ex.ID.String(), "amount": -ex.DeltaAmount, "currency": ex.Currency}, peercred.Payments)
+		"refund_key": commercestore.ExchangeRefundKey(ex.ID), "amount": -ex.DeltaAmount, "currency": ex.Currency}, peercred.Payments)
 	if err == nil {
 		if terminal := providerRefundFailure(code, body); terminal != nil {
 			return terminal

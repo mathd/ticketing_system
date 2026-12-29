@@ -108,7 +108,7 @@ func New(db *sql.DB, p Payments, i Inventory) *Service {
 func ChargeKey(exchangeID uuid.UUID, attempt int32) string {
 	return store.ExchangeChargeKey(exchangeID, attempt)
 }
-func RefundKey(exchangeID uuid.UUID) string { return "exchange-refund:" + exchangeID.String() }
+func RefundKey(exchangeID uuid.UUID) string { return store.ExchangeRefundKey(exchangeID) }
 
 // Evidence asks payments whether this exchange's delta moved any money.
 //
