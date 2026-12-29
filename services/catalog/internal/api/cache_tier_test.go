@@ -9,7 +9,7 @@ package api
 // component (`type: string`, no enum, not required), which committed nothing:
 // the response validator had nothing to check, so any value — and no value at
 // all — passed. TKT-204 recorded that as a bounded allowlist in
-// shared/go/cachetier/spec_audit_test.go rather than closing it, because closing
+// shared/cachetier/spec_audit_test.go rather than closing it, because closing
 // it is this behaviour change.
 //
 // THREE cases per read, because the declaration carries TWO independent

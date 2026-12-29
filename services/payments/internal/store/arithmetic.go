@@ -18,7 +18,7 @@ import (
 // Deliberately payments-local rather than shared. Commerce has the same idiom
 // (services/commerce/internal/api/catalog_fees.go) and it stays there: that copy carries
 // commerce's own error sentinel and sits beside fee-rate machinery payments has no use
-// for, so hoisting it into shared/go would create a cross-service API to serve one call
+// for, so hoisting it into shared would create a cross-service API to serve one call
 // site. Should a third service need it, that is the point to reconsider.
 //
 // Bounded at int64, NOT at the contract's Money cap — the same distinction commerce

@@ -107,7 +107,7 @@ func TestRuntimeResponseDriftFailsClosed(t *testing.T) {
 // The sibling of TestRuntimeResponseDriftFailsClosed, on the other side of the
 // TKT-125 knob: the same rigged out-of-schema payload, a router built with
 // response validation off, and the drifted body reaching the client untouched.
-// It is here rather than in shared/go/contract because what is under test is
+// It is here rather than in shared/contract because what is under test is
 // catalog's *wiring* — that NewRouter actually threads the policy — not the
 // middleware, which has its own tests. ADR-030's coverage gate keeps running
 // against the enabled router (newEnv passes true); this test builds its own.

@@ -112,7 +112,7 @@ func (h *staffTelemetryHarness) login(t *testing.T, identifier, password, source
 // Those are OTel HTTP semantic conventions (`client.address`, `network.peer.*`,
 // `url.path`) applied to every request in every service, and `client.address`
 // therefore carries the client IP on this route exactly as it does on all the
-// others. That is a repo-wide decision about `shared/go/obs`, not something this
+// others. That is a repo-wide decision about `shared/obs`, not something this
 // ticket introduces or is scoped to change — COS-2 names metric attributes and
 // log fields, and this function honours that boundary rather than quietly
 // widening it. `TestStaffLoginSpanCarriesOnlyThisEmittersAttributes` below pins
@@ -337,7 +337,7 @@ func TestStaffLoginTelemetryDistinguishesTheTwoBudgets(t *testing.T) {
 // The span also carries the shared middleware's OTel semantic-convention
 // attributes, including `client.address` — the client IP, on this route exactly
 // as on every other route in every service. That is deliberately NOT asserted
-// here: it is a property of `shared/go/obs` and a repo-wide decision, and COS-2
+// here: it is a property of `shared/obs` and a repo-wide decision, and COS-2
 // governs metric attributes and log fields. Narrowing quietly would be the
 // mistake; this test says which half is this ticket's.
 //

@@ -3,11 +3,10 @@
 #   docker build -f build/go.Dockerfile --build-arg PKG=ticketing/services/catalog/cmd/catalog .
 FROM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS build
 WORKDIR /src
-COPY go.work go.work.sum* ./
+COPY go.mod go.sum ./
 COPY shared/ shared/
 COPY services/ services/
 COPY gateway/ gateway/
-COPY smoke/ smoke/
 ARG PKG
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \

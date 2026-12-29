@@ -48,7 +48,7 @@ import (
 // more — inside one phone call. A bound of one refuses the second attempt and offers
 // the operator nothing but "wait a day".
 //
-// NAME WHAT THIS DOES NOT BOUND (shared/go/ratelimit's rule, applied to a durable
+// NAME WHAT THIS DOES NOT BOUND (shared/ratelimit's rule, applied to a durable
 // counter). It bounds distinct requests per ORDER. It does NOT bound: redeliveries
 // across different orders; a caller who waits out the window; a holder of a stolen
 // staff credential doing either; or anyone with write access to this database. It is

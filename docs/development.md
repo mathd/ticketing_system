@@ -4,7 +4,7 @@ Local Docker Compose testbed. Run commands from the repo root.
 
 ## Toolchain
 
-Use the versions selected in [go.work](../go.work), [package.json](../package.json), and
+Use the versions selected in [go.mod](../go.mod), [package.json](../package.json), and
 [CI](../.github/workflows/check.yaml). At this revision, Go requires 1.27.5. CI and
 `.nvmrc` select Node 26.13.1, the web images use Node 26.15.1, and the package manager is pnpm 12.22.0. The gate requires the active Go minor version to match the declared
 1.27 line and the pinned linter to read its export data. Patch compatibility still needs the lint
@@ -63,7 +63,7 @@ Do not omit the overlay when diagnosing published ports.
 
 Use [runbooks](runbooks/README.md) for recovery and administration,
 [configuration](configuration.md) for environment and key rules, and
-[architecture](architecture.md) for the eight Go modules and three web apps.
+[architecture](architecture.md) for the Go components and three web apps.
 Cross-service clients use `obs.Client()` for trace propagation. Grafana's provisioned checkout
 view is documented with its [queries, evidence, and limits](verification/checkout-dashboard/README.md).
 The [engineering rules](conventions/engineering-rules.md) apply to source, tests, and review.

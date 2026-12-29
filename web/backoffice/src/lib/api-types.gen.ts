@@ -1781,13 +1781,13 @@ export interface components {
         /** @description Always no-store. A resolved price feeds a money decision (ADR-004's "never" tier), and once TKT-152 adds effective windows the response's correctness expires at a known instant. Caching past that instant would sell at a stale price. Single-valued and required so the ADR-028 response validator turns any other value into a 500. Separately, the response validator refuses more than one field value for this declared primitive response header. */
         PriceResolutionCacheControl: "no-store";
         /**
-         * @description Always the ADR-004 minutes tier. Single-valued and required, so the ADR-028 response validator turns any other value into a 500 and the cross-service tier audit (shared/go/cachetier) can check the committed value rather than take it on trust. Separately, the response validator refuses more than one field value for this declared primitive response header.
+         * @description Always the ADR-004 minutes tier. Single-valued and required, so the ADR-028 response validator turns any other value into a 500 and the cross-service tier audit (shared/cachetier) can check the committed value rather than take it on trust. Separately, the response validator refuses more than one field value for this declared primitive response header.
          *     Since TKT-209 every catalog public read declares its tier this way. The free-form `CacheControl` component this replaced was `type: string` with no enum and committed nothing, so the validator had nothing to check and TKT-204 had to carry a named allowlist of the operations using it; a new read joins this component, or the hours one below.
          */
         MinutesCacheControl: "public, max-age=300, s-maxage=300";
         /**
          * @description Always the ADR-004 hours tier. The sibling of `MinutesCacheControl` for the one public read whose data is long-lived: `listPublicVenues`, since venue geometry changes on a scale of months (ADR-004 rule 1).
-         *     Single-valued and required for the same reasons: the ADR-028 response validator turns any other value, or a missing header, into a 500 with the payload withheld, and the cross-service tier audit (shared/go/cachetier) can check the committed value rather than take it on trust.
+         *     Single-valued and required for the same reasons: the ADR-028 response validator turns any other value, or a missing header, into a 500 with the payload withheld, and the cross-service tier audit (shared/cachetier) can check the committed value rather than take it on trust.
          *     The response validator also refuses more than one field value for this declared primitive response header. A comma inside one field value does not add another field value.
          *     Distinct from `SeatMapCacheControl`, which also carries this tier but conditionally: a seat-map response earns the hours tier only when every map in it is published, and takes no-store otherwise (TKT-107). This component is unconditional, so the two cannot share a declaration.
          */

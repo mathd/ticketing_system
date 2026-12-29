@@ -99,7 +99,7 @@ variables, and frontend `HOST`/`NODE_ENV` in the appropriate process. These are 
 override: a shell variable is not forwarded unless Compose declares it. Access DB URLs must
 explicitly set `sslmode=disable` under the current Compose-only rule.
 
-Runtime source locations: `shared/go/runtimecfg/` for shared validation; `services/*/cmd/*/`
+Runtime source locations: `shared/runtimecfg/` for shared validation; `services/*/cmd/*/`
 for service settings; `scripts/env-bootstrap.sh` for dev credential generation; `scripts/stack-env.sh`
 for test isolation. [NATS runbook](runbooks/nats.md) covers consumer/configuration coupling and
 credential rotation. This register does not claim production secret management or venue qualification.

@@ -54,7 +54,7 @@ Gotchas already paid for:
 - Distroless images have no shell/curl: container healthchecks exec the service binary's
   `healthcheck` subcommand.
 - nginx must listen on `[::]` too — healthcheck probes hit `127.0.0.1` explicitly.
-- Go images build from the repo root context (go.work workspace); the scanner also builds
+- Go images build from the repo root context (one Go module); the scanner also builds
   from the root context to see the pnpm workspace lockfile.
 - OTel export cadence is tightened via env (`OTEL_METRIC_EXPORT_INTERVAL=5000` etc.) so
   telemetry is queryable within seconds locally.

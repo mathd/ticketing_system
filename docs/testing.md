@@ -6,10 +6,9 @@ plus the gate self-test (see [Parallel parts in CI](#parallel-parts-in-ci)).
 [Makefile](../Makefile) is the executable stage order. At this revision it is:
 
 ```text
-deps -> check-generate -> check-dep-drift -> check-build-list-lag
--> check-workflows -> check-scan-allowlist
+deps -> check-generate -> check-workflows -> check-scan-allowlist
 -> check-adr-numbers -> check-markdown-links -> check-hooks -> check-go-toolchain
--> lint -> check-astro-image-premise -> check-go-standalone -> test -> build -> smoke
+-> lint -> check-astro-image-premise -> test -> build -> smoke
 ```
 
 `check-generate` compares the twelve [generated contract outputs](contracts.md) with HEAD.
@@ -23,12 +22,9 @@ Markdown checks confirm file targets, not heading fragments or external URLs.
 | Stage | Go | TS |
 |---|---|---|
 | deps | — | `pnpm install --frozen-lockfile` |
-| dep-drift | one version per dependency across the eight modules — manifest-only and offline ([ADR-035](adr/ADR-035-go-module-dependency-declarations.md)) | — |
-| build-list-lag | no module declares **below** the version the workspace selects ([ADR-035](adr/ADR-035-go-module-dependency-declarations.md) §Amendment). Resolves the module graph via `go list -m`, so unlike dep-drift it **needs the module cache or network**; fails closed (exit 2) when the graph cannot be resolved | — |
-| lint | golangci-lint (pinned) per module (`--build-tags smoke`) | `oxlint --deny-warnings` |
-| standalone | workspace-disabled, network-disabled readonly package loading for every Go module | — |
-| test | `go test` per module | `vitest run` (jsdom + testing-library) |
-| build | `go build` + `go vet` per module | Scanner: `tsc -b && vite build`; Storefront and Back Office: `astro sync && tsc --noEmit && astro build` |
+| lint | golangci-lint (pinned, `--build-tags smoke`), with the import rule between components ([ADR-093](adr/ADR-093-one-go-module.md)) | `oxlint --deny-warnings` |
+| test | `go test ./...` | `vitest run` (jsdom + testing-library) |
+| build | `go build` + `go vet` | Scanner: `tsc -b && vite build`; Storefront and Back Office: `astro sync && tsc --noEmit && astro build` |
 | smoke | `smoke/` suite via `scripts/smoke.sh` | — |
 
 ## Scanner test budgets (TKT-606)
@@ -126,7 +122,7 @@ persist).
 The **hermetic** in-Docker build path (`build/go.Dockerfile` and each web application's
 `Dockerfile`) is still what `make up` uses. `.github/workflows/hermetic.yaml` exercises it
 end-to-end with `make smoke-hermetic`, weekly on main and on any PR touching the build files
-(Dockerfiles, Compose files, `.dockerignore`, or `go.work*`). `make smoke-hermetic` runs only the
+(Dockerfiles, Compose files, `.dockerignore`, `go.mod` or `go.sum`). `make smoke-hermetic` runs only the
 `e2e` and `e2e-slow` parts. The `services-*` parts run `go test` on the host and use no image built
 in Docker, so `make check` already covers them on the same commit.
 

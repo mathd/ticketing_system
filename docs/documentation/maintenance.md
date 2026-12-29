@@ -5,7 +5,7 @@ route readers to it. See [authority rules](../README.md#authority-and-freshness)
 
 | Change | Update and verify |
 |---|---|
-| Module, route, worker or test entry point | Update the [project map](../../README.md#layout) and affected module README. Check the module lists in [go.work](../../go.work) and [pnpm-workspace.yaml](../../pnpm-workspace.yaml). Follow the links from the task to its handler and test. |
+| Module, route, worker or test entry point | Update the [project map](../../README.md#layout) and affected module README. Check the package list in [pnpm-workspace.yaml](../../pnpm-workspace.yaml). Follow the links from the task to its handler and test. |
 | Service or frontend boundary | `architecture.md`; check ownership against modules, gateway routes, and Compose |
 | Runtime, tool, gate, or dependency | `development.md`, `testing.md`, or dependency policy; read Makefile, manifests, and workflow pins |
 | HTTP or domain-event behavior | OpenAPI or event contract plus relevant ADR; inspect handlers/consumers and their conformance tests |

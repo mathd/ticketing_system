@@ -29,7 +29,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// refundFailsOnceToken mirrors fakepsp.TokenRefundFailsOnce (shared/go/fakepsp). The smoke
+// refundFailsOnceToken mirrors fakepsp.TokenRefundFailsOnce (shared/fakepsp). The smoke
 // module does not import the shared module.
 const refundFailsOnceToken = "fake-refund-fail-once"
 

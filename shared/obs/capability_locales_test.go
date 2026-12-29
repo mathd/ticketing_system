@@ -24,7 +24,7 @@ import (
 //
 // Mutation this must catch: add or remove a locale on either side.
 func TestStorefrontLocalesMatchTheStorefront(t *testing.T) {
-	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatalf("resolve repository root: %v", err)
 	}

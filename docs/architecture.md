@@ -97,7 +97,7 @@ edge-denied.
 | `storefront` | buyer discovery, account, reservation, checkout, and ticket-bundle UI; SSR page-data cache | `web/storefront` |
 | `backoffice` | staff sessions, role-gated authoring, order lookup/refund, channel allocation administration | `web/backoffice` |
 | `scanner` | browser UI for connected and offline admission workflows | `web/scanner` |
-| `shared/go` | shared runtime, observability, cache-tier, rate-limit, mail, and event-consumer packages; additions require an ADR | `shared/go` |
+| `shared` | shared runtime, observability, cache-tier, rate-limit, mail, and event-consumer packages; additions require an ADR | `shared` |
 
 This table describes implemented responsibilities. See [ADR-002](adr/ADR-002-services-from-day-one.md)
 for the intended service boundaries and [known limits](known-limits.md) for proposed features.
@@ -155,7 +155,7 @@ See [staff configuration](configuration.md#back-office-staff-sign-in) for direct
   caches invalidate after committed writes and expose operator kill switches (ADR-044, ADR-045).
 - Inventory remains the only writer for admission claims. Display caches may be stale within their
   tier; claim transactions decide availability and prevent oversell (ADR-005, ADR-010).
-- Use `obs.Client` for Go HTTP trace propagation. [Shared observability](../shared/go/obs/obs.go)
+- Use `obs.Client` for Go HTTP trace propagation. [Shared observability](../shared/obs/obs.go)
   adds trace and span IDs to structured logs when the context contains a valid span.
 - Migrations run through each binary's `migrate` subcommand as one-shot Compose jobs. Server mode
   never applies schema changes (ADR-022).
@@ -183,4 +183,4 @@ For migrations check [ADR-008](adr/ADR-008-embedded-migrations.md) with
 [ADR-022](adr/ADR-022-out-of-band-service-migrations.md). The
 [index build rules](adr/ADR-020-catalog-index-build-concurrency.md) apply to all five services.
 See [contracts](contracts.md) for generated outputs and the
-[shared package map](../shared/go/README.md) for common code.
+[shared package map](../shared/README.md) for common code.

@@ -455,7 +455,7 @@ type tracedRequests struct {
 
 // commandRequests counts every request-log line that carries one command run's trace_id in
 // Access, inventory and payments (R3-6). Each service's request logger stamps the trace of every
-// request it serves (shared/go/obs), so a call on any route counts, listed or not.
+// request it serves (shared/obs), so a call on any route counts, listed or not.
 func commandRequests(t *testing.T, ctx context.Context, traceID string) tracedRequests {
 	t.Helper()
 	trace, request := `"trace_id":"`+traceID+`"`, `"msg":"request"`

@@ -71,7 +71,7 @@ type Server struct {
 	// accessAdmission is the credentialed, no-redirect caller of Access's admission read.
 	accessAdmission accessadmission.Caller
 	// limiters bound the public, credential-free customer surface (TKT-224,
-	// ADR-051). In-process and per-replica — see shared/go/ratelimit's package doc
+	// ADR-051). In-process and per-replica — see shared/ratelimit's package doc
 	// for exactly what that does and does not bound.
 	//
 	// Reached through lim(), never directly. Plenty of tests build `&Server{}` as a
@@ -278,7 +278,7 @@ func (s *Server) Router(log *slog.Logger, validateResponses bool) http.Handler {
 			// the shared helper from its legacy hook to ErrorHandlerWithOpts, and
 			// that hook hard-codes 404 for EVERY route-lookup failure where the
 			// legacy one distinguishes routers.ErrMethodNotAllowed as 405
-			// (shared/go/contract/http.go documents the trap; this ticket walked
+			// (shared/contract/http.go documents the trap; this ticket walked
 			// into it anyway). Without this, adding the partner surface silently
 			// changed wrong-method responses on every pre-existing commerce
 			// operation -- a platform-wide regression, found by ai-review and
@@ -288,7 +288,7 @@ func (s *Server) Router(log *slog.Logger, validateResponses bool) http.Handler {
 			// Matched on the MESSAGE rather than on routers.ErrMethodNotAllowed,
 			// and that is a limitation of the shared helper rather than a choice:
 			// contract.RequestValidatorWithSecurity flattens the error to
-			// err.Error() before this callback sees it (shared/go/contract/http.go),
+			// err.Error() before this callback sees it (shared/contract/http.go),
 			// so errors.Is is not available here. The upstream cause is
 			// nethttp-middleware's performRequestValidationForErrorHandlerWithOpts,
 			// which hard-codes StatusNotFound whenever the route is nil and thereby

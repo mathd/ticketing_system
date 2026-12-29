@@ -70,7 +70,7 @@ docker compose run --rm inventory reprocess-quarantine
 
 Pass only `reprocess-quarantine` after the service name. The [image](../../build/go.Dockerfile)
 already runs `/app`. Adding `/app` again makes it the first argument. The
-[dispatcher](../../shared/go/cmdline/dispatch.go) rejects that unknown command with exit code 2.
+[dispatcher](../../shared/cmdline/dispatch.go) rejects that unknown command with exit code 2.
 
 Each run is one pass over the unresolved rows, oldest first. It prints
 `applied=N terminal=N unsupported=N deferred=N`:

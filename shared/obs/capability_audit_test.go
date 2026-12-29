@@ -272,7 +272,7 @@ func isSanitizerCall(call *ast.CallExpr) bool {
 	return false
 }
 
-// repoRoot walks up from the test's directory to the module/workspace root.
+// repoRoot walks up from the test's directory to the module root.
 func repoRoot(t *testing.T) string {
 	t.Helper()
 	dir, err := os.Getwd()
@@ -280,7 +280,7 @@ func repoRoot(t *testing.T) string {
 		t.Fatal(err)
 	}
 	for i := 0; i < 10; i++ {
-		if _, statErr := os.Stat(filepath.Join(dir, "go.work")); statErr == nil {
+		if _, statErr := os.Stat(filepath.Join(dir, "go.mod")); statErr == nil {
 			return dir
 		}
 		parent := filepath.Dir(dir)
@@ -289,6 +289,6 @@ func repoRoot(t *testing.T) string {
 		}
 		dir = parent
 	}
-	t.Fatal("repo root (go.work) not found")
+	t.Fatal("repo root (go.mod) not found")
 	return ""
 }

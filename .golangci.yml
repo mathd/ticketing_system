@@ -10,10 +10,6 @@ issues:
   max-issues-per-linter: 0
   max-same-issues: 0
 
-# The gate runs golangci-lint per Go module (`cd $m && golangci-lint run`, see the
-# Makefile). golangci-lint walks up from the module directory to the git root to find
-# this file, so one config covers every module — do not copy it per service.
-#
 # Until TKT-184 there was no config at all, which meant the default five linters
 # (errcheck, govet, ineffassign, staticcheck, unused). That is thin for a codebase
 # whose store layer is hand-written SQL: `rowserrcheck` alone found three production
@@ -30,8 +26,34 @@ linters:
     # wraps, and every one of these is in a test — a comparison that quietly goes
     # false is a test that quietly stops asserting.
     - errorlint
+    # The import rule between the components (ADR-093). They are one Go module, so only
+    # `internal/` directories and this rule keep a service out of the code of another one.
+    - depguard
 
   settings:
+    depguard:
+      rules:
+        access:
+          files: ["$all", "!**/services/access/**"]
+          deny: [{ pkg: ticketing/services/access, desc: "call Access over HTTP or NATS" }]
+        catalog:
+          files: ["$all", "!**/services/catalog/**"]
+          deny: [{ pkg: ticketing/services/catalog, desc: "call Catalog over HTTP or NATS" }]
+        commerce:
+          files: ["$all", "!**/services/commerce/**"]
+          deny: [{ pkg: ticketing/services/commerce, desc: "call Commerce over HTTP or NATS" }]
+        inventory:
+          files: ["$all", "!**/services/inventory/**"]
+          deny: [{ pkg: ticketing/services/inventory, desc: "call Inventory over HTTP or NATS" }]
+        payments:
+          files: ["$all", "!**/services/payments/**"]
+          deny: [{ pkg: ticketing/services/payments, desc: "call Payments over HTTP" }]
+        gateway:
+          files: ["$all", "!**/gateway/**"]
+          deny: [{ pkg: ticketing/gateway, desc: "the gateway is a binary, not a library" }]
+        smoke:
+          files: ["**/smoke/**"]
+          deny: [{ pkg: ticketing/shared, desc: "smoke tests the system from the outside" }]
     errorlint:
       # errorf is OFF, deliberately. Its hits are all the house pattern
       # `fmt.Errorf("%w: ...: %v", errSentinel, cause)`: the sentinel callers dispatch

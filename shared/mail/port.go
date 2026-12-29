@@ -1,7 +1,7 @@
 // Package mail defines the provider-agnostic transactional-mail port and its offline
 // fake (TKT-226, ADR-050).
 //
-// It lives in shared/go for the reason shared/go/fakepsp does: the port's offline
+// It lives in shared for the reason shared/fakepsp does: the port's offline
 // implementation is what keeps the gate hermetic, and more than one module has the
 // concept. `services/access/internal/consumer.Mailer` is the pre-existing instance —
 // one interface whose only implementation logs a hash of the recipient and returns

@@ -2,7 +2,7 @@
 # Every Go version this repository declares must agree with the one it is being
 # built and linted with. That is more than two numbers, so this reads all of them
 # rather than a representative one: the active toolchain, the Go golangci-lint
-# was built with, go.work, every workspace go.mod, the production builder image,
+# was built with, every go.mod, the production builder image,
 # and each workflow's go-version pin.
 #
 # Why the linter leg: it type-checks with the go/types from its own build, so a
@@ -13,7 +13,7 @@
 # Why every declared pin: a partial upgrade is the dangerous shape. Local and CI
 # agreeing with each other while the modules or the builder image declare an
 # older Go lets CI accept standard-library APIs the shipped binary cannot
-# compile. An earlier version of this script checked go.work alone while its
+# compile. An earlier version of this script checked one file alone while its
 # message claimed all of them agreed — a check whose diagnostic is wider than its
 # evidence is worse than none, because it is quoted as proof.
 #
@@ -31,8 +31,6 @@ minor() { cut -d. -f1,2 <<<"$1"; }
 # would read golangci-lint's OWN version (2.14.0) as a Go version.
 anchors() { # emits "<label>\t<version>" per declared pin
   local root="$1" f v setup_count version_count versions
-  v="$(awk '$1=="go"{print $2; exit}' "$root/go.work" 2>/dev/null || true)"
-  printf 'go.work\t%s\n' "$v"
   while IFS= read -r f; do
     v="$(awk '$1=="go"{print $2; exit}' "$root/$f" 2>/dev/null || true)"
     printf '%s\t%s\n' "$f" "$v"
@@ -119,7 +117,6 @@ selftest() {
   }
   write_fixture() {
     mkdir -p "$fixture/app" "$fixture/build" "$fixture/.github/workflows"
-    printf 'go 1.27.0\n\nuse ./app\n' > "$fixture/go.work"
     printf 'module example.com/app\n\ngo 1.27.2\n' > "$fixture/app/go.mod"
     printf 'FROM golang:1.27.3 AS build\n' > "$fixture/build/go.Dockerfile"
     printf '%s\n' \
@@ -135,9 +132,9 @@ selftest() {
   fixture="$(mktemp -d)"
   git -C "$fixture" init -q
   write_fixture
-  git -C "$fixture" add go.work app/go.mod build/go.Dockerfile .github/workflows/check.yaml
+  git -C "$fixture" add app/go.mod build/go.Dockerfile .github/workflows/check.yaml
 
-  expected=$'go.work\t1.27.0\napp/go.mod\t1.27.2\nbuild/go.Dockerfile\t1.27.3\n.github/workflows/check.yaml\t1.27.1'
+  expected=$'app/go.mod\t1.27.2\nbuild/go.Dockerfile\t1.27.3\n.github/workflows/check.yaml\t1.27.1'
   actual="$(anchors "$fixture")"
   if [ "$actual" != "$expected" ]; then
     echo "FAIL: matching fixture did not discover the exact anchor inventory" >&2
@@ -164,14 +161,14 @@ selftest() {
 
   rm -rf "$fixture"
 
-  ALL='active Go\t1.27.0\ngolangci-lint\t1.27.0\ngo.work\t1.27.0\nshared/go/go.mod\t1.27.2\nbuild/go.Dockerfile\t1.27.0\n.github/workflows/check.yaml\t1.27.0\n'
+  ALL='active Go\t1.27.0\ngolangci-lint\t1.27.0\ngo.mod\t1.27.2\nbuild/go.Dockerfile\t1.27.0\n.github/workflows/check.yaml\t1.27.0\n'
   case_ 0 "patch differences across every pin are fine" "$ALL"
   case_ 1 "linter behind the toolchain is refused" \
-    'active Go\t1.27.0\ngolangci-lint\t1.26.2\ngo.work\t1.27.0\n'
+    'active Go\t1.27.0\ngolangci-lint\t1.26.2\ngo.mod\t1.27.0\n'
   case_ 1 "1.9 against 1.10 is refused" \
-    'active Go\t1.9.7\ngolangci-lint\t1.10.1\ngo.work\t1.9.7\n'
+    'active Go\t1.9.7\ngolangci-lint\t1.10.1\ngo.mod\t1.9.7\n'
   case_ 2 "a pin that cannot be read is an error" \
-    'active Go\t1.27.0\ngolangci-lint\t1.27.0\ngo.work\t\n'
+    'active Go\t1.27.0\ngolangci-lint\t1.27.0\ngo.mod\t\n'
   case_ 2 "nothing to compare is an error" ''
   [ "$fail" -eq 0 ] || { echo "check-go-toolchain: comparison regression" >&2; return 1; }
 }

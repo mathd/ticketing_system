@@ -89,7 +89,7 @@ func MarkMailSent(ctx context.Context, db OutboxDB, id, claimID uuid.UUID) (bool
 // `cause.Error()` is written to last_error. That string comes from the sender, so a
 // Sender implementation that puts the recipient or the message body into its error text
 // would write a credential into a column an operator greps — the port's contract is
-// that it does not, and shared/go/mail's fake and validator carry nothing from Message
+// that it does not, and shared/mail's fake and validator carry nothing from Message
 // into their errors.
 func ReleaseMail(ctx context.Context, db OutboxDB, id, claimID uuid.UUID, cause error) error {
 	_, err := db.ExecContext(ctx, `

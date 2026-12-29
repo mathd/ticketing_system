@@ -52,7 +52,7 @@ import (
 // and unsafe in another.
 //
 // **That is a claim about this emitter, not about the sinks.** The request SPAN
-// separately carries `client.address` — the client IP — because `shared/go/obs`
+// separately carries `client.address` — the client IP — because `shared/obs`
 // wraps every handler in `otelhttp`, which sets the OTel HTTP semantic
 // conventions on every request in every service. This route is not special and
 // this ticket does not change it. The distinction matters because the two

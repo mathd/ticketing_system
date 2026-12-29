@@ -5,7 +5,7 @@
 //
 // # Why this is in the shared kernel, and what it deliberately excludes
 //
-// shared/go is a shared kernel whose additions require an ADR
+// shared is a shared kernel whose additions require an ADR
 // (docs/architecture.md); ADR-034 is this package's. ADR-033 drew the line it
 // sits behind: domainevent is shared *contract* (what an envelope IS), and it
 // explicitly refused to become a consumer framework because "dispositions

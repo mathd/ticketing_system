@@ -63,7 +63,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-032 | [Stripe behind a provider-agnostic PSP port](ADR-032-stripe-behind-the-psp-port.md) | Accepted; post-purchase operator route amended by ADR-087; evidence reads amended by TKT-586; normalized outcomes amended by TKT-661; Stripe refusals, redirects and status calls amended by TKT-687; outcome readers listed by TKT-717; the Stripe key of a charge amended by TKT-702; the age limit of a charge amended by TKT-703 |
 | ADR-033 | [One domain-event envelope in the shared kernel](ADR-033-shared-domain-event-envelope.md) | Accepted |
 | ADR-034 | [A shared durable-consumer lifecycle primitive — and where it stops](ADR-034-shared-durable-consumer-lifecycle.md) | Accepted |
-| ADR-035 | [Eight Go modules stay; a gate enforces one version per shared dependency](ADR-035-go-module-dependency-declarations.md) | Accepted |
+| ADR-035 | [Eight Go modules stay; a gate enforces one version per shared dependency](ADR-035-go-module-dependency-declarations.md) | Superseded by ADR-093 |
 | ADR-036 | [Pricing rules are typed declarative rows, not a custom DSL](ADR-036-pricing-rules-representation.md) | Accepted |
 | ADR-037 | [Post-purchase refunds are their own dimension, and their own payments identity](ADR-037-post-purchase-refund-money-protocol.md) | Accepted; §4 ceilings amended by ADR-087 for abandoned refunds |
 | ADR-038 | [A refund's reversal is a set of independent obligations, and voiding tickets is the first](ADR-038-refund-reversal-ticket-voiding.md) | Accepted; amended by TKT-527 |
@@ -121,6 +121,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-090 | [Commerce peer calls name their credential and accept only a direct, complete answer](ADR-090-commerce-peer-calls-named-credential-direct-answer.md) | Accepted; amends ADR-032 (one parking exception); amended by TKT-586, TKT-661, TKT-694 and TKT-712 |
 | ADR-091 | [One shared package starts and stops the Go services](ADR-091-shared-service-start-and-stop.md) | Accepted |
 | ADR-092 | [One shared package gives a test its own PostgreSQL schema](ADR-092-shared-test-schemas.md) | Accepted |
+| ADR-093 | [The Go code is one module](ADR-093-one-go-module.md) | Accepted; supersedes ADR-035 |
 
 Use [the ADR template](<[template].md>) for a new decision. Record current implementation and
 future requirements separately. Historical context inside an ADR is not an operator procedure.

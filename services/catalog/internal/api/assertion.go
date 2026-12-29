@@ -33,7 +33,7 @@ package api
 //
 // Since TKT-287 the signature is Ed25519, not HMAC. Catalog alone holds the
 // private key. A service that holds only the public key can verify the same
-// token (shared/go/organizerassertion) and mint nothing; commerce is that
+// token (shared/organizerassertion) and mint nothing; commerce is that
 // service. The verifier lives in the shared package so every verifier parses one
 // canonical form; the signer lives here, so no other service has a minting path
 // even in code.

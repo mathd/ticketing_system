@@ -232,7 +232,7 @@ func TestAuthenticateStaffRejectsOverlongPasswordAtTheContract(t *testing.T) {
 
 // TKT-195 / ai-review S4. ADR-042 accepted a public login endpoint on the
 // explicit promise that submission volume would be bounded here. It was not:
-// shared/go/ratelimit documented itself as existing for this endpoint, the
+// shared/ratelimit documented itself as existing for this endpoint, the
 // handler comment named the ticket, and catalog installed no limiter at all.
 //
 // Three properties, and the second is the one worth the test:

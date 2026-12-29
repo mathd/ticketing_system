@@ -21,10 +21,8 @@ on:
       - deploy/nats/nats-server.conf
       - "deploy/nats/consumers/**"
       - .dockerignore
-      - go.work
-      - go.work.sum
-      - "**/go.mod"
-      - "**/go.sum"
+      - go.mod
+      - go.sum
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
@@ -50,7 +48,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
-          cache-dependency-path: "**/go.sum"
+          cache-dependency-path: go.sum
       - run: make smoke-hermetic
 
   # --- Scheduled-failure notification (TKT-213) ----------------------------------

@@ -4,7 +4,7 @@ package api
 //
 // ADR-042 recorded the trade — POST /staff/authenticate is public because the
 // login form in front of it is anonymous — and named THIS as the control that
-// bounds submission volume. The package doc of shared/go/ratelimit says the same
+// bounds submission volume. The package doc of shared/ratelimit says the same
 // thing from the other side. Neither was true until ai-review S4: the limiter was
 // documented in two places and installed in none, so credential stuffing against
 // a staff account was bounded only by bcrypt's cost.
@@ -16,7 +16,7 @@ package api
 //   - per SOURCE (the client IP) — a generous budget, so one client cannot walk a
 //     list. Evaded by rotation, and shared by everyone behind one proxy.
 //
-// Read shared/go/ratelimit's package doc before writing "rate limited" about this:
+// Read shared/ratelimit's package doc before writing "rate limited" about this:
 // it bounds a scripted client against one replica, and a restart empties it.
 
 import (

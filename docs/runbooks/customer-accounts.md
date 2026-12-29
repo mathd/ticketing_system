@@ -46,7 +46,7 @@ from the back office's `/admin`-scoped cookie, argued in ADR-049 §5. It is ther
 same-origin requests to `/api/*`, `/admin/` and `/scanner/`.
 
 > **Standing constraint:** request logging must never log the `Cookie` header. Today nothing does —
-> `shared/go/obs/requestlog.go` records method, path, status and duration only — and ADR-049 §5
+> `shared/obs/requestlog.go` records method, path, status and duration only — and ADR-049 §5
 > accepts the cookie's scope *on that basis*. Adding header logging anywhere in the gateway or the
 > services invalidates that argument and needs the cookie re-scoped, not a note.
 
@@ -174,7 +174,7 @@ it and have the correct buyer claim it.
 `/{locale}/account/reset-password?token=…`. See ADR-050.
 
 > **Nothing in this system has ever sent an email.** The only `mail.Sender` is
-> `shared/go/mail.Fake`, which validates a message, keeps it in memory and returns success.
+> `shared/mail.Fake`, which validates a message, keeps it in memory and returns success.
 > `make up`, the smoke stack and `make check` all run against it, deliberately — the gate must not
 > need a network or a provider account. **A buyer on a local stack will never receive anything.**
 > To see what *would* have been sent, read the row (below).

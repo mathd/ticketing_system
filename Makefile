@@ -1,9 +1,6 @@
 # Local gate (US-001) — `make check` mirrors CI exactly.
 # Stages: lint -> test -> build -> smoke (smoke owns its compose lifecycle).
 
-GO_MODULES := shared/go services/catalog services/inventory services/commerce services/payments services/access gateway smoke
-# smoke's tests are build-tagged and run in the smoke stage, not test-go
-GO_TEST_MODULES := $(filter-out smoke,$(GO_MODULES))
 BIN := $(CURDIR)/bin
 # pinned so local and CI runs use the same linter (latest at time of pinning).
 # v2.15.0 is built with go1.27 — check-go-toolchain asserts that against the
@@ -19,7 +16,7 @@ GOLANGCI := $(BIN)/golangci-lint-$(GOLANGCI_VERSION)
 # The smoke stack runs isolated (own compose project + shifted ports);
 # lifecycle and env live in scripts/smoke.sh.
 
-.PHONY: env-bootstrap check lint test build smoke smoke-hermetic browser onsale-load-full lint-go lint-ts test-go test-ts build-go build-ts build-gate-linux generate check-generate check-dep-drift check-build-list-lag check-go-standalone check-workflows check-scan-allowlist check-adr-numbers check-markdown-links check-hooks check-go-toolchain check-astro-image-premise check-all check-ci-static check-smoke-part gate-lock-held check-required-env up down clean
+.PHONY: env-bootstrap check lint test build smoke smoke-hermetic browser onsale-load-full lint-go lint-ts test-go test-ts build-go build-ts build-gate-linux generate check-generate check-workflows check-scan-allowlist check-adr-numbers check-markdown-links check-hooks check-go-toolchain check-astro-image-premise check-all check-ci-static check-smoke-part gate-lock-held check-required-env up down clean
 
 # `make check` IS the wrapper. It holds .gate.lock so nothing edits the tree
 # mid-run (TKT-240), captures the log, and writes .gate.verdict from the exit
@@ -30,7 +27,7 @@ GOLANGCI := $(BIN)/golangci-lint-$(GOLANGCI_VERSION)
 check:
 	@./scripts/gate.sh
 
-check-all: gate-lock-held deps check-generate check-dep-drift check-build-list-lag check-workflows check-scan-allowlist check-adr-numbers check-markdown-links check-hooks check-go-toolchain lint check-astro-image-premise check-go-standalone test build smoke
+check-all: gate-lock-held deps check-generate check-workflows check-scan-allowlist check-adr-numbers check-markdown-links check-hooks check-go-toolchain lint check-astro-image-premise test build smoke
 
 # CI runs the gate as parallel jobs (ADR-086). Each job runs one part through the
 # same wrapper and lock. `static` is check-all itself with SMOKE_PARTS=none, so it
@@ -70,26 +67,6 @@ check-generate: generate
 	@./scripts/generate-api.sh verify-tracked
 	@git diff --exit-code HEAD -- $(GENERATED_API_OUTPUTS) \
 		|| { echo "generated code drifted from the OpenAPI spec — commit the output of 'make generate'" >&2; exit 1; }
-
-## ---- dependency declarations (TKT-129, ADR-035: one version per shared dep) ----
-# Manifest-only parse, offline, ~0.2s. `go mod tidy` is a no-op on a drifted tree,
-# so nothing else in the gate would ever notice.
-check-dep-drift:
-	@./scripts/check-go-dependency-drift.sh $(GO_MODULES)
-
-# The VERTICAL direction (TKT-265): a manifest declaring less than the workspace
-# selects. Separate script because this one resolves the module graph via
-# `go list -m` and so is NOT offline — check-dep-drift's contract above is, and
-# folding them together would falsify it. `deps` already needs the network on a
-# cold clone, so the gate loses nothing it had.
-check-build-list-lag:
-	@./scripts/check-go-build-list-lag.sh $(GO_MODULES)
-
-# lint-go loads the workspace dependency graph first. The standalone pass then
-# disables the workspace and the network, so every module must carry its own
-# complete readonly manifest and checksums.
-check-go-standalone: lint-go
-	@./scripts/check-go-standalone.sh $(GO_MODULES)
 
 ## ---- GitHub workflows ----
 # Keeps the required `check` context, the hermetic build and the security scans
@@ -163,10 +140,7 @@ $(GOLANGCI):
 	./scripts/install-golangci-lint.sh $(GOLANGCI_VERSION) $(BIN) $(notdir $(GOLANGCI))
 
 lint-go: $(GOLANGCI)
-	@for m in $(GO_MODULES); do \
-		echo "golangci-lint: $$m"; \
-		(cd $$m && $(GOLANGCI) run --build-tags smoke ./...) || exit 1; \
-	done
+	$(GOLANGCI) run --build-tags smoke ./...
 
 lint-ts:
 	pnpm -r lint
@@ -176,19 +150,16 @@ test: test-go test-ts
 
 # -count=1 disables Go's test cache, deliberately (TKT-210).
 #
-# shared/go/cachetier's spec audit reads services/*/api/openapi.yaml — files
-# OUTSIDE its own module. Go's test caching does not track those as inputs, so
-# after a spec change it kept replaying a stale PASS: the audit was green locally
+# shared/cachetier's spec audit reads services/*/api/openapi.yaml. When it did so
+# from a module of its own, Go's test caching did not track those files, so after a spec change it kept replaying a stale PASS: the audit was green locally
 # through four gate runs and only failed in CI, which has no warm cache. A gate
 # that can report a pass for code it did not run is not a gate, and this repo has
 # been bitten by a falsely-green gate signal twice before (TKT-94, TKT-101).
 #
 # The cost is seconds on unit tests the gate already spends minutes beside.
+# The tests with the build tag `smoke` run in the smoke stage, not here.
 test-go:
-	@for m in $(GO_TEST_MODULES); do \
-		echo "go test: $$m"; \
-		(cd $$m && go test -count=1 ./...) || exit 1; \
-	done
+	go test -count=1 ./...
 
 test-ts:
 	pnpm -r test
@@ -197,10 +168,8 @@ test-ts:
 build: build-go build-ts
 
 build-go:
-	@for m in $(GO_MODULES); do \
-		echo "go build: $$m"; \
-		(cd $$m && { [ -d cmd ] && go build -o $(BIN)/gate/ ./... || go build ./...; } && go vet -tags smoke ./...) || exit 1; \
-	done
+	go build -o $(BIN)/gate/ ./...
+	go vet -tags smoke ./...
 
 build-ts:
 	pnpm -r build

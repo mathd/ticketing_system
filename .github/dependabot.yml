@@ -1,21 +1,9 @@
 version: 2
 updates:
   - package-ecosystem: gomod
-    directories:
-      - /shared/go
-      - /gateway
-      - /services/access
-      - /services/catalog
-      - /services/commerce
-      - /services/inventory
-      - /services/payments
-      - /smoke
+    directory: /
     schedule:
       interval: weekly
-    groups:
-      go-shared:
-        group-by: dependency-name
-        patterns: ["*"]
 
   - package-ecosystem: npm
     directory: /

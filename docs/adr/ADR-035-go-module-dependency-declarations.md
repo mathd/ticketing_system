@@ -4,7 +4,8 @@ Date: 2026-07-28
 
 ## Status
 
-Accepted
+Superseded by [ADR-093](./ADR-093-one-go-module.md), 2026-12-29: the Go code is one module, and the checks below do not
+exist any more.
 
 ## Context
 

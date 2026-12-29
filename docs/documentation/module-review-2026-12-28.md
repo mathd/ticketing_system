@@ -13,7 +13,7 @@ to locate the code and tests that apply them.
 
 | Finding | Evidence and correction |
 |---|---|
-| Only Scanner had a guide among the eleven workspace modules. | Cross-checked [Go](../../go.work) and [pnpm](../../pnpm-workspace.yaml). Added the ten missing guides and a separate [browser guide](../../test/browser/README.md). |
+| Only Scanner had a guide among the eleven workspace modules. | Cross-checked [Go](../../go.mod) and [pnpm](../../pnpm-workspace.yaml). Added the ten missing guides and a separate [browser guide](../../test/browser/README.md). |
 | The design summary called all events identifier-only and the diagram omitted a consumer. | [Catalog](../../services/catalog/internal/events/events.go) includes capacity and re-entry policy. [Access](../../services/access/internal/consumer/policy.go) and Inventory read the publication. The [contract map](../contracts.md#domain-events) now shows both paths and the exchange event. |
 | The architecture implied that every scoped staff call carried a signed assertion. | Compared the four [Back Office clients](../../web/backoffice/src/lib/). The [call map](../architecture.md#synchronous-service-calls) distinguishes assertions from organizer IDs taken from the session. |
 | The roadmap could imply buyer-initiated refunds and exchanges. | The [ticket page](<../../web/storefront/src/pages/[locale]/tickets/[orderRef].astro>) displays validity. [Commerce](../../services/commerce/internal/api/server.go) mounts the operations internally. The [roadmap](../ROADMAP.md) now separates these responsibilities. |
@@ -21,7 +21,7 @@ to locate the code and tests that apply them.
 | Configuration implied that failing readiness stops routing. | [Commerce](../../services/commerce/cmd/commerce/main.go) probes liveness for Compose. The [gateway](../../gateway/cmd/gateway/main.go) reports readiness independently. Corrected [configuration](../configuration.md#commerce-access_url-and-the-refund-reversal-runner). |
 | The browser procedure omitted an evidence overwrite. | Linked the [preservation instructions](../runbooks/browser-forms.md). Historical measurements and reports remain intact. |
 | The sprint and evidence indexes missed records. | Indexed [S-3 through S-12](../sprints/README.md) and the [scanner latency evidence](../evidence/README.md), including the inconclusive controls. |
-| The Inventory recovery instructions said an unknown command would start the server. | Checked the [command registry](../../services/inventory/cmd/inventory/main.go) and [dispatcher](../../shared/go/cmdline/dispatch.go). The [runbook](../runbooks/domain-events.md#inventory-catalog-event-quarantine-operations) now states the exit status. |
+| The Inventory recovery instructions said an unknown command would start the server. | Checked the [command registry](../../services/inventory/cmd/inventory/main.go) and [dispatcher](../../shared/cmdline/dispatch.go). The [runbook](../runbooks/domain-events.md#inventory-catalog-event-quarantine-operations) now states the exit status. |
 
 ## Changes from main
 

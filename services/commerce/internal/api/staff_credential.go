@@ -35,7 +35,7 @@ const organizerAssertionHeader = "X-Catalog-Organizer-Assertion"
 //     authenticates the DEPUTY process and names no tenant; and
 //   - a valid organizer assertion (X-Catalog-Organizer-Assertion), which catalog
 //     minted at staff sign-in and commerce verifies with catalog's PUBLIC key
-//     (shared/go/organizerassertion, ADR-058). Its organizer is the scope.
+//     (shared/organizerassertion, ADR-058). Its organizer is the scope.
 //
 // The organizer comes from the verified assertion and from nowhere else: the
 // three request contracts no longer carry organizer_id at all, so there is

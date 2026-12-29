@@ -50,7 +50,7 @@ These are the main service subscriptions. For other subjects, including alarms, 
 [broker permissions](../deploy/nats/nats-server.conf). Compare [pre-provisioned filters](../deploy/nats/consumers/)
 with the consumer code and the [NATS runbook](runbooks/nats.md).
 
-The shared envelope is in [domainevent](../shared/go/domainevent/envelope.go). [ADR-017](adr/ADR-017-domain-event-schema-evolution.md)
+The shared envelope is in [domainevent](../shared/domainevent/envelope.go). [ADR-017](adr/ADR-017-domain-event-schema-evolution.md)
 defines schema evolution; [ADR-033](adr/ADR-033-shared-domain-event-envelope.md) defines the shared
 type, and [ADR-034](adr/ADR-034-shared-durable-consumer-lifecycle.md) defines consumer lifecycle.
 Read the schema before decoding `data`. Bump for changed consumer semantics, even if the old JSON

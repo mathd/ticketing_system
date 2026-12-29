@@ -2012,7 +2012,7 @@ components:
       description: >
         Always the ADR-004 minutes tier. Single-valued and required, so the
         ADR-028 response validator turns any other value into a 500 and the
-        cross-service tier audit (shared/go/cachetier) can check the committed
+        cross-service tier audit (shared/cachetier) can check the committed
         value rather than take it on trust. Separately, the response validator
         refuses more than one field value for this declared primitive response
         header.
@@ -2036,7 +2036,7 @@ components:
         Single-valued and required for the same reasons: the ADR-028 response
         validator turns any other value, or a missing header, into a 500 with
         the payload withheld, and the cross-service tier audit
-        (shared/go/cachetier) can check the committed value rather than take it
+        (shared/cachetier) can check the committed value rather than take it
         on trust.
 
         The response validator also refuses more than one field value for this

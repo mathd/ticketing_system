@@ -73,7 +73,7 @@ expect_refusal() {
 ./scripts/stack-env-selftest.sh
 
 # 1. Go lint violation (govet printf)
-cat > shared/go/httpx/seeded.go <<'EOF'
+cat > shared/httpx/seeded.go <<'EOF'
 package httpx
 
 import "fmt"
@@ -83,7 +83,7 @@ EOF
 expect_fail "go lint" lint-go
 
 # 2. Failing Go test
-cat > shared/go/httpx/seeded_test.go <<'EOF'
+cat > shared/httpx/seeded_test.go <<'EOF'
 package httpx
 
 import "testing"
@@ -94,7 +94,7 @@ expect_fail "go test" test-go
 
 # 3. Go compile error (build stage — proves build-go fails before smoke
 #    can ever package a broken binary.)
-cat > shared/go/httpx/seeded.go <<'EOF'
+cat > shared/httpx/seeded.go <<'EOF'
 package httpx
 
 var seededBroken int = "not-a-number"
@@ -122,188 +122,14 @@ export const seeded: number = 'not a number'
 EOF
 expect_fail "ts build" build-ts
 
-# 7. Go dependency-declaration drift (TKT-129). access and shared/go both declare
-#    otel directly; dropping access to v1.43.0 diverges them. `go mod edit` rewrites
-#    the manifest without touching the network or the workspace build list.
-expect_pass "go dependency drift (clean baseline)" check-dep-drift
-(cd services/access && go mod edit -require=go.opentelemetry.io/otel@v1.43.0)
-expect_fail "go dependency drift" check-dep-drift
+# 7. The import rule between the Go components (.golangci.yml, depguard; ADR-093).
+#    This file compiles, so only that rule can refuse it.
+cat > smoke/seeded.go <<'EOF'
+package smoke
 
-# 8. An unreadable module must not be silently skipped. shared/go is FIRST in
-#    GO_MODULES, and the checker's original piped-loop form reported "none" and
-#    exited 0 whenever a non-final module failed to parse — a checker that never
-#    read a module still passing is worse than no checker.
-printf 'this is not a go.mod\n' > shared/go/go.mod
-expect_fail "go dependency drift (unreadable non-final module)" check-dep-drift
-
-# 8b. Build-list lag (TKT-265), the vertical direction check-dep-drift cannot see.
-#     The seed must use a dependency declared by exactly one module. Otherwise it
-#     creates horizontal drift, and check-dep-drift runs first for the wrong reason.
-#     Only Catalog declares golang.org/x/mod. Lowering it to v0.38.0 leaves x/tools
-#     selecting v0.39.0 for the workspace, so only the build-list checker catches it.
-#     The paired check-dep-drift pass proves that isolation.
-expect_pass "go build-list lag (clean baseline)" check-build-list-lag
-#     The isolation assertion below would pass vacuously if the seed silently failed
-#     to apply. "check-dep-drift is green" is equally true of an unseeded tree. So
-#     confirm the seed is actually present before asserting anything about it.
-(cd services/catalog && go mod edit -require=golang.org/x/mod@v0.38.0)
-grep -q 'golang.org/x/mod v0.38.0' services/catalog/go.mod || {
-  echo "FAIL: build-list-lag seed did not apply; the isolation assertion would be vacuous"
-  fail_count=$((fail_count + 1))
-}
-expect_pass "go build-list lag seed does not disturb check-dep-drift" check-dep-drift
-(cd services/catalog && go mod edit -require=golang.org/x/mod@v0.38.0)
-expect_fail "go build-list lag" check-build-list-lag
-
-# 8c. An unreadable module must fail closed here too, for the same reason as case 8:
-#     a checker that cannot read a manifest must never report "no lag" and exit 0.
-printf 'this is not a go.mod\n' > shared/go/go.mod
-expect_fail "go build-list lag (unreadable module)" check-build-list-lag
-
-# 8d. The stage must not MUTATE the tree. Resolving the module graph makes Go write
-#     newly-learned checksums into go.work.sum, and `-mod=readonly` does not prevent
-#     it — the write targets the workspace sum file, which that flag does not govern.
-#     The first implementation of this checker did exactly that, which is the whole
-#     reason `go work sync && git diff` was rejected as the gate in the first place.
-#     The seeded lag sends the checker through graph resolution while the checksum
-#     comparison proves that any workspace writes went to its temporary copy.
-(cd services/catalog && go mod edit -require=golang.org/x/mod@v0.38.0)
-git checkout -- go.work.sum 2>/dev/null || true
-echo "=== selftest: go build-list lag leaves go.work.sum unchanged ==="
-#     Both hashes would be EMPTY if go.work.sum were missing, and empty equals
-#     empty — the comparison below would then pass while observing nothing. Assert
-#     the file is there first, or this case joins the ones it exists to prevent.
-if [ ! -s go.work.sum ]; then
-  echo "FAIL: go.work.sum is missing or empty — the non-mutation check cannot observe anything"
-  fail_count=$((fail_count + 1))
-fi
-#     The run's OUTCOME is asserted too. Discarding the exit status would make any
-#     unrelated early failure — a broken workspace copy, a resolution error — look
-#     identical to a clean non-mutating run, so the case would go green over exactly
-#     the regression it exists to catch. The seeded tree must produce the LAG
-#     verdict (exit 1), which is only reachable if the graph actually resolved.
-before_sum=$(md5sum go.work.sum | cut -d' ' -f1)
-lag_status=0
-./scripts/check-go-build-list-lag.sh shared/go services/catalog services/inventory \
-  services/commerce services/payments services/access gateway smoke >/dev/null 2>&1 || lag_status=$?
-after_sum=$(md5sum go.work.sum 2>/dev/null | cut -d' ' -f1)
-#     Exit 1 EXACTLY: 0 is "no lag found" and 2 is "refused to report a verdict",
-#     and both are reachable without the graph ever resolving. Accepting any
-#     non-zero status would let a checker that refuses on every run satisfy this
-#     case while never observing the property. `make` maps the script's 1 to 2, so
-#     the script is invoked directly here.
-if [ "$lag_status" -ne 1 ]; then
-  echo "FAIL: the seeded lag was not reported (status $lag_status) — the non-mutation check never reached graph resolution"
-  fail_count=$((fail_count + 1))
-elif [ -n "$before_sum" ] && [ "$before_sum" = "$after_sum" ]; then
-  echo "ok: check-build-list-lag reported the seeded lag and did not modify go.work.sum"
-else
-  echo "FAIL: check-build-list-lag MODIFIED go.work.sum — the stage mutates the tree"
-  fail_count=$((fail_count + 1))
-fi
-git checkout -- . && git clean -fdq --exclude=node_modules --exclude=bin
-
-# 8e. A `replace` directive puts the comparison outside what it can speak to: the
-#     selected version can match the declared one while the build links different
-#     source. The stage must REFUSE rather than report a false "none".
-mkdir -p "$WORK/replacement" && printf 'module golang.org/x/net\n\ngo 1.26\n' > "$WORK/replacement/go.mod"
-(cd shared/go && go mod edit -replace=golang.org/x/net="$WORK/replacement")
-expect_fail "go build-list lag (replace directive in effect)" check-build-list-lag
-
-# 8f. The WORKSPACE form of the same thing, and a relative one. This is not a
-#     duplicate of 8e: `go list -m all` reports a replacement only for a module
-#     already in the build list, so a go.work replace naming a module nothing
-#     requires was invisible to the first implementation and the stage reported
-#     "none". Detection reads the declarations for that reason.
-mkdir -p localdep && printf 'module example.com/dep\n\ngo 1.26\n' > localdep/go.mod
-go work edit -replace=example.com/dep=./localdep
-expect_fail "go build-list lag (relative replace in go.work)" check-build-list-lag
-
-# 8g. A directive that is not `use` or `replace` must SURVIVE into the workspace
-#     copy. `go work edit -json` exposes only Go, Use and Replace, so an earlier
-#     version that REGENERATED go.work from that JSON silently dropped `godebug`,
-#     and the fidelity guard — which compares module directories — passed over it.
-#
-#     The verdict alone cannot observe this. Dropping godebug still lets the graph
-#     resolve, so inspect the production checker's diagnostic copy as well.
-go work edit -godebug=default=go1.25
-echo "=== selftest: go build-list lag (godebug survives the workspace copy) ==="
-gw_probe=$(mktemp -d)
-gw_diagnostic="$gw_probe/go.work"
-gw_output=""
-gw_status=0
-gw_output=$(./scripts/check-go-build-list-lag.sh \
-  --diagnostic-workspace-copy "$gw_diagnostic" \
-  shared/go services/catalog services/inventory services/commerce \
-  services/payments services/access gateway smoke 2>&1) || gw_status=$?
-gw_expected="check-go-build-list-lag: wrote diagnostic workspace copy to $gw_diagnostic"
-if [ "$gw_status" -ne 0 ]; then
-  echo "FAIL: production checker returned status $gw_status while building the diagnostic copy"
-  printf '%s\n' "$gw_output" | sed 's/^/  /'
-  fail_count=$((fail_count + 1))
-elif ! printf '%s\n' "$gw_output" | grep -Fqx "$gw_expected"; then
-  echo "FAIL: production checker did not report the diagnostic workspace copy"
-  printf '%s\n' "$gw_output" | sed 's/^/  /'
-  fail_count=$((fail_count + 1))
-elif [ ! -s "$gw_diagnostic" ]; then
-  echo "FAIL: production checker did not write a diagnostic workspace copy"
-  fail_count=$((fail_count + 1))
-elif grep -q '^godebug default=go1.25$' "$gw_diagnostic"; then
-  echo "ok: godebug survived the path-only rewrite of the workspace copy"
-else
-  echo "FAIL: the workspace copy DROPPED godebug — it no longer describes the same build"
-  fail_count=$((fail_count + 1))
-fi
-rm -rf "$gw_probe"
-git checkout -- . && git clean -fdq --exclude=node_modules --exclude=bin
-
-# 8h. The module list is hand-written in Make. Adding a module to go.work without
-#     updating GO_MODULES must fail both checks rather than silently narrowing
-#     their verdict to the old eight-module set. The ninth module needs no defect
-#     of its own: omission is the defect this fixture isolates.
-mkdir omitted-module
-printf 'module ticketing/omitted\n\ngo 1.27.0\n' > omitted-module/go.mod
-go work use ./omitted-module
-expect_fail "standalone Go modules (workspace module omitted from Make)" check-go-standalone
-
-mkdir omitted-module
-printf 'module ticketing/omitted\n\ngo 1.27.0\n' > omitted-module/go.mod
-go work use ./omitted-module
-expect_fail "go build-list lag (workspace module omitted from Make)" check-build-list-lag
-
-# The set comparison has three independent argument failures. The new-module
-# cases above cover a missing argument. These cases cover an extra argument and
-# two spellings of the same canonical path. Run the production scripts, not a
-# copy of their Python helper, so removing the check from either caller fails.
-go_modules=(shared/go services/catalog services/inventory services/commerce services/payments services/access gateway smoke)
-for checker in ./scripts/check-go-standalone.sh ./scripts/check-go-build-list-lag.sh; do
-  expect_refusal "${checker##*/} extra module argument" "extra argument" \
-    "$checker" "${go_modules[@]}" not-a-workspace-module
-  expect_refusal "${checker##*/} duplicate canonical module argument" "duplicate argument path" \
-    "$checker" "${go_modules[@]}" ./shared/go
-done
-
-# A hand-edited workspace can repeat a use path even though `go work use` does
-# not create that spelling. The checker promises an exact set on both sides, so
-# duplicate workspace entries must also produce a specific refusal.
-python3 - <<'SEED'
-p = 'go.work'
-s = open(p).read()
-s = s.replace('\t./shared/go\n', '\t./shared/go\n\t./shared/go\n', 1)
-open(p, 'w').write(s)
-SEED
-expect_refusal "standalone Go modules duplicate workspace entry" "duplicate workspace path" \
-  ./scripts/check-go-standalone.sh "${go_modules[@]}"
-git checkout -- go.work
-python3 - <<'SEED'
-p = 'go.work'
-s = open(p).read()
-s = s.replace('\t./shared/go\n', '\t./shared/go\n\t./shared/go\n', 1)
-open(p, 'w').write(s)
-SEED
-expect_refusal "go build-list lag duplicate workspace entry" "duplicate workspace path" \
-  ./scripts/check-go-build-list-lag.sh "${go_modules[@]}"
-git checkout -- go.work
+import _ "ticketing/shared/httpx"
+EOF
+expect_fail "go lint (smoke imports the code that it tests)" lint-go
 
 # 9. A credential compose.yaml refuses to start without, that env-bootstrap.sh
 #    never generates (TKT-227). TKT-244 shipped exactly this: `make up` died on

@@ -12,7 +12,7 @@ package api
 //     list. Trivially evaded by rotation, and shared NAT means a whole office
 //     shares one budget, which is why it is generous rather than tight.
 //
-// Read the package doc of shared/go/ratelimit before writing "rate limited"
+// Read the package doc of shared/ratelimit before writing "rate limited"
 // anywhere: this bounds a single scripted client against one replica and nothing
 // else.
 
@@ -228,7 +228,7 @@ func writeTooManyRequests(w http.ResponseWriter) {
 // two — advertising the looser one would send a buyer back too early.
 var retryAfterSeconds = strconv.Itoa(int(customerSubjectWindow.Seconds()) / customerSubjectBurst)
 
-// clientIP is the source key. The body moved to shared/go/httpx when catalog's
+// clientIP is the source key. The body moved to shared/httpx when catalog's
 // staff login needed the same key (ai-review S4); everything that made it correct
 // — the gateway strips inbound X-Forwarded-*, the LAST element is the one the
 // nearest proxy wrote — is documented there, along with the residual.

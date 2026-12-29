@@ -25,7 +25,7 @@ import (
 // WHAT THIS PORT DOES NOT DO, stated so no caller claims otherwise: the only
 // implementation in this repo is the consumer's LogMailer, which hashes the recipient
 // and the link, logs them, and returns nil. This platform has had a mail PORT since
-// issuance shipped and has never had a SENDER (ADR-050, shared/go/mail). So "the
+// issuance shipped and has never had a SENDER (ADR-050, shared/mail). So "the
 // transport accepted the message" is the strongest claim any caller may make; "the
 // customer received an email" is not available and must not be written down.
 type Mailer interface {

@@ -23,7 +23,7 @@ For cross-service changes, check [ownership](docs/architecture.md),
 | Buyer pages and checkout | [Storefront](web/storefront/README.md) |
 | Staff sessions, authoring and order operations | [Back office](web/backoffice/README.md) |
 | Device pairing, local scan decisions and sync | [Scanner](web/scanner/README.md) |
-| Common Go packages | [Shared Go](shared/go/README.md) |
+| Common Go packages | [Shared Go](shared/README.md) |
 | Integration tests or real form submissions | [Smoke](smoke/README.md) · [Browser](test/browser/README.md) |
 | Compose, service settings or build targets | [Docker](docs/docker.md) · [Configuration](docs/configuration.md) · [Makefile](Makefile) |
 

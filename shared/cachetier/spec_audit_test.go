@@ -31,7 +31,7 @@ import (
 // spec FILES are read, so the module dependency direction is untouched.
 
 // specGlob finds the committed service contracts from this package's directory.
-const specGlob = "../../../services/*/api/openapi.yaml"
+const specGlob = "../../services/*/api/openapi.yaml"
 
 // wantSpecs is the number of service contracts at HEAD. Asserted, not assumed: a
 // relative path that silently matches nothing is a test that cannot fail. It also

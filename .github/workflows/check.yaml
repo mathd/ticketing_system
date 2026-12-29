@@ -41,7 +41,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
-          cache-dependency-path: "**/go.sum"
+          cache-dependency-path: go.sum
       # pnpm via corepack (version from packageManager) — pnpm/action-setup v6
       # is broken both in default and standalone mode (pnpm/action-setup#276).
       # This step runs before setup-node, so it uses the corepack of the
@@ -58,7 +58,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/golangci-lint
-          key: golangci-${{ steps.golangci-version.outputs.v }}-${{ runner.os }}-${{ hashFiles('**/go.sum', 'go.work.sum') }}
+          key: golangci-${{ steps.golangci-version.outputs.v }}-${{ runner.os }}-${{ hashFiles('go.sum') }}
           restore-keys: golangci-${{ steps.golangci-version.outputs.v }}-${{ runner.os }}-
       - run: make check-ci-static
 
@@ -69,7 +69,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
-          cache-dependency-path: "**/go.sum"
+          cache-dependency-path: go.sum
       # pnpm via corepack: see gate-static.
       - run: corepack enable pnpm && corepack install
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -85,7 +85,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
-          cache-dependency-path: "**/go.sum"
+          cache-dependency-path: go.sum
       # pnpm via corepack: see gate-static.
       - run: corepack enable pnpm && corepack install
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -101,7 +101,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
-          cache-dependency-path: "**/go.sum"
+          cache-dependency-path: go.sum
       # pnpm via corepack: see gate-static.
       - run: corepack enable pnpm && corepack install
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -117,7 +117,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
-          cache-dependency-path: "**/go.sum"
+          cache-dependency-path: go.sum
       # pnpm via corepack: see gate-static.
       - run: corepack enable pnpm && corepack install
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -141,7 +141,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
-          cache-dependency-path: "**/go.sum"
+          cache-dependency-path: go.sum
       # pnpm via corepack (version from packageManager) — pnpm/action-setup v6
       # is broken both in default and standalone mode (pnpm/action-setup#276).
       # This step runs before setup-node, so it uses the corepack of the

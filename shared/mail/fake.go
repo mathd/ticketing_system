@@ -10,7 +10,7 @@ import (
 // is what `make up`, the smoke stack and the gate all run against (ADR-032's rule that
 // the fake is the default and a configured provider is what selects the real one).
 //
-// It is in shared/go rather than a _test.go file because it is PRODUCTION wiring for the
+// It is in shared rather than a _test.go file because it is PRODUCTION wiring for the
 // local stack: commerce's main.go selects it when no provider is configured, which is
 // every environment this repo currently has. A fake that only tests can construct would
 // leave `make up` with no sender at all.

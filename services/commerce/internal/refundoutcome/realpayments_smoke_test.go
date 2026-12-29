@@ -32,7 +32,7 @@ import (
 // the first refund of a `fake-refund-fail-once` charge and proves that failure, so the leg, the
 // proof, the marker and both money ceilings are the production ones.
 
-// refundFailsOnceToken mirrors fakepsp.TokenRefundFailsOnce (shared/go/fakepsp).
+// refundFailsOnceToken mirrors fakepsp.TokenRefundFailsOnce (shared/fakepsp).
 const refundFailsOnceToken = "fake-refund-fail-once"
 
 type realPayments struct {

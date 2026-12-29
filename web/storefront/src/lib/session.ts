@@ -356,7 +356,7 @@ export const sessionStore = createSessionStore({ maxSessionsTotal: MAX_SESSIONS_
  * same-origin requests to `/api/*` (including the seat- and hold-picker's
  * client-side fetches), `/admin/` and `/scanner/`. What makes it acceptable today
  * rather than in principle: no service or gateway log records it —
- * shared/go/obs/requestlog.go logs method, path, status and duration only. That
+ * shared/obs/requestlog.go logs method, path, status and duration only. That
  * is a property of today's logging, not a guarantee, and docs/development.md
  * carries the standing constraint that request logging must never log the Cookie
  * header.

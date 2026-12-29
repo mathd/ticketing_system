@@ -93,16 +93,14 @@ required_vars() {
 # failing state is the trap this ticket is about.
 #
 # env-bootstrap.sh runs `go run ./cmd/access keygen` from services/access, which
-# needs the Go WORKSPACE, not just that one module — so every directory go.work
-# names is linked in, not only services/. Linking a partial set makes keygen fail
-# to build, for a reason that has nothing to do with this check.
+# needs the Go module at the root and the shared packages.
 generated_vars() {
 	local tmp status dir
 	tmp="$(mktemp -d)"
 
 	mkdir -p "$tmp/root/scripts"
 	cp "$ROOT/scripts/env-bootstrap.sh" "$tmp/root/scripts/env-bootstrap.sh"
-	for dir in gateway services shared smoke go.work go.work.sum; do
+	for dir in services shared go.mod go.sum; do
 		[ -e "$ROOT/$dir" ] && ln -s "$ROOT/$dir" "$tmp/root/$dir"
 	done
 

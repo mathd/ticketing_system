@@ -32,28 +32,27 @@ existing volumes, an ADR-007 amendment, and a new check of the PostgreSQL ADR cl
 
 ### Go directive and holds (TKT-523)
 
-- **The `go` directive in `go.work` and in every `go.mod` names the patch release, 1.27.5.** With
+- **The `go` directive in `go.mod` names the patch release, 1.27.5.** With
   `go 1.27.0`, the local `GOTOOLCHAIN=auto` selection can run 1.27.0, which has the standard-library
   advisories, while CI runs 1.27.5. The directive is a minimum, not a lock: a newer local Go can
-  still run. `go.work` must be at least every module's directive.
+  still run.
 - **A Go patch release can break the linter.** golangci-lint v2.13.2 cannot read the go1.27.2
   export data. `check-go-toolchain` compares minor versions only, so it stays green for that pair.
   After a Go bump, run `make lint-go`.
 - **No Go module hold (2026-11-21).** `oapi-codegen` v2.9.0 does not import
   `github.com/dprotaso/go-yit`, `vmware-labs/yaml-jsonpath` or the Speakeasy modules. `go mod tidy`
-  removed them from `services/catalog/go.mod`, and the TKT-523 holds on them ended.
+  removed them, and the TKT-523 holds on them ended.
 - **Upstream-selected Go module paths (TKT-596, TKT-675).** `dlclark/regexp2` has a v2 path.
   `oapi-codegen` still imports `regexp2` v1, so the `// indirect` requirement stays on v1 until
   `oapi-codegen` moves. Since TKT-675 the OpenTelemetry OTLP exporters import `cenkalti/backoff/v7`,
   and the `// indirect` requirement is on `backoff/v7`. `backoff/v5` is not in the build list. v7 is
   the newest path. A v6 path exists, but no exporter uses it.
 - **Go module versions and holds (TKT-682, 2026-12-19; TKT-690, 2026-12-21).** `golang.org/x/net`
-  is at v0.65.0 in the seven modules that declare it (`smoke` does not). Its companions
-  `golang.org/x/sys` v0.51.0 and `golang.org/x/text` v0.45.0 are in all eight modules.
-  `golang.org/x/crypto` is at v0.62.0, the latest release, in the five modules that declare it.
+  is at v0.65.0. Its companions are `golang.org/x/sys` v0.51.0 and `golang.org/x/text` v0.45.0.
+  `golang.org/x/crypto` is at v0.62.0, the latest release.
   Vulnerability check of 2026-12-21: advisories that apply to v0.62.0: none. The sources are the Go
   vulnerability index (`vuln.go.dev`) and an OSV query. govulncheck v1.10.0 found no vulnerability
-  in the five modules. `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`
+  in it. `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`
   is held at v0.72.0: v0.73.0 adds `url.query` to server spans and does not redact `token`, so a
   storefront span for `/<locale>/account/reset-password?token=...` would export the raw
   password-reset token (TKT-682 finding R1, follow-up TKT-686).
@@ -87,49 +86,16 @@ Actions use a full commit SHA with the corresponding release tag in a comment; t
 an action also declare their exact version. This makes a reviewed commit reproducible even when an
 upstream tag moves.
 
-Dependabot checks all eight Go modules, the root pnpm workspace, GitHub Actions, Compose, and every
-Dockerfile directory weekly. The Go modules have a `go-shared` cross-directory group by dependency
-name for direct declarations; hosted proof is pending: the COS 6 procedure applied to #657 to
-#661 on 2026-12-19 left it open (see [ADR-035](../adr/ADR-035-go-module-dependency-declarations.md),
-amendment TKT-663 and its TKT-682 result). An update PR must preserve both the human-readable version and its
+Dependabot checks the Go module, the root pnpm workspace, GitHub Actions, Compose, and every
+Dockerfile directory weekly. An update PR must preserve both the human-readable version and its
 matching immutable digest or SHA. Verify the pair against the upstream project's official registry
 or release before merging; do not copy a digest between architecture-specific and multi-platform
 manifests.
 
-## One version per shared Go dependency (TKT-129, [ADR-035](../adr/ADR-035-go-module-dependency-declarations.md))
+## One Go module ([ADR-093](../adr/ADR-093-one-go-module.md))
 
-The eight Go modules ship as one deploy unit, so any dependency declared by two or more of them
-declares **one** version. `make check` enforces it (`check-dep-drift`); a dependency only one module
-imports is exempt. Realign with `go work sync` and commit the resulting `go.mod`/`go.sum` changes —
-`go mod tidy` will not do it, having been measured as a no-op on a drifted tree.
-
-**A manifest must also not declare *below* what the workspace selects** (TKT-265, ADR-035
-§Amendment). MVS can raise a selected version through a transitive requirement without any `go.mod`
-line changing, which leaves every manifest internally consistent while describing a build that is
-not what happens — `check-dep-drift` cannot see it, because the versions all agree with each other
-and simply agree on the wrong number. `make check` enforces this second direction separately
-(`check-build-list-lag`). The repair is the same `go work sync`; what differs is that this check
-resolves the module graph, so it **needs the module cache or the network** and fails closed rather
-than reporting "no lag" when it cannot. An *absent* declaration is not lag — a module that does not
-import a dependency should not pin it.
-
-Dependabot `gomod` has one group, `go-shared`, with `group-by: dependency-name` (TKT-663, ADR-035
-§Amendment). The configured intent is one PR for each dependency, across the directories that
-declare that dependency directly. Grouping decided, hosted proof pending: hosted grouping is
-unproven until ADR-035 COS 6 is met, and the hosted runs of 2026-12-14 and 2026-12-15 did not meet
-it (S-10, TKT-682). The five PRs that Dependabot opened on 2026-12-15 showed this, as observations of those PRs
-only: #657
-(kin-openapi, all-direct) changed seven directories in one PR and passed `check-dep-drift`. #660
-(otelslog) and #661 (otelhttp), both mixed dependencies, passed it with no companion change; they
-also raised the `// indirect` rows in directories that do not declare the dependency directly.
-#658 (`golang.org/x/net`) and #659 (`golang.org/x/crypto`) failed it: their new versions require
-newer companions (`x/crypto`, `x/sys`, `x/text`), and a directory that declares a companion but not
-the updated dependency kept the old companion version. ADR-035 records the evidence. Without the
-group, Dependabot opened one PR for each dependency in each directory. A PR that leaves a shared
-declaration at two versions **will fail the gate** at `check-dep-drift` until the siblings are
-raised. This can occur for a mixed dependency, and for an ungrouped PR that bumps a dependency
-that two or more modules declare. A dependency that only one module declares cannot fail that
-check. That is the check working: add a `go work sync` commit to the PR.
+All Go code is one module, so the root `go.mod` declares each version one time. After a dependency change, run
+`go mod tidy` and commit `go.mod` and `go.sum`. Use `go mod why -m <module>` to find which component needs a dependency.
 
 ## Go HTTP conventions (TKT-25 plan gate, 2026-07-12)
 

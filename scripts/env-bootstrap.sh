@@ -35,7 +35,7 @@
 #      this regenerates the pair when EITHER half is missing or retired.
 #
 # The retired literals are refused forever by the binaries themselves
-# (shared/go/runtimecfg). They were active Compose defaults once, which means
+# (shared/runtimecfg). They were active Compose defaults once, which means
 # they are published key material, not secrets that merely leaked.
 set -euo pipefail
 umask 077
@@ -43,7 +43,7 @@ umask 077
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-# The retired checked-in defaults. Kept in step with shared/go/runtimecfg.
+# The retired checked-in defaults. Kept in step with shared/runtimecfg.
 RETIRED_TOKEN='local-service-token'
 RETIRED_JOURNAL_KEY='local-development-journal-key'
 RETIRED_QR_SEED='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'

@@ -1,7 +1,7 @@
 package api
 
 // TKT-224 / ADR-051. What is under test here is the HTTP behaviour of the limit:
-// the bucket arithmetic itself is proven in shared/go/ratelimit, and re-proving it
+// the bucket arithmetic itself is proven in shared/ratelimit, and re-proving it
 // through a handler would only test the same thing more slowly.
 
 import (

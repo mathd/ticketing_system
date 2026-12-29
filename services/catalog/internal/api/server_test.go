@@ -1670,7 +1670,7 @@ func (e *env) validateResponse(req *http.Request, rec *httptest.ResponseRecorder
 		Status: rec.Code,
 		Header: rec.Header(),
 		Body:   io.NopCloser(bytes.NewReader(rec.Body.Bytes())),
-		// Mirror production (shared/go/contract): an undocumented status is
+		// Mirror production (shared/contract): an undocumented status is
 		// drift too — without this, tests pass on statuses production rejects.
 		Options: &openapi3filter.Options{IncludeResponseStatus: true},
 	}

@@ -9,7 +9,7 @@ name: security
 # whole workflow on code-only PRs, which is exactly where a committed credential
 # arrives (review R4, 2026-08-19). Scoping now happens per JOB instead, so the
 # secret scan cannot be filtered out while the advisory jobs stay proportionate
-# — govulncheck alone is an eight-leg matrix, and on a PR that touches no
+# — govulncheck reads every Go package, and on a PR that touches no
 # manifest it re-reads the inputs Monday's cron already covered.
 on:
   pull_request:
@@ -66,7 +66,7 @@ jobs:
           echo "changed files:"; echo "$changed"
           match() { echo "$changed" | grep -Eq "$1" && echo true || echo false; }
           {
-            echo "go=$(match '(^|/)(go\.mod|go\.sum)$|^go\.work(\.sum)?$|^\.github/workflows/security\.yaml$')"
+            echo "go=$(match '^go\.(mod|sum)$|^\.github/workflows/security\.yaml$')"
             echo "node=$(match '^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.trivyignore\.yaml)$|^web/[^/]+/package\.json$|^\.github/workflows/security\.yaml$')"
           } >> "$GITHUB_OUTPUT"
 
@@ -76,35 +76,13 @@ jobs:
     if: >-
       github.event_name != 'pull_request' || needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - module: shared/go
-            tags: ""
-          - module: gateway
-            tags: ""
-          - module: services/access
-            tags: ""
-          - module: services/catalog
-            tags: ""
-          - module: services/commerce
-            tags: ""
-          - module: services/inventory
-            tags: ""
-          - module: services/payments
-            tags: ""
-          - module: smoke
-            tags: smoke
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
-          # Some workspace modules intentionally have no go.sum. Use the
-          # repository lockfile set so every matrix leg gets a stable key.
-          cache-dependency-path: "**/go.sum"
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -test -tags "${{ matrix.tags }}" -C "${{ matrix.module }}" ./...
+          cache-dependency-path: go.sum
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -test -tags smoke ./...
 
   pnpm-audit:
     needs: changes
@@ -153,9 +131,8 @@ jobs:
   #
   # TWO THINGS DIFFER HERE and both matter.
   #
-  # 1. `needs:` names every TOP-LEVEL job, so this runs ONCE per run. govulncheck is
-  #    an 8-leg matrix; depending on the legs individually would open eight issues for one
-  #    bad Monday, which trains people to ignore the channel. `changes` is in the list
+  # 1. `needs:` names every TOP-LEVEL job, so this runs ONCE per run: one bad
+  #    Monday opens one issue. `changes` is in the list
   #    because it GATES the two advisory jobs: if it fails, they are skipped rather than
   #    red, and a notifier that did not depend on it would stay silent about a Monday on
   #    which no dependency scan ran at all.
@@ -239,7 +216,7 @@ jobs:
           # needs: list above would be invisible here, and this job would close a genuine
           # outage. Ask the run what every job actually concluded. This matters more here
           # than in hermetic.yaml — security.yaml has four top-level jobs before the
-          # notifiers, one of them an eight-leg matrix, so it is the one likely to grow.
+          # notifiers, so it is the one likely to grow.
           # FAIL CLOSED, on STATUS as well as conclusion, and filtering on no job names.
           #
           # Four earlier versions of this guard were each wrong, and the reasons are worth

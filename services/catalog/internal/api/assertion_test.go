@@ -1,7 +1,7 @@
 package api
 
 // Organizer assertion tests (TKT-245; Ed25519 v2 since TKT-287). The parser's
-// malformation classes are covered in shared/go/organizerassertion; these pin
+// malformation classes are covered in shared/organizerassertion; these pin
 // what catalog MINTS and that catalog's verification path is that parser.
 //
 // Every expectation here is derived from the REQUIREMENT, never from watching what
