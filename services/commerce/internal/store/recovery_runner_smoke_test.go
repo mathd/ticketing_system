@@ -35,6 +35,8 @@ type connectedPayments struct {
 	refundCalls int
 }
 
+func (p *connectedPayments) Ready(context.Context) error { return nil }
+
 func (p *connectedPayments) LookupOperation(_ context.Context, organizerID, orderID uuid.UUID, key string) (recovery.Operation, bool, error) {
 	if organizerID != p.organizerID || orderID != p.orderID || key != p.key {
 		p.t.Errorf("unexpected LookupOperation organizer=%s order=%s key=%q", organizerID, orderID, key)
@@ -140,12 +142,14 @@ func (s isolatedStore) ClaimStuckOrders(ctx context.Context, _ int, lease time.D
 	return isolated, nil
 }
 
-// unreachablePayments fails the operation lookup, so the drive reaches the release without a PSP
-// answer. Every other PSP call is a test error: no status, void or refund is read for an order
+// unreachablePayments is ready, but its operation lookup fails, so the drive reaches the release
+// without a PSP answer. Every other PSP call is a test error: no status, void or refund is read for an order
 // whose evidence never arrived.
 type unreachablePayments struct {
 	t *testing.T
 }
+
+func (p *unreachablePayments) Ready(context.Context) error { return nil }
 
 func (p *unreachablePayments) LookupOperation(context.Context, uuid.UUID, uuid.UUID, string) (recovery.Operation, bool, error) {
 	return recovery.Operation{}, false, errors.New("psp unreachable")
@@ -431,6 +435,8 @@ type zeroPayments struct {
 	lookups     int
 }
 
+func (p *zeroPayments) Ready(context.Context) error { return nil }
+
 func (p *zeroPayments) LookupOperation(_ context.Context, organizerID, orderID uuid.UUID, key string) (recovery.Operation, bool, error) {
 	p.lookups++
 	if organizerID != p.organizerID || orderID != p.orderID || key != p.key {
@@ -667,6 +673,8 @@ func TestRecoveryReleasesADeclinedOrderOnDirectAnswersOnly(t *testing.T) {
 		defer mu.Unlock()
 		redirected := journalRedirected
 		switch r.URL.Path {
+		case "/readyz":
+			return
 		case "/internal/operations":
 			// The outcome came from this order's own decline, so each pass may go on.
 			lookups++
@@ -783,6 +791,8 @@ func TestRecoveryKeepsAnOrderWhoseOperationLookupIsInconclusive(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				switch r.URL.Path {
+				case "/readyz":
+					return
 				case "/internal/operations":
 					q := r.URL.Query()
 					lookups = append(lookups, q.Get("organizer_id")+" "+q.Get("idempotency_key")+" "+q.Get("include_order_id"))
@@ -850,6 +860,9 @@ func newRecoveryPeers(t *testing.T, order uuid.UUID, resolved bool) (*recoveryPe
 	t.Helper()
 	p := &recoveryPeers{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/readyz" {
+			return
+		}
 		request := r.Method + " " + r.URL.RequestURI()
 		body := `{}`
 		switch r.URL.Path {
@@ -983,5 +996,116 @@ func assertInvalidInstrumentFinished(t *testing.T, db *sql.DB, ctx context.Conte
 	defer peers.mu.Unlock()
 	if !slices.Equal(peers.requests, want) {
 		t.Errorf("requests =\n%s\nwant\n%s", strings.Join(peers.requests, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// --- Code review, COM-05: a paid order through an outage of Payments, with the real SQL and the real
+// HTTP clients.
+
+// A paid order waits, uncharged, while Payments is down. It completes only when the journal has
+// order.completed, and a repeat sends the same fact.
+func TestAPaidOrderSurvivesAnOutageAndCompletesWithItsJournalFact(t *testing.T) {
+	db, ctx := store.OutboxDBForTest(t)
+	seeded := store.SeedStuckForTest(t, "confirmation_pending")
+	// One attempt is left, so a single charged pass would park the order.
+	if _, err := db.ExecContext(ctx, `UPDATE orders SET recovery_attempts=$2 WHERE id=$1`, seeded.OrderID, store.MaxRecoveryAttempts-1); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var readiness, journal int
+	var requests []string
+	var facts []submittedFact
+	peers := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/readyz":
+			w.WriteHeader(readiness)
+			return
+		case "/internal/facts":
+			var f submittedFact
+			if err := json.NewDecoder(r.Body).Decode(&f); err != nil {
+				t.Errorf("decode fact: %v", err)
+			}
+			facts = append(facts, f)
+			w.WriteHeader(journal)
+		}
+		requests = append(requests, r.URL.Path)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer peers.Close()
+	client := &http.Client{Timeout: 5 * time.Second}
+	clients := recovery.HTTPClients{Client: client, InventoryURL: peers.URL, PaymentsURL: peers.URL, Token: "t", PaymentsToken: "p"}
+	runner, err := recovery.New(isolatedStore{DBStore: recovery.DBStore{DB: db}, t: t, orderID: seeded.OrderID}, clients, clients,
+		recovery.JournalFact{Client: client, PaymentsURL: peers.URL, Token: "p", DB: recovery.StoreFactDB{DB: db}},
+		recovery.StoreCompleter{DB: db}, time.Minute, 16, time.Minute, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	confirm, fact := "/internal/holds/"+seeded.HoldID.String()+"/confirm", "/internal/facts"
+	for _, pass := range []struct {
+		name               string
+		readiness, journal int
+		requests           []string
+		status             string
+		attempts, outbox   int
+		parked             bool
+	}{
+		{"outage", 503, 200, nil, "confirmation_pending", store.MaxRecoveryAttempts - 1, 0, false},
+		{"outage goes on", 503, 200, nil, "confirmation_pending", store.MaxRecoveryAttempts - 1, 0, false},
+		// Payments is up and refuses this fact, so the attempt counts and the order goes to a person.
+		{"journal refuses", 200, 400, []string{confirm, fact}, "confirmation_pending", store.MaxRecoveryAttempts, 0, true},
+		{"unparked", 200, 200, []string{confirm, fact}, "completed", 0, 1, false},
+	} {
+		if pass.name == "unparked" {
+			if err := store.UnparkOrder(ctx, db, seeded.OrderID, "payments restored"); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM order_recovery_unparks WHERE order_id=$1`, seeded.OrderID) })
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE orders SET updated_at=now()-interval '10 minutes' WHERE id=$1`, seeded.OrderID); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		readiness, journal, requests = pass.readiness, pass.journal, nil
+		mu.Unlock()
+		runner.RunOnce(ctx)
+
+		var status string
+		var attempts, outbox int
+		var parked, leased bool
+		if err := db.QueryRowContext(ctx, `
+			SELECT status, recovery_attempts, recovery_parked_at IS NOT NULL, recovery_claim_id IS NOT NULL,
+			       (SELECT count(*) FROM completion_outbox c WHERE c.order_id=o.id)
+			FROM orders o WHERE id=$1`, seeded.OrderID).Scan(&status, &attempts, &parked, &leased, &outbox); err != nil {
+			t.Fatal(err)
+		}
+		if status != pass.status || attempts != pass.attempts || parked != pass.parked || leased || outbox != pass.outbox {
+			t.Errorf("%s: status=%s attempts=%d parked=%t leased=%t outbox=%d, want %s %d %t false %d",
+				pass.name, status, attempts, parked, leased, outbox, pass.status, pass.attempts, pass.parked, pass.outbox)
+		}
+		if !slices.Equal(requests, pass.requests) {
+			t.Errorf("%s: requests = %v, want %v", pass.name, requests, pass.requests)
+		}
+	}
+
+	var want submittedFact
+	if err := db.QueryRowContext(ctx, `
+		SELECT f.fact_id, f.organizer_id, f.fact_type, r.total_amount, r.currency, f.occurred_at
+		FROM order_facts f JOIN orders o ON o.id=f.order_id JOIN reservations r ON r.id=o.reservation_id
+		WHERE f.order_id=$1`, seeded.OrderID).
+		Scan(&want.FactID, &want.OrganizerID, &want.FactType, &want.Amount, &want.Currency, &want.OccurredAt); err != nil {
+		t.Fatal(err)
+	}
+	want.Payload.OrderID = seeded.OrderID
+	if want.FactType != "order.completed" || want.Amount == 0 || len(facts) != 2 {
+		t.Fatalf("stored fact %+v and %d submissions, want order.completed with an amount, sent twice", want, len(facts))
+	}
+	for _, f := range facts {
+		if factLine(f) != factLine(want) {
+			t.Errorf("submitted%s, want%s", factLine(f), factLine(want))
+		}
 	}
 }

@@ -40,6 +40,9 @@ it states its three flags, for every outcome. A missing or null flag is not fals
 Amended by the **code review of 2026-12-28** (§Amendment below) — an outage of the broker never ends the retries of
 an owed event. Only a message that the broker rejects is quarantined, and an operator command returns it to the queue.
 
+Amended on **2026-12-29** (§Amendment below) — recovery submits `order.completed` for a paid order too, and it
+claims nothing while Payments is down.
+
 Amends [ADR-011](./ADR-011-checkout-journal-protocol.md) — its recovery story only; the protocol is
 unchanged. Also **scopes [ADR-003](./ADR-003-append-only-audit-trail.md)'s "inalterable history"**
 wording (§Decision 7): that phrase describes *application-level append-only behaviour*, not a
@@ -764,8 +767,8 @@ change the total, and nothing here defends against that.
 - **Buyer copy.** A `not_attempted` release replays as 408, which the storefront shows as "Payment
   declined". This change adds one more producer of that answer, a zero order with no intent fact.
   The buyer-facing fix is TKT-503.
-- **Paid recovery journal.** Recovery still completes a PAID order without submitting
-  `order.completed`. Only the PSP-skipped path submits it.
+- ~~**Paid recovery journal.** Recovery still completes a PAID order without submitting
+  `order.completed`. Only the PSP-skipped path submits it.~~ Closed by the amendment of 2026-12-29.
 
 ## Amendment (2026-10-10, TKT-322) — a release reports whether it parked the row, and a superseded claim is reported as one
 
@@ -1277,7 +1280,35 @@ the API is the one place that turns it into an HTTP answer. A repeat of a checko
 recovery used two copies of the answers for a durable status, and they once disagreed (TKT-280). Both now use
 `Service.stored`. The earlier amendments call them the replay branch and `answerRecovered`.
 
-The residual "Paid recovery journal" above is still open.
+## Amendment (2026-12-29) — a recovered paid order has its journal fact, and an outage of Payments charges no attempt
+
+### Decision
+
+1. **Recovery submits `order.completed` for each order that it completes.** The steps are the steps of checkout: confirm
+   the claim, submit the fact, then complete the order. When the submission fails, the order keeps its status, and
+   the next pass sends the same fact with the same id and the first stored time. The paid path and the zero-total
+   path now share these steps. This closes the residual "Paid recovery journal".
+2. **A pass starts only when Payments is ready.** The runner first asks `GET /readyz` of Payments, which includes its
+   database. Without a 200 it claims nothing, logs `recovery pass skipped: payments is not ready`, and asks
+   again at the next interval. Every order needs Payments, for the lookup or for the journal. Before, an outage of
+   about 13 minutes used the ten attempts of each order and parked paid orders that had no fault.
+
+The readiness answer is not evidence about an order. It only decides if a pass starts.
+
+An outage shows in the log line and in the gauges `commerce.recovery.eligible_unparked`, because the orders stay due.
+An order that fails while Payments is ready still parks after ten attempts, so one bad order does not hide.
+
+### Rejected
+
+- **Do not charge an attempt that ended in a 5xx or without an answer**, which is the rule of the reversal worker
+  (ADR-062 §2). One order that always gets a 500 would then never park, and no parked gauge would show a paid
+  order without tickets.
+
+### What it does not claim
+
+- A Payments that stops during a pass costs each order of that pass at most one attempt. The next pass does not start.
+- An outage of Inventory, or of the payment provider behind a ready Payments, still uses the attempts.
+- Orders that recovery completed before this change do not get the missing fact.
 
 ## References
 

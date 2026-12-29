@@ -227,6 +227,9 @@ type peerCall struct {
 func peerCalls() []peerCall {
 	ctx := context.Background()
 	return []peerCall{
+		// The readiness route is public, so no credential goes to it.
+		{"Ready", "GET /payments/readyz", `{"status":"ok"}`, noCredential,
+			func(c HTTPClients) error { return c.Ready(ctx) }},
 		{"Status", "GET /payments/internal/psp/status", `{"outcome":"captured","terminal_no_side_effect":false,"captured":true,"authorized":true}`, paymentsTok,
 			func(c HTTPClients) error { _, err := c.Status(ctx, uuid.New(), "k"); return err }},
 		{"Void", "POST /payments/internal/psp/void", `{"status":"voided"}`, paymentsTok,
@@ -258,6 +261,8 @@ func peerCalls() []peerCall {
 const (
 	sharedTok   = "shared-token"
 	paymentsTok = "payments-only-token"
+	// noCredential marks a call that sends no internal-token header.
+	noCredential = ""
 )
 
 var peerHold = uuid.MustParse("00000000-0000-0000-0000-0000000000d1")
@@ -308,8 +313,12 @@ func TestRecoveryCallsSendTheCredentialOfTheirCallSite(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
+			var want []string
+			if call.credential != noCredential {
+				want = []string{call.credential}
+			}
 			// An extra request can leak a credential too, so the last request alone proves nothing.
-			if len(routes) != 1 || routes[0] != call.route || !slices.Equal(credentials[0], []string{call.credential}) {
+			if len(routes) != 1 || routes[0] != call.route || !slices.Equal(credentials[0], want) {
 				t.Errorf("sent %q with credentials %q, want only %s with %q", routes, credentials, call.route, call.credential)
 			}
 		})
@@ -786,5 +795,19 @@ func TestRecoveryClientsFallBackToTheSharedTokenWhenUnsplit(t *testing.T) {
 	}
 	if got != "shared-token" {
 		t.Errorf("payments received %q, want the shared credential as the fallback", got)
+	}
+}
+
+// Only a 200 is ready. Payments answers 503 when its database does not answer.
+func TestReadyAcceptsOnlyA200(t *testing.T) {
+	for status, ready := range map[int]bool{200: true, 204: false, 404: false, 500: false, 503: false} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		if err := sharedPrefixClients(srv.URL).Ready(t.Context()); (err == nil) != ready {
+			t.Errorf("HTTP %d: err = %v, want ready %t", status, err, ready)
+		}
+		srv.Close()
+		if err := sharedPrefixClients(srv.URL).Ready(t.Context()); err == nil {
+			t.Error("a server that does not listen is ready")
+		}
 	}
 }

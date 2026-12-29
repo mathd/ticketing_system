@@ -31,6 +31,9 @@ import (
 // provider-neutral status, and the void/refund compensations whose amounts and journal
 // facts payments owns (ADR-011 sole-writer; commerce only drives the calls).
 type Payments interface {
+	// Ready returns nil when Payments and its database answer. It is no evidence about an order. It
+	// only decides whether a pass starts (ADR-016, amendment of 2026-12-29).
+	Ready(ctx context.Context) error
 	// LookupOperation returns the recorded outcome. found=false with a nil error proves
 	// that no operation exists, so the charge was never submitted. Beside an error it
 	// proves nothing. An operation of another order is the error peerevidence.ErrOtherOrder.
@@ -96,10 +99,11 @@ var ErrClaimGone = errors.New("inventory claim is gone")
 // Journal records order facts. Failures are retried; the fact write is idempotent.
 type Journal interface {
 	OrderFailed(ctx context.Context, s store.StuckOrder) error
-	// OrderCreated and OrderCompleted serve the PSP-skipped zero-total completion only
-	// (TKT-285): the checkout that died wrote order.created and never reached
-	// order.completed, and a zero-total order has no payment fact to carry either.
+	// OrderCreated serves the PSP-skipped zero-total completion only (TKT-285). A paid order
+	// has a payment operation, and checkout sends the charge only after the journal has
+	// order.created.
 	OrderCreated(ctx context.Context, s store.StuckOrder) error
+	// OrderCompleted is submitted for each order that recovery completes, as checkout does.
 	OrderCompleted(ctx context.Context, s store.StuckOrder) error
 }
 
@@ -245,7 +249,18 @@ func (r *Runner) Run(ctx context.Context) {
 
 // RunOnce claims a batch and re-drives each order. Returns how many reached a terminal
 // state, for tests and for callers draining to quiescence.
+//
+// It claims nothing while Payments is down. Each order needs Payments: for the lookup, for the
+// journal, or for both. A pass would only fail each order that it drives, and ten of those passes
+// park an order that has no fault. An unclaimed order stays due, so the eligible-unparked gauges
+// show the outage.
 func (r *Runner) RunOnce(ctx context.Context) int {
+	if err := r.payments.Ready(ctx); err != nil {
+		if ctx.Err() == nil {
+			r.log.WarnContext(ctx, "recovery pass skipped: payments is not ready", "err", err)
+		}
+		return 0
+	}
 	orders, err := r.store.ClaimStuckOrders(ctx, r.batch, r.lease)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
@@ -510,6 +525,13 @@ func (r *Runner) completeZero(ctx context.Context, s store.StuckOrder) error {
 	if err != nil {
 		return fmt.Errorf("confirm claim: %w", err)
 	}
+	return r.complete(ctx, s)
+}
+
+// complete finishes an order whose claim is confirmed, in the order of checkout: the journal has
+// order.completed before the status is durable. A failure between the two repeats the same fact,
+// with the same id and the first stored time.
+func (r *Runner) complete(ctx context.Context, s store.StuckOrder) error {
 	if err := r.journal.OrderCompleted(ctx, s); err != nil {
 		return fmt.Errorf("journal order.completed: %w", err)
 	}
@@ -539,10 +561,7 @@ func (r *Runner) confirmAndComplete(ctx context.Context, s store.StuckOrder) err
 	if err != nil {
 		return fmt.Errorf("confirm claim: %w", err)
 	}
-	if err := r.completer.Complete(ctx, s); err != nil {
-		return fmt.Errorf("complete order: %w", err)
-	}
-	return r.store.ClearRecoveryClaim(ctx, s.OrderID, s.ClaimID)
+	return r.complete(ctx, s)
 }
 
 // resolveWithProviderStatus resolves a bound-but-unresolved operation against real PSP

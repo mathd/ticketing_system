@@ -13,6 +13,11 @@ order** (ADR-016 §Decision 1, deliberately — an order that failed ten re-driv
 failing them on a timer). `ParkForReconciliation` parks the harder case, moving the order to
 `reconciliation_required`.
 
+While Payments is down, the runner claims nothing and charges no attempt. It logs
+`recovery pass skipped: payments is not ready` at each interval, and the orders stay due. Restore Payments: the
+next pass continues without an operator. A wrong `PAYMENTS_URL` gives the same line. An outage of Inventory or
+of the payment provider still uses the attempts.
+
 Parking hands the problem to a human. These two commands are what the human uses.
 
 ```bash

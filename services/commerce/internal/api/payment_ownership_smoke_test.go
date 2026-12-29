@@ -83,6 +83,7 @@ type ownershipState struct {
 	order, reservation, reason, outcome              string
 	parked                                           bool
 	confirms, releases, completions, orderFailedFact int
+	orderCompletedFact                               int
 }
 
 func TestRecoveryNeverActsOnAnotherOrdersPayment(t *testing.T) {
@@ -113,7 +114,7 @@ func TestRecoveryNeverActsOnAnotherOrdersPayment(t *testing.T) {
 		{name: "c: authorized", foreign: "fake-auth-hold", charged: 500, confirm: 200, want: parkedOn("authorized")},
 		{name: "d: queued for a refund", foreign: "fake-ok", charged: 200, confirm: 409, row: `status='reconciliation_required'`, want: parkedOn("captured")},
 		{name: "e: own capture, hold confirmable", confirm: 200,
-			want: ownershipState{order: "completed", reservation: "completed", outcome: "captured", confirms: 1, completions: 1}},
+			want: ownershipState{order: "completed", reservation: "completed", outcome: "captured", confirms: 1, completions: 1, orderCompletedFact: 1}},
 		{name: "f: own capture, hold gone", confirm: 409,
 			want: ownershipState{order: "refunded", reservation: "failed", reason: "captured payment whose claim is gone; refunding via PSP port", outcome: "refunded", confirms: 1, releases: 1, orderFailedFact: 1}},
 		{name: "g: release from a foreign decline", foreign: "fake-decline", charged: 402, confirm: 200, row: releaseFromForeignDecline, want: parkedOn("declined")},
@@ -199,9 +200,10 @@ func TestRecoveryNeverActsOnAnotherOrdersPayment(t *testing.T) {
 				if err := db.QueryRowContext(ctx, `
 					SELECT o.status, r.status, coalesce(o.recovery_last_error,''), o.recovery_parked_at IS NOT NULL,
 					       (SELECT count(*) FROM completion_outbox c WHERE c.order_id=o.id),
-					       (SELECT count(*) FROM order_facts f WHERE f.order_id=o.id AND f.fact_type='order.failed')
+					       (SELECT count(*) FROM order_facts f WHERE f.order_id=o.id AND f.fact_type='order.failed'),
+					       (SELECT count(*) FROM order_facts f WHERE f.order_id=o.id AND f.fact_type='order.completed')
 					FROM orders o JOIN reservations r ON r.id=o.reservation_id WHERE o.id=$1`, order).
-					Scan(&got.order, &got.reservation, &got.reason, &got.parked, &got.completions, &got.orderFailedFact); err != nil {
+					Scan(&got.order, &got.reservation, &got.reason, &got.parked, &got.completions, &got.orderFailedFact, &got.orderCompletedFact); err != nil {
 					t.Fatal(err)
 				}
 				answer, err := peers.Status(ctx, org, key)
@@ -222,6 +224,7 @@ func TestRecoveryNeverActsOnAnotherOrdersPayment(t *testing.T) {
 					{"releases", got.releases, tc.want.releases},
 					{"completion_outbox rows", got.completions, tc.want.completions},
 					{"order.failed facts", got.orderFailedFact, tc.want.orderFailedFact},
+					{"order.completed facts", got.orderCompletedFact, tc.want.orderCompletedFact},
 				} {
 					if f.got != f.want {
 						t.Errorf("%s: %s = %v, want %v", name, f.name, f.got, f.want)

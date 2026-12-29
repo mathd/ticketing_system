@@ -222,7 +222,7 @@ func TestZeroLookupErrorRetriesAndIsNeverReadAsNotFound(t *testing.T) {
 // keeps every existing branch — operation evidence decides, provider status for an unresolved
 // operation, and compensation for proven captured money against a gone claim.
 func TestZeroCreatedWhoseLookupFindsAnOperationKeepsTheExistingBranches(t *testing.T) {
-	t.Run("captured confirms and completes with no completion fact", func(t *testing.T) {
+	t.Run("captured confirms, journals the completion and completes", func(t *testing.T) {
 		p, resolved := run(t, []store.StuckOrder{zeroStuck("created")}, func(p *ports) {
 			p.payments.found = true
 			p.payments.op = Operation{Resolved: true, Status: "captured"}
@@ -231,9 +231,10 @@ func TestZeroCreatedWhoseLookupFindsAnOperationKeepsTheExistingBranches(t *testi
 		if resolved != 1 || p.inventory.confirmed != 1 || len(p.completer.completed) != 1 {
 			t.Fatalf("resolved=%d confirmed=%d completions=%d, want 1/1/1; trace=%v", resolved, p.inventory.confirmed, len(p.completer.completed), p.trace.steps)
 		}
-		// The legacy path, untouched: it never journalled order.created/order.completed.
-		if len(p.journal.created) != 0 || len(p.journal.completed) != 0 {
-			t.Errorf("legacy captured path journalled created=%d completed=%d, want 0/0", len(p.journal.created), len(p.journal.completed))
+		// It has a payment operation, so it is completed as a paid order: checkout wrote
+		// order.created before the charge, and recovery writes only order.completed.
+		if len(p.journal.created) != 0 || len(p.journal.completed) != 1 {
+			t.Errorf("legacy captured path journalled created=%d completed=%d, want 0/1", len(p.journal.created), len(p.journal.completed))
 		}
 		assertNothingReleasedOrFailed(t, p)
 	})

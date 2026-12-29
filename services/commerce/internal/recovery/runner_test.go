@@ -31,6 +31,7 @@ type fakeStore struct {
 	tr    *trace
 	claim []store.StuckOrder
 
+	claims    int                // ClaimStuckOrders calls
 	outcomes  []string           // RecordTerminalOutcome
 	parked    []string           // ParkForReconciliation reasons
 	queued    []string           // QueueForCompensation reasons
@@ -110,6 +111,7 @@ func (f *fakeStore) Backlog(context.Context) (store.RecoveryBacklog, error) {
 }
 
 func (f *fakeStore) ClaimStuckOrders(context.Context, int, time.Duration) ([]store.StuckOrder, error) {
+	f.claims++
 	out := f.claim
 	f.claim = nil // one pass only: the runner leases rows, it does not re-read them
 	return out, nil
@@ -165,7 +167,10 @@ func (f *fakeStore) ReleaseStuckOrder(ctx context.Context, orderID, claimID uuid
 }
 
 type fakePayments struct {
-	tr    *trace
+	tr *trace
+	// ready answers Ready. It is not a trace step: the runner asks once for each pass, before any
+	// order.
+	ready error
 	op    Operation
 	found bool
 	err   error
@@ -191,6 +196,8 @@ type operationQuery struct {
 	organizerID, orderID uuid.UUID
 	key                  string
 }
+
+func (f *fakePayments) Ready(context.Context) error { return f.ready }
 
 func (f *fakePayments) LookupOperation(_ context.Context, organizerID, orderID uuid.UUID, key string) (Operation, bool, error) {
 	f.tr.add("payments.LookupOperation")
@@ -778,11 +785,41 @@ func TestConfirmationPendingConfirmsAndCompletes(t *testing.T) {
 		t.Errorf("captured order must not be released or parked: released=%v parked=%v",
 			p.store.released, p.store.parked)
 	}
-	// The seat must be secured before the order is completed, and the claim released
-	// only once the completion is durable: clearing first would drop the lease on an
-	// order that still owes its completion.
-	p.trace.mustPrecede(t, "inventory.Confirm", "completer.Complete")
-	p.trace.mustPrecede(t, "completer.Complete", "store.ClearRecoveryClaim")
+	// The seat is secured first, then the journal has order.completed, then the order is complete.
+	// The claim is released last: clearing it first would drop the lease on an order that still
+	// owes its completion.
+	assertTrace(t, p, "inventory.Confirm", "journal.OrderCompleted", "completer.Complete", "store.ClearRecoveryClaim")
+	if len(p.journal.completed) != 1 || p.journal.completed[0] != order {
+		t.Errorf("order.completed facts = %v, want one for this order", p.journal.completed)
+	}
+}
+
+// A paid order is not complete while the journal does not have its fact. The next pass confirms
+// again and sends the same fact.
+func TestAPaidOrderWaitsForItsCompletionFact(t *testing.T) {
+	refused := errors.New("journal refused")
+	p, resolved := run(t, []store.StuckOrder{stuck("confirmation_pending")}, func(p *ports) {
+		p.journal.completedErr = refused
+	})
+	assertTrace(t, p, "inventory.Confirm", "journal.OrderCompleted", "store.ReleaseStuckOrder")
+	if resolved != 0 || !errors.Is(p.store.failed[0], refused) {
+		t.Errorf("resolved = %d, cause = %v, want 0 and the journal error", resolved, p.store.failed)
+	}
+}
+
+// While Payments is down, a pass claims nothing, so an outage of any length charges no attempt and
+// parks no order (ADR-016, amendment of 2026-12-29).
+func TestAPassClaimsNothingWhilePaymentsIsDown(t *testing.T) {
+	p, resolved, logs := runLogged(t, []store.StuckOrder{stuck("confirmation_pending")}, func(p *ports) {
+		p.payments.ready = errors.New("payments readiness: HTTP 503")
+	})
+	assertTrace(t, p)
+	if resolved != 0 || p.store.claims != 0 {
+		t.Errorf("resolved = %d, claims = %d, want 0 and 0", resolved, p.store.claims)
+	}
+	if lines := loggedAs(parseLog(t, logs), "WARN", "recovery pass skipped: payments is not ready"); len(lines) != 1 || !strings.Contains(lines[0].raw, "HTTP 503") {
+		t.Errorf("log = %q, want one WARN with the cause", logs)
+	}
 }
 
 // Row: confirmation_pending + confirm terminally impossible — captured money, no seat.

@@ -30,6 +30,11 @@ func (r *recoveryClaimRecorder) ClaimStuckOrders(_ context.Context, batch int, l
 	return nil, nil
 }
 
+// readyPayments lets the recovery pass reach its claim.
+type readyPayments struct{ recovery.Payments }
+
+func (readyPayments) Ready(context.Context) error { return nil }
+
 type cancellationClaimRecorder struct {
 	bulkrefund.Store
 	claimObservation
@@ -72,7 +77,7 @@ func TestProductionWorkerConstructionPassesEachClaimItsBatchAndLease(t *testing.
 	exchanges := &reversalClaimRecorder[store.ClaimedExchangeReversal]{}
 
 	runners, err := constructWorkerRunners(config, recoveryClient, apiClient, workerDependencies{
-		recoveryStore: recoveryStore, cancellationStore: cancellationStore,
+		recoveryStore: recoveryStore, recoveryPayments: readyPayments{}, cancellationStore: cancellationStore,
 		reversalQueue: refunds, voidQueue: voids, exchangeQueue: exchanges,
 	}, nil)
 	if err != nil {

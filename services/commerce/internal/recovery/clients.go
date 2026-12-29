@@ -89,6 +89,20 @@ var (
 	ErrOperationNotFound    = errors.New("payment operation not found")
 )
 
+// Ready asks Payments for its readiness, which includes its database. The route is public, so the
+// request carries no credential.
+func (c HTTPClients) Ready(ctx context.Context) error {
+	status, _, err := exactcall.Send(ctx, c.Client, exactcall.Request{Peer: "payments", Method: http.MethodGet,
+		URL: c.PaymentsURL + "/readyz", NoCredential: true, MaxBody: maxPeerAnswerBytes})
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("payments readiness: HTTP %d", status)
+	}
+	return nil
+}
+
 // Status resolves an operation's provider state via payments' provider-neutral
 // GET /internal/psp/status. Only a 200 that decodes exactly and states its three flags is
 // evidence; every other answer maps to a sentinel naming the decision it forces.
@@ -399,9 +413,6 @@ func (j JournalFact) OrderCreated(ctx context.Context, s store.StuckOrder) error
 }
 
 // OrderCompleted submits the order.completed fact for an order recovery is completing.
-// Recovery used to complete a PAID order without it; only the PSP-skipped zero-total path
-// calls this, because that path has no payment fact for the order's completion to hang from
-// and the journal otherwise never learns the order finished (TKT-285).
 func (j JournalFact) OrderCompleted(ctx context.Context, s store.StuckOrder) error {
 	return j.submit(ctx, s, "order.completed")
 }
