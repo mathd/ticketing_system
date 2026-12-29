@@ -31,6 +31,9 @@ spike/
 # committed four of them (4,917 lines) to main on a `git add -A`.
 .review-*.md
 
+# Measurements of a browser run (test/browser/lib/scanner-timing.mjs)
+test/browser/.out/
+
 # Local gate wrapper artifacts (scripts/gate.sh): the run's log, its verdict, and
 # the lock that tells the edit guard a gate is reading the tree right now.
 .gate.lock

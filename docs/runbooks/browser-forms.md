@@ -6,8 +6,7 @@ Load only the section needed for the operation. Historical examples retain their
 
 ## The browser-submit gate (TKT-228)
 
-Before running the suite, check [Chrome, ZBar, historical scanner builds and evidence preservation](../testing.md#historical-scanner-browser-prerequisites).
-The [scanner timing journey](../../test/browser/lib/scanner-timing.mjs) overwrites tracked evidence.
+Before running the suite, check [Chrome, ZBar and historical scanner builds](../testing.md#historical-scanner-browser-prerequisites).
 See the [browser guide](../../test/browser/README.md) for examples.
 
 `make browser` brings up a smoke-shaped stack on its own ports, runs every `test/browser/*.mjs`

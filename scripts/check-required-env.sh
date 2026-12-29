@@ -19,8 +19,8 @@
 # never from what env-bootstrap.sh happens to emit. Deriving it from a run would
 # pin the behaviour instead of the rule, and would have called the defect correct.
 #
-# Deliberately Docker-free: the CI job that runs this (gate-selftest, in
-# .github/workflows/check.yaml) installs Go, pnpm and Node and no Docker, so
+# Deliberately Docker-free: the CI jobs that run this (gate-static and gate-selftest,
+# in .github/workflows/check.yaml) install Go, pnpm and Node and start no Docker, so
 # asking Compose to resolve the file would not be a standing guard there. Parsing
 # compose.yaml recovers the same set in milliseconds.
 #

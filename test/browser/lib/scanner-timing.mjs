@@ -176,8 +176,10 @@ export async function measureStrictCommits({ browser, BASE, token, fixture, chec
       reproduction: 'make browser', context: 'native Date.now/performance.now; no holds; valid multi-entry credential; production rendered controls',
       warmupScansExcluded: 10, measuredScans: 100, summaries, samples,
       limitation: 'Host observation only. The 3 s bound is not a measured venue allowance. TKT-560 venue qualification remains required.' };
-    mkdirSync('docs/sprints/S-2/evidence', { recursive: true });
-    writeFileSync('docs/sprints/S-2/evidence/TKT-559-strict-commits.json', JSON.stringify(evidence, null, 2) + '\n');
+    // Ignored by git. The committed measurement of TKT-559 is a dated record and stays as it is.
+    const directory = new URL('../.out/', import.meta.url);
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(new URL('strict-commits.json', directory), JSON.stringify(evidence, null, 2) + '\n');
     check(`TKT-559 Chrome ${browser.version()} measured 100 strict mint and 100 strict mark completions with native clocks`, true);
   } finally { await context.close(); }
 }

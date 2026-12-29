@@ -27,7 +27,7 @@ GOLANGCI := $(BIN)/golangci-lint-$(GOLANGCI_VERSION)
 check:
 	@./scripts/gate.sh
 
-check-all: gate-lock-held deps check-generate check-workflows check-scan-allowlist check-adr-numbers check-markdown-links check-hooks check-go-toolchain lint check-astro-image-premise test build smoke
+check-all: gate-lock-held deps check-generate check-workflows check-scan-allowlist check-adr-numbers check-markdown-links check-hooks check-go-toolchain check-required-env lint check-astro-image-premise test build smoke
 
 # CI runs the gate as parallel jobs (ADR-086). Each job runs one part through the
 # same wrapper and lock. `static` is check-all itself with SMOKE_PARTS=none, so it
@@ -126,10 +126,9 @@ check-markdown-links:
 	@./scripts/check-markdown-links.sh
 
 ## ---- stack credential bootstrap (TKT-227) ----
-# Deliberately NOT in `make check`: it bootstraps into a sandbox, which mints two
-# Ed25519 pairs via `go run` and costs seconds, and `make check` never starts the
-# `make up` stack it protects. It runs in CI as part of the gate-selftest job,
-# where its mutation seed lives — that is the standing guard.
+# It bootstraps into a sandbox and costs about 7 seconds. `make check` never starts the
+# `make up` stack, so without this target a variable that nothing generates stays green.
+# The gate-selftest job has its mutation seeds, but the required check does not wait for that job.
 check-required-env:
 	@./scripts/check-required-env.sh
 

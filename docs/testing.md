@@ -7,7 +7,7 @@ plus the gate self-test (see [Parallel parts in CI](#parallel-parts-in-ci)).
 
 ```text
 deps -> check-generate -> check-workflows -> check-scan-allowlist
--> check-adr-numbers -> check-markdown-links -> check-hooks -> check-go-toolchain
+-> check-adr-numbers -> check-markdown-links -> check-hooks -> check-go-toolchain -> check-required-env
 -> lint -> check-astro-image-premise -> test -> build -> smoke
 ```
 
@@ -207,8 +207,7 @@ submits successful and declined payments, opens the guest ticket page, pairs a s
 accepted and duplicate scans. It requires real Google Chrome and `zbarimg` from the host's ZBar
 command-line tools. The spec decodes the PNG the ticket page loaded and submits that decoded value,
 so a broken image route cannot pass through a direct ticket-bundle fallback. The screenshots in `docs/verification/checkout/` and
-`docs/verification/ticket-delivery/` record earlier manual proof runs. The scanner timing journey
-does rewrite tracked evidence; see the preservation requirement below.
+`docs/verification/ticket-delivery/` record earlier manual proof runs. No spec changes a tracked file.
 
 ## Historical scanner browser prerequisites
 
@@ -248,10 +247,8 @@ The [scanner entrypoint](../test/browser/scanner.mjs) maintains these combined c
   with Chrome's fake capture device and a test-double detector. It proves no physical camera
   and no native QR decoding.
 
-The timing journey rewrites `docs/sprints/S-2/evidence/TKT-559-strict-commits.json`. Preserve that
-path's pre-run bytes and any existing edits. Keep fresh measurements outside the historical path,
-then restore the pre-run bytes and check the hash. Do not include the runner's rewrite in an
-unrelated ticket commit. A passing browser run does not preserve this historical file for you.
+The timing journey writes its measurements to `test/browser/.out/strict-commits.json`, which git ignores. The committed file
+of TKT-559 under `docs/sprints/S-2/` is a dated record, and a run does not change it.
 
 ## The gate self-test
 

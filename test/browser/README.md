@@ -4,11 +4,8 @@ Run `make browser` from the root for changed write forms. This suite is separate
 `make check`. It needs Docker, host Google Chrome, `zbarimg` and the
 [historical scanner dependencies](../../docs/testing.md#historical-scanner-browser-prerequisites).
 
-**Before running**, preserve the existing bytes of
-`docs/sprints/S-2/evidence/TKT-559-strict-commits.json`, including local edits.
-[Scanner timing](lib/scanner-timing.mjs) overwrites that tracked file.
-Follow the [preservation procedure](../../docs/testing.md#historical-scanner-browser-prerequisites)
-to keep fresh measurements separate and verify restoration.
+A run changes no tracked file. [Scanner timing](lib/scanner-timing.mjs) writes its measurements to
+`test/browser/.out/strict-commits.json`, which git ignores.
 
 [The runner](../../scripts/browser.sh) discovers top-level `*.mjs` files here.
 Put helpers under [lib](lib/). Use the supplied `BASE` and container IDs.
