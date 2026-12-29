@@ -13,6 +13,7 @@ which also enforces pnpm's supply-chain `minimumReleaseAge` policy) · PostgreSQ
 React 19 · TypeScript `~7.1.2`. Read the manifests and lockfile for exact resolutions.
 PostgreSQL 19 waits for TKT-597. The major upgrade needs `pg_upgrade` or a dump and restore of
 existing volumes, an ADR-007 amendment, and a new check of the PostgreSQL ADR claims.
+`.github/dependabot.yml` ignores PostgreSQL major versions.
 
 - **Hold: the TypeScript 6 API for `openapi-typescript`.** Every compiler in the repository is
   TypeScript 7. TypeScript 7 has no JavaScript compiler API, and `openapi-typescript` (latest
@@ -55,7 +56,8 @@ existing volumes, an ADR-007 amendment, and a new check of the PostgreSQL ADR cl
   in it. `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`
   is held at v0.72.0: v0.73.0 adds `url.query` to server spans and does not redact `token`, so a
   storefront span for `/<locale>/account/reset-password?token=...` would export the raw
-  password-reset token (TKT-682 finding R1, follow-up TKT-686).
+  password-reset token (TKT-682 finding R1, follow-up TKT-686). `.github/dependabot.yml` ignores
+  v0.73. A later version gets a PR: before its merge, a test must show that no span contains the token.
 - **Holds of `astro`, `@astrojs/node`, `oxlint` and `vite` ended (2026-12-29).** The holds were for new
   releases (TKT-690, TKT-718). The versions are now `astro` 7.5.3, `@astrojs/node` 11.2.2, `oxlint`
   1.99.0, `vite` 8.4.6 and `@vitejs/plugin-react` 6.4.0. All the web apps resolve `vite` 8.4.6, so

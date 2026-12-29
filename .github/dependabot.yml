@@ -4,6 +4,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # otelhttp 0.73 adds url.query to the server spans and does not redact
+      # the password-reset token. See docs/conventions/dependencies-and-versions.md.
+      - dependency-name: go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp
+        versions: [">= 0.73.0, < 0.74.0"]
 
   - package-ecosystem: npm
     directory: /
@@ -27,3 +32,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # A major PostgreSQL upgrade needs a data migration. TKT-597 does the upgrade to 19.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
