@@ -9,23 +9,7 @@
 // backend rule (pinning contract, versioning) lives in catalog — the UI adds none.
 import Layout from '../../layouts/Layout.astro';
 import SeatMapEditor from '../../components/SeatMapEditor';
-import { AmbiguousMutationError } from '../../lib/upstream';
-import {
-  addSeatMapRow,
-  addSeatMapSeat,
-  addSeatMapSection,
-  createSeatMap,
-  editSeatMap,
-  getSeatMapGeometry,
-  getVenue,
-  listSeatMapVersions,
-  listVenueSeatMaps,
-  publishSeatMap,
-  updateVenueGaCapacity,
-  type SeatMapEdit,
-  type SeatMapGeometry,
-  type SeatMapVersionHistory,
-} from '../../lib/catalog';
+import { venuePage } from '../../lib/venue-page';
 
 // The organizer comes from the session (TKT-190). The middleware guarantees a
 // principal on every gated path; an absent one means the gate was bypassed, so
@@ -37,103 +21,11 @@ const venueId = Astro.params.id!;
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const here = `${base}/venues/${venueId}`;
 
-let error: string | null = null;
-// The map to show after this request: form-supplied on POST, query param on GET.
-let selectedId = Astro.url.searchParams.get('map');
-
-if (Astro.request.method === 'POST') {
-  const form = await Astro.request.formData();
-  const action = form.get('_action');
-  const mapId = String(form.get('map_id') ?? '');
-  if (mapId) selectedId = mapId;
-  try {
-    if (action === 'create-map') {
-      const m = await createSeatMap(
-        venueId,
-        String(form.get('name') ?? ''),
-        staff.organizerAssertion,
-        // An unchecked checkbox is absent from the form data, which is exactly the
-        // default this rule wants (ADR-041).
-        form.get('orphan_prevention') === 'on',
-      );
-      return Astro.redirect(`${here}?map=${m.id}`);
-    } else if (action === 'add-section') {
-      await addSeatMapSection(
-        mapId,
-        { name: String(form.get('name') ?? ''), position: Number(form.get('position')) },
-        staff.organizerAssertion,
-      );
-      return Astro.redirect(`${here}?map=${mapId}`);
-    } else if (action === 'add-row') {
-      await addSeatMapRow(
-        mapId,
-        {
-          section_id: String(form.get('section_id') ?? ''),
-          label: String(form.get('label') ?? ''),
-          position: Number(form.get('position')),
-        },
-        staff.organizerAssertion,
-      );
-      return Astro.redirect(`${here}?map=${mapId}`);
-    } else if (action === 'add-seat') {
-      await addSeatMapSeat(
-        mapId,
-        {
-          row_id: String(form.get('row_id') ?? ''),
-          label: String(form.get('label') ?? ''),
-          position: Number(form.get('position')),
-        },
-        staff.organizerAssertion,
-      );
-      return Astro.redirect(`${here}?map=${mapId}`);
-    } else if (action === 'publish-map') {
-      await publishSeatMap(mapId, staff.organizerAssertion);
-      return Astro.redirect(`${here}?map=${mapId}`);
-    } else if (action === 'edit-map') {
-      // The React editor serializes the full replacement geometry into `geometry`.
-      const edit = JSON.parse(String(form.get('geometry') ?? '{}')) as SeatMapEdit;
-      const nv = await editSeatMap(
-        mapId,
-        edit,
-        staff.organizerId,
-        venueId,
-        staff.organizerAssertion,
-      );
-      // Show the NEW version after a successful edit.
-      return Astro.redirect(`${here}?map=${nv.id}`);
-    } else if (action === 'set-ga') {
-      await updateVenueGaCapacity(venueId, Number(form.get('ga_capacity')), staff.organizerAssertion);
-      return Astro.redirect(here);
-    }
-  } catch (e) {
-    error = e instanceof AmbiguousMutationError
-      ? 'Catalog may have saved this venue change, but its response could not be verified. Reload and reconcile the venue before retrying.'
-      : `Could not save: ${e instanceof Error ? e.message : 'request failed'}`;
-  }
-}
-
-const venue = await getVenue(venueId, staff.organizerId);
-const maps = await listVenueSeatMaps(venueId);
-let geometry: SeatMapGeometry | null = null;
-let versions: SeatMapVersionHistory | null = null;
-if (selectedId) {
-  try {
-    geometry = await getSeatMapGeometry(selectedId);
-  } catch {
-    geometry = null;
-  }
-  try {
-    versions = await listSeatMapVersions(selectedId, staff.organizerId, venueId);
-  } catch {
-    versions = null;
-  }
-}
-const isPublished = geometry?.map.status === 'published';
-// Flatten rows for the add-seat select: each option needs section + row context.
-const rowOptions =
-  geometry?.sections.flatMap((s) =>
-    (s.rows ?? []).map((r) => ({ id: r.id, label: `${s.name} / ${r.label}` })),
-  ) ?? [];
+const page = await venuePage(Astro.request, staff, venueId, here);
+if (page.redirect !== null) return Astro.redirect(page.redirect);
+const {
+  error, selectedId, venue, maps, geometry, versions, isPublished, rowOptions,
+} = page;
 ---
 
 <Layout title={`Seat maps — ${venue?.name ?? venueId}`}>
