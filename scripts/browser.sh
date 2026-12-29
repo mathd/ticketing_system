@@ -18,7 +18,7 @@
 #
 #   make browser              # up, run every spec, tear down
 #   ./scripts/browser.sh up   # leave the stack up for iterating
-#   ./scripts/browser.sh run  # run the specs against a stack left up
+#   ./scripts/browser.sh run  # run the specs against a stack left up; `run scanner.mjs` runs one
 #   ./scripts/browser.sh down
 set -euo pipefail
 
@@ -115,6 +115,10 @@ up() {
 # The specs query the database the way an operator does — through psql in the
 # running container — rather than pulling in a node postgres driver for two
 # SELECTs. They get the container id, not a connection string.
+# container_env <container> <name> prints one variable of a running container. stack-env.sh makes new
+# credentials on each call, so `run` cannot use its own: the stack has those of the earlier `up`.
+container_env() { docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1" | sed -n "s/^$2=//p"; }
+
 run_specs() {
   local pg
   pg="$(compose ps -q postgres)"
@@ -126,6 +130,7 @@ run_specs() {
   # records four times over -run filters. (It also sidesteps `${#arr[@]}` on an
   # empty array, which is an unbound-variable error under `set -u` on bash 3.2.)
   local specs=("$ROOT"/test/browser/*.mjs)
+  [ $# -eq 0 ] || specs=("${@/#/$ROOT/test/browser/}")
   [ -f "${specs[0]}" ] || { echo "browser: no specs in test/browser" >&2; exit 1; }
 
   # The catalog container, for the same reason as postgres: a back-office spec has
@@ -154,8 +159,9 @@ run_specs() {
     echo "=== $(basename "$spec")"
     if [ "$(basename "$spec")" = scanner.mjs ]; then
       BASE="http://localhost:${GATEWAY_PORT}" POSTGRES_CONTAINER="$pg" CATALOG_CONTAINER="$catalog" ACCESS_CONTAINER="$access" \
-        ACCESS_PORT="$ACCESS_PORT" ACCESS_QR_PRIVATE_KEY="$ACCESS_QR_PRIVATE_KEY" ACCESS_QR_KID="$ACCESS_QR_KID" \
-        INTERNAL_SERVICE_TOKEN="$INTERNAL_SERVICE_TOKEN" node "$spec" || failed=1
+        ACCESS_PORT="$ACCESS_PORT" ACCESS_QR_PRIVATE_KEY="$(container_env "$access" ACCESS_QR_PRIVATE_KEY)" \
+        ACCESS_QR_KID="$(container_env "$access" ACCESS_QR_KID)" \
+        INTERNAL_SERVICE_TOKEN="$(container_env "$access" INTERNAL_SERVICE_TOKEN)" node "$spec" || failed=1
     else
       BASE="http://localhost:${GATEWAY_PORT}" POSTGRES_CONTAINER="$pg" CATALOG_CONTAINER="$catalog" ACCESS_CONTAINER="$access" \
         BACKOFFICE_CONTAINER="$backoffice" CATALOG_PORT="$CATALOG_PORT" INVENTORY_PORT="$INVENTORY_PORT" \
@@ -177,8 +183,8 @@ all)
   run_specs
   ;;
 up)   up ;;
-run)  run_specs ;;
+run)  run_specs "${@:2}" ;;
 down) compose down -v --remove-orphans ;;
 logs) compose logs --tail 60 "${2:-storefront}" ;;
-*)    echo "usage: browser.sh [all|up|run|down|logs [service]]" >&2; exit 2 ;;
+*)    echo "usage: browser.sh [all|up|run [spec.mjs]...|down|logs [service]]" >&2; exit 2 ;;
 esac

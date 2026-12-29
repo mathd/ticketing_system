@@ -25,7 +25,7 @@ after application changes. The run step alone uses the existing containers.
 ```bash
 make build-gate-linux build-ts
 ./scripts/browser.sh up   # leave the stack up for iterating
-./scripts/browser.sh run  # re-run the specs against it
+./scripts/browser.sh run  # re-run the specs against it; `run scanner.mjs` runs one spec
 ./scripts/browser.sh down
 ```
 
