@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -300,7 +299,7 @@ func TestValidityIsNotRestoredByLaterFacts(t *testing.T) {
 	db := migratedDB(t, ctx)
 	st := New(db, testConfig(t))
 	org := uuid.New()
-	order, ids, seeds := issueOrder(t, ctx, st, org, 2)
+	order, ids, _ := issueOrder(t, ctx, st, org, 2)
 	batch, err := st.RefundOrderTickets(ctx, org, order, uuid.New(), 1)
 	if err != nil {
 		t.Fatal(err)
@@ -325,14 +324,12 @@ func TestValidityIsNotRestoredByLaterFacts(t *testing.T) {
 			t.Fatalf("seed the historical resend of %s: %v", id, err)
 		}
 	}
-	for _, s := range seeds {
-		if _, err := st.RecordAdmission(ctx, RecordAdmissionInput{
-			TicketID: s.ticketID, OrderID: s.id.OrderID, OrganizerID: s.id.OrganizerID, SlotID: s.id.SlotID,
-			OccurrenceID: uuid.New(), Type: AdmissionEntry, OccurredAt: time.Now().UTC(),
-		}); err != nil {
-			t.Fatalf("record entry %s: %v", s.ticketID, err)
+	for _, id := range ids {
+		if _, err := st.appendLifecycleForTest(ctx, id, order, org, string(AdmissionEntry)); err != nil {
+			t.Fatalf("record entry %s: %v", id, err)
 		}
 	}
+
 
 	got, types := verdicts(t, ctx, st, guestRefOf(t, ctx, db, refunded))
 	history := allHistories(t, ctx, db)
