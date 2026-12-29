@@ -1,4 +1,4 @@
-import type { components } from './access-api-types.gen'
+import type { components } from '../../api-types/access.gen'
 
 export type ScanRequest = components['schemas']['ScanRequest']
 export type ReconcileRequest = components['schemas']['ReconcileRequest']

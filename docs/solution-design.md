@@ -36,7 +36,7 @@ must begin from an accepted product spec or ticket context.
 - Catalog publication supplies Inventory with capacity and Access with re-entry policy.
 - Commerce completion triggers issuance. An exchange triggers a separate ticket switch.
 - Each service owns its schema and credentials; cross-service reads use HTTP or committed events.
-- OpenAPI source files live at `services/*/api/openapi.yaml`; all twelve generated outputs
+- OpenAPI source files live at `services/*/api/openapi.yaml`; all nine generated outputs
   are drift-checked by `make check`; see the [contract map](contracts.md).
 - Configuration and operational recovery procedures live in
   [`configuration.md`](./configuration.md) and the [runbook index](runbooks/README.md).

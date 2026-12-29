@@ -10,13 +10,10 @@ entries=(
   "go-model|services/commerce/api/openapi.yaml|services/commerce/internal/api/openapi_gen.go|"
   "go-model|services/payments/api/openapi.yaml|services/payments/internal/api/openapi_gen.go|"
   "go-model|services/access/api/openapi.yaml|services/access/internal/api/openapi_gen.go|"
-  "typescript|services/catalog/api/openapi.yaml|web/storefront/src/lib/api-types.gen.ts|"
-  "typescript|services/catalog/api/openapi.yaml|web/backoffice/src/lib/api-types.gen.ts|"
-  "typescript|services/commerce/api/openapi.yaml|web/storefront/src/lib/commerce-api-types.gen.ts|"
-  "typescript|services/inventory/api/openapi.yaml|web/backoffice/src/lib/inventory-api-types.gen.ts|"
-  "typescript|services/access/api/openapi.yaml|web/storefront/src/lib/access-api-types.gen.ts|"
-  "typescript|services/access/api/openapi.yaml|web/backoffice/src/lib/access-api-types.gen.ts|"
-  "typescript|services/access/api/openapi.yaml|web/scanner/src/access-api-types.gen.ts|"
+  "typescript|services/catalog/api/openapi.yaml|web/api-types/catalog.gen.ts|"
+  "typescript|services/commerce/api/openapi.yaml|web/api-types/commerce.gen.ts|"
+  "typescript|services/inventory/api/openapi.yaml|web/api-types/inventory.gen.ts|"
+  "typescript|services/access/api/openapi.yaml|web/api-types/access.gen.ts|"
 )
 
 validate_entries() {
@@ -106,7 +103,7 @@ verify_tracked() {
 
   while IFS= read -r -d '' tracked; do
     case "$tracked" in
-      services/*/internal/api/openapi_gen.go|web/**/*api-types.gen.ts)
+      services/*/internal/api/openapi_gen.go|web/*.gen.ts)
         if [[ "$declared_outputs" != *"|$tracked|"* ]]; then
           printf 'tracked generated API output is missing from the registry: %s\n' "$tracked" >&2
           failed=1

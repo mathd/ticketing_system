@@ -11,7 +11,7 @@ deps -> check-generate -> check-workflows -> check-scan-allowlist
 -> lint -> check-astro-image-premise -> test -> build -> smoke
 ```
 
-`check-generate` compares the twelve [generated contract outputs](contracts.md) with HEAD.
+`check-generate` compares the nine [generated contract outputs](contracts.md) with HEAD.
 Commit authorized regeneration before the gate. The scan allowlist and Astro image-premise
 checks cover the accepted risks in [security policy](conventions/security.md).
 Markdown checks confirm file targets, not heading fragments or external URLs.

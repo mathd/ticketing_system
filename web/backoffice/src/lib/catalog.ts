@@ -4,7 +4,7 @@
 //
 // Primitive response validators shared with the other service clients live in
 // upstream.ts; this file assembles catalog's generated response shapes.
-import type { components } from './api-types.gen';
+import type { components } from '../../../api-types/catalog.gen';
 import {
   boolean,
   boundedString,

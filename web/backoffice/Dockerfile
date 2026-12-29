@@ -9,6 +9,7 @@ WORKDIR /src
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 RUN npm install -g pnpm@12.22.0
 # openapi-typescript output is committed; the spec is not needed in-image.
+COPY web/api-types/ web/api-types/
 COPY web/backoffice/ web/backoffice/
 RUN pnpm install --frozen-lockfile --filter backoffice && pnpm --filter backoffice build
 

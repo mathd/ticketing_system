@@ -6,7 +6,7 @@
 // submission is an expected outcome that re-renders the form with the
 // operator's values intact (COS-4), not an exception.
 
-import type { components } from './api-types.gen';
+import type { components } from '../../../api-types/catalog.gen';
 import type { MessageKey } from './ui-strings';
 
 export type LocalizedString = components['schemas']['LocalizedString'];

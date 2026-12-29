@@ -6,15 +6,15 @@ The executable generation registry is [generate-api.sh](../scripts/generate-api.
 
 ## Generated outputs
 
-Paths below are relative to the repo root. There are five Go outputs and seven TypeScript outputs.
+Paths below are relative to the repo root. There are five Go outputs and four TypeScript outputs. The three web apps import the same type files.
 
 | Source service | Go output | TypeScript outputs and consumers |
 |---|---|---|
-| Catalog | `services/catalog/internal/api/openapi_gen.go` | `web/storefront/src/lib/api-types.gen.ts`, `web/backoffice/src/lib/api-types.gen.ts` |
-| Inventory | `services/inventory/internal/api/openapi_gen.go` | `web/backoffice/src/lib/inventory-api-types.gen.ts` |
-| Commerce | `services/commerce/internal/api/openapi_gen.go` | `web/storefront/src/lib/commerce-api-types.gen.ts` |
+| Catalog | `services/catalog/internal/api/openapi_gen.go` | `web/api-types/catalog.gen.ts` |
+| Inventory | `services/inventory/internal/api/openapi_gen.go` | `web/api-types/inventory.gen.ts` |
+| Commerce | `services/commerce/internal/api/openapi_gen.go` | `web/api-types/commerce.gen.ts` |
 | Payments | `services/payments/internal/api/openapi_gen.go` | None |
-| Access | `services/access/internal/api/openapi_gen.go` | `web/storefront/src/lib/access-api-types.gen.ts`, `web/backoffice/src/lib/access-api-types.gen.ts`, `web/scanner/src/access-api-types.gen.ts` |
+| Access | `services/access/internal/api/openapi_gen.go` | `web/api-types/access.gen.ts` |
 
 Catalog uses `oapi-codegen` with `services/catalog/api/codegen.yaml`. The other Go outputs are
 models generated with that pinned tool. TypeScript uses the root `openapi-typescript` tool.

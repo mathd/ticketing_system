@@ -11,7 +11,7 @@
 // one, and it is why "signed role claims verified in catalog" was considered and
 // rejected there.
 
-import type { components } from './api-types.gen';
+import type { components } from '../../../api-types/catalog.gen';
 
 /**
  * The vocabulary, taken from the generated contract rather than re-typed.

@@ -1,5 +1,5 @@
 import { UPSTREAM_DEADLINE_MS, withUpstreamDeadline } from './upstream';
-import type { components } from './access-api-types.gen';
+import type { components } from '../../../api-types/access.gen';
 import { formatHistoryTime, historyLabel } from './format';
 import type { Locale } from './locales';
 import { dateTimeField, sameUuid, uuidField } from './wire-primitives';

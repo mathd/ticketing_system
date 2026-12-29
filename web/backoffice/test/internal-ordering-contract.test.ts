@@ -38,7 +38,7 @@ import { describe, expect, it } from 'vitest';
 // That is the input class this file, and only this file, rejects.
 
 const generated = readFileSync(
-  fileURLToPath(new URL('../src/lib/inventory-api-types.gen.ts', import.meta.url)),
+  fileURLToPath(new URL('../../api-types/inventory.gen.ts', import.meta.url)),
   'utf8',
 );
 

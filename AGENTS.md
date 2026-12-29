@@ -51,7 +51,7 @@ internal and refuses to run without the wrapper's lock. Run the gate as a standa
 Never edit tracked files while it runs. For a background run, wait for `.gate.lock` to disappear,
 then read `.gate.verdict`. Never use `pgrep -f` to wait for it.
 
-Commit regenerated `openapi_gen.go` and `api-types.gen.ts` files before the gate, when commits
+Commit regenerated `openapi_gen.go` and `web/api-types/*.gen.ts` files before the gate, when commits
 are authorized. `check-generate` compares generated outputs with HEAD.
 
 A web-UI ticket isn't verified until a browser has *submitted* its forms.

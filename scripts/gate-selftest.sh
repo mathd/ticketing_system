@@ -280,9 +280,9 @@ expect_pass "generated API registry (clean baseline)" check-generate
 python3 - <<'SEED'
 p = 'scripts/generate-api.sh'
 s = open(p).read()
-needle = '  "typescript|services/access/api/openapi.yaml|web/scanner/src/access-api-types.gen.ts|"\n'
+needle = '  "typescript|services/access/api/openapi.yaml|web/api-types/access.gen.ts|"\n'
 if s.count(needle) != 1:
-    raise SystemExit('expected one scanner generator registry entry')
+    raise SystemExit('expected one Access type entry')
 open(p, 'w').write(s.replace(needle, '', 1))
 SEED
 expect_fail "generated API registry (tracked output entry deleted)" check-generate

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { components } from '../lib/commerce-api-types.gen';
+import type { components } from '../../../api-types/commerce.gen';
 import { formatMoney } from '../lib/format';
 import { UI_STRINGS, fill, plural } from '../lib/locales';
 import { dateTimeField, isObject, objectBody, stringArray, stringField, uuidField } from '../lib/wire-primitives';

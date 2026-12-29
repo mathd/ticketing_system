@@ -1,6 +1,6 @@
 // The back office's access client: the ticket bundle behind a guest reference
 // (TKT-193), with the QR credential removed.
-import type { components } from './access-api-types.gen';
+import type { components } from '../../../api-types/access.gen';
 import {
   GATEWAY_URL,
   type Read,

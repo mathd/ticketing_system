@@ -10,6 +10,7 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 RUN npm install -g pnpm@12.22.0
 # openapi-typescript output is committed; the spec is not needed in-image.
 COPY web/scanner/package.json web/scanner/
+COPY web/api-types/ web/api-types/
 COPY web/storefront/ web/storefront/
 RUN pnpm install --frozen-lockfile --filter storefront && pnpm --filter storefront build
 

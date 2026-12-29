@@ -12,7 +12,7 @@
 // Types come from commerce's OpenAPI document (ADR-009); regenerate with
 // `make generate`. The generated file is in check-generate's diff list, so a
 // contract change that is not regenerated fails the gate.
-import type { components } from './commerce-api-types.gen';
+import type { components } from '../../../api-types/commerce.gen';
 import type { Locale } from './locales';
 import { withUpstreamDeadline } from './upstream';
 import { dateTimeField, sameUuid, uuidField } from './wire-primitives';

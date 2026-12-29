@@ -23,7 +23,7 @@
 // These fields must be absent from the form type, not merely hidden or validated after
 // submission. A field that cannot be submitted cannot be forged.
 
-import type { components } from './inventory-api-types.gen';
+import type { components } from '../../../api-types/inventory.gen';
 
 export type ChannelAllocation = components['schemas']['ChannelAllocation'];
 export type ChannelAllocationSet = components['schemas']['ChannelAllocationSet'];

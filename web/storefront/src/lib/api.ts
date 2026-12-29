@@ -3,7 +3,7 @@
 // document (ADR-009) — regenerate with `make generate`.
 import type { AstroGlobal } from 'astro';
 
-import type { components } from './api-types.gen';
+import type { components } from '../../../api-types/catalog.gen';
 import { PageDataCache } from './cache';
 import type { Locale } from './locales';
 import { dateTimeField, sameUuid, uuidField } from './wire-primitives';

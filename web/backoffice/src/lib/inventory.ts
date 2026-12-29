@@ -17,7 +17,7 @@
 // holds nothing for inventory, so reusing a catalog credential here would grant power
 // across a service boundary and turn a catalog-token leak into an inventory-write leak.
 
-import type { components } from './inventory-api-types.gen';
+import type { components } from '../../../api-types/inventory.gen';
 import type { ChannelAllocationSet } from './allocation-form';
 import {
   decodeMutationResponse,
