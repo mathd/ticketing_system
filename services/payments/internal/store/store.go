@@ -465,11 +465,8 @@ func (j *Journal) verify(ctx context.Context, probe *verifyProbe) error {
 	// verifier that raises a false alarm against a live database teaches operators to
 	// distrust the alarm.
 	//
-	// This is NOT the fix for TKT-254's smoke flake, and must not be read as one. That
-	// flake is a row the harness deleted and never restored -- durable corruption, which
-	// a consistent snapshot still reports, correctly. The flake's fix is the commerce
-	// quiesce in scripts/smoke.sh. Deleting either change because the other exists
-	// reopens a different defect.
+	// scripts/smoke-journal.sh depends on this: it verifies the live journal while commerce
+	// appends to it. Its damage goes to a copy of the database (scripts/smoke-tamper.sh).
 	//
 	// ReadOnly is enforcement, not decoration: it makes "this transaction exists to take
 	// a snapshot, not to write" a rule PostgreSQL applies rather than a comment a future

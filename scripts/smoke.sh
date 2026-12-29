@@ -261,9 +261,7 @@ fi # part services-inventory
 if smoke_part services-rest; then
 cd "$ROOT/services/payments"
 # The journal fault-injection matrix (TKT-56 Slice 4). Its own database, for the same
-# reason commerce has one and then some: the packaged-binary checks further down
-# deliberately CORRUPT the live payments journal, so sharing it would make these tests
-# race a fixture that is being broken on purpose.
+# reason commerce has one.
 # ./internal/... rather than ./internal/store: package-scoping strands a newly added
 # test exactly the way a -run filter does, which is the defect the four blocks above
 # each record.
@@ -604,9 +602,8 @@ if ! smoke_part e2e; then
   exit 0
 fi
 
-# The post-suite integrity checks, in this order. The journal section stops commerce
-# and never restarts it, so a commerce-dependent check goes ABOVE the first source line.
-# Access stays live through the lifecycle section. The pin section needs the published
+# The post-suite integrity checks. All services stay live: the journal and lifecycle sections
+# damage a copy of their database (smoke-tamper.sh). The pin section needs the published
 # seat map that the e2e tests write. Keep each source line bare: inside if, !, && or ||,
 # errexit stops working for the whole section.
 . "$ROOT/scripts/smoke-journal.sh"

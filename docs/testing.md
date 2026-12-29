@@ -200,8 +200,11 @@ says:
 - US-004/006 checkout and gate scan — authoritative EUR price, capture+confirm,
   issuance/delivery, accepted scan, trace-derived duplicate rejection, and a concurrent
   real-PostgreSQL redemption race
-- ADR-003 journal — `payments verify-journal` runs against the populated smoke database
-  before Compose teardown and fails the gate on a gap, hash or signature mismatch
+- ADR-003 journal and ADR-021 ticket trail — `payments verify-journal` and `access verify-lifecycle`
+  run against the populated smoke databases before Compose teardown and fail the gate on a gap, hash or
+  signature mismatch. The stage then damages a copy of each database and requires that the verifier
+  fails with the reason that belongs to the damage (`scripts/smoke-tamper.sh`). It never damages the
+  database of a running service
 
 Run `make browser` for the reproducible browser check. The checkout spec creates a published offer,
 submits successful and declined payments, opens the guest ticket page, pairs a scanner, and checks

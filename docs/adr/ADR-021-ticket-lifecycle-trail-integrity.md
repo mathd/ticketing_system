@@ -362,6 +362,9 @@ checkpoint chain off it**.
    `verify-journal`.
    *Amended 2026-12-28:* it reads everything from one read-only `REPEATABLE READ` snapshot, as `verify-journal` does. With
    separate statements, a scan that committed during the run was reported as tampering.
+   *Amended 2026-12-29:* the gate damages a copy of the smoke database (`scripts/smoke-tamper.sh`), not the live one, for
+   both verifiers. The live tables had a restore step that could lose a row of a running service, and then a correct trail
+   was reported as tampered. Each damage case also requires its own failure reason.
 
 8. **Canonical form.** Versioned and domain-separated; binds ticket, order, organizer and slot
    identifiers, ticket-local sequence, and the lifecycle event's id, type and time. It carries
