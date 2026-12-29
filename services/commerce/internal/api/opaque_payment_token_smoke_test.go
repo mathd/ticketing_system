@@ -172,7 +172,7 @@ func seedCheckoutableAt(t *testing.T, db *sql.DB, ctx context.Context, unit int6
 // TKT-301, the other half: an exchange UPGRADE has no payment instrument, so it is refused
 // rather than charged against a token commerce invented.
 //
-// `settleExchangeDelta`'s upgrade arm submitted `"payment_token": "fake-ok"` — the local
+// `moveDifference`'s upgrade arm submitted `"payment_token": "fake-ok"` — the local
 // simulator's approve token. The charge therefore succeeded by construction of the fake and
 // **no buyer instrument was ever collected for an upgrade**. Against a real provider that
 // literal is not a token at all, so upgrades would silently stop charging anyone. The

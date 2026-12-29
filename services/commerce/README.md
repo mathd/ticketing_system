@@ -35,7 +35,7 @@ Match [OpenAPI](api/openapi.yaml) to `registerRoutes` in [server.go](internal/ap
 |---|---|
 | Customer login or recovery | [Customer API](internal/api/customer.go), [password reset](internal/api/password_reset.go), [mail worker](internal/mailer/drainer.go) and [Storefront session](../../web/storefront/README.md) |
 | Refund | [Refund service](internal/refunds/service.go), [reversal worker](internal/reversal/runner.go), [operator outcome](internal/refundoutcome/service.go) |
-| Exchange | [Exchange service](internal/exchanges/service.go), [obligation sweep](internal/reversal/runner.go) and [Access ticket switch](../access/internal/store/exchanges.go) |
+| Exchange | [exchange settlement](internal/exchanges/settlement.go), [obligation sweep](internal/reversal/runner.go) and [Access ticket switch](../access/internal/store/exchanges.go) |
 
 Run `go test -count=1 ./...` here. From the root use `SMOKE_PARTS=services-rest make smoke`
 for database tests and [checkout smoke](../../smoke/checkout_test.go) for the whole purchase.

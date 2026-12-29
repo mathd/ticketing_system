@@ -662,9 +662,9 @@ func exchangeStackFor(t *testing.T, db *sql.DB, f exchangeFixture, policy *stubP
 	})
 
 	srv := newTestServer(db, http.DefaultClient, catalog.server.URL, inventory.server.URL, payments.server.URL, token)
-	srv.accessURL = access.server.URL
+	srv.accessURL, srv.exchanges.AccessURL = access.server.URL, access.server.URL
 	moneyEvidence := &stubMoneyEvidence{evidence: exchangeunwind.Absent}
-	srv.moneyEvidence = moneyEvidence
+	srv.exchanges.Money = moneyEvidence
 	// Mounted on a bare chi router rather than through Router(): this exercises the
 	// HANDLER, and Router() would additionally impose the OpenAPI request/response
 	// validator. That validator is worth having and it is not what this file is about —
@@ -846,12 +846,12 @@ func TestExchangeRefusesWhenAdmissionReadIsUnavailable(t *testing.T) {
 			policy.admissionBody.Store(tc.body)
 			s := exchangeStackFor(t, db, f, policy)
 			if tc.noAccessURL {
-				s.server.accessURL = ""
+				s.server.exchanges.AccessURL = ""
 			}
 			if tc.transportErr {
 				s.server.client = &http.Client{Transport: admissionFailureTransport{base: http.DefaultTransport}}
 				// The admission read has its own caller (TKT-498, R2-2), built from the client.
-				s.server.accessAdmission = accessadmission.NewCaller(s.server.client, s.server.token)
+				s.server.exchanges.Admission = accessadmission.NewCaller(s.server.client, s.server.token)
 			}
 
 			code, _ := s.exchange(t, f, "admission-unavailable-1")
@@ -1000,7 +1000,7 @@ func TestBasisResumeSkipsAdmissionUnlessPaymentsProvesNoMovement(t *testing.T) {
 		// TKT-694. The production evidence client, asked through a route that does not exist.
 		{"generic 404", 500, "refund-submissions", http.StatusOK, func(_ *testing.T, s *exchangeStack, policy *stubPolicy, f exchangeFixture) func() int {
 			policy.unroutedRefundKey.Store(exchangeunwind.RefundKey(commercestore.ExchangeID(f.organizer, key)))
-			s.server.moneyEvidence = NewMoneyEvidence(exchangeunwind.NewHTTPPayments(s.payments.server.URL, s.token, 5*time.Second))
+			s.server.exchanges.Money = NewMoneyEvidence(exchangeunwind.NewHTTPPayments(s.payments.server.URL, s.token, 5*time.Second))
 			return func() int { return s.payments.count("unrouted-refund-leg-reads") }
 		}},
 		// TKT-586. Payments holds a capture under this exchange's charge key that belongs to
@@ -1022,7 +1022,7 @@ func TestBasisResumeSkipsAdmissionUnlessPaymentsProvesNoMovement(t *testing.T) {
 			if got, err := ask(uuid.New()); got != exchangeunwind.Indeterminate || !errors.Is(err, peerevidence.ErrOtherOrder) {
 				t.Errorf("evidence for another order's capture = %v, want %v; err = %v", got, exchangeunwind.Indeterminate, err)
 			}
-			s.server.moneyEvidence = evidence
+			s.server.exchanges.Money = evidence
 			// Less the last ask, and less the read after the 409: it looks for a refusal of the key.
 			return func() int { return s.payments.count("operations-reads") - 2 }
 		}},
@@ -1521,7 +1521,7 @@ func TestResumingAnExchangeMakesNoSecondProviderMovement(t *testing.T) {
 // COS 4, the other money direction: an EVEN exchange calls no provider at all, and its
 // resume must still complete.
 //
-// delta == 0 short-circuits settleExchangeDelta before any provider call, so an
+// delta == 0 short-circuits exchanges.Service.moveDifference before any provider call, so an
 // upgrade-only fixture cannot show the resume branch is reachable when nothing moved —
 // every assertion above would hold with the branch deleted for this case. The interruption
 // is the same journal failure; what differs is that there was never a charge to repeat.
@@ -1617,7 +1617,7 @@ func TestAResumeRequiresTheSameRequestNotJustTheSameKey(t *testing.T) {
 // exchange, so the source order is stuck — with no money in flight.
 //
 // It is PRE-EXISTING. Before TKT-167 the same replay fell through to the forward path, where
-// `holdExchangeTarget` replays the same `exchange-target:` key, inventory's CreateHold hits
+// `exchanges.Service.HoldTarget` replays the same `exchange-target:` key, inventory's CreateHold hits
 // `existing.expired()` and returns ErrConflict, and the handler answered the identical 409
 // "exchange target is unavailable". Pass 2 adds a fair qualification: the old path reached
 // that 409 only when catalog and the seating read were healthy, because it made those calls
@@ -1756,7 +1756,7 @@ func TestATerminalTargetClaimBeforeFinalizeWedgesTheExchangeAndIsUnwound(t *test
 // in created/payment_unknown/confirmation_pending/release_pending/reconciliation_required and
 // acts on that order's OWN hold — an exchange source is `completed`, and the target hold
 // belongs to no order row), checkout's 402/408 path (its own hold), and
-// `releaseExchangeHold` on a BIND failure (before any basis exists). Inventory's endpoint is
+// `exchanges.Service.releaseTarget` on a BIND failure (before any basis exists). Inventory's endpoint is
 // `internalOnly` and the gateway edge-denies `/internal/`. So reaching this state takes a
 // holder of the service token making a direct, hand-crafted call at a specific instant — the
 // same adversary `exchangeTicketsSwitched` already names when it says "the adversary being
@@ -1989,7 +1989,7 @@ func TestADowngradeReleasedAfterItsRefundLegIsRefusedByTheUnwind(t *testing.T) {
 //
 // The store tests prove the guard REFUSES a marked exchange. They cannot prove the shipped
 // flow ever marks one: they call `MarkExchangeSettling` themselves, so deleting the
-// production call from `completeExchangeFromBasis` leaves every one of them green. That is
+// production call from `exchanges.Service.settle` leaves every one of them green. That is
 // the mechanism-versus-wiring distinction AGENTS.md names, and this test is the wiring half —
 // it drives the real HTTP handler and never touches the marker itself.
 //

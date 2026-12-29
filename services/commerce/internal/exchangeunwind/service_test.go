@@ -141,7 +141,7 @@ func TestADowngradeIsAskedAboutAtTheRefundLegEndpointWithBothKeys(t *testing.T) 
 	}
 }
 
-// An even exchange calls nobody, because settleExchangeDelta calls nobody.
+// An even exchange calls nobody, because exchanges.moveDifference calls nobody.
 func TestAnEvenExchangeAsksPaymentsNothing(t *testing.T) {
 	p := &recordingPayments{chargeEvidence: Present, refundEvidence: Present}
 	s := New(nil, p, nil)
@@ -162,7 +162,7 @@ func TestAnEvenExchangeAsksPaymentsNothing(t *testing.T) {
 }
 
 // An exchange with NO BASIS asks payments nothing, and the proof is an ordering argument
-// rather than a read: RecordExchangeBasis commits before settleExchangeDelta is called
+// rather than a read: RecordExchangeBasis commits before exchanges.moveDifference is called
 // (ADR-039 §3c), so a row with no basis never reached the provider.
 //
 // Both stubs answer Present, so an implementation that asks anyway fails here rather than
@@ -242,7 +242,7 @@ func TestTheZeroEvidenceValueRefuses(t *testing.T) {
 	}
 }
 
-// The derived keys are exactly the ones settleExchangeDelta uses. If these drift, the unwind
+// The derived keys are exactly the ones exchanges.moveDifference uses. If these drift, the unwind
 // asks payments about an operation that does not exist and reads its absence as safety.
 func TestTheDerivedKeysMatchTheSettlementPath(t *testing.T) {
 	id := uuid.MustParse("22222222-2222-2222-2222-222222222222")

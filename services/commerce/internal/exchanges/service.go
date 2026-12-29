@@ -1,7 +1,8 @@
-// Package exchanges is the single unit of work for discharging one settled exchange's
-// capacity obligation.
+// Package exchanges settles an exchange (settlement.go, money.go) and discharges the capacity that a settled one owes.
 //
-// It exists because there are now TWO callers (TKT-259): the tickets-switched callback
+// It knows nothing about HTTP answers. The rest of this comment is about the capacity.
+//
+// The capacity unit exists because there are now TWO callers (TKT-259): the tickets-switched callback
 // (POST /internal/exchanges/{id}/tickets-switched) and the exchange sweep
 // (internal/reversal). Before this ticket the logic lived on the HTTP handler as
 // `(*Server).returnExchangedCapacity(r *http.Request, …)` — it took a *http.Request, so no
@@ -26,6 +27,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"ticketing/services/commerce/internal/accessadmission"
 	"ticketing/services/commerce/internal/peercred"
 	commercestore "ticketing/services/commerce/internal/store"
 	"ticketing/services/commerce/internal/worklease"
@@ -38,16 +40,24 @@ import (
 // must not drift.
 type Caller func(ctx context.Context, method, url, key string, in any, kind peercred.Kind) (int, []byte, error)
 
-// Service discharges exchange capacity obligations.
-type Service struct {
-	db           *sql.DB
-	call         Caller
-	inventoryURL string
+// Config is what the service needs from the rest of commerce.
+type Config struct {
+	DB                                   *sql.DB
+	Call                                 Caller
+	InventoryURL, PaymentsURL, AccessURL string
+	// Admission reads the scans of the source order from Access.
+	Admission accessadmission.Caller
+	// Money can be nil. A resume then asks nothing, and a 409 of a charge stays unresolved.
+	Money MoneyEvidence
+	Price PriceTarget
+	// HoldRoute gives the inventory route and the credential for a hold body.
+	HoldRoute func(inventoryURL string, body map[string]any) (string, peercred.Kind)
 }
 
-func New(db *sql.DB, call Caller, inventory string) *Service {
-	return &Service{db: db, call: call, inventoryURL: inventory}
-}
+// Service settles exchanges and discharges their capacity.
+type Service struct{ Config }
+
+func New(config Config) *Service { return &Service{config} }
 
 // DriveExchange gives the OLD line's capacity back, reusing inventory's refund-capacity
 // operation and its receipt. The exchange id is the deterministic `refund_id`, so a repeat
@@ -69,11 +79,11 @@ func New(db *sql.DB, call Caller, inventory string) *Service {
 // CHECK would refuse the write anyway. This guard is what makes the sweep safe to point at
 // every outstanding row rather than only switched ones.
 func (s *Service) DriveExchange(ctx context.Context, ex commercestore.ExchangeSwitch) commercestore.ExchangeSwitch {
-	if !ex.TicketsExchanged || ex.CapacityReturned || s.inventoryURL == "" || ex.SourceHoldID == uuid.Nil {
+	if !ex.TicketsExchanged || ex.CapacityReturned || s.InventoryURL == "" || ex.SourceHoldID == uuid.Nil {
 		return ex
 	}
-	code, _, err := s.call(ctx, http.MethodPost,
-		fmt.Sprintf("%s/internal/holds/%s/refund-capacity", s.inventoryURL, ex.SourceHoldID), "",
+	code, _, err := s.Call(ctx, http.MethodPost,
+		fmt.Sprintf("%s/internal/holds/%s/refund-capacity", s.InventoryURL, ex.SourceHoldID), "",
 		map[string]any{"organizer_id": ex.OrganizerID, "refund_id": ex.ID, "quantity": ex.Quantity}, peercred.Internal)
 	if err != nil || code != http.StatusOK {
 		slog.Default().WarnContext(ctx, "exchange capacity not returned; left outstanding",
@@ -81,7 +91,7 @@ func (s *Service) DriveExchange(ctx context.Context, ex commercestore.ExchangeSw
 		ex.ReversalRefused = err == nil && worklease.Refused(code)
 		return ex
 	}
-	if err := commercestore.MarkExchangeCapacityReturned(ctx, s.db, ex.OrganizerID, ex.ID); err != nil {
+	if err := commercestore.MarkExchangeCapacityReturned(ctx, s.DB, ex.OrganizerID, ex.ID); err != nil {
 		// Inventory returned it; only our record of it failed. A replay re-drives
 		// inventory, which answers as a replay, and re-marks.
 		slog.Default().ErrorContext(ctx, "record exchange capacity return", "exchange_id", ex.ID, "err", err)

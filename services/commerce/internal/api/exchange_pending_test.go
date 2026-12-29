@@ -7,6 +7,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 
 	apispec "ticketing/services/commerce/api"
+	"ticketing/services/commerce/internal/exchanges"
 )
 
 // The exchange 202 is DECLARED (TKT-167).
@@ -82,7 +83,7 @@ func TestTheExchangeOperationDeclaresTheRefusedPayment(t *testing.T) {
 	}
 	schema := response.Value.Content.Get("application/json").Schema.Value
 	for _, outcome := range []string{"declined", "timeout", "invalid_instrument"} {
-		if err := schema.VisitJSON(map[string]any{"error": "e", "code": exchangeChargeRefused{outcome}.code()}); err != nil {
+		if err := schema.VisitJSON(map[string]any{"error": "e", "code": exchanges.ChargeRefused{Outcome: outcome}.Code()}); err != nil {
 			t.Errorf("%s: %v", outcome, err)
 		}
 	}

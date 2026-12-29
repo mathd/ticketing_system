@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"ticketing/services/commerce/internal/exchanges"
 	commercestore "ticketing/services/commerce/internal/store"
 )
 
@@ -19,7 +20,7 @@ import (
 // the store-tier projection test can only prove the two facts are read independently —
 // what is done with them happens here.
 
-// exchangeHoldRequest is what holdExchangeTarget actually sent: the body, and — added
+// exchangeHoldRequest is what HoldTarget actually sent: the body, and — added
 // after ai-review pass 4 — WHERE and with what credential.
 //
 // The body alone was not enough, and that gap hid a real regression: the stub answered
@@ -32,7 +33,7 @@ type exchangeHoldRequest struct {
 	token string
 }
 
-// capturedExchangeHold drives holdExchangeTarget against a stub inventory.
+// capturedExchangeHold drives HoldTarget against a stub inventory.
 func capturedExchangeHold(t *testing.T, src commercestore.ExchangeSource) exchangeHoldRequest {
 	t.Helper()
 	var got exchangeHoldRequest
@@ -49,16 +50,13 @@ func capturedExchangeHold(t *testing.T, src commercestore.ExchangeSource) exchan
 	defer inventory.Close()
 
 	srv := newTestServer(nil, http.DefaultClient, "", inventory.URL, "", "secret")
-	req := httptest.NewRequest(http.MethodPost, "/exchanges", nil)
-	res := priceResolution{
-		PerformanceID: uuid.New(),
-		ResolvedPrice: resolvedMoney{Amount: 2500, Currency: "EUR"},
-	}
-	if _, err := srv.holdExchangeTarget(req, uuid.New(), uuid.New(), uuid.New(), 2, res, src); err != nil {
+	src.Quantity = 2
+	price := exchanges.TargetPrice{SlotID: uuid.New(), UnitAmount: 2500, Currency: "EUR"}
+	if _, err := srv.exchanges.HoldTarget(t.Context(), uuid.New(), uuid.New(), uuid.New(), src, price); err != nil {
 		t.Fatalf("hold exchange target: %v", err)
 	}
 	if got.body == nil {
-		t.Fatal("holdExchangeTarget never called inventory")
+		t.Fatal("HoldTarget never called inventory")
 	}
 	return got
 }
@@ -211,8 +209,7 @@ func TestExchangeRepricingTakesTheChannelOnlyFromAResellerSource(t *testing.T) {
 			defer catalog.Close()
 
 			srv := newTestServer(nil, http.DefaultClient, catalog.URL, "", "", "secret")
-			req := httptest.NewRequest(http.MethodPost, "/exchanges", nil)
-			if _, err := srv.repriceExchangeTarget(req, uuid.MustParse(pricingTT),
+			if _, err := srv.repriceExchangeTarget(t.Context(), uuid.MustParse(pricingTT),
 				uuid.MustParse(pricingOrg), tc.src); err != nil {
 				t.Fatalf("reprice: %v", err)
 			}

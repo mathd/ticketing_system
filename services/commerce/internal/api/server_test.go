@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"ticketing/services/commerce/internal/exchanges"
 	"ticketing/services/commerce/internal/refunds"
 	commercestore "ticketing/services/commerce/internal/store"
 )
@@ -370,56 +371,38 @@ func TestRefundOrderFailsClosedOnAnUnconfiguredServer(t *testing.T) {
 // TKT-158: same discipline as refundProblem — the handler stays thin, so what is left is
 // this mapping, and every status it can produce must be one the contract declares (an
 // undeclared status becomes a 500 under the fail-closed validator, ADR-028).
-func TestExchangeProblemMapsEveryStoreError(t *testing.T) {
-	declared := map[int]bool{400: true, 404: true, 409: true, 422: true, 500: true, 502: true, 503: true}
-	for name, tc := range map[string]struct {
-		err  error
-		code int
-	}{
-		"not exchangeable":          {commercestore.ErrOrderNotExchangeable, http.StatusConflict},
-		"key reused":                {commercestore.ErrExchangeConflict, http.StatusConflict},
-		"currency mismatch":         {commercestore.ErrExchangeCurrencyMismatch, http.StatusConflict},
-		"provider terminal refusal": {fmt.Errorf("%w: re_terminal", refunds.ErrProviderRefundFailed), http.StatusUnprocessableEntity},
-		"unknown order":             {sql.ErrNoRows, http.StatusNotFound},
-		"anything else":             {errors.New("connection reset"), http.StatusInternalServerError},
-	} {
-		t.Run(name, func(t *testing.T) {
-			code, message := exchangeProblem(tc.err)
-			if code != tc.code {
-				t.Fatalf("code = %d, want %d", code, tc.code)
-			}
-			if !declared[code] {
-				t.Fatalf("status %d is not declared by exchangeOrder", code)
-			}
-			if strings.Contains(message, "connection reset") {
-				t.Fatalf("message leaks the underlying error: %q", message)
-			}
-		})
-	}
-}
-
-func TestExchangeProviderRefundFailureRequiresValidTerminalBody(t *testing.T) {
+func TestEachExchangeErrorHasItsAnswer(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-		want   bool
+		err           error
+		status        int
+		message, code string
 	}{
-		{"valid", http.StatusUnprocessableEntity, `{"code":"provider_refund_failed","provider_ref":"re_terminal"}`, true},
-		{"wrong code", http.StatusUnprocessableEntity, `{"code":"other","provider_ref":"re_terminal"}`, false},
-		{"missing reference", http.StatusUnprocessableEntity, `{"code":"provider_refund_failed"}`, false},
-		{"malformed", http.StatusUnprocessableEntity, `{`, false},
-		{"wrong status", http.StatusBadGateway, `{"code":"provider_refund_failed","provider_ref":"re_terminal"}`, false},
+		{commercestore.ErrOrderNotExchangeable, 409, "only a completed, unreversed order can be exchanged", ""},
+		{commercestore.ErrExchangeConflict, 409, "exchange conflicts with an existing request", ""},
+		{commercestore.ErrExchangeUnwound, 409, "exchange was unwound; a new exchange needs a new Idempotency-Key", ""},
+		{commercestore.ErrExchangeCurrencyMismatch, 409, "exchange target is priced in a different currency", ""},
+		{sql.ErrNoRows, 404, "not found", ""},
+		{fmt.Errorf("%w: re_terminal", refunds.ErrProviderRefundFailed), 422, "provider refund failed", "provider_refund_failed"},
+		{exchanges.ChargeRefused{Outcome: "declined"}, 402, "the exchange payment was refused; no money moved", "payment_declined"},
+		{exchanges.ErrAlreadyAdmitted, 409, "source order tickets have already been admitted", "source_tickets_already_admitted"},
+		{exchanges.ErrSourceSeated, 409, "a seated order cannot be exchanged yet (no ticket-to-seat association)", ""},
+		{exchanges.ErrTargetUnavailable, 409, "exchange target is unavailable", ""},
+		{exchanges.ErrTotalOutOfRange, 409, "exchange total out of range", ""},
+		{exchanges.ErrNeedsInstrument, 409, "exchange upgrade requires a payment instrument", ""},
+		{exchanges.ErrUnwoundWhileSettling, 409, "exchange was unwound", ""},
+		{exchanges.ErrChargeExpired, 409, "exchange charge can no longer be sent; manual reconciliation required", ""},
+		{exchanges.ErrInventoryUnavailable, 502, "inventory unavailable", ""},
+		{exchanges.ErrAdmissionUnavailable, 502, "access admission unavailable", ""},
+		{exchanges.ErrCatalogUnavailable, 502, "catalog unavailable", ""},
+		{exchanges.ErrUnresolved, 502, "exchange settlement unresolved", ""},
+		{exchanges.ErrNotIssued, 503, "source tickets are not issued yet", ""},
+		{exchanges.ErrJournalUnavailable, 503, "journal unavailable", ""},
+		{exchanges.ErrPriceUnusable, 500, "price resolution unusable", ""},
+		{errors.New("connection reset"), 500, "persist exchange", ""},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			err := providerRefundFailure(tc.status, []byte(tc.body))
-			if tc.want != errors.Is(err, refunds.ErrProviderRefundFailed) {
-				t.Fatalf("providerRefundFailure = %v, want terminal=%t", err, tc.want)
-			}
-			if tc.want && !strings.Contains(err.Error(), "re_terminal") {
-				t.Fatalf("terminal error lost provider reference: %v", err)
-			}
-		})
+		if status, message, code := exchangeProblem(tc.err); status != tc.status || message != tc.message || code != tc.code {
+			t.Errorf("%v = %d %q %q, want %d %q %q", tc.err, status, message, code, tc.status, tc.message, tc.code)
+		}
 	}
 }
 
@@ -435,29 +418,6 @@ func TestExchangeDeltaDirections(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if got := commercestore.ExchangeDelta(tc.source, tc.target); got != tc.want {
 				t.Fatalf("delta = %d, want %d", got, tc.want)
-			}
-		})
-	}
-}
-
-// ai-review pass 4. The exchange hold is keyed on the exchange IDENTITY, so two concurrent
-// requests sharing an idempotency key and target share the hold. On ErrExchangeConflict the
-// OTHER request owns that exchange and is about to finalize this very claim — releasing it
-// would break the winner and leave a durable exchange bound to a released claim. Every
-// other bind error means nothing bound under this identity, so the hold is ours to return.
-func TestShouldReleaseHoldOnBindError(t *testing.T) {
-	for name, tc := range map[string]struct {
-		err  error
-		want bool
-	}{
-		"conflict — the winner shares this hold": {commercestore.ErrExchangeConflict, false},
-		"order already exchanged":                {commercestore.ErrOrderNotExchangeable, true},
-		"unknown order":                          {sql.ErrNoRows, true},
-		"anything else":                          {errors.New("connection reset"), true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if got := shouldReleaseHoldOnBindError(tc.err); got != tc.want {
-				t.Fatalf("shouldRelease(%v) = %t, want %t", tc.err, got, tc.want)
 			}
 		})
 	}

@@ -53,8 +53,8 @@ func seedAttributedCompleted(t *testing.T, db *sql.DB, ctx context.Context, key 
 
 // LoadExchangeSource projects the source's channel AND reseller.
 //
-// The projection is the whole mechanism: holdExchangeTarget uses it to consume the right
-// allocation, and persistExchangeReplacement uses it to inherit attribution. A source
+// The projection is the whole mechanism: exchanges.HoldTarget uses it to consume the right
+// allocation, and CreateExchangeReplacement uses it to inherit attribution. A source
 // that reads NULL for either is how both defects happened -- the field was simply not in
 // the SELECT list, so every layer above it was correct about a value that never arrived.
 func TestExchangeSourceProjectsItsSalesAttribution(t *testing.T) {
@@ -129,7 +129,7 @@ func TestAPublicSourceWithAChannelStillProjectsNoSeller(t *testing.T) {
 		t.Fatalf("source channel = %v, want %q", src.ChannelCode, channel)
 	}
 	// But there is NO seller, and that is what the exchange must key on. The forward
-	// decision lives in holdExchangeTarget and is asserted there; what this pins is
+	// decision lives in exchanges.HoldTarget and is asserted there; what this pins is
 	// that the projection keeps the two facts INDEPENDENT, so a caller cannot infer
 	// authorization from the presence of a channel.
 	if src.ResellerID != nil {

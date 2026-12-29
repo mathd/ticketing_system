@@ -65,11 +65,9 @@ type Server struct {
 	// refunds is the one unit of work for refunding an order, shared with the
 	// event-cancellation bulk runner (TKT-159).
 	refunds *refunds.Service
-	// exchanges discharges an exchange's capacity obligation. Shared with the sweep
+	// exchanges settles an exchange and discharges its capacity obligation. Shared with the sweep
 	// (internal/reversal) so the callback and the backstop cannot drift (TKT-259).
 	exchanges *exchanges.Service
-	// moneyEvidence asks payments whether a basis resume's money leg is absent.
-	moneyEvidence MoneyEvidence
 	// accessAdmission is the credentialed, no-redirect caller of Access's admission read.
 	accessAdmission accessadmission.Caller
 	// limiters bound the public, credential-free customer surface (TKT-224,
@@ -100,13 +98,7 @@ type ServerConfig struct {
 	OrganizerAssertions  *organizerassertion.Verifier
 	CustomerAssertionKey string
 	Publisher            commerceevents.Publisher
-	MoneyEvidence        MoneyEvidence
-}
-
-// MoneyEvidence is the read-only payments check of the money of an exchange, whose basis is recorded. A basis resume uses
-// it to decide if it can re-read admission, and a charge that got a 409 to decide if its key has a refusal.
-type MoneyEvidence interface {
-	MoneyEvidence(ctx context.Context, ex commercestore.Exchange) (exchangeunwind.MoneyEvidence, error)
+	MoneyEvidence        exchanges.MoneyEvidence
 }
 
 type unwindMoneyEvidence struct{ payments exchangeunwind.Payments }
@@ -120,7 +112,7 @@ func (e unwindMoneyEvidence) MoneyEvidence(ctx context.Context, ex commercestore
 
 // NewMoneyEvidence applies the same evidence rule as the exchange unwind to the supplied
 // read-only payments client.
-func NewMoneyEvidence(payments exchangeunwind.Payments) MoneyEvidence {
+func NewMoneyEvidence(payments exchangeunwind.Payments) exchanges.MoneyEvidence {
 	return unwindMoneyEvidence{payments: payments}
 }
 
@@ -137,7 +129,6 @@ func New(config ServerConfig) *Server {
 		tokens:          peercred.NewTokens(config.InternalToken, config.PaymentsToken),
 		staffWriteToken: config.StaffWriteToken,
 		assertionKey:    customerAssertionKey(config.CustomerAssertionKey),
-		moneyEvidence:   config.MoneyEvidence,
 	}
 	s.organizerAssertions = config.OrganizerAssertions
 	// Both Access admission reads (the exchange's pre-money check and the replacement refund
@@ -145,7 +136,8 @@ func New(config ServerConfig) *Server {
 	// (TKT-498, R2-2, RA2-1).
 	s.accessAdmission = accessadmission.NewCaller(config.Client, config.InternalToken)
 	s.refunds = refunds.New(config.DB, s.call, s.accessAdmission, s.paymentsURL, s.accessURL, s.inventoryURL)
-	s.exchanges = exchanges.New(config.DB, exchanges.Caller(s.call), s.inventoryURL)
+	s.exchanges = exchanges.New(exchanges.Config{DB: config.DB, Call: s.call, InventoryURL: s.inventoryURL, PaymentsURL: s.paymentsURL,
+		AccessURL: s.accessURL, Admission: s.accessAdmission, Money: config.MoneyEvidence, Price: s.repriceExchangeTarget, HoldRoute: holdEndpoint})
 	s.checkouts = checkout.New(config.DB, s.call, s.inventoryURL, s.paymentsURL, config.Publisher)
 	s.limiters = newCustomerLimiters(nil)
 	return s

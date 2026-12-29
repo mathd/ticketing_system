@@ -134,6 +134,21 @@ type Exchange struct {
 	CreatedAt time.Time
 }
 
+// SettledState names what a settled exchange still owes. The money is one fact, the switch in Access another, and the
+// return of the old capacity a third: calling an exchange complete after the switch would hide capacity that is still
+// withheld (migration 0011).
+func (e Exchange) SettledState() string {
+	switch {
+	case e.Abandoned:
+		return "abandoned" // the abandonment settled the money and the target (TKT-498)
+	case e.TicketsExchanged && e.CapacityReturned:
+		return "completed"
+	case e.TicketsExchanged:
+		return "capacity_pending"
+	}
+	return "switch_pending"
+}
+
 // ExchangeID derives an exchange's identity from its organizer and idempotency key. Every
 // downstream key — the charge, the refund leg, both facts, the lifecycle events, the
 // inventory receipt — derives from it, so a retry that lost its response re-derives all of
@@ -744,4 +759,85 @@ func LoadExchangeSwitch(ctx context.Context, db *sql.DB, org, exchangeID uuid.UU
 	}
 	out.TicketsExchanged, out.CapacityReturned = switched.Valid, returned.Valid
 	return out, nil
+}
+
+// RecordExchangeFact writes one money fact of an exchange. Its time is the creation of the exchange, so a repeat writes
+// the same fact.
+func RecordExchangeFact(ctx context.Context, db *sql.DB, ex Exchange, id uuid.UUID, kind string, amount int64) error {
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO order_facts(fact_id,order_id,organizer_id,buyer_id,fact_type,amount,currency,occurred_at)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`,
+		id, ex.SourceOrderID, ex.OrganizerID, ex.BuyerID, kind, amount, ex.Currency, ex.CreatedAt.UTC())
+	return err
+}
+
+// CreateExchangeReplacement writes the replacement reservation and order from the PERSISTED basis, and never from a new
+// price (P2-3). gross is what the buyer paid for it, with the fee that they already paid.
+//
+// It deliberately does NOT owe an `order.completed` event: Access would issue the new tickets while the old ones still
+// admit (ADR-039 §3). The exchange event switches them together.
+func CreateExchangeReplacement(ctx context.Context, db *sql.DB, ex Exchange, gross int64) (uuid.UUID, error) {
+	reservation := ex.ReplacementReservationID
+	replacement := uuid.NewSHA1(uuid.NameSpaceOID, []byte("exchange-order:"+ex.ID.String()))
+	// The replacement inherits the source's SALES ATTRIBUTION -- channel_code and
+	// reseller_id -- copied in the INSERT from the source reservation (TKT-246).
+	//
+	// Without this, exchanging a reseller-attributed order produced a public,
+	// unattributed one. Irreversible in the strict sense: nothing else records who
+	// sold a ticket, so once the replacement is written the fact is gone, and
+	// settlement (TKT-23) would pay the wrong party or nobody. The source row is the
+	// authority rather than any request field, so a retry reproduces it exactly.
+	//
+	// The same reasoning the customer_id copy below already applies, extended to the
+	// two columns it did not cover. That comment says an exchange is "the same
+	// purchase in a different seat" -- who sold that purchase does not change either.
+	//
+	// ATTRIBUTION AND PRICING ARE DELIBERATELY ALLOWED TO DISAGREE (TKT-248). For a
+	// legacy PUBLIC source that carries a channel, this copies that channel_code
+	// while repricingChannel() resolved the target's price with no channel at all --
+	// so the replacement's price_resolution_snapshot names no channel and its
+	// channel_code does. That is not drift to be tidied away: the columns say WHO
+	// the sale is attributed to, which must survive unchanged (ADR-024), and the
+	// snapshot says HOW this particular price was reached, which is now public
+	// because no credential ever vouched for that channel. Making either follow the
+	// other would falsify one of them.
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO reservations(id,organizer_id,hold_id,slot_id,ticket_type_id,buyer_id,quantity,unit_amount,total_amount,face_value_amount,currency,status,price_resolution_snapshot,channel_code,reseller_id)
+		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'completed',$12,src.channel_code,src.reseller_id
+		FROM reservations src WHERE src.id=$13
+		ON CONFLICT(id) DO NOTHING`,
+		reservation, ex.OrganizerID, ex.TargetHoldID, ex.TargetSlotID, ex.TargetTicketTypeID, ex.BuyerID,
+		ex.Quantity, ex.TargetUnitAmount, gross, ex.TargetTotal, ex.Currency, ex.TargetPriceSnapshot,
+		ex.SourceReservation); err != nil {
+		return uuid.Nil, err
+	}
+	// The replacement INHERITS the source order's attribution (TKT-221). An
+	// exchange is the same purchase in a different seat, so a signed-in buyer's
+	// exchanged order has to stay theirs — otherwise it silently disappears from
+	// the account, and the buyer has no way to tell that from a lost order.
+	//
+	// Copied inside the INSERT rather than read first: there is no window where
+	// the source could change (an exchange holds its own order), and a second
+	// round trip to fetch one column is work for nothing. A guest source selects
+	// NULL, which is exactly right.
+	// The order inherits customer_id from the SOURCE ORDER and its sales attribution
+	// from the REPLACEMENT RESERVATION written just above (TKT-246).
+	//
+	// Two sources, deliberately, because the columns mean different things and live
+	// in different places: customer_id is a property of the order (who bought), while
+	// channel_code and reseller_id were just copied onto the replacement reservation
+	// (who sold). Reading the attribution back from the row this function authored
+	// keeps the order and its reservation in agreement by construction -- the normal
+	// checkout path does the same thing (ClaimCheckout: SELECT r.channel_code,
+	// r.reseller_id FROM reservations r), so both writers of an order derive
+	// attribution the same way rather than two ways that must be kept in step.
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO orders(id,reservation_id,status,idempotency_key,request_fingerprint,customer_id,channel_code,reseller_id)
+		SELECT $1,$2,'completed',$3,'exchange',src.customer_id,rep.channel_code,rep.reseller_id
+		FROM orders src, reservations rep WHERE src.id=$4 AND rep.id=$2
+		ON CONFLICT(id) DO NOTHING`,
+		replacement, reservation, ReplacementOrderKey(ex.ID), ex.SourceOrderID); err != nil {
+		return uuid.Nil, err
+	}
+	return replacement, nil
 }

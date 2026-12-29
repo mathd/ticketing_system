@@ -224,7 +224,7 @@ func TestAReplayFromAnUnsettledBasisAnswersAbandonedWhenTheAbandonmentWins(t *te
 			id := commercestore.ExchangeID(f.organizer, tc.key)
 
 			gated, arrived, release := pausingDB(t, tc.statement)
-			s.server.db = gated
+			s.server.db, s.server.exchanges.DB = gated, gated
 			type answer struct {
 				code int
 				body map[string]any

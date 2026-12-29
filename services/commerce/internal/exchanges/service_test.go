@@ -23,9 +23,9 @@ func TestADriveReportsWhetherInventoryRefused(t *testing.T) {
 		{http.StatusServiceUnavailable, nil, false},
 		{http.StatusConflict, errors.New("connection reset"), false},
 	} {
-		s := &Service{inventoryURL: "http://inventory", call: func(context.Context, string, string, string, any, peercred.Kind) (int, []byte, error) {
+		s := New(Config{InventoryURL: "http://inventory", Call: func(context.Context, string, string, string, any, peercred.Kind) (int, []byte, error) {
 			return tc.status, nil, tc.err
-		}}
+		}})
 		got := s.DriveExchange(context.Background(), commercestore.ExchangeSwitch{ID: uuid.New(), SourceHoldID: uuid.New(), Quantity: 1, TicketsExchanged: true})
 		if got.CapacityReturned || got.ReversalRefused != tc.refused {
 			t.Errorf("status %d, err %v: %+v, want refused = %t", tc.status, tc.err, got, tc.refused)

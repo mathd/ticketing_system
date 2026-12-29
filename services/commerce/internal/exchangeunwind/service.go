@@ -99,7 +99,7 @@ func New(db *sql.DB, p Payments, i Inventory) *Service {
 }
 
 // ChargeKey and RefundKey derive the deterministic payments keys the exchange path used.
-// They are the same expressions `settleExchangeDelta` builds, and they are here rather than
+// They are the same expressions `exchanges.moveDifference` builds, and they are here rather than
 // inlined so the unwind and the settlement cannot drift: if these ever disagree with the
 // handler, the unwind asks payments about an operation that does not exist and reads its
 // absence as proof of safety.
@@ -112,7 +112,7 @@ func RefundKey(exchangeID uuid.UUID) string { return "exchange-refund:" + exchan
 
 // Evidence asks payments whether this exchange's delta moved any money.
 //
-// The three branches mirror `settleExchangeDelta` exactly, and that correspondence is the
+// The three branches mirror `exchanges.moveDifference` exactly, and that correspondence is the
 // correctness argument — the unwind asks about precisely the call the settlement would have
 // made:
 //

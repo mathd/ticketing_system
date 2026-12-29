@@ -123,7 +123,7 @@ func upgradeStack(t *testing.T, name string, outcomes map[string]string) (*excha
 	policy := &stubPolicy{ledger: ledger}
 	policy.catalogUnit.Store(1500)
 	s := exchangeStackFor(t, db, f, policy)
-	s.server.moneyEvidence = NewMoneyEvidence(exchangeunwind.NewHTTPPayments(s.payments.server.URL, s.token, 5*time.Second))
+	s.server.exchanges.Money = NewMoneyEvidence(exchangeunwind.NewHTTPPayments(s.payments.server.URL, s.token, 5*time.Second))
 	return s, f, policy, ledger
 }
 

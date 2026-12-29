@@ -49,7 +49,7 @@ var (
 	// The window is real and narrow. A resume's source-order lock is released when
 	// `BindOrderExchange` commits, and everything that moves money happens after that, so
 	// the unwind's lock alone cannot see an in-flight resume. The mitigating fact is
-	// ordering: `completeExchangeFromBasis` calls finalize BEFORE the provider, and a
+	// ordering: `exchanges.settle` calls finalize BEFORE the provider, and a
 	// genuinely wedged exchange — the only kind an operator is meant to unwind — cannot
 	// pass finalize, so it can never reach the charge. The exposure is therefore an
 	// operator unwinding a HEALTHY exchange that is mid-flight, which the CLI cannot rule
@@ -335,7 +335,7 @@ const SettlingGraceWindow = 5 * time.Minute
 // THE LOCK IS ON THE SOURCE ORDER, not on the exchange row, and that is the load-bearing
 // choice. `BindOrderExchange` and `BindOrderRefund` both take `FOR UPDATE` on `orders`, and
 // `refunds.go` records that this lock is "what makes the check meaningful rather than
-// advisory". A resume cannot reach `completeExchangeFromBasis` without passing
+// advisory". A resume cannot reach `exchanges.settle` without passing
 // `BindOrderExchange` first, so it queues behind this lock. Locking `order_exchanges`
 // instead would lock the artefact rather than the identity that arbitrates access to it —
 // the mistake ADR-029 documents for seat maps, where a blocked writer rechecked a stale row.

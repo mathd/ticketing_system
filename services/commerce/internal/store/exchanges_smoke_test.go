@@ -185,7 +185,7 @@ func TestCompleteExchangeSettlementIsOnceOnly(t *testing.T) {
 	// the replacement before recording it.
 	rep, _ := seedCompleted(t, db, ctx, "exch-settle-replacement", 2, 2000)
 	replacement := rep.OrderID
-	// A real replacement order owes NO `order.completed` (ADR-039 §4) — persistExchangeReplacement
+	// A real replacement order owes NO `order.completed` (ADR-039 §4) — CreateExchangeReplacement
 	// writes it without an outbox row, deliberately, so that settlement's own
 	// `order.exchanged` row is the one owed event that issues its tickets (TKT-166).
 	// seedCompleted is not representative on that point; `completion_outbox.order_id` is
@@ -658,7 +658,7 @@ func countExchangeEvents(t *testing.T, ctx context.Context, db *sql.DB, order uu
 // into total_amount and called the consequence a deferred gap. The delta is
 // targetTotal − sourceTotal, and targetTotal is a rule-resolved price with no fee
 // in it; if the source is read from the GROSS total, an identically-priced
-// exchange produces a negative delta and settleExchangeDelta issues a partial
+// exchange produces a negative delta and exchanges.moveDifference issues a partial
 // refund of the service fee to a buyer who exchanged for the same thing.
 //
 // FIXTURE NOTE: the fee must be NON-ZERO and the exchange must be EVEN. A

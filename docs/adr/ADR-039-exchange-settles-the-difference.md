@@ -476,6 +476,26 @@ tombstone there would have to be excluded from both rules. An abandonment must k
 source, so neither rule changes. Only the reversal backlog read gains a predicate,
 `abandoned_at IS NULL` (ADR-063 §6).
 
+## Amendment (2026-12-29): the settlement is a service without HTTP
+
+The steps of this ADR were in the HTTP handler, which wrote an answer at each of them. They are now in
+`services/commerce/internal/exchanges`: `settlement.go` has the order of the steps, and `money.go` has the one movement of
+the difference and the two gross facts. The service returns a named error for each refusal, and `exchangeProblem` in the
+API turns each error into its status, message and code. The order of the steps, the keys and the answers did not change.
+
+ADR-060, ADR-067 and ADR-069 use the old names. `completeExchangeFromBasis` is `settle`, `holdExchangeTarget` is
+`HoldTarget`, `settleExchangeDelta` is `moveDifference`, and `persistExchangeReplacement` is
+`store.CreateExchangeReplacement`.
+
+What a settled exchange still owes has one name, from `Exchange.SettledState`:
+
+| State | Tickets switched in Access | Old capacity returned |
+|---|---|---|
+| `switch_pending` | no | no |
+| `capacity_pending` | yes | no |
+| `completed` | yes | yes |
+| `abandoned` | never | not owed: the abandonment settled the money and the target (TKT-498) |
+
 ## Consequences
 
 - Between TKT-158 and TKT-166 an exchange is paid for but not yet real at the gate. Under-sells.

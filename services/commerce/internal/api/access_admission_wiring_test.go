@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -83,10 +84,12 @@ func wiredServer(accessURL, paymentsURL string) *Server {
 }
 
 func preMoneyCheck(s *Server, quantity int32) (bool, int) {
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/internal/orders/x/exchanges", nil)
-	ok := s.checkSourceAdmission(rec, req, uuid.New(), uuid.New(), quantity)
-	return ok, rec.Code
+	err := s.exchanges.CheckSource(context.Background(), uuid.New(), uuid.New(), quantity)
+	if err == nil {
+		return true, http.StatusOK
+	}
+	status, _, _ := exchangeProblem(err)
+	return false, status
 }
 
 // A redirect from Access is an unresolved answer: the redirect target receives no request (and
@@ -99,7 +102,7 @@ func TestPreMoneyAdmissionReadNeverFollowsARedirect(t *testing.T) {
 			access := redirectingAccess(t, status, target.URL)
 			ok, code := preMoneyCheck(wiredServer(access.URL, "http://payments.invalid"), 2)
 			if ok || code != http.StatusBadGateway {
-				t.Fatalf("checkSourceAdmission after a %d = %v/%d, want refused with 502", status, ok, code)
+				t.Fatalf("CheckSource after a %d = %v/%d, want refused with 502", status, ok, code)
 			}
 			if got := target.received(); len(got) != 0 {
 				t.Fatalf("the redirect target received %d request(s) with tokens %q, want 0", len(got), got)
@@ -114,7 +117,7 @@ func TestPreMoneyAdmissionReadSendsTheInternalTokenUnderASharedPrefix(t *testing
 	shared := newRecordingServer(t, `{"admitted":false,"issued_count":2}`)
 	ok, code := preMoneyCheck(wiredServer(shared.URL+"/access", shared.URL), 2)
 	if !ok {
-		t.Fatalf("checkSourceAdmission = refused with %d, want passed", code)
+		t.Fatalf("CheckSource = refused with %d, want passed", code)
 	}
 	if got := shared.received(); len(got) != 1 || got[0] != internalTok {
 		t.Fatalf("Access received tokens %q, want exactly [%q] (never the payments credential)", got, internalTok)
@@ -136,7 +139,7 @@ func TestPreMoneyAdmissionStatusMappingIsPreserved(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			access := newRecordingServer(t, tc.body)
 			if ok, code := preMoneyCheck(wiredServer(access.URL, "http://payments.invalid"), 2); ok || code != tc.want {
-				t.Fatalf("checkSourceAdmission = %v/%d, want refused with %d", ok, code, tc.want)
+				t.Fatalf("CheckSource = %v/%d, want refused with %d", ok, code, tc.want)
 			}
 		})
 	}
