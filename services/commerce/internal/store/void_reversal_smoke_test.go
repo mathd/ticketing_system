@@ -86,7 +86,7 @@ func TestTheWorkerFinishesAVoidAfterAnAccessOutage(t *testing.T) {
 		t.Fatal(err)
 	}
 	unit := refunds.New(db, p.call, nil, "http://payments.test", "http://access.test", "http://inventory.test")
-	worker := reversal.New(reversal.DBStore{DB: db}, unit, time.Minute, 100, time.Minute, nil)
+	worker := reversal.New(reversal.RefundQueue(db), reversal.VoidQueue(db), unit, time.Minute, 100, time.Minute, nil)
 
 	out, err := unit.Void(ctx, store.VoidRequest{OrderID: c.OrderID, OrganizerID: c.OrganizerID, Actor: "staff", Reason: "comp"})
 	if err != nil || out.Void.TicketsVoided || out.Void.CapacityReturned {

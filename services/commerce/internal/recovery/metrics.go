@@ -19,7 +19,7 @@ import (
 // why this is a gauge and not a third log line.
 //
 // `..._reconciliation_required` is this runner's own addition, and it is the same move
-// exchangesweep made with `awaiting_switch`: a sub-population that differs in KIND gets
+// the exchange gauges made with `awaiting_switch`: a sub-population that differs in KIND gets
 // its own series. These rows may hold captured money (ADR-016 §Consequences), and what a
 // re-drive would do to one depends on provider evidence (ADR-032), so an operator seeing
 // a backlog needs to know which of the two they are looking at. Note the split is over
@@ -35,7 +35,7 @@ import (
 // necessarily one that was never claimed. It does not say why the row waits, and it is not an
 // alert.
 //
-// Following internal/reversal and internal/exchangesweep, including their rule: they are
+// Following internal/reversal, including its rule: they are
 // observability, not a gate. Nothing here can make commerce unready — checkout must not
 // stop taking traffic because a backlog gauge cannot be read.
 func (r *Runner) ObserveMetrics(meter metric.Meter) error {

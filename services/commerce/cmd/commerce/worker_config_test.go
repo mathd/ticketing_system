@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"ticketing/services/commerce/internal/bulkrefund"
-	"ticketing/services/commerce/internal/exchangesweep"
 	"ticketing/services/commerce/internal/recovery"
 	"ticketing/services/commerce/internal/reversal"
 	"ticketing/services/commerce/internal/store"
@@ -47,28 +46,12 @@ func (r *cancellationClaimRecorder) Claim(_ context.Context, batch int, lease ti
 
 func (r *cancellationClaimRecorder) CompleteRuns(context.Context) (int, error) { return 0, nil }
 
-type reversalClaimRecorder struct {
-	reversal.Store
-	claimObservation
-	voids claimObservation
-}
-
-func (r *reversalClaimRecorder) Claim(_ context.Context, batch int, lease time.Duration) ([]store.ClaimedReversal, error) {
-	r.claimObservation = claimObservation{batch: batch, lease: lease, calls: r.calls + 1}
-	return nil, nil
-}
-
-func (r *reversalClaimRecorder) ClaimVoids(_ context.Context, batch int, lease time.Duration) ([]store.ClaimedVoid, error) {
-	r.voids = claimObservation{batch: batch, lease: lease, calls: r.voids.calls + 1}
-	return nil, nil
-}
-
-type exchangeClaimRecorder struct {
-	exchangesweep.Store
+type reversalClaimRecorder[T any] struct {
+	reversal.Queue[T]
 	claimObservation
 }
 
-func (r *exchangeClaimRecorder) Claim(_ context.Context, batch int, lease time.Duration) ([]store.ClaimedExchangeReversal, error) {
+func (r *reversalClaimRecorder[T]) Claim(_ context.Context, batch int, lease time.Duration) ([]T, error) {
 	r.claimObservation = claimObservation{batch: batch, lease: lease, calls: r.calls + 1}
 	return nil, nil
 }
@@ -84,12 +67,13 @@ func TestProductionWorkerConstructionPassesEachClaimItsBatchAndLease(t *testing.
 	apiClient := &http.Client{Timeout: 11 * time.Second}
 	recoveryStore := &recoveryClaimRecorder{}
 	cancellationStore := &cancellationClaimRecorder{}
-	reversalStore := &reversalClaimRecorder{}
-	exchangeStore := &exchangeClaimRecorder{}
+	refunds := &reversalClaimRecorder[store.ClaimedReversal]{}
+	voids := &reversalClaimRecorder[store.ClaimedVoid]{}
+	exchanges := &reversalClaimRecorder[store.ClaimedExchangeReversal]{}
 
 	runners, err := constructWorkerRunners(config, recoveryClient, apiClient, workerDependencies{
 		recoveryStore: recoveryStore, cancellationStore: cancellationStore,
-		reversalStore: reversalStore, exchangeStore: exchangeStore,
+		reversalQueue: refunds, voidQueue: voids, exchangeQueue: exchanges,
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +95,7 @@ func TestProductionWorkerConstructionPassesEachClaimItsBatchAndLease(t *testing.
 	}
 	got := map[string]claimObservation{
 		"recovery": recoveryStore.claimObservation, "cancellation": cancellationStore.claimObservation,
-		"reversal": reversalStore.claimObservation, "voids": reversalStore.voids, "exchange": exchangeStore.claimObservation,
+		"reversal": refunds.claimObservation, "voids": voids.claimObservation, "exchange": exchanges.claimObservation,
 	}
 	for name, expected := range want {
 		if got[name] != expected {

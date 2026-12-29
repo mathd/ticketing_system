@@ -240,17 +240,7 @@ func New(st Store, payments Payments, inventory Inventory, journal Journal, comp
 // stranded by the process that died are the whole point, and waiting an interval to
 // notice them keeps seats leaked for no reason.
 func (r *Runner) Run(ctx context.Context) {
-	r.RunOnce(ctx)
-	t := time.NewTicker(r.interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			r.RunOnce(ctx)
-		}
-	}
+	worklease.Every(ctx, r.interval, func(ctx context.Context) { r.RunOnce(ctx) })
 }
 
 // RunOnce claims a batch and re-drives each order. Returns how many reached a terminal

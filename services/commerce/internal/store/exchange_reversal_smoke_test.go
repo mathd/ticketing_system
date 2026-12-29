@@ -21,7 +21,7 @@ import (
 // organizer-scoped hold join, the lease, the claim fence, the backoff, parking and the
 // progress computation are all enforced by the shipped SQL, and a fake enforcing the same
 // rules in Go would prove only that the fake and the runner agree. The runner's DECISIONS
-// live in internal/exchangesweep/runner_test.go instead.
+// live in internal/reversal/runner_test.go instead.
 
 type exchangeSeed struct {
 	ID, OrderID, OrganizerID uuid.UUID

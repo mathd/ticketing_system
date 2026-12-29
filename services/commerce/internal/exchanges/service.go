@@ -3,7 +3,7 @@
 //
 // It exists because there are now TWO callers (TKT-259): the tickets-switched callback
 // (POST /internal/exchanges/{id}/tickets-switched) and the exchange sweep
-// (internal/exchangesweep). Before this ticket the logic lived on the HTTP handler as
+// (internal/reversal). Before this ticket the logic lived on the HTTP handler as
 // `(*Server).returnExchangedCapacity(r *http.Request, …)` — it took a *http.Request, so no
 // background runner could call it at all. Lifting it here mirrors ADR-062's "one reversal
 // path, three callers": one discharge path, two callers, so a sweep cannot drift from the

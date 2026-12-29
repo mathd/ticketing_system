@@ -427,7 +427,7 @@ func TestOutsideCompletionIsReversedAndABulkRerunReportsAlreadyRefunded(t *testi
 	caller.mu.Lock()
 	caller.accessFailures = 1
 	caller.mu.Unlock()
-	rev := reversal.New(reversal.DBStore{DB: db}, svcRefunds, time.Minute, 100, time.Minute, nil)
+	rev := reversal.New(reversal.RefundQueue(db), reversal.VoidQueue(db), svcRefunds, time.Minute, 100, time.Minute, nil)
 	rev.RunOnce(ctx)
 	if n := len(caller.matching("http://access.test/internal/orders/" + s.order.String())); n != 1 {
 		t.Fatalf("pass 1: %d void calls for the order, want 1", n)

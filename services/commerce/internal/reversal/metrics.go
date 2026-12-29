@@ -4,49 +4,60 @@ import (
 	"context"
 
 	"go.opentelemetry.io/otel/metric"
+
+	"ticketing/services/commerce/internal/store"
 )
 
-// ObserveMetrics registers the reconciler's backlog gauges.
-//
-// These are not decoration, and they are the reason parking is honest. Bounding attempts
-// converts "a permanently undischargeable obligation retries forever" into "it stops" — and
-// a mechanism that stops silently is worse than one that spins loudly, because the spinning
-// at least shows up somewhere. `..._parked` is what makes stopping visible, and it is what
-// earns the ticket's COS 1 second branch: an explicitly monitored reconciler that is part of
-// the deployment contract.
-//
-// The oldest-age gauge exists because a count cannot distinguish a small, old backlog from a
-// large, fresh one, and those are different incidents: the first is something stuck, the
-// second is something down.
-//
-// Following access/internal/lifecyclejob's shape, including its rule: they are
-// observability, not a gate. Nothing here can make commerce unready — a refund path must not
-// stop taking traffic because a reconciliation gauge cannot be read.
-func (r *Runner) ObserveMetrics(meter metric.Meter) error {
-	outstanding, err := meter.Int64ObservableGauge("commerce.refund.reversal.outstanding",
-		metric.WithDescription("Completed refunds and comped-order voids whose tickets are not voided or whose capacity is not returned, parked included. Nonzero is normal and transient; sustained nonzero means a downstream is not recovering."))
-	if err != nil {
-		return err
-	}
-	parked, err := meter.Int64ObservableGauge("commerce.refund.reversal.parked",
-		metric.WithDescription("Outstanding reversals that spent their attempt budget and are no longer retried. These need a human: the obligation is owed and nothing is driving it."))
-	if err != nil {
-		return err
-	}
-	oldestAge, err := meter.Int64ObservableGauge("commerce.refund.reversal.oldest_age_seconds",
-		metric.WithDescription("Age of the oldest outstanding reversal obligation. A small but old backlog is a different problem from a large fresh one."))
-	if err != nil {
-		return err
-	}
-	_, err = meter.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
-		b, err := r.store.Backlog(ctx)
+// The gauges make parking visible: a parked row is owed, and nothing drives it (ADR-062 §4). The oldest age is separate
+// from the count, because a small old backlog is stuck and a large fresh one is an outage. The gauges are not a gate:
+// commerce stays ready when a backlog cannot be read.
+
+type gauge struct{ name, description string }
+
+// ObserveRefunds registers the backlog gauges of refunds and voids.
+func ObserveRefunds(meter metric.Meter, read func(context.Context) (store.ReversalBacklog, error)) error {
+	return observe(meter, func(ctx context.Context) ([]int64, error) {
+		b, err := read(ctx)
+		return []int64{b.Outstanding, b.Parked, b.OldestAgeSeconds}, err
+	},
+		gauge{"commerce.refund.reversal.outstanding", "Completed refunds and comped-order voids whose tickets are not voided or whose capacity is not returned, parked included. Nonzero is normal and transient; sustained nonzero means a downstream is not recovering."},
+		gauge{"commerce.refund.reversal.parked", "Outstanding reversals that spent their attempt budget and are no longer retried. These need a human: the obligation is owed and nothing is driving it."},
+		gauge{"commerce.refund.reversal.oldest_age_seconds", "Age of the oldest outstanding reversal obligation. A small but old backlog is a different problem from a large fresh one."})
+}
+
+// ObserveExchanges registers the backlog gauges of exchanges. `awaiting_switch` counts the rows that this service can
+// never complete, because only Access can confirm the switch.
+func ObserveExchanges(meter metric.Meter, read func(context.Context) (store.ExchangeReversalBacklog, error)) error {
+	return observe(meter, func(ctx context.Context) ([]int64, error) {
+		b, err := read(ctx)
+		return []int64{b.Outstanding, b.Parked, b.AwaitingSwitch, b.OldestAgeSeconds}, err
+	},
+		gauge{"commerce.exchange.reversal.outstanding", "Settled exchanges whose tickets are not switched or whose source capacity is not returned, parked included. Nonzero is normal and transient; sustained nonzero means a downstream is not recovering."},
+		gauge{"commerce.exchange.reversal.parked", "Outstanding exchange obligations that spent their attempt budget and are no longer retried. These need a human: the obligation is owed and nothing is driving it."},
+		gauge{"commerce.exchange.reversal.awaiting_switch", "Settled exchanges access has not confirmed switched. The sweep can NEVER complete these — only access can establish that the old tickets stopped admitting — so they are monitored rather than driven. Sustained nonzero means an access consumer is not delivering order.exchanged."},
+		gauge{"commerce.exchange.reversal.oldest_age_seconds", "Age of the oldest outstanding exchange obligation, measured from settlement. A small but old backlog is a different problem from a large fresh one."})
+}
+
+// observe registers one gauge for each value that read returns, in the same order.
+func observe(meter metric.Meter, read func(context.Context) ([]int64, error), gauges ...gauge) error {
+	instruments := make([]metric.Int64ObservableGauge, len(gauges))
+	observables := make([]metric.Observable, len(gauges))
+	for i, g := range gauges {
+		instrument, err := meter.Int64ObservableGauge(g.name, metric.WithDescription(g.description))
 		if err != nil {
 			return err
 		}
-		o.ObserveInt64(outstanding, b.Outstanding)
-		o.ObserveInt64(parked, b.Parked)
-		o.ObserveInt64(oldestAge, b.OldestAgeSeconds)
+		instruments[i], observables[i] = instrument, instrument
+	}
+	_, err := meter.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
+		values, err := read(ctx)
+		if err != nil {
+			return err
+		}
+		for i, value := range values {
+			o.ObserveInt64(instruments[i], value)
+		}
 		return nil
-	}, outstanding, parked, oldestAge)
+	}, observables...)
 	return err
 }

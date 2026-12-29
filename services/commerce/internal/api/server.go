@@ -75,7 +75,7 @@ type Server struct {
 	// event-cancellation bulk runner (TKT-159).
 	refunds *refunds.Service
 	// exchanges discharges an exchange's capacity obligation. Shared with the sweep
-	// (internal/exchangesweep) so the callback and the backstop cannot drift (TKT-259).
+	// (internal/reversal) so the callback and the backstop cannot drift (TKT-259).
 	exchanges *exchanges.Service
 	// moneyEvidence asks payments whether a basis resume's money leg is absent.
 	moneyEvidence MoneyEvidence

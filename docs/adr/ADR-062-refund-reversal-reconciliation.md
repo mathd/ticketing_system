@@ -114,6 +114,11 @@ lease with a claim token fencing every later write, exponential backoff capped a
 > service to adopt a lifecycle whose invariants were argued from Commerce's rows, and nobody has that
 > evidence yet.
 
+> **Amended 2026-12-29: refunds, voids and exchanges have one runner.** `internal/reversal` now also drives the
+> exchanges, and `internal/exchangesweep` is deleted. See the amendment of
+> [ADR-063 §1](./ADR-063-exchange-reversal-reconciliation.md). `worklease.Every` owns the loop that starts a pass at
+> once and at each interval, for all of Commerce's workers.
+
 > **Amended 2026-12-28: only a refusal parks a row.** The budget counted every failed attempt, so it also counted an
 > outage. Ten attempts take about 13 minutes. An Access outage longer than that parked every refund that waited for it,
 > its tickets stayed valid, and nothing tried again. §3 does not prevent that, because a downstream that is down gives no

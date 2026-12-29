@@ -72,6 +72,22 @@ touching either.
 > [ADR-040](./ADR-040-event-cancellation-bulk-refund-runs.md).
 > Both runners share the hand-back and the charging discipline.
 
+> **Amended 2026-12-29: one runner, three queues.** The heading of this section is no longer true. After TKT-300, the two
+> runners still had the same constructor, loop, settle step, store adapter and tests, and corrections had to be made
+> twice. `internal/reversal` now drives `order_refunds`, `order_voids` and `order_exchanges`. The three reasons above
+> have these answers:
+>
+> 1. **Types.** `Queue[T]` is typed on the claimed row. Each queue gives the runner the identity of a row and the two
+>    obligations, and nothing else of the row reaches the shared code.
+> 2. **Precedent.** The state machine is still not shared. Each table keeps its own claim, release and finish SQL, which
+>    decides eligibility, cost, progress and parking. `internal/recovery` and `internal/bulkrefund` stay separate.
+> 3. **Eligibility.** §3 lives in the claim SQL, which did not change.
+>
+> §2 did not change either. `Discharger` has one method, which returns capacity, and `Queue` has no method for the
+> switch marker. `TestARowWhoseTicketsCanAdmitIsNeverComplete` runs on all three queues. Exchanges have their own runner
+> instance, with their own interval, batch and lease, so a slow Access does not delay them. The settings and the names
+> of the gauges are the same.
+
 ### 2. The sweep NEVER writes `tickets_exchanged_at` — and that is a safety property, not a scope note
 
 This is the load-bearing decision, and it is where a sweep copied carelessly from the refund side

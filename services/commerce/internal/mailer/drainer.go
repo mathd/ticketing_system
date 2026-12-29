@@ -23,6 +23,7 @@ import (
 	"ticketing/shared/mail"
 
 	"ticketing/services/commerce/internal/store"
+	"ticketing/services/commerce/internal/worklease"
 )
 
 // DeliveredButUnconfirmed prefixes `mail_outbox.last_error` when the sender ACCEPTED a
@@ -66,20 +67,9 @@ func New(db store.OutboxDB, sender mail.Sender, interval time.Duration, batch in
 // process that died are the point: a buyer waiting for a reset link should not wait an
 // extra interval because commerce was redeployed.
 func (d *Drainer) Run(ctx context.Context) {
-	d.DrainOnce(ctx)
-	t := time.NewTicker(d.interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			// Shutdown: stop claiming. In-flight rows keep their lease and are picked up
-			// once it lapses — at-least-once holds across a restart because a row is only
-			// retired after the sender returned.
-			return
-		case <-t.C:
-			d.DrainOnce(ctx)
-		}
-	}
+	// Shutdown stops the claims. A row in flight keeps its lease, and a later drainer takes it when the lease ends. A row
+	// is only retired after the sender returned, so delivery stays at least once.
+	worklease.Every(ctx, d.interval, func(ctx context.Context) { d.DrainOnce(ctx) })
 }
 
 // DrainOnce claims a batch and sends it. Returns the number of messages successfully

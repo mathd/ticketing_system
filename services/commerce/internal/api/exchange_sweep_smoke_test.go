@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
-	"ticketing/services/commerce/internal/exchangesweep"
+	"ticketing/services/commerce/internal/reversal"
 	commercestore "ticketing/services/commerce/internal/store"
 )
 
@@ -93,7 +93,7 @@ func (s *exchangeStack) obligations(t *testing.T, org, id uuid.UUID) (switched, 
 // runSweep drives one real pass over real PostgreSQL through the real discharge unit.
 func runSweep(t *testing.T, s *exchangeStack, srv *Server) int {
 	t.Helper()
-	r := exchangesweep.New(exchangesweep.DBStore{DB: s.db}, srv.Exchanges(),
+	r := reversal.NewExchanges(reversal.ExchangeQueue(s.db), srv.Exchanges(),
 		time.Minute, 16, time.Minute, nil)
 	return r.RunOnce(context.Background())
 }

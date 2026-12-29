@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"ticketing/services/commerce/internal/store"
+	"ticketing/services/commerce/internal/worklease"
 )
 
 // Publisher transmits an already-serialized envelope. The drainer never rebuilds the
@@ -72,20 +73,9 @@ func (d *Drainer) Run(ctx context.Context) {
 			d.log.InfoContext(ctx, "backfilled owed completion events", "count", owed)
 		}
 	}
-	d.DrainOnce(ctx)
-	t := time.NewTicker(d.interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			// Shutdown: stop claiming. In-flight rows keep their lease and are picked
-			// up by the next drainer once it lapses — at-least-once holds across a
-			// restart because publication is only retired after an ack.
-			return
-		case <-t.C:
-			d.DrainOnce(ctx)
-		}
-	}
+	// Shutdown stops the claims. A row in flight keeps its lease, and a later drainer takes it when the lease ends. A row
+	// is only retired after the ack, so delivery stays at least once.
+	worklease.Every(ctx, d.interval, func(ctx context.Context) { d.DrainOnce(ctx) })
 }
 
 // DrainOnce claims a batch and publishes it. Returns the number of messages

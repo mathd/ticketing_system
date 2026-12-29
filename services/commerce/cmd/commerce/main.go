@@ -24,7 +24,6 @@ import (
 	commerceapi "ticketing/services/commerce/internal/api"
 	"ticketing/services/commerce/internal/bulkrefund"
 	commerceevents "ticketing/services/commerce/internal/events"
-	"ticketing/services/commerce/internal/exchangesweep"
 	"ticketing/services/commerce/internal/exchangeunwind"
 	"ticketing/services/commerce/internal/mailer"
 	"ticketing/services/commerce/internal/outbox"
@@ -220,16 +219,17 @@ type workerDependencies struct {
 	recoveryCompleter recovery.Completer
 	cancellationStore bulkrefund.Store
 	refunds           refundUnit
-	reversalStore     reversal.Store
-	exchangeStore     exchangesweep.Store
-	exchanges         exchangesweep.Discharger
+	reversalQueue     reversal.Queue[commercestore.ClaimedReversal]
+	voidQueue         reversal.Queue[commercestore.ClaimedVoid]
+	exchangeQueue     reversal.Queue[commercestore.ClaimedExchangeReversal]
+	exchanges         reversal.Discharger
 }
 
 type workerRunners struct {
 	recovery     *recovery.Runner
 	cancellation *bulkrefund.Runner
 	reversal     *reversal.Runner
-	exchange     *exchangesweep.Runner
+	exchange     *reversal.Runner
 }
 
 func workerLeasesFor(config workerConfig, recoveryClient, apiClient *http.Client) (workerLeaseConfig, error) {
@@ -252,7 +252,7 @@ func workerLeasesFor(config workerConfig, recoveryClient, apiClient *http.Client
 	if err != nil {
 		return workerLeaseConfig{}, fmt.Errorf("reversal lease: %w", err)
 	}
-	exchangeLease, err := exchangesweep.LeaseFor(config.exchange.batch, apiClient.Timeout)
+	exchangeLease, err := reversal.ExchangeLeaseFor(config.exchange.batch, apiClient.Timeout)
 	if err != nil {
 		return workerLeaseConfig{}, fmt.Errorf("exchange lease: %w", err)
 	}
@@ -281,9 +281,9 @@ func constructWorkerRunners(config workerConfig, recoveryClient, apiClient *http
 		recovery: recoverer,
 		cancellation: bulkrefund.New(dependencies.cancellationStore, dependencies.refunds,
 			config.cancellation.interval, config.cancellation.batch, leases.cancellation),
-		reversal: reversal.New(dependencies.reversalStore, dependencies.refunds,
+		reversal: reversal.New(dependencies.reversalQueue, dependencies.voidQueue, dependencies.refunds,
 			config.reversal.interval, config.reversal.batch, leases.reversal, log),
-		exchange: exchangesweep.New(dependencies.exchangeStore, dependencies.exchanges,
+		exchange: reversal.NewExchanges(dependencies.exchangeQueue, dependencies.exchanges,
 			config.exchange.interval, config.exchange.batch, leases.exchange, log),
 	}, nil
 }
@@ -589,8 +589,9 @@ func run() error {
 		recoveryCompleter: recovery.StoreCompleter{DB: db},
 		cancellationStore: bulkrefund.DBStore{DB: db},
 		refunds:           srvHandler.Refunds(),
-		reversalStore:     reversal.DBStore{DB: db},
-		exchangeStore:     exchangesweep.DBStore{DB: db},
+		reversalQueue:     reversal.RefundQueue(db),
+		voidQueue:         reversal.VoidQueue(db),
+		exchangeQueue:     reversal.ExchangeQueue(db),
 		exchanges:         srvHandler.Exchanges(),
 	}, log)
 	if err != nil {
@@ -622,7 +623,9 @@ func run() error {
 	// Commerce's first metrics (the MeterProvider has been live since obs.Setup; nothing
 	// had registered an instrument). Observability, not a gate — a failure to register
 	// gauges must not keep the service from refunding, so it is logged, not returned.
-	if err := reversals.ObserveMetrics(otel.Meter("ticketing/commerce/reversal")); err != nil {
+	if err := reversal.ObserveRefunds(otel.Meter("ticketing/commerce/reversal"), func(ctx context.Context) (commercestore.ReversalBacklog, error) {
+		return commercestore.ReadReversalBacklog(ctx, db)
+	}); err != nil {
 		log.WarnContext(ctx, "refund reversal metrics unavailable; the reconciler still runs", "err", err)
 	}
 	stopReversals := start(log, "refund reversal runner", reversals.Run)
@@ -635,7 +638,9 @@ func run() error {
 	// It uses the same discharge unit and HTTP client as the callback. Its port cannot
 	// move money or mark a ticket switch.
 	sweeps := runners.exchange
-	if err := sweeps.ObserveMetrics(otel.Meter("ticketing/commerce/exchangesweep")); err != nil {
+	if err := reversal.ObserveExchanges(otel.Meter("ticketing/commerce/exchangesweep"), func(ctx context.Context) (commercestore.ExchangeReversalBacklog, error) {
+		return commercestore.ReadExchangeReversalBacklog(ctx, db)
+	}); err != nil {
 		log.WarnContext(ctx, "exchange sweep metrics unavailable; the sweep still runs", "err", err)
 	}
 	stopSweeps := start(log, "exchange sweep runner", sweeps.Run)

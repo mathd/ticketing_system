@@ -118,16 +118,7 @@ func New(s Store, r Refunder, interval time.Duration, batch int, lease time.Dura
 // Run drives passes until the context ends, starting with one immediately: a run created
 // seconds ago should not wait a whole interval for its first batch.
 func (r *Runner) Run(ctx context.Context) {
-	ticker := time.NewTicker(r.interval)
-	defer ticker.Stop()
-	for {
-		r.RunOnce(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
+	worklease.Every(ctx, r.interval, func(ctx context.Context) { r.RunOnce(ctx) })
 }
 
 // runListLimit bounds how many unfinished runs one pass enumerates. Deliberately NOT the
@@ -145,8 +136,8 @@ const runListLimit = 64
 // one terminal attempt and gets no retry.
 const maxAttempts = 5
 
-// MaxBatchesPerPass bounds one pass's claim loop (TKT-331), as it bounds the two draining
-// runners (reversal, exchangesweep). Without it a book that refills at or above the
+// MaxBatchesPerPass bounds one pass's claim loop (TKT-331), as the
+// reversal runner bounds its queues. Without it a book that refills at or above the
 // processing rate keeps one RunOnce running for ever: the ticker never fires again and the
 // per-pass `driven` set grows for the life of the process. What the bound leaves is not lost:
 // it stays claimable, and the NEXT PASS starts at the next tick. That does not mean a given
