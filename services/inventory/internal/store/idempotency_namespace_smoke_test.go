@@ -3,11 +3,79 @@
 package store
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+func TestCreateHoldReplayUsesScopeIndex(t *testing.T) {
+	partner := uuid.New()
+	for _, tc := range []struct {
+		index    string
+		reseller uuid.UUID
+	}{
+		{"claims_public_idempotency", uuid.Nil},
+		{"claims_reseller_idempotency", partner},
+	} {
+		t.Run(tc.index, func(t *testing.T) {
+			ctx, st, db := storeForTest(t, time.Minute)
+			// Inspect the statement pgx prepared for CreateHold on this session.
+			db.SetMaxOpenConns(1)
+			org, slot := provisioned(t, ctx, st, 5000)
+			// Put the same keys in both scopes. A scan by organizer alone is costly.
+			if _, err := db.ExecContext(ctx, `
+				INSERT INTO claims(id, organizer_id, pool_id, quantity, status, expires_at,
+				                   idempotency_key, request_fingerprint, reseller_scope)
+				SELECT gen_random_uuid(), $1, $2, 1, 'released', now(), 'key-' || i, 'fp', scope
+				FROM generate_series(1, 2000) i CROSS JOIN (VALUES (NULL::uuid), ($3::uuid)) s(scope)`,
+				org, slot, partner); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, "ANALYZE claims"); err != nil {
+				t.Fatal(err)
+			}
+
+			const key = "new-key"
+			hold := func() (uuid.UUID, bool) {
+				t.Helper()
+				c, replay, err := st.CreateHold(ctx, org, slot, uuid.Nil, 1, 0, "", "", key, WithReseller(tc.reseller))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return c.ID, replay
+			}
+			first, replay := hold()
+			if replay {
+				t.Fatal("new key replayed a claim")
+			}
+			if id, again := hold(); !again || id != first {
+				t.Fatalf("retry returned %s (replay=%v), want replay of %s", id, again, first)
+			}
+
+			var query string
+			var params int
+			if err := db.QueryRowContext(ctx, `SELECT statement, cardinality(parameter_types)
+				FROM pg_prepared_statements WHERE statement ILIKE $1`, "SELECT%FROM claims%idempotency_key%").
+				Scan(&query, &params); err != nil {
+				t.Fatal(err)
+			}
+			args := []any{org, key}
+			if params == 3 {
+				args = append(args, tc.reseller)
+			}
+			plan := explainGenericPlan(t, db, query, args...)
+			// A scan of all the organizer's keys can still use the right index.
+			_, cond, _ := strings.Cut(plan, "Index Cond:")
+			cond, _, _ = strings.Cut(cond, "\n")
+			if !strings.Contains(plan, tc.index) || !strings.Contains(cond, "organizer_id") ||
+				!strings.Contains(cond, "idempotency_key") || (tc.reseller != uuid.Nil && !strings.Contains(cond, "reseller_scope")) {
+				t.Fatalf("expected replay lookup via %s:\n%s", tc.index, plan)
+			}
+		})
+	}
+}
 
 // A public caller must not be able to occupy a STAFF idempotency key (TKT-296 D2).
 //

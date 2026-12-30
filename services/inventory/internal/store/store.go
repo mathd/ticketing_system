@@ -570,13 +570,6 @@ func (p *Postgres) CreateHold(ctx context.Context, org, slot, ticketType uuid.UU
 	if pool.kind == "seated" {
 		return Claim{}, false, ErrPoolKindMismatch
 	}
-	var existing Claim
-	var fp string
-	// Scoped by reseller_scope, matching migration 0016's two partial unique indexes:
-	// `IS NOT DISTINCT FROM` rather than `=` because the public scope is NULL and NULL
-	// = NULL is unknown, which would find nothing and place a second hold on every
-	// public retry. The lookup and the uniqueness must agree exactly or a replay
-	// becomes a duplicate claim.
 	// ONE fingerprint for this request, computed HERE — before admitChannel drops
 	// a code that the channel does not need. Both the replay comparison and the INSERT use this value.
 	//
@@ -598,8 +591,22 @@ func (p *Postgres) CreateHold(ctx context.Context, org, slot, ticketType uuid.UU
 	// introduces.
 	requestFP := fingerprint(org, slot, ticketType, qty, unitAmount, currency, channel, presaleCode, o.reseller)
 
-	err = tx.QueryRowContext(ctx, `SELECT id,organizer_id,pool_id,quantity,status,COALESCE(channel_code,''),expires_at,clock_timestamp(),now(),request_fingerprint,ticket_type_id,unit_amount,currency FROM claims WHERE organizer_id=$1 AND idempotency_key=$2 AND reseller_scope IS NOT DISTINCT FROM $3 AND staff_scope IS NULL`, org, key, resellerScope(o.reseller)).
-		Scan(&existing.ID, &existing.OrganizerID, &existing.PoolID, &existing.Quantity, &existing.Status, &existing.Channel, &existing.ExpiresAt, &existing.ServerTime, &existing.snapshotTime, &fp, &existing.TicketTypeID, &existing.UnitAmount, &existing.Currency)
+	// Match the partial indexes in migrations 0016 and 0019. A single IS NOT DISTINCT FROM
+	// predicate makes PostgreSQL scan claims under the pool lock, even for a new key.
+	const lookup = `SELECT id, organizer_id, pool_id, quantity, status, COALESCE(channel_code,''),
+		expires_at, clock_timestamp(), now(), request_fingerprint, ticket_type_id, unit_amount, currency
+		FROM claims WHERE organizer_id=$1 AND idempotency_key=$2 AND staff_scope IS NULL`
+	var row *sql.Row
+	if reseller := resellerScope(o.reseller); reseller == nil {
+		row = tx.QueryRowContext(ctx, lookup+" AND reseller_scope IS NULL", org, key)
+	} else {
+		row = tx.QueryRowContext(ctx, lookup+" AND reseller_scope=$3", org, key, reseller)
+	}
+	var existing Claim
+	var fp string
+	err = row.Scan(&existing.ID, &existing.OrganizerID, &existing.PoolID, &existing.Quantity, &existing.Status,
+		&existing.Channel, &existing.ExpiresAt, &existing.ServerTime, &existing.snapshotTime, &fp,
+		&existing.TicketTypeID, &existing.UnitAmount, &existing.Currency)
 	if err == nil {
 		// The fingerprint alone does not identify a request (TKT-510). The channel
 		// is not framed when there is no code, and the currency is never framed,

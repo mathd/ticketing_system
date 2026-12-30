@@ -17,6 +17,11 @@ A 409 `hold_spent` ends use of that hold. A 503 `pin_unavailable` calls for a re
 same key. For capacity cuts, check `reconcileCapacity`. An elapsed claim can still be stored
 as `held`, so the cut can remain pending under [ADR-026](../../docs/adr/ADR-026-inventory-capacity-adjustment-clamp.md).
 
+For GA holds, `CreateHold` checks the idempotency key under the pool lock. The lookup must
+use the organizer and key in `claims_public_idempotency` for public requests or the organizer,
+reseller and key in `claims_reseller_idempotency` for partner requests. Both exclude staff
+claims. A generic PostgreSQL plan must use the matching partial index even for a new key.
+
 Check direct public holds and internal calls from [Commerce](../commerce/README.md) when
 changing entitlement or price inputs. Use the [inventory runbook](../../docs/runbooks/inventory.md)
 for pin reconciliation and claim history.
