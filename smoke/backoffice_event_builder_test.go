@@ -140,7 +140,8 @@ func TestBackofficeEventBuilderPublishesASellableEvent(t *testing.T) {
 
 	// ...and it is sellable: inventory is provisioned asynchronously from the
 	// publication event, so this retries rather than assuming.
-	retry(t, 30*time.Second, func() error {
+	// Keep two seconds between reservation writes.
+	retryWithDelay(t, 30*time.Second, 2*time.Second, func() error {
 		// ReservationCreate is a strict XOR: exactly three properties, and
 		// `performance_id` is not one of them — the ticket type identifies the
 		// slot. additionalProperties:false means guessing is a 400, not a

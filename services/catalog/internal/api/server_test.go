@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1386,6 +1387,16 @@ func newEnv(t *testing.T) *env {
 	return newEnvWithAssertionSigner(t, testOrganizerAssertionSigner(t))
 }
 
+// Only the independent response checker shares this read-only spec router.
+// Every test still builds its own production handler, validators and store.
+var responseSpecRouter = sync.OnceValues(func() (routers.Router, error) {
+	doc, err := openapi3.NewLoader().LoadFromData(apispec.Spec)
+	if err != nil {
+		return nil, err
+	}
+	return gorillamux.NewRouter(doc)
+})
+
 // newEnvWithAssertionSigner builds the same env with a chosen assertion signer.
 // Pass nil for the unkeyed server -- the construction path that forgets, which
 // must mint and verify nothing rather than minting something unverifiable.
@@ -1399,12 +1410,7 @@ func newEnvWithAssertionSigner(t *testing.T, signer *OrganizerAssertionSigner) *
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)
 	}
-	loader := openapi3.NewLoader()
-	doc, err := loader.LoadFromData(apispec.Spec)
-	if err != nil {
-		t.Fatalf("load spec: %v", err)
-	}
-	router, err := gorillamux.NewRouter(doc)
+	router, err := responseSpecRouter()
 	if err != nil {
 		t.Fatalf("spec router: %v", err)
 	}

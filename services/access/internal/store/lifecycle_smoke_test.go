@@ -14,6 +14,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"ticketing/services/access/internal/lifecycle"
+	"ticketing/shared/pgtest"
 )
 
 // persistedMode reads the organizer's posture straight from the row production writes.
@@ -97,11 +98,7 @@ func issueLegacyTicket(t *testing.T, ctx context.Context, st *Postgres, organize
 
 func migratedDB(t *testing.T, ctx context.Context) *sql.DB {
 	t.Helper()
-	db, provider := schemaDB(t, ctx)
-	if _, err := provider.Up(ctx); err != nil {
-		t.Fatal(err)
-	}
-	return db
+	return pgtest.FromTemplate(t, ctx, "ACCESS_MIGRATION_TEST_DATABASE_URL", Migrate)
 }
 
 // corruptChain breaks a signed field. The append-only triggers block this, so

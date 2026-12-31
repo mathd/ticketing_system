@@ -100,38 +100,24 @@ describe('the back office refuses collapsed credentials at startup', () => {
     expect(message).not.toContain(String(short.length));
   });
 
-  // Every pair, so no single collapse can hide behind another pair being distinct.
-  it.each(PAIRS)('refuses identical credentials: %s/%s', (a, b) => {
-    expect(() => assertCredentialSeparation({ ...ok, [a]: SAME, [b]: SAME })).toThrow(
-      /must not equal/,
-    );
-  });
-
   it('refuses every credential collapsed onto one value', () => {
     const all = Object.fromEntries(NAMES.map((n) => [n, SAME]));
     expect(() => assertCredentialSeparation(all)).toThrow(/must not equal/);
   });
 
-  // The error must not echo the value it is complaining about — this runs at
-  // startup and its message lands in container logs.
-  // Same capture-then-assert shape as the length case below, and for the same
-  // reason: this test previously put expect.unreachable() inside the try and its
-  // assertions inside the catch, which meant it stayed green with the equality
-  // check deleted — the catch swallowed the assertion error and `not.toContain`
-  // passed against that. Pre-existing (TKT-194), found while fixing the identical
-  // flaw this ticket introduced, and fixed here because it is the same three lines.
-  it.each(PAIRS)('does not echo the credential: %s/%s', (a, b) => {
-    const secret = 'a-real-looking-credential-value-0f3d1c9a';
+  // Check the refusal and its diagnostic on the same call for every pair.
+  // Assert outside the catch so it cannot swallow an assertion failure.
+  it.each(PAIRS)('refuses identical credentials without echoing them: %s/%s', (a, b) => {
     let caught: unknown;
     try {
-      assertCredentialSeparation({ ...ok, [a]: secret, [b]: secret });
+      assertCredentialSeparation({ ...ok, [a]: SAME, [b]: SAME });
     } catch (e) {
       caught = e;
     }
     expect(caught).toBeInstanceOf(Error);
     const message = String(caught);
     expect(message).toMatch(/must not equal/);
-    expect(message).not.toContain(secret);
+    expect(message).not.toContain(SAME);
   });
 
   // Each credential, omitted in turn — derived, so a new one is covered on arrival.

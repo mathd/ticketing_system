@@ -25,22 +25,19 @@ var (
 	seatMapVenue = uuid.MustParse("00000000-0000-0000-0000-0000000000a1")
 )
 
-// seatMapSmokeStore migrates a fresh schema and returns the store plus the goose
+// seatMapSmokeStore opens a fully migrated fixture and returns the store plus the goose
 // provider (the migration rollback-guard test needs DownTo).
 func seatMapSmokeStore(t *testing.T) (context.Context, *sql.DB, *Postgres, *goose.Provider) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	db := pgtest.Open(t, pgtest.Schema(t, "CATALOG_MIGRATION_TEST_DATABASE_URL"))
+	db := pgtest.FromTemplate(t, ctx, "CATALOG_MIGRATION_TEST_DATABASE_URL", Migrate)
 	migrations, err := fs.Sub(migrationsFS, "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
 	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = provider.Up(ctx); err != nil {
 		t.Fatal(err)
 	}
 	return ctx, db, &Postgres{db: db}, provider

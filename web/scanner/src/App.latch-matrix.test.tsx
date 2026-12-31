@@ -11,7 +11,10 @@ const runtime = vi.hoisted(() => ({ storage: null as StorageController | null })
 vi.mock('./occurrence-readiness', async load => ({ ...await load<typeof import('./occurrence-readiness')>(), get pageStorage() { return runtime.storage! } }))
 afterEach(() => { cleanup(); destroyAllPages(); localStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 const families = ['U01','denial-known','denial-unknown','O01','O02','local-refusal','U02','U03','X01','G01','S02','C01'] as const
-const producers = ['exception','pairing','unexpected-close','versionchange','deletion','repair','renewal'] as const
+// Only the committed ACT case injects a readNotices exception. For pending
+// writes the online event and Retry storage button both exercise repair.
+const producers = ['pairing','unexpected-close','versionchange','deletion','repair','renewal'] as const
+const committedProducers = ['exception', ...producers] as const
 const modes = ['held','throw','abort'] as const
 const matrix = (['entry', 'exit'] as const).flatMap(direction => families.filter(family => direction === 'entry' || family !== 'local-refusal').flatMap(family => producers.flatMap(producer => modes.map(mode => ({ direction,family,producer,mode })))))
 // The ST case manifest lists the protocol exclusions. These AP cells execute the
@@ -105,7 +108,7 @@ it.each(matrix)('AP I3-10 $direction $family / $producer / $mode retains its fir
   }finally{armed=false;hold?.release();finishReply?.(new Response('{}',{status:500}));instrument.restore()}
 })
 
-it.each((['entry','exit'] as const).flatMap(direction=>producers.map(producer=>({direction,producer}))))('AP I3-10 committed $direction ACT / $producer performs no new target write',async ({direction,producer})=>{
+it.each((['entry','exit'] as const).flatMap(direction=>committedProducers.map(producer=>({direction,producer}))))('AP I3-10 committed $direction ACT / $producer performs no new target write',async ({direction,producer})=>{
   const dbName=`app-act-${crypto.randomUUID()}`
   const page=createTestPage({dbName,now:()=>1000,renewalMs:producer==='renewal'?5:3600000});runtime.storage=page.storage;await page.ready()
   localStorage.setItem('scanner.device-token','token-a')

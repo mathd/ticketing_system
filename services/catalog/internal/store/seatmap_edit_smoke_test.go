@@ -328,7 +328,7 @@ func TestEditSeatMapDoesNotRacePin(t *testing.T) {
 	defer cancel()
 
 	for i := 0; i < 30; i++ {
-		db := pgtest.Migrated(t, ctx, "CATALOG_MIGRATION_TEST_DATABASE_URL", Migrate)
+		db := pgtest.FromTemplate(t, ctx, "CATALOG_MIGRATION_TEST_DATABASE_URL", Migrate)
 		st := &Postgres{db: db}
 
 		// Seed a published map with a single seat Orchestra/A/1.

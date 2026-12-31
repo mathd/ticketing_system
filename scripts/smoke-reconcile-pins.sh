@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sourced by scripts/smoke.sh, never executed. Post-suite section 3 of 3, part e2e:
 # seat-pin reconciliation (ADR-031). It needs the published seat map the e2e tests write.
-# Needs: compose (from smoke.sh; it reads PROJECT and COMPOSE_FILES), and ROOT, which
+# Needs: postgres_id, compose (from smoke.sh; it reads PROJECT and COMPOSE_FILES), and ROOT, which
 # smoke.sh uses to find this file. smoke.sh sets the shell options and the EXIT trap.
 
 # ADR-031 / TKT-112: reclaim leaked seat pins end-to-end, through the real binary.
@@ -18,8 +18,8 @@
 #
 # -tAqc, not -tAc: without -q, psql prints the "INSERT 0 1" status tag after the RETURNING
 # value, and capturing both yields a uuid with the tag glued onto it.
-psql_inventory() { compose exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d inventory -tAqc "$1"; }
-psql_catalog() { compose exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d catalog -tAqc "$1"; }
+psql_inventory() { docker exec "$postgres_id" psql -v ON_ERROR_STOP=1 -U postgres -d inventory -tAqc "$1"; }
+psql_catalog() { docker exec "$postgres_id" psql -v ON_ERROR_STOP=1 -U postgres -d catalog -tAqc "$1"; }
 
 # Borrow a published seat map the Go suite already created, and one real identity from it. One
 # seat is enough for every case: the pins differ by pinned_by, which is the whole point.

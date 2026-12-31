@@ -51,7 +51,7 @@ func tkt317Store(t *testing.T) (context.Context, *store.Postgres, *sql.DB) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	t.Cleanup(cancel)
-	db := pgtest.Migrated(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
+	db := pgtest.FromTemplate(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
 	return ctx, store.New(db, time.Minute), db
 }
 

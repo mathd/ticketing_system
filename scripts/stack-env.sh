@@ -34,6 +34,12 @@ stack_identity() {
   slot_hash=$(printf '%s/%s' "$root" "$stack" | cksum | cut -d' ' -f1)
   project_hash=$(printf '%s/%s' "$root" "$stack" | shasum -a 256 | cut -c1-16)
   SLOT=$((slot_hash % 40))
+  # The gate starts all three projects together. Reserve separate ranges
+  # even when two stack names hash to the same slot.
+  case "$stack" in
+    smoke-slow) SLOT=$((SLOT + 40)) ;;
+    smoke-services) SLOT=$((SLOT + 10000)) ;;
+  esac
   PROJECT="${override:-ticketing-${stack}-${project_hash}}"
 }
 
@@ -50,6 +56,19 @@ fi
 STACK="${1:?stack-env.sh needs a stack name}"
 : "${ROOT:?stack-env.sh needs ROOT}"
 stack_identity "$ROOT" "$STACK" "${SMOKE_COMPOSE_PROJECT:-}"
+# The full gate just built native binaries. Standalone runs, browser and
+# CI smoke parts have no such prerequisite and must build from source.
+native_dir=${2:-}
+service_cli() {
+  local service=$1
+  shift
+  if [ -n "$native_dir" ]; then
+    "$native_dir/$service" "$@"
+  else
+    (cd "$ROOT/services/$service" && go run "./cmd/$service" "$@")
+  fi
+}
+
 export GATEWAY_PORT=$((18080 + SLOT)) POSTGRES_PORT=$((15432 + SLOT)) NATS_PORT=$((14222 + SLOT)) \
        GRAFANA_PORT=$((13000 + SLOT)) PROM_PORT=$((19090 + SLOT)) OTLP_PORT=$((14318 + SLOT)) \
        CATALOG_PORT=$((15080 + SLOT)) INVENTORY_PORT=$((16080 + SLOT)) COMMERCE_PORT=$((17080 + SLOT)) PAYMENTS_PORT=$((17580 + SLOT)) \
@@ -95,7 +114,7 @@ export CATALOG_STAFF_WRITE_TOKEN="$SMOKE_CATALOG_STAFF_WRITE_TOKEN"
 # so smoke can mint an assertion for an organizer it has no staff account in (the
 # cross-tenant cases). COMMERCE_ORGANIZER_ASSERTION_PUBLIC_KEYS carries only the
 # public half, for commerce.
-read -r SMOKE_CATALOG_ORGANIZER_ASSERTION_SEED SMOKE_CATALOG_ORGANIZER_ASSERTION_PUB < <(cd "$ROOT/services/access" && go run ./cmd/access keygen)
+read -r SMOKE_CATALOG_ORGANIZER_ASSERTION_SEED SMOKE_CATALOG_ORGANIZER_ASSERTION_PUB < <(service_cli access keygen)
 export SMOKE_CATALOG_ORGANIZER_ASSERTION_SEED
 export CATALOG_ORGANIZER_ASSERTION_KID="catalog-org/local-v1"
 export SMOKE_CATALOG_ORGANIZER_ASSERTION_KID="$CATALOG_ORGANIZER_ASSERTION_KID"
@@ -184,7 +203,7 @@ export ACCESS_FEED_CURSOR_KEY="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
 # the stack issues under. It is a per-run throwaway; the point of removing the
 # default was that the OLD one was permanent and public.
 export JOURNAL_SIGNING_KEY="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
-read -r SMOKE_ACCESS_QR_SEED SMOKE_ACCESS_QR_PUB < <(cd "$ROOT/services/access" && go run ./cmd/access keygen)
+read -r SMOKE_ACCESS_QR_SEED SMOKE_ACCESS_QR_PUB < <(service_cli access keygen)
 export SMOKE_ACCESS_QR_SEED
 export ACCESS_QR_KID="access-qr/local-v1"
 export ACCESS_QR_PRIVATE_KEY="$SMOKE_ACCESS_QR_SEED"
@@ -192,7 +211,7 @@ export ACCESS_QR_PUBLIC_KEYS="$ACCESS_QR_KID=$SMOKE_ACCESS_QR_PUB"
 # An INDEPENDENT pair, not a copy: ADR-021 §D4 separates credential signing from
 # history signing, and a run where one key served both would pass while proving
 # nothing about the separation the namespaces exist to enforce.
-read -r SMOKE_ACCESS_LIFECYCLE_SEED SMOKE_ACCESS_LIFECYCLE_PUB < <(cd "$ROOT/services/access" && go run ./cmd/access keygen)
+read -r SMOKE_ACCESS_LIFECYCLE_SEED SMOKE_ACCESS_LIFECYCLE_PUB < <(service_cli access keygen)
 export ACCESS_LIFECYCLE_KID="access-lifecycle/local-v1"
 export ACCESS_LIFECYCLE_PRIVATE_KEY="$SMOKE_ACCESS_LIFECYCLE_SEED"
 export ACCESS_LIFECYCLE_PUBLIC_KEYS="$ACCESS_LIFECYCLE_KID=$SMOKE_ACCESS_LIFECYCLE_PUB"

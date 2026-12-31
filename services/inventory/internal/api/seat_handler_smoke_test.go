@@ -48,7 +48,7 @@ func seatAPIStore(t *testing.T) (*store.Postgres, uuid.UUID, uuid.UUID) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	db := pgtest.Migrated(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
+	db := pgtest.FromTemplate(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
 	st := store.New(db, 10*time.Minute)
 	org, slot, seatMap := uuid.New(), uuid.New(), uuid.New()
 	if err := st.ProvisionSeated(ctx, uuid.New(), slot, org, seatMap, 100, false, nil); err != nil {

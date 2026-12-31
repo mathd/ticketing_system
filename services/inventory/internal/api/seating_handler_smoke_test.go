@@ -37,7 +37,7 @@ func seatingAPIStore(t *testing.T) (*store.Postgres, *sql.DB, uuid.UUID) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	db := pgtest.Migrated(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
+	db := pgtest.FromTemplate(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
 	return store.New(db, 10*time.Minute), db, uuid.New()
 }
 

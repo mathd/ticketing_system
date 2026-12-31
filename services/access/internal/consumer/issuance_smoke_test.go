@@ -32,7 +32,7 @@ func issuanceDB(t *testing.T) (*sql.DB, context.Context) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(cancel)
-	db := pgtest.Migrated(t, ctx, "ACCESS_MIGRATION_TEST_DATABASE_URL", store.Migrate)
+	db := pgtest.FromTemplate(t, ctx, "ACCESS_MIGRATION_TEST_DATABASE_URL", store.Migrate)
 	return db, ctx
 }
 

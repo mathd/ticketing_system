@@ -20,7 +20,7 @@ func storeForTest(t *testing.T, ttl time.Duration) (context.Context, *Postgres, 
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	db := pgtest.Migrated(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", Migrate)
+	db := pgtest.FromTemplate(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", Migrate)
 	return ctx, New(db, ttl), db
 }
 

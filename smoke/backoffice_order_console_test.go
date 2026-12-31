@@ -25,8 +25,8 @@ import (
 func consoleFixture(t *testing.T, suffix string) (orderID, guestRef string, ticketIDs, qrSecrets []string) {
 	t.Helper()
 	_, ticketType := setupCheckoutOffer(t, suffix)
-	reservation := reserveCheckout(t, ticketType, "reserve-console-"+suffix)
-	code, body := postWithKey(t, gatewayURL+"/api/commerce/orders", "order-console-"+suffix, map[string]any{
+	reservation := reserveCheckout(t, ticketType, "reserve-console-"+ticketType)
+	code, body := postWithKey(t, gatewayURL+"/api/commerce/orders", "order-console-"+ticketType, map[string]any{
 		"reservation_id": reservation["reservation_id"],
 		"name":           "Console Buyer",
 		"email":          "console@example.test",

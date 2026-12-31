@@ -3,13 +3,11 @@
 Run `make check`. The wrapper locks the tree and writes `.gate.verdict`; never edit tracked
 files while it runs or call `make check-all` directly. CI runs the same stages as parallel parts,
 plus the gate self-test (see [Parallel parts in CI](#parallel-parts-in-ci)).
-[Makefile](../Makefile) is the executable stage order. At this revision it is:
-
-```text
-deps -> check-generate -> check-workflows -> check-scan-allowlist
--> check-adr-numbers -> check-markdown-links -> check-hooks -> check-go-toolchain -> check-required-env
--> lint -> check-astro-image-premise -> test -> build -> smoke
-```
+The [Makefile](../Makefile) orders installation and generation before the
+parallel builds and the workflow, documentation and Go toolchain checks.
+Start the three smoke projects together with the remaining static checks and
+tests as soon as the first group finishes.
+The gate joins all jobs before it checks the tree and reports a verdict.
 
 `check-generate` compares the nine [generated contract outputs](contracts.md) with HEAD.
 Commit authorized regeneration before the gate. The scan allowlist and Astro image-premise
@@ -23,14 +21,50 @@ Markdown checks confirm file targets, not heading fragments or external URLs.
 |---|---|---|
 | deps | — | `pnpm install --frozen-lockfile` |
 | lint | golangci-lint (pinned, `--build-tags smoke`), with the import rule between components ([ADR-093](adr/ADR-093-one-go-module.md)) | `oxlint --deny-warnings` |
-| test | `go test ./...` | `vitest run` (jsdom + testing-library) |
+| test-go-static, test-ts | Go packages assigned to the static stage | `vitest run` (jsdom + testing-library) |
 | build | `go build` + `go vet` | Scanner: `tsc -b && vite build`; Storefront and Back Office: `astro sync && tsc --noEmit && astro build` |
-| smoke | `smoke/` suite via `scripts/smoke.sh` | — |
+| smoke | Mixed and smoke-only packages via `scripts/smoke.sh` | — |
+
+## Go test selection
+
+Run each Go package once per gate when the smoke build includes all of its ordinary tests.
+Use the test files that Go selects with and without the `smoke` tag. Include external test
+packages. A package with extra smoke tests runs in full with its service database. Packages
+with only ordinary tests run in the static stage. The end-to-end stage owns the whole
+`smoke/...` tree, including its load generator tests. Keep both runs if the two builds
+need different test files. Fail on a smoke suite with no assigned stage.
+
+Keep `make test` and `make test-go` useful without Docker. Both run all ordinary Go tests.
+The gate must still run uncached, discover new packages and tests, and enforce the operation
+coverage checks. Keep distinct guard inputs and all required scanner matrix cases.
+Measure repeated executions by package and full test name, including subtests. Count wall
+time separately. See [ADR-094](adr/ADR-094-go-test-selection.md).
+
+## Gate timing and isolation
+
+Record elapsed seconds for the whole gate in `.gate.log`, including teardown. Record
+the smoke start and the time each service and the end-to-end suite take. Compare
+wall time on the same host, since parallel package times overlap.
+
+Use separate projects for service tests, regular end-to-end tests and the slow
+end-to-end group. Bind ports to loopback. Keep every load, alert and replay window
+intact. A failed worker must fail the gate. See [ADR-095](adr/ADR-095-parallel-local-gate.md).
+
+On the disposable Inventory and Access/Catalog servers, migrate a template per
+service. Clone it only for fixtures that need the complete schema. Check that
+two copies cannot see each other's writes and that cleanup removes each copy.
+Reopen secondary connections on the same copy. Run partial migrations, upgrades
+and fault injection on their original fixtures.
+
+Poll asynchronous reads with a short initial delay and back off to two seconds.
+Take one log snapshot per service for related exchange route counts. Refresh
+the snapshots on every poll throughout the full replay observation window.
+Keep the original deadlines and the retry interval for writes. Give each new console
+order its own reservation and order keys so repeated runs can use the same stack.
 
 ## Scanner test budgets (TKT-606)
 
-`make check` runs its stages in order, so Go tests finish before TS tests start. The contention
-is inside `test-ts`: `pnpm -r test` starts `web/backoffice`, `web/scanner`, and `web/storefront`
+Static Go tests can overlap TS tests. Inside `test-ts`, `pnpm -r test` starts `web/backoffice`, `web/scanner`, and `web/storefront`
 together. In `vitest run`, each suite starts `cores - 1` workers (15 per suite, about 45 Vitest
 workers on a 16-core host). Other host load adds to that pressure. Under CPU starvation, the
 scanner tests failed in different places on each run, and each failure was a fixed real-time
@@ -138,20 +172,16 @@ in Docker, so `make check` already covers them on the same commit.
 | `e2e` | the `smoke/` module with `-skip` of `SMOKE_SLOW_TESTS`, then the post-suite integrity checks |
 | `e2e-slow` | the `smoke/` module with `-run` of `SMOKE_SLOW_TESTS` |
 
-The local `make check` runs all four on one stack, and the `smoke/` module once with no filter. CI
-runs `gate-static` (`make check-all` with no smoke part) and one job per part, each on its own
-stack, and the `check` job fails unless all five succeeded. `-run R` and `-skip R` with one `R`
-select complementary sets of tests. The `e2e-slow` part fails unless each name in
-`SMOKE_SLOW_TESTS` reports `--- PASS`, so a renamed slow test cannot make it pass empty.
-
-Two differences from the local run, both deliberate:
-
-- The coverage gate in `TestMain` runs only when `-run` is unset. In CI it runs in the `e2e` part,
-  over the operations that part drives. An operation that only a slow test drives fails it.
-- The post-suite integrity checks run in the `e2e` part, over the data of its stack only. The slow
-  tests use GA venues and write no seat map, so `reconcile-pins` cannot run over their stack alone.
-  Their journal and lifecycle data is not verified in CI. The local and hermetic runs share one
-  stack, so there the checks still read the data of the whole suite.
+Both the local gate and CI run all four parts. CI has a job for each part and
+a static job. Its `check` job requires all five to succeed. Locally the two service
+parts share an isolated project. The end-to-end groups use separate projects.
+The complementary `-run` and `-skip` filters use the same anchored pattern.
+The slow group requires an explicit pass for every named test. The regular
+group enforces the operation coverage gate in `TestMain`. Both groups check
+their live journals and lifecycle trails. Only the regular group runs the
+corruption cases and reconciles seat pins. Run these checks concurrently on
+their separate databases. Hermetic smoke runs both groups
+without a filter on one stack.
 
 To run one part locally: `SMOKE_PARTS=e2e-slow make smoke`. Its result is not a gate verdict.
 

@@ -27,7 +27,7 @@ func bestAvailableAPIStore(t *testing.T, seats int) (*store.Postgres, uuid.UUID,
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	db := pgtest.Migrated(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
+	db := pgtest.FromTemplate(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
 	st := store.New(db, 10*time.Minute)
 	org, slot, seatMap := uuid.New(), uuid.New(), uuid.New()
 	seat := func(i int) string { return "A/1/" + strconv.Itoa(i) }

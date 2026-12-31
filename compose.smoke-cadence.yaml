@@ -1,10 +1,32 @@
 # Test-only worker cadence shared by the host-built and hermetic smoke stacks.
 # Keep this separate from compose.smoke.yaml: that file only swaps build inputs
 # and is deliberately absent from the hermetic path.
+# Only the service test profiles need these servers. Each tmpfs replaces
+# pgdata at its mount target. Keep the base initialization and health check.
+x-test-db: &test-db
+  extends:
+    file: compose.yaml
+    service: postgres
+  restart: "no"
+  ports: ["127.0.0.1::5432"]
+  volumes:
+    - type: tmpfs
+      target: /var/lib/postgresql
+      tmpfs:
+        size: 1536m
+  command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]
+
 services:
+  inventory-test-db:
+    <<: *test-db
+    profiles: ["services-inventory"]
+  access-catalog-test-db:
+    <<: *test-db
+    profiles: ["services-rest"]
   commerce:
     environment:
       # Drive recovery and reversal quickly enough for smoke tests to observe
       # eventual completion without inheriting production-scale waits.
       RECOVERY_INTERVAL: 2s
       REFUND_REVERSAL_INTERVAL: 2s
+      CANCELLATION_REFUND_INTERVAL: 2s

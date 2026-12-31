@@ -29,7 +29,7 @@ func TestArchiveDoesNotRacePublish(t *testing.T) {
 
 	// Run the race many times so the interleaving is exercised, not assumed.
 	for i := 0; i < 30; i++ {
-		db := pgtest.Migrated(t, ctx, "CATALOG_MIGRATION_TEST_DATABASE_URL", Migrate)
+		db := pgtest.FromTemplate(t, ctx, "CATALOG_MIGRATION_TEST_DATABASE_URL", Migrate)
 
 		// Seed a DRAFT performance with a ticket type (so publish can succeed).
 		orgID, venueID, eventID, perfID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
@@ -101,7 +101,7 @@ func TestArchiveDoesNotRacePublish(t *testing.T) {
 func TestSeriesArchiveDoesNotDeadlockDirectArchive(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	db := pgtest.Migrated(t, ctx, "CATALOG_MIGRATION_TEST_DATABASE_URL", Migrate)
+	db := pgtest.FromTemplate(t, ctx, "CATALOG_MIGRATION_TEST_DATABASE_URL", Migrate)
 	st := NewPostgres(db)
 
 	for i := 0; i < 20; i++ {

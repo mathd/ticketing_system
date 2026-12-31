@@ -26,6 +26,7 @@
 # human shell does not. So the digest is the backstop and the hooks are an early
 # refusal — neither is a proof that nothing touched the tree.
 set -euo pipefail
+SECONDS=0
 
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
@@ -99,8 +100,8 @@ BEFORE="$(tree_digest)"
 rm -f "$VERDICT"
 # `tee` so a human and CI see the run as it goes; `pipefail` so the status is
 # make's and not tee's — an unguarded pipe here is exactly TKT-94. `-j1` because
-# the stages are ordered: generation writes the API files that lint and test
-# read, so a parallel run reads them mid-write.
+# generation writes the API files that lint and test read. The inner Make
+# starts parallel work only after generation and the drift check finish.
 set +e
 set -o pipefail
 GATE_TOKEN="$TOKEN" make -j1 "$TARGET" 2>&1 | tee "$LOG"
@@ -109,6 +110,7 @@ set +o pipefail
 set -e
 
 AFTER="$(tree_digest)"
+echo "gate: elapsed ${SECONDS}s" | tee -a "$LOG"
 
 verdict() { echo "$1 exit=$code head=$HEAD_SHA tree=$BEFORE log=$LOG${PART:+ part=$PART}" > "$VERDICT"; cat "$VERDICT"; }
 

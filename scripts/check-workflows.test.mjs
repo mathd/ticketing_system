@@ -227,10 +227,14 @@ describe('Makefile', () => {
   for (const line of ['.IGNORE:', '.IGNORE: check-scan-allowlist', '.ONESHELL:', 'MAKEFLAGS += -i', 'export MAKEFLAGS', 'override MAKEFLAGS := -i', 'GNUMAKEFLAGS = -i']) {
     refused(line, { ...REAL, [MAKEFILE]: `${line}\n${REAL[MAKEFILE]}` }, flags);
   }
+  refused('parallel checks disconnected', change(MAKEFILE, ' check-parallel\n', ' unused\n'), /check-all must run check-parallel/);
+  const stages = /^check-parallel:.*$/m.exec(REAL[MAKEFILE])[0];
+  for (const group of ['gate-services', 'gate-e2e', 'gate-e2e-slow']) {
+    refused(`missing ${group}`, change(MAKEFILE, stages, stages.replace(` ${group} `, ' ')), new RegExp(`check-parallel must list ${group}`));
+  }
   for (const target of ['check-scan-allowlist', 'check-astro-image-premise']) {
     const name = target.replace('check-', '');
-    const stages = /^check-all:.*$/m.exec(REAL[MAKEFILE])[0];
-    refused(`check-all without ${target}`, change(MAKEFILE, stages, stages.replace(` ${target}`, '')), new RegExp(`check-all must list ${target}`));
+    refused(`check-parallel without ${target}`, change(MAKEFILE, stages, stages.replace(` ${target}`, '')), new RegExp(`check-parallel must list ${target}`));
     const recipe = new RegExp(`${target} must be defined once`);
     refused(`a second ${target}`, { ...REAL, [MAKEFILE]: `${REAL[MAKEFILE]}\n${target}:\n\t@true\n` }, recipe);
     for (const line of REAL[MAKEFILE].split('\n').filter((text) => text.startsWith('\t@node') && text.includes(`${name}.`))) {

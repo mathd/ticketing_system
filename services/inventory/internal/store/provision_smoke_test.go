@@ -16,7 +16,7 @@ import (
 func TestGroupedDaysConvergeOnOneInventoryPool(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	db := pgtest.Migrated(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", Migrate)
+	db := pgtest.FromTemplate(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", Migrate)
 	st := New(db, 10*time.Minute)
 	organizerID, festivalID := uuid.New(), uuid.New()
 	for range 2 {

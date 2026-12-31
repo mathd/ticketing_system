@@ -95,8 +95,14 @@ func containerNATSURL(user string) string {
 	return fmt.Sprintf("nats://%s:%s@nats:4222", user, natsPassword(user))
 }
 
-// retry polls fn until it returns nil or the deadline passes.
+// retry polls asynchronous reads. Most events arrive within a fraction of
+// a second. Back off for slow workers and telemetry exports.
 func retry(t *testing.T, d time.Duration, fn func() error) {
+	t.Helper()
+	retryWithDelay(t, d, 100*time.Millisecond, fn)
+}
+
+func retryWithDelay(t *testing.T, d, delay time.Duration, fn func() error) {
 	t.Helper()
 	deadline := time.Now().Add(d)
 	var err error
@@ -104,7 +110,8 @@ func retry(t *testing.T, d time.Duration, fn func() error) {
 		if err = fn(); err == nil {
 			return
 		}
-		time.Sleep(2 * time.Second)
+		time.Sleep(min(delay, time.Until(deadline)))
+		delay = min(2*delay, 2*time.Second)
 	}
 	t.Fatalf("condition not met within %s: %v", d, err)
 }

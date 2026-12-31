@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +14,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+
+	"ticketing/shared/pgtest"
 )
 
 // The tests in this file cover the lapsed-hold guard of reconcileCapacity (ADR-010 TKT-674
@@ -52,11 +53,7 @@ func (*lagTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndDat
 // has a lagTracer. The test closes the second *sql.DB in cleanup.
 func laggingStore(t *testing.T, ctx context.Context, db *sql.DB, ttl time.Duration) (*Postgres, *lagTracer) {
 	t.Helper()
-	var schema string
-	if err := db.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
-		t.Fatalf("fixture: read the schema: %v", err)
-	}
-	cfg, err := pgx.ParseConfig(os.Getenv("INVENTORY_MIGRATION_TEST_DATABASE_URL") + "?search_path=" + schema)
+	cfg, err := pgx.ParseConfig(pgtest.ReconnectURL(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", db))
 	if err != nil {
 		t.Fatalf("fixture: parse the second connection config: %v", err)
 	}

@@ -23,7 +23,7 @@ func soldOutAPIStore(t *testing.T, capacity int32) (*store.Postgres, uuid.UUID, 
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	db := pgtest.Migrated(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
+	db := pgtest.FromTemplate(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
 	st := store.New(db, 10*time.Minute)
 	org, slot := uuid.New(), uuid.New()
 	if err := st.Provision(ctx, uuid.New(), slot, org, capacity); err != nil {

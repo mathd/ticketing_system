@@ -33,7 +33,7 @@ import (
 // on the wire, and the per-occurrence reconcile results.
 func newSmokeServer(t *testing.T, ctx context.Context) (*Server, *store.Postgres, *ticket.Signer) {
 	t.Helper()
-	db := pgtest.Migrated(t, ctx, "ACCESS_MIGRATION_TEST_DATABASE_URL", store.Migrate)
+	db := pgtest.FromTemplate(t, ctx, "ACCESS_MIGRATION_TEST_DATABASE_URL", store.Migrate)
 
 	pub, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {

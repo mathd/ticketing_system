@@ -20,7 +20,7 @@ func festivalSmokeStore(t *testing.T) (context.Context, *sql.DB, *Postgres) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	db := pgtest.Migrated(t, ctx, "CATALOG_MIGRATION_TEST_DATABASE_URL", Migrate)
+	db := pgtest.FromTemplate(t, ctx, "CATALOG_MIGRATION_TEST_DATABASE_URL", Migrate)
 	return ctx, db, NewPostgres(db)
 }
 

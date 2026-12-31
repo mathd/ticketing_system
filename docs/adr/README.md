@@ -19,7 +19,7 @@ delivery note, then verify current behavior in code. Numbers identify decisions,
 | Staff, customer, partner, or credential boundary | ADR-042, 043, 049–053, 056–059, 068, 088, 090 |
 | Ticket issuance, lifecycle, scanner | ADR-003, 012, 021, 025, 066, 074, 083, 085 |
 | Read cache or image cache | ADR-004, 044, 045, 079 |
-| Dependency/gate/security maintenance | ADR-028, 030, 035, 081, 086 |
+| Dependency/gate/security maintenance | ADR-028, 030, 035, 081, 086, 094, 095 |
 | Future waitlist, rotating credentials, mail transport | ADR-075/076 are proposed; ADR-078 is accepted requirements, adapter unimplemented |
 
 ## Status register
@@ -122,6 +122,8 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-091 | [One shared package starts and stops the Go services](ADR-091-shared-service-start-and-stop.md) | Accepted |
 | ADR-092 | [One shared package gives a test its own PostgreSQL schema](ADR-092-shared-test-schemas.md) | Accepted |
 | ADR-093 | [The Go code is one module](ADR-093-one-go-module.md) | Accepted; supersedes ADR-035 |
+| ADR-094 | [Go test selection for the gate](ADR-094-go-test-selection.md) | Accepted |
+| ADR-095 | [Run independent gate checks on isolated stacks](ADR-095-parallel-local-gate.md) | Accepted |
 
 Use [the ADR template](<[template].md>) for a new decision. Record current implementation and
 future requirements separately. Historical context inside an ADR is not an operator procedure.

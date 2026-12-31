@@ -6,13 +6,13 @@
 # SMOKE_HERMETIC=1: in-Docker builds plus the shared smoke cadence, used by
 # the hermetic-smoke workflow and available locally.
 set -euo pipefail
+SECONDS=0
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 # ---- Parts (ADR-086) ----
-# The stage has four parts. SMOKE_PARTS selects them; the default `all` runs every
-# part on ONE stack, which is what the local `make check` does. CI runs each part in
-# its own job, on its own stack, so the parts run at the same time (check.yaml).
+# make check assigns the four parts to three projects (ADR-095). CI selects
+# one part per job. Standalone make smoke can still run all parts together.
 #   services-inventory  inventory's DB-backed service tests
 #   services-rest       the DB-backed service tests of commerce, access, catalog and
 #                       payments, and the payments_store_smoke journal checks
@@ -51,14 +51,39 @@ for part in $SMOKE_PARTS; do
   esac
 done
 smoke_part() { case " $SMOKE_PARTS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
-echo "smoke: parts: $SMOKE_PARTS"
+# Only the local gate supplies a group argument. Keep the part list above
+# authoritative and reject any new part until it has a local assignment.
+stack=smoke
+native_dir=
+if [ "$#" -gt 0 ]; then
+  native_dir="$ROOT/bin/native"
+  selected=()
+  for part in $SMOKE_PARTS; do
+    case "$part" in
+      services-inventory|services-rest) group=services ;;
+      e2e|e2e-slow) group=$part ;;
+      *) echo "smoke: no local group for $part" >&2; exit 2 ;;
+    esac
+    if [ "$group" = "$1" ]; then selected+=("$part"); fi
+  done
+  SMOKE_PARTS="${selected[*]}"
+  [ -n "$SMOKE_PARTS" ] || { echo "smoke: empty group $1" >&2; exit 2; }
+  case "$1" in
+    services) stack=smoke-services ;;
+    e2e-slow) stack=smoke-slow ;;
+  esac
+  if [ -n "${SMOKE_COMPOSE_PROJECT:-}" ] && [ "$stack" != smoke ]; then
+    SMOKE_COMPOSE_PROJECT="$SMOKE_COMPOSE_PROJECT-$stack"
+  fi
+fi
+echo "$stack: started $(date -u +%FT%TZ), parts: $SMOKE_PARTS"
 
 # Project name, ports and runtime credentials, isolated per checkout.
 # Shared with scripts/browser.sh so the two stacks cannot pick the same ports —
 # the browser gate's first, per-ticket copy of these lines hardcoded 18099,
 # which is this stack's own gateway port at slot 19 (TKT-228). The reasoning
 # behind each half of the isolation lives in that file.
-. "$ROOT/scripts/stack-env.sh" smoke
+. "$ROOT/scripts/stack-env.sh" "$stack" "$native_dir"
 
 # The load-proof override (pg_stat_statements preload, TKT-82) applies to every
 # smoke stack — hermetic or fast path — so the gate's on-sale profile can always
@@ -71,27 +96,38 @@ if [ "${SMOKE_HERMETIC:-0}" != "1" ]; then
   for b in catalog inventory commerce payments access gateway; do
     [ -x "$ROOT/bin/gate/$b" ] || { echo "smoke: missing bin/gate/$b — run 'make smoke' (or 'make build-gate-linux')" >&2; exit 1; }
   done
-  [ -f "$ROOT/web/scanner/dist/index.html" ] || { echo "smoke: missing web/scanner/dist — run 'make build-ts'" >&2; exit 1; }
-  [ -f "$ROOT/web/storefront/dist/server/entry.mjs" ] || { echo "smoke: missing web/storefront/dist — run 'make build-ts'" >&2; exit 1; }
-  [ -f "$ROOT/web/backoffice/dist/server/entry.mjs" ] || { echo "smoke: missing web/backoffice/dist — run 'make build-ts'" >&2; exit 1; }
+  if smoke_part e2e || smoke_part e2e-slow; then
+    [ -f "$ROOT/web/scanner/dist/index.html" ] || { echo "smoke: missing web/scanner/dist — run 'make build-ts'" >&2; exit 1; }
+    [ -f "$ROOT/web/storefront/dist/server/entry.mjs" ] || { echo "smoke: missing web/storefront/dist — run 'make build-ts'" >&2; exit 1; }
+    [ -f "$ROOT/web/backoffice/dist/server/entry.mjs" ] || { echo "smoke: missing web/backoffice/dist — run 'make build-ts'" >&2; exit 1; }
+  fi
   COMPOSE_FILES+=(-f "$ROOT/compose.smoke.yaml")
 fi
 
+for profile in services-inventory services-rest; do
+  if smoke_part "$profile"; then COMPOSE_FILES+=(--profile "$profile"); fi
+done
 compose() { docker compose -p "$PROJECT" "${COMPOSE_FILES[@]}" "$@"; }
 # The recovery-held PostgreSQL for the Access suite (TKT-557). It is owned by
 # this run's exact label and captured id; see the helper for the rules.
 . "$ROOT/scripts/smoke-recovery.sh"
-# The captured recovery container goes first (its logs are kept on a failure),
-# then any container a hard-killed earlier run of THIS checkout left with the
-# exact label, then the stack. EXIT also runs on INT and TERM (the traps below
-# exit), so every path removes the container and its anonymous volume.
+# Join every worker even when one fails. On a foreground failure, EXIT
+# still waits for them before removing their databases.
+workers=()
+wait_for_workers() {
+  local pid status=0
+  for pid in "${workers[@]}"; do
+    wait "$pid" || status=$?
+  done
+  workers=()
+  return "$status"
+}
 cleanup() {
-  local status=$?
-  recovery_remove_owned "$status"
+  wait_for_workers || true
   recovery_preclean || true
   compose down -v --remove-orphans >/dev/null 2>&1 || true
 }
-trap cleanup EXIT
+trap 'cleanup; echo "$stack: elapsed ${SECONDS}s including teardown"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -107,16 +143,97 @@ trap 'exit 143' TERM
 # name, so a sibling's running stack is untouched (TKT-70).
 cleanup
 
-if ! compose up -d --build --wait; then
+# The service suites call only the real Payments service. Compose starts
+# its PostgreSQL and migration job through depends_on.
+targets=()
+if ! smoke_part e2e && ! smoke_part e2e-slow; then
+  if smoke_part services-rest; then targets+=(payments access-catalog-test-db); fi
+  if smoke_part services-inventory; then targets+=(inventory-test-db); fi
+fi
+if ! compose up -d --build --wait "${targets[@]}"; then
   echo "--- compose up failed; recent logs: ---"
   compose logs --tail 50
   exit 1
 fi
 
-# ---- Part services-rest (commerce, access, catalog; payments is further down) ----
-# The part blocks are not indented, so that their history stays readable.
+echo "$stack: stack ready after ${SECONDS}s"
+
+# Docker supplies an unused loopback port for each accepting test server.
+test_db_url() {
+  local address
+  address=$(compose port "$1" 5432)
+  if [[ ! $address =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
+    echo "smoke: unexpected PostgreSQL address for $1: $address" >&2
+    return 1
+  fi
+  echo "postgres://postgres:${POSTGRES_PASSWORD}@$address/postgres"
+}
+
+# The init script created an empty database for each service. Only these
+# test servers use it as a template. Run the real command on the host so
+# this also works when the packaged Linux binaries cannot run here.
+prepare_template() {
+  local server=$1 service=$2 url=$3
+  compose exec -T "$server" psql -v ON_ERROR_STOP=1 -U postgres -d "$service" -c 'CREATE SCHEMA fixture'
+  DATABASE_URL="${url%/*}/$service?sslmode=disable&search_path=fixture" service_cli "$service" migrate
+  compose exec -T "$server" psql -v ON_ERROR_STOP=1 -U postgres -c "ALTER DATABASE $service ALLOW_CONNECTIONS false"
+}
+
+# ADR-094: discover all smoke packages in this service, including new ones
+# outside internal/store. Run each whole package with the service's own DSNs.
+service_tests() {
+  local selected start=$SECONDS
+  local -a packages
+  selected=$(node "$ROOT/scripts/go-test-packages.mjs" "$1")
+  read -r -a packages <<< "$selected"
+  go test -tags smoke -count=1 "${packages[@]}"
+  echo "smoke: $1 passed in $((SECONDS - start))s"
+}
+
+# Never run these on the application server in parallel. Tests count
+# cluster-wide lock waiters and the load proof uses pg_stat_statements.
+if smoke_part services-inventory; then
+  (
+    cd "$ROOT/services/inventory"
+    db_url=$(test_db_url inventory-test-db)
+    prepare_template inventory-test-db inventory "$db_url"
+    INVENTORY_MIGRATION_TEST_DATABASE_URL="$db_url" \
+    INVENTORY_MIGRATION_TEST_DATABASE_URL_TEMPLATE=inventory service_tests inventory
+  ) &
+  workers+=("$!")
+fi
+
+if smoke_part services-rest; then
+  (
+    db_url=$(test_db_url access-catalog-test-db)
+    cd "$ROOT/services/access"
+    # ACCESS_RECOVERY_TEST_DATABASE_URL (TKT-557, ADR-085 §8 ticket 0, D28): the
+    # availability ledger admits connect-time SQLSTATE 57P03 as a pre-decision 503,
+    # and ADR-085 requires a real database for that ledger. A failed start fails
+    # the run here; the tests refuse to skip or to fall back to a simulation. Only
+    # this suite gets the URL, and the container is removed as soon as it is done.
+    trap 'recovery_remove_owned "$?"' EXIT
+    prepare_template access-catalog-test-db access "$db_url"
+    recovery_start
+    ACCESS_MIGRATION_TEST_DATABASE_URL_TEMPLATE=access \
+    ACCESS_MIGRATION_TEST_DATABASE_URL="$db_url" \
+    ACCESS_RECOVERY_TEST_DATABASE_URL="$RECOVERY_DSN" \
+    service_tests access
+    recovery_remove_owned 0
+
+    cd "$ROOT/services/catalog"
+    prepare_template access-catalog-test-db catalog "$db_url"
+    CATALOG_MIGRATION_TEST_DATABASE_URL_TEMPLATE=catalog \
+    CATALOG_MIGRATION_TEST_DATABASE_URL="$db_url" \
+    service_tests catalog
+  ) &
+  workers+=("$!")
+fi
+
+# Commerce calls the real Payments service. Finish both before e2e.
 if smoke_part services-rest; then
 cd "$ROOT/services/commerce"
+postgres_id=$(compose ps -q postgres)
 # The commerce store tests claim and retire completion_outbox rows directly, and the
 # live commerce service runs an outbox drainer that polls the same table. Pointed at
 # the service's own database they would race it: the drainer can claim and retire a row
@@ -125,7 +242,7 @@ cd "$ROOT/services/commerce"
 # need no running service. Migrations run inside the tests (see storeSmokeDB).
 # Separate -c flags: psql wraps a multi-statement -c in a transaction, and DROP/CREATE
 # DATABASE cannot run inside one.
-docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
+docker exec "$postgres_id" psql -U postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE IF EXISTS commerce_store_smoke" \
   -c "CREATE DATABASE commerce_store_smoke OWNER commerce" >/dev/null
 # A SECOND database, for ./internal/mailer (TKT-226). The reason payments needed one for
@@ -135,7 +252,7 @@ docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
 # loser dies on "column ... already exists" mid-migration. Sharing would also let the
 # mailer's drainer — which claims the whole claimable set, not rows it seeded — retire
 # mail_outbox rows a store test just enqueued.
-docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
+docker exec "$postgres_id" psql -U postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE IF EXISTS commerce_mailer_smoke" \
   -c "CREATE DATABASE commerce_mailer_smoke OWNER commerce" >/dev/null
 # A THIRD database, for ./internal/bulkrefund (TKT-198). The block above fixed the mailer
@@ -145,7 +262,7 @@ docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
 # exists", which reads as flakiness rather than as one cause. The package-local sync.Once
 # in each helper serializes nothing: these are separate, concurrent test binaries.
 # TestCommerceSmokeDatabasesAreIsolated now fails if a fourth package starts sharing.
-docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
+docker exec "$postgres_id" psql -U postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE IF EXISTS commerce_bulkrefund_smoke" \
   -c "CREATE DATABASE commerce_bulkrefund_smoke OWNER commerce" >/dev/null
 # A FOURTH database, for ./internal/api (TKT-167). Commerce's first DB-backed test under
@@ -157,7 +274,7 @@ docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
 # `completion_outbox` rows for subject `order.exchanged` across the whole table — sharing
 # a database made that count 6 instead of 1, which reads as a product defect in the
 # outbox's deterministic id rather than as two suites in one schema.
-docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
+docker exec "$postgres_id" psql -U postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE IF EXISTS commerce_api_smoke" \
   -c "CREATE DATABASE commerce_api_smoke OWNER commerce" >/dev/null
 # A FIFTH, for ./internal/refundoutcome (TKT-525): the operator-outcome coordinator drives
@@ -165,23 +282,15 @@ docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
 # migrates its own database by the same rule as the four above. Its cross-service tests also
 # reach this stack's REAL payments service, through COMMERCE_REFUNDOUTCOME_PAYMENTS_URL and
 # _TOKEN below (TestCommerceSmokeReachesRealPayments fails when they are missing).
-docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
+docker exec "$postgres_id" psql -U postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE IF EXISTS commerce_refundoutcome_smoke" \
   -c "CREATE DATABASE commerce_refundoutcome_smoke OWNER commerce" >/dev/null
 # A SIXTH, for ./internal/exchangeabandon (TKT-498, D21): the settled-exchange abandonment
 # drives the store and its own stubbed Access, payments and inventory, and migrates its own
 # database by the same rule as the five above.
-docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
+docker exec "$postgres_id" psql -U postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE IF EXISTS commerce_exchangeabandon_smoke" \
   -c "CREATE DATABASE commerce_exchangeabandon_smoke OWNER commerce" >/dev/null
-# No -run filter: every smoke test in this package is part of the gate. An allowlist
-# means a newly added test silently never runs and the gate still passes green — which
-# is exactly what happened to this file's first six tests.
-# ./internal/... rather than ./internal/store, for the same reason inventory uses it
-# (TKT-80): a DB-backed test added under ./internal/api would otherwise silently never
-# run while the gate stayed green — the allowlist defect this file already records three
-# times. Nothing lives there for commerce yet; the widening closes the hole before it is
-# dug (TKT-156).
 COMMERCE_TEST_DATABASE_URL="postgres://commerce:${COMMERCE_DB_PASSWORD}@localhost:${POSTGRES_PORT}/commerce_store_smoke" \
 COMMERCE_BULKREFUND_TEST_DATABASE_URL="postgres://commerce:${COMMERCE_DB_PASSWORD}@localhost:${POSTGRES_PORT}/commerce_bulkrefund_smoke" \
 COMMERCE_MAILER_TEST_DATABASE_URL="postgres://commerce:${COMMERCE_DB_PASSWORD}@localhost:${POSTGRES_PORT}/commerce_mailer_smoke" \
@@ -191,81 +300,12 @@ COMMERCE_REFUNDOUTCOME_TEST_DATABASE_URL="postgres://commerce:${COMMERCE_DB_PASS
 COMMERCE_REFUNDOUTCOME_PAYMENTS_URL="http://localhost:${PAYMENTS_PORT}" \
 COMMERCE_REFUNDOUTCOME_PAYMENTS_TOKEN="$SMOKE_PAYMENTS_INTERNAL_TOKEN" \
 COMMERCE_EXCHANGEABANDON_TEST_DATABASE_URL="postgres://commerce:${COMMERCE_DB_PASSWORD}@localhost:${POSTGRES_PORT}/commerce_exchangeabandon_smoke" \
-go test -tags smoke -count=1 ./internal/...
+service_tests commerce
 
-cd "$ROOT/services/access"
-# No -run filter, for the same reason as commerce and catalog above: an allowlist
-# means a newly added test silently never runs while the gate still passes green.
-# This block carried one until TKT-67, and it was the last one left — lines 48
-# and 59 above had already recorded the defect twice.
-#
-# ./internal/... rather than ./internal/store (TKT-162). The narrower path was the
-# SAME defect wearing a different shape: an allowlist by package instead of by
-# test name. services/access/internal/api has carried smoke tests since TKT-105
-# and not one of them has ever run here — three were failing on main when this was
-# found, invisibly, because the gate never executed the package. TKT-162 added
-# more api-tier tests, which would have been dark on arrival.
-#
-# ACCESS_RECOVERY_TEST_DATABASE_URL (TKT-557, ADR-085 §8 ticket 0, D28): the
-# availability ledger admits connect-time SQLSTATE 57P03 as a pre-decision 503,
-# and ADR-085 requires a real database for that ledger. A failed start fails
-# the run here; the tests refuse to skip or to fall back to a simulation. Only
-# this suite gets the URL, and the container is removed as soon as it is done.
-recovery_start
-ACCESS_MIGRATION_TEST_DATABASE_URL="postgres://postgres:${POSTGRES_PASSWORD}@localhost:${POSTGRES_PORT}/postgres" \
-ACCESS_RECOVERY_TEST_DATABASE_URL="$RECOVERY_DSN" \
-go test -tags smoke -count=1 ./internal/...
-recovery_remove_owned 0
-
-cd "$ROOT/services/catalog"
-# No -run filter, for the same reason as commerce above: an allowlist means a newly
-# added test silently never runs while the gate still passes green. This block used to
-# carry one, and it had already stranded two tests that never ran once merged —
-# TestDirectArchiveRacingFestivalPublishCannotDesync and
-# TestGetPublishedFestivalOrdersDaysAcrossEventsChronologically (TKT-53's scoped-read test).
-#
-# ./internal/... rather than ./internal/store, closing the hole BEFORE it is dug.
-# Access carried the narrow path while its ./internal/api tests accumulated, and
-# three of them were failing on main for weeks because the gate never executed the
-# package (TKT-162). A package allowlist is the same defect as a test-name
-# allowlist, and it is invisible in exactly the same way: the gate stays green
-# because it never looked.
-#
-# What this costs today, stated because "it changes nothing" was the first and
-# wrong version of this comment: catalog has NO smoke-tagged tests outside
-# ./internal/store, so the widening adds no coverage now and re-runs
-# ./internal/api's and ./internal/events' ordinary tests inside the smoke stage —
-# about 12 seconds. That is the price of not having to remember this the day
-# someone adds services/catalog/internal/api/*_smoke_test.go, which is the day it
-# would otherwise silently not run.
-CATALOG_MIGRATION_TEST_DATABASE_URL="postgres://postgres:${POSTGRES_PASSWORD}@localhost:${POSTGRES_PORT}/postgres" \
-go test -tags smoke -count=1 ./internal/...
-fi # part services-rest (commerce, access, catalog)
-
-# ---- Part services-inventory ----
-if smoke_part services-inventory; then
-cd "$ROOT/services/inventory"
-# No -run filter, for the same reason as commerce, catalog and access above: an allowlist
-# means a newly added test silently never runs while the gate still passes green. This
-# block was the last one carrying one (TKT-77 removed it).
-# ./internal/... (not just ./internal/store): the seat-hold handler's DB-backed smoke
-# tests live in ./internal/api (TKT-80), and scoping to ./internal/store would silently
-# skip them — the exact allowlist defect the notes above warn about.
-# ./cmd/inventory: the check-claim-history-sequence (TKT-295) and reprocess-quarantine (TKT-326)
-# command smoke tests drive the production command registry against a real schema.
-INVENTORY_MIGRATION_TEST_DATABASE_URL="postgres://postgres:${POSTGRES_PASSWORD}@localhost:${POSTGRES_PORT}/postgres" \
-go test -tags smoke -count=1 ./internal/... ./cmd/inventory
-fi # part services-inventory
-
-# ---- Part services-rest (payments and the payments_store_smoke journal checks) ----
-if smoke_part services-rest; then
 cd "$ROOT/services/payments"
 # The journal fault-injection matrix (TKT-56 Slice 4). Its own database, for the same
 # reason commerce has one.
-# ./internal/... rather than ./internal/store: package-scoping strands a newly added
-# test exactly the way a -run filter does, which is the defect the four blocks above
-# each record.
-docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
+docker exec "$postgres_id" psql -U postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE IF EXISTS payments_store_smoke" \
   -c "CREATE DATABASE payments_store_smoke OWNER payments" >/dev/null
 # ./internal/api gets its OWN database (TKT-156). Two reasons, either sufficient:
@@ -274,13 +314,13 @@ docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
 # api-package append under any other key fails seven unrelated store tests. And
 # `go test ./internal/...` runs packages CONCURRENTLY, so an api-package append can
 # land mid-scan of a store test's whole-table verification.
-docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
+docker exec "$postgres_id" psql -U postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE IF EXISTS payments_api_smoke" \
   -c "CREATE DATABASE payments_api_smoke OWNER payments" >/dev/null
 # A THIRD database, migrated only part-way on purpose (TKT-217): the legacy-capture
 # backfill test stops at 0003, writes a capture under the pre-ledger schema, then
 # applies 0004. It cannot share a database with suites that expect a fully migrated one.
-docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
+docker exec "$postgres_id" psql -U postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE IF EXISTS payments_legacy_smoke" \
   -c "CREATE DATABASE payments_legacy_smoke OWNER payments" \
   -c "DROP DATABASE IF EXISTS payments_legacy_malformed_smoke" \
@@ -291,7 +331,7 @@ docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
 # database with suites that expect a fully migrated one. They are provisioned here, as
 # superuser, rather than created by the tests: the `payments` role has no CREATEDB, which
 # is how the first attempt failed in CI while passing every local check.
-docker exec "$(compose ps -q postgres)" psql -U postgres -v ON_ERROR_STOP=1 \
+docker exec "$postgres_id" psql -U postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE IF EXISTS payments_migration_smoke" \
   -c "CREATE DATABASE payments_migration_smoke OWNER payments" \
   -c "DROP DATABASE IF EXISTS payments_migration_down_smoke" \
@@ -308,7 +348,7 @@ PAYMENTS_LEGACY_TEST_DATABASE_URL="postgres://payments:${PAYMENTS_DB_PASSWORD}@l
 PAYMENTS_LEGACY_MALFORMED_TEST_DATABASE_URL="postgres://payments:${PAYMENTS_DB_PASSWORD}@localhost:${POSTGRES_PORT}/payments_legacy_malformed_smoke" \
 PAYMENTS_TEST_DATABASE_URL="postgres://payments:${PAYMENTS_DB_PASSWORD}@localhost:${POSTGRES_PORT}/payments_store_smoke" \
 PAYMENTS_API_TEST_DATABASE_URL="postgres://payments:${PAYMENTS_DB_PASSWORD}@localhost:${POSTGRES_PORT}/payments_api_smoke" \
-go test -tags smoke -count=1 ./internal/...
+service_tests payments
 
 cd "$ROOT"
 # ADR-016 §Decision 8 / COS C3: the PACKAGED binary verifies a journal whose entries
@@ -323,7 +363,7 @@ cd "$ROOT"
 # a cleanup, the positive check still passes — a single-key journal verifies fine under a
 # superset ring — and the negative one then fails with a retired-key message that
 # misdiagnoses the real cause. Assert the fixture directly instead.
-mixed_kids=$(docker exec "$(compose ps -q postgres)" psql -U postgres -d payments_store_smoke -tAc \
+mixed_kids=$(docker exec "$postgres_id" psql -U postgres -d payments_store_smoke -tAc \
   "SELECT count(DISTINCT key_id) FROM journal_entries")
 # Validate before comparing. Inside an `if` condition set -e is suspended, and
 # `[ "$x" -lt 2 ]` on empty or non-numeric input prints an error and evaluates FALSE — so
@@ -366,10 +406,13 @@ case "$retired_out" in
   *) echo "smoke: verify-journal failed, but not because of the retired key: $retired_out" >&2
      exit 1 ;;
 esac
-fi # part services-rest (payments)
+fi # part services-rest (commerce and payments)
 
 # ---- Parts e2e and e2e-slow: everything from here to the end of the file ----
 if ! smoke_part e2e && ! smoke_part e2e-slow; then
+  wait_for_workers
+  # Verify the live journal that the cross-service Commerce tests wrote.
+  if smoke_part services-rest; then compose exec -T payments /app verify-journal; fi
   echo "smoke: parts $SMOKE_PARTS passed (no e2e part selected)"
   exit 0
 fi
@@ -499,6 +542,7 @@ fi
 
 cd "$ROOT/smoke"
 status=0
+suite_seconds=$SECONDS
 suite_start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 # Both e2e parts: no filter, so TestMain also enforces the coverage gate over the
 # whole suite. One part: an exact complement filter (see SMOKE_SLOW_TESTS). With
@@ -593,19 +637,22 @@ if [ "$status" -ne 0 ]; then
   exit "$status"
 fi
 
-# The post-suite integrity checks below run in part e2e, not in e2e-slow alone.
-# They need data that only the e2e tests write (reconcile-pins needs a published
-# seat map; the slow tests use GA venues). On the local and hermetic runs both e2e
-# parts share one stack, so the checks still read the data of the whole suite.
+echo "$stack: end-to-end passed in $((SECONDS - suite_seconds))s"
+wait_for_workers
+
+# Slow tests write to their own stack. Verify its live data too. The
+# regular group owns the damage cases and the published seat map fixtures.
 if ! smoke_part e2e; then
-  echo "smoke: parts $SMOKE_PARTS passed (the post-suite integrity checks run in part e2e)"
+  compose exec -T payments /app verify-journal
+  compose exec -T access /app verify-lifecycle
   exit 0
 fi
 
-# The post-suite integrity checks. All services stay live: the journal and lifecycle sections
-# damage a copy of their database (smoke-tamper.sh). The pin section needs the published
-# seat map that the e2e tests write. Keep each source line bare: inside if, !, && or ||,
-# errexit stops working for the whole section.
-. "$ROOT/scripts/smoke-journal.sh"
-. "$ROOT/scripts/smoke-lifecycle.sh"
-. "$ROOT/scripts/smoke-reconcile-pins.sh"
+# Each check has its own databases. Resolve the server once and keep
+# errexit active in each subshell so every failed assertion reaches wait.
+postgres_id=$(compose ps -q postgres)
+for check in journal lifecycle reconcile-pins; do
+  ( . "$ROOT/scripts/smoke-$check.sh" ) &
+  workers+=("$!")
+done
+wait_for_workers

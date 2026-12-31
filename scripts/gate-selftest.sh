@@ -90,7 +90,7 @@ import "testing"
 
 func TestSeededFailure(t *testing.T) { t.Fatal("seeded failure") }
 EOF
-expect_fail "go test" test-go
+expect_fail "go test" test-go-static
 
 # 3. Go compile error (build stage — proves build-go fails before smoke
 #    can ever package a broken binary.)

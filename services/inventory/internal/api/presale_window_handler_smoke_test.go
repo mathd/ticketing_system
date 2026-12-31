@@ -33,7 +33,7 @@ func presaleWindowAPIStore(t *testing.T) (context.Context, *store.Postgres, *sql
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	db := pgtest.Migrated(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
+	db := pgtest.FromTemplate(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
 	return ctx, store.New(db, time.Hour), db
 }
 

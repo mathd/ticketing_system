@@ -3,9 +3,9 @@
 # It proves that the packaged verifiers reject real PostgreSQL damage. All damage goes to a copy of
 # the service database, on the same PostgreSQL server. The live database is only read, so its
 # services continue to write, and no restore step exists that could lose their rows (TKT-254, TKT-261).
-# Needs: compose and the database passwords (from smoke.sh, which also sets the shell options).
+# Needs: postgres_id, compose and the database passwords (from smoke.sh, which also sets the shell options).
 
-tamper_psql() { compose exec -T postgres psql -q -v ON_ERROR_STOP=1 -U postgres -d "$1" -c "$2" >/dev/null; }
+tamper_psql() { docker exec "$postgres_id" psql -q -v ON_ERROR_STOP=1 -U postgres -d "$1" -c "$2" >/dev/null; }
 
 # tamper_copy <service> copies the live database once. pg_dump reads one snapshot, so the copy is
 # consistent while the service writes. CREATE DATABASE ... TEMPLATE cannot copy the live database,
@@ -13,7 +13,7 @@ tamper_psql() { compose exec -T postgres psql -q -v ON_ERROR_STOP=1 -U postgres 
 tamper_copy() {
   tamper_psql postgres "DROP DATABASE IF EXISTS ${1}_tamper_base WITH (FORCE)"
   tamper_psql postgres "CREATE DATABASE ${1}_tamper_base OWNER $1"
-  compose exec -T postgres bash -euo pipefail -c \
+  docker exec "$postgres_id" bash -euo pipefail -c \
     'pg_dump -U postgres "$1" | psql -q -v ON_ERROR_STOP=1 -U postgres -d "$1_tamper_base" >/dev/null' bash "$1"
 }
 

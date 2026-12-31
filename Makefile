@@ -1,5 +1,5 @@
-# Local gate (US-001) — `make check` mirrors CI exactly.
-# Stages: lint -> test -> build -> smoke (smoke owns its compose lifecycle).
+# Local gate (US-001) — `make check` runs all CI gate parts.
+# ADR-095: serialize generation, then use Make dependencies for independent work.
 
 BIN := $(CURDIR)/bin
 # pinned so local and CI runs use the same linter (latest at time of pinning).
@@ -16,7 +16,7 @@ GOLANGCI := $(BIN)/golangci-lint-$(GOLANGCI_VERSION)
 # The smoke stack runs isolated (own compose project + shifted ports);
 # lifecycle and env live in scripts/smoke.sh.
 
-.PHONY: env-bootstrap check lint test build smoke smoke-hermetic browser onsale-load-full lint-go lint-ts test-go test-ts build-go build-ts build-gate-linux generate check-generate check-workflows check-scan-allowlist check-adr-numbers check-markdown-links check-hooks check-go-toolchain check-astro-image-premise check-all check-ci-static check-smoke-part gate-lock-held check-required-env up down clean
+.PHONY: env-bootstrap check lint test build smoke smoke-hermetic browser onsale-load-full lint-go lint-ts test-go test-ts build-go build-ts build-gate-linux generate check-generate check-workflows check-scan-allowlist check-adr-numbers check-markdown-links check-hooks check-go-toolchain check-astro-image-premise check-all check-build check-parallel gate-services gate-e2e gate-e2e-slow test-go-static check-ci-static check-smoke-part gate-lock-held check-required-env up down clean
 
 # `make check` IS the wrapper. It holds .gate.lock so nothing edits the tree
 # mid-run (TKT-240), captures the log, and writes .gate.verdict from the exit
@@ -27,7 +27,20 @@ GOLANGCI := $(BIN)/golangci-lint-$(GOLANGCI_VERSION)
 check:
 	@./scripts/gate.sh
 
-check-all: gate-lock-held deps check-generate check-workflows check-scan-allowlist check-adr-numbers check-markdown-links check-hooks check-go-toolchain check-required-env lint check-astro-image-premise test build smoke
+# The outer -j1 holds the lock and finishes generation before any reader.
+# Three isolated smoke projects leave two jobs for static checks and tests.
+check-all: gate-lock-held deps check-generate
+	$(MAKE) -j4 check-build
+	$(MAKE) -j5 check-parallel
+
+check-build: gate-lock-held build-gate-linux build-ts build-go check-workflows check-adr-numbers check-markdown-links check-go-toolchain
+check-parallel: gate-lock-held gate-services gate-e2e gate-e2e-slow test-go-static check-scan-allowlist check-hooks check-required-env lint check-astro-image-premise test-ts
+
+# Check the lock inside each job. Waiting on a shared prerequisite lets Make
+# fill all five slots with static checks before any stack can start.
+gate-services gate-e2e gate-e2e-slow:
+	@$(require_gate_lock)
+	./scripts/smoke.sh $(@:gate-%=%)
 
 # CI runs the gate as parallel jobs (ADR-086). Each job runs one part through the
 # same wrapper and lock. `static` is check-all itself with SMOKE_PARTS=none, so it
@@ -48,10 +61,14 @@ check-smoke-part: gate-lock-held deps smoke
 # so the guard self-test can exercise it without touching the real lock.
 GATE_LOCK ?= .gate.lock
 
+define require_gate_lock
+[ -n "$$GATE_TOKEN" ] && [ -e "$(GATE_LOCK)" ] \
+	&& [ "$$(cut -d' ' -f1 < "$(GATE_LOCK)")" = "$$GATE_TOKEN" ] \
+	|| { echo "check-all is internal: run 'make check' (or scripts/gate.sh), which takes the lock first." >&2; exit 2; }
+endef
+
 gate-lock-held:
-	@[ -n "$$GATE_TOKEN" ] && [ -e "$(GATE_LOCK)" ] \
-		&& [ "$$(cut -d' ' -f1 < $(GATE_LOCK))" = "$$GATE_TOKEN" ] \
-		|| { echo "check-all is internal: run 'make check' (or scripts/gate.sh), which takes the lock first." >&2; exit 2; }
+	@$(require_gate_lock)
 
 ## ---- deps (self-contained gate: clean clone needs nothing pre-installed) ----
 deps:
@@ -147,6 +164,11 @@ lint-ts:
 ## ---- test ----
 test: test-go test-ts
 
+# The full gate also runs the mixed packages with their databases (ADR-094).
+test-go-static:
+	node --test scripts/go-test-packages.test.mjs
+	@packages=$$(node scripts/go-test-packages.mjs static) && go test -count=1 $$packages
+
 # -count=1 disables Go's test cache, deliberately (TKT-210).
 #
 # shared/cachetier's spec audit reads services/*/api/openapi.yaml. When it did so
@@ -167,7 +189,7 @@ test-ts:
 build: build-go build-ts
 
 build-go:
-	go build -o $(BIN)/gate/ ./...
+	go build -o $(BIN)/native/ ./...
 	go vet -tags smoke ./...
 
 build-ts:
@@ -176,21 +198,11 @@ build-ts:
 # Static linux binaries for the smoke packaging images (compose.smoke.yaml).
 # Separate from build-go: smoke images run distroless/static, so these must
 # be CGO-free and linux-targeted regardless of the host.
-GO_GATE_PKGS := \
-	catalog=ticketing/services/catalog/cmd/catalog \
-	inventory=ticketing/services/inventory/cmd/inventory \
-	commerce=ticketing/services/commerce/cmd/commerce \
-	payments=ticketing/services/payments/cmd/payments \
-	access=ticketing/services/access/cmd/access \
-	gateway=ticketing/gateway/cmd/gateway
+GO_GATE_PKGS := $(foreach service,catalog inventory commerce payments access,ticketing/services/$(service)/cmd/$(service)) ticketing/gateway/cmd/gateway
 
 build-gate-linux:
 	@mkdir -p $(BIN)/gate
-	@for e in $(GO_GATE_PKGS); do \
-		n=$${e%%=*}; p=$${e#*=}; \
-		echo "go build (linux static): $$n"; \
-		CGO_ENABLED=0 GOOS=linux go build -trimpath -o $(BIN)/gate/$$n $$p || exit 1; \
-	done
+	CGO_ENABLED=0 GOOS=linux go build -trimpath -o $(BIN)/gate/ $(GO_GATE_PKGS)
 
 ## ---- smoke (integration seam; owns the stack lifecycle) ----
 # Per-PR smoke runs against host-built artifacts (fast). The hermetic

@@ -39,7 +39,7 @@ func loadBudgetFixture(t *testing.T) budgetFixture {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	db := pgtest.Migrated(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
+	db := pgtest.FromTemplate(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
 	st := store.New(db, 10*time.Minute)
 	f := budgetFixture{db: db, st: st, org: uuid.New(), gaSlot: uuid.New(), seated: uuid.New()}
 	if err := st.Provision(ctx, uuid.New(), f.gaSlot, f.org, 100); err != nil {

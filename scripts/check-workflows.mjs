@@ -222,9 +222,15 @@ function checkMakefile(text = '', problems) {
   if (/^\.(IGNORE|ONESHELL)\b/m.test(text) || /^[ \t]*(override[ \t]+)?(export[ \t]+)?(GNU)?MAKEFLAGS[ \t]*([:+?!]*=|$)/m.test(text)) {
     problems.push(`${MAKEFILE}: .IGNORE, .ONESHELL and MAKEFLAGS assignments are not allowed`);
   }
-  const stages = /^check-all:(.*)$/m.exec(text)?.[1].trim().split(/\s+/) ?? [];
+  if (!/^check-all: gate-lock-held deps check-generate\n\t\$\(MAKE\) -j[1-9]\d* check-build\n\t\$\(MAKE\) -j[1-9]\d* check-parallel$/m.test(text)) {
+    problems.push(`${MAKEFILE}: check-all must run check-parallel after generation`);
+  }
+  const stages = /^check-parallel:(.*)$/m.exec(text)?.[1].trim().split(/\s+/) ?? [];
+  for (const group of ['gate-services', 'gate-e2e', 'gate-e2e-slow']) {
+    if (!stages.includes(group)) problems.push(`${MAKEFILE}: check-parallel must list ${group}`);
+  }
   for (const [target, recipe] of Object.entries(MAKE_GUARDS)) {
-    if (!stages.includes(target)) problems.push(`${MAKEFILE}: check-all must list ${target}`);
+    if (!stages.includes(target)) problems.push(`${MAKEFILE}: check-parallel must list ${target}`);
     const definitions = text.match(new RegExp(`^${target}[ \\t]*::?.*\\n(\\t.*\\n)*`, 'gm')) ?? [];
     const want = `${target}:\n${recipe.map((line) => `\t@${line}\n`).join('')}`;
     if (definitions.length !== 1 || definitions[0] !== want) {

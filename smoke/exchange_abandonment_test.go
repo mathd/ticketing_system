@@ -376,16 +376,22 @@ func commerceCLI(t *testing.T, args ...string) (string, string, error) {
 	return stdout.String(), stderr.String(), err
 }
 
-// serviceLogCount counts request-log lines of one service that contain every fragment. Logs
-// are append-only across the run, so a before/after count needs no clock agreement.
-func serviceLogCount(t *testing.T, ctx context.Context, service string, fragments ...string) int {
+// Read the single service container once per observation. All route counts
+// for that service then use the same snapshot. Each poll reads fresh logs.
+type requestLog []string
+
+func readRequestLog(t *testing.T, ctx context.Context, service string) requestLog {
 	t.Helper()
-	out, err := dockerRun(ctx, "compose", "--ansi", "never", "-p", project, "logs", "--no-color", service)
+	out, err := dockerRun(ctx, "logs", project+"-"+service+"-1")
 	if err != nil {
-		t.Fatalf("compose logs %s: %v", service, err)
+		t.Fatalf("docker logs %s: %v", service, err)
 	}
+	return strings.Split(out, "\n")
+}
+
+func (lines requestLog) count(fragments ...string) int {
 	n := 0
-	for _, line := range strings.Split(out, "\n") {
+	for _, line := range lines {
 		all := true
 		for _, f := range fragments {
 			if !strings.Contains(line, f) {
@@ -410,11 +416,13 @@ type remoteCalls struct {
 func countRemoteCalls(t *testing.T, ctx context.Context, x racedExchange) remoteCalls {
 	t.Helper()
 	path := func(p string) string { return `"path":"` + p + `"` }
+	access := readRequestLog(t, ctx, "access")
+	inventory := readRequestLog(t, ctx, "inventory")
 	return remoteCalls{
-		sourceAdmission:      serviceLogCount(t, ctx, "access", `"method":"GET"`, path("/internal/orders/"+x.sourceOrder.String()+"/admission")),
-		replacementAdmission: serviceLogCount(t, ctx, "access", `"method":"GET"`, path("/internal/orders/"+x.replacementOrder.String()+"/admission")),
-		targetReturn:         serviceLogCount(t, ctx, "inventory", `"method":"POST"`, path("/internal/holds/"+x.targetHold.String()+"/refund-capacity")),
-		sourceReturn:         serviceLogCount(t, ctx, "inventory", `"method":"POST"`, path("/internal/holds/"+x.sourceHold.String()+"/refund-capacity")),
+		sourceAdmission:      access.count(`"method":"GET"`, path("/internal/orders/"+x.sourceOrder.String()+"/admission")),
+		replacementAdmission: access.count(`"method":"GET"`, path("/internal/orders/"+x.replacementOrder.String()+"/admission")),
+		targetReturn:         inventory.count(`"method":"POST"`, path("/internal/holds/"+x.targetHold.String()+"/refund-capacity")),
+		sourceReturn:         inventory.count(`"method":"POST"`, path("/internal/holds/"+x.sourceHold.String()+"/refund-capacity")),
 	}
 }
 
@@ -440,11 +448,12 @@ func commandPaymentsCalls(t *testing.T, ctx context.Context, traceID string) pay
 	t.Helper()
 	trace := `"trace_id":"` + traceID + `"`
 	path := func(p string) string { return `"path":"` + p + `"` }
+	payments := readRequestLog(t, ctx, "payments")
 	return paymentsCalls{
-		facts:      serviceLogCount(t, ctx, "payments", trace, `"method":"POST"`, path("/internal/facts")),
-		refunds:    serviceLogCount(t, ctx, "payments", trace, `"method":"POST"`, path("/internal/psp/partial-refund")),
-		operations: serviceLogCount(t, ctx, "payments", trace, `"method":"GET"`, path("/internal/operations")),
-		legs:       serviceLogCount(t, ctx, "payments", trace, `"method":"GET"`, path("/internal/refund-legs")),
+		facts:      payments.count(trace, `"method":"POST"`, path("/internal/facts")),
+		refunds:    payments.count(trace, `"method":"POST"`, path("/internal/psp/partial-refund")),
+		operations: payments.count(trace, `"method":"GET"`, path("/internal/operations")),
+		legs:       payments.count(trace, `"method":"GET"`, path("/internal/refund-legs")),
 	}
 }
 
@@ -460,9 +469,9 @@ func commandRequests(t *testing.T, ctx context.Context, traceID string) tracedRe
 	t.Helper()
 	trace, request := `"trace_id":"`+traceID+`"`, `"msg":"request"`
 	return tracedRequests{
-		access:    serviceLogCount(t, ctx, "access", request, trace),
-		inventory: serviceLogCount(t, ctx, "inventory", request, trace),
-		payments:  serviceLogCount(t, ctx, "payments", request, trace),
+		access:    readRequestLog(t, ctx, "access").count(request, trace),
+		inventory: readRequestLog(t, ctx, "inventory").count(request, trace),
+		payments:  readRequestLog(t, ctx, "payments").count(request, trace),
 	}
 }
 

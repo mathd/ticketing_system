@@ -7,13 +7,14 @@ import (
 	"database/sql"
 	"errors"
 	"io/fs"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/pressly/goose/v3"
+
+	"ticketing/shared/pgtest"
 )
 
 // TKT-317: a moot outcome is recorded durably before its event is acked. A later archive or
@@ -266,14 +267,10 @@ func TestTKT317ConsumeMootOfferingReplayIsIdempotent(t *testing.T) {
 // finishes before it blocks fails the test, so the outcome never depends on timing.
 func TestTKT317DownWaitsForAnUncommittedMootWriter(t *testing.T) {
 	ctx, _, db := storeForTest(t, time.Minute)
-	dsn := os.Getenv("INVENTORY_MIGRATION_TEST_DATABASE_URL")
-	var schema string
-	if err := db.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
-		t.Fatal(err)
-	}
+	dsn := pgtest.ReconnectURL(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", db)
 	// The Down runs on its own pool. Its application name finds its backend in pg_stat_activity.
 	appName := "tkt317-down-" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-	downDB, err := sql.Open("pgx", dsn+"?search_path="+schema+"&application_name="+appName)
+	downDB, err := sql.Open("pgx", dsn+"&application_name="+appName)
 	if err != nil {
 		t.Fatal(err)
 	}

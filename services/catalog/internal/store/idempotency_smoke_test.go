@@ -46,7 +46,7 @@ type idempotencyFixture struct {
 
 func newIdempotencyFixture(t *testing.T, ctx context.Context) idempotencyFixture {
 	t.Helper()
-	db := pgtest.Migrated(t, ctx, "CATALOG_MIGRATION_TEST_DATABASE_URL", Migrate)
+	db := pgtest.FromTemplate(t, ctx, "CATALOG_MIGRATION_TEST_DATABASE_URL", Migrate)
 	f := idempotencyFixture{
 		db: db, st: NewPostgres(db),
 		org: uuid.New(), venue: uuid.New(), event: uuid.New(), perf: uuid.New(),

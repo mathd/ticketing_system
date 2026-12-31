@@ -43,6 +43,17 @@ $collision_found || {
   exit 1
 }
 
+# The gate starts these three projects together, even if their hashes
+# would assign the same slot. No stack can reuse another project's ports.
+read -r main_slot main_project < <(bash "$identity" --identity "$ROOT" smoke)
+read -r slow_slot slow_project < <(bash "$identity" --identity "$ROOT" smoke-slow)
+read -r service_slot service_project < <(bash "$identity" --identity "$ROOT" smoke-services)
+if (( main_slot >= 40 || slow_slot < 40 || slow_slot >= 80 || service_slot < 10000 || service_slot >= 10040 )) ||
+   [[ $main_project == "$slow_project" || $main_project == "$service_project" || $slow_project == "$service_project" ]]; then
+  echo "stack-env self-test: parallel gate projects must use distinct names and port ranges" >&2
+  exit 1
+fi
+
 # A developer's Stripe key or retention must not reach an isolated stack.
 (
   export STRIPE_SECRET_KEY=probe-value PAYMENTS_STATUS_REPLAY_RETENTION=1h
