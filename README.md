@@ -30,7 +30,7 @@ For cross-service changes, check [ownership](docs/architecture.md),
 ## Quickstart
 
 Use `make up` for a fresh stack or to restart the same build. All clones on a Docker daemon
-share the Compose project `ticketing`. A different checkout can reuse data from another build.
+share the default Compose project, `ticketing`. A different checkout can reuse data from another build.
 **Do not use `make up` for an upgrade or a rollback of Payments, Commerce or Inventory with kept data.**
 For Commerce and Inventory, the [TKT-699 rule](docs/development.md#commerce-and-inventory-on-kept-data-tkt-699) applies.
 For Payments, first read both deployment procedures for

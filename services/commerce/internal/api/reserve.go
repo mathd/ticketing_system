@@ -400,15 +400,16 @@ func (s *Server) reserveWithScope(w http.ResponseWriter, r *http.Request, scope 
 func decodeReservation(w http.ResponseWriter, r *http.Request, scope *partnerScope) (string, reserveRequest, bool) {
 	var in reserveRequest
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	if key == "" || len(key) > 200 {
-		write(w, 400, map[string]string{"error": "Idempotency-Key required"})
-		return "", in, false
-	}
 	// The key goes to Inventory without a change, and the partner route reaches the internal hold there. So this is the
 	// only place that can refuse the key of an exchange target for a partner (TKT-699, ADR-024 §Decision 10). The answer
-	// is static and comes before every read.
+	// is static and comes before every read. It also comes before the length check: the contract counts
+	// characters and len counts bytes, so a long key with the prefix can pass the contract.
 	if commercestore.ReservedReservationKey(key) {
 		write(w, 400, map[string]string{"error": "Idempotency-Key uses a reserved prefix", "code": "reserved_idempotency_key"})
+		return "", in, false
+	}
+	if key == "" || len(key) > 200 {
+		write(w, 400, map[string]string{"error": "Idempotency-Key required"})
 		return "", in, false
 	}
 	if !decode(w, r, &in) {

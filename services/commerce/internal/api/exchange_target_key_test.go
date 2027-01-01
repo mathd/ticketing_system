@@ -19,6 +19,9 @@ const (
 	reservedKeyBody       = `{"code":"reserved_idempotency_key","error":"Idempotency-Key uses a reserved prefix"}`
 )
 
+// Two bytes for each é: 116 characters, which the contract allows, and 216 bytes, which the handler does not.
+var longExchangeTargetKey = "exchange-target:" + strings.Repeat("é", 100)
+
 // keyUpstreams is a Catalog that prices each request and an Inventory that refuses each hold and keeps its key.
 type keyUpstreams struct {
 	catalog, inventory *httptest.Server
@@ -104,6 +107,7 @@ func TestAReservationCannotUseTheKeyOfAnExchangeTarget(t *testing.T) {
 				{"tab", "\t" + testExchangeTargetKey, true},
 				{"nbsp", "\u00a0" + testExchangeTargetKey, true},
 				{"bare_prefix", "exchange-target:", true},
+				{"multibyte", longExchangeTargetKey, true},
 				{"control_case", "Exchange-Target:x", false},
 				{"control_contains", "my-exchange-target:x", false},
 			} {

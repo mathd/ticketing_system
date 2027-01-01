@@ -243,8 +243,8 @@ up: env-bootstrap
 down:
 	docker compose -f compose.yaml -f compose.direct-ports.yaml down -v
 
-# Deletes ALL data of the dev stack, checks that the volumes are gone, and starts this checkout on empty ones. When to use
-# it: docs/development.md, "Commerce and Inventory on kept data (TKT-699)".
+# Deletes ALL data of the dev stack (the default project, ticketing), checks that the volumes are gone, and starts this
+# checkout on empty ones. When to use it: docs/development.md, "Commerce and Inventory on kept data (TKT-699)".
 recreate:
 	./scripts/recreate-stack.sh ticketing
 

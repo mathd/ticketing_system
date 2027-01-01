@@ -20,6 +20,9 @@ const (
 	reservedKeyBody       = `{"code":"reserved_idempotency_key","error":"Idempotency-Key uses a reserved prefix"}`
 )
 
+// Two bytes for each é: 116 characters, which the contract allows, and 216 bytes, which the handlers do not.
+var longExchangeTargetKey = "exchange-target:" + strings.Repeat("é", 100)
+
 // publicHoldRoute is one route that takes a hold without a credential, with a body that it accepts.
 type publicHoldRoute struct {
 	name, path string
@@ -89,10 +92,11 @@ func TestEveryPublicHoldRouteIsWrapped(t *testing.T) {
 					t.Errorf("%s reached the store with the key of an exchange target: %v", route.path, p)
 				}
 			}()
-			code, body := postHold(t, server(t).Router(nil, true), route.path, testExchangeTargetKey, "",
-				route.body(uuid.New(), uuid.New()))
-			if code != http.StatusBadRequest || body != reservedKeyBody {
-				t.Errorf("%s = %d %s, want 400 %s", route.path, code, body, reservedKeyBody)
+			for _, key := range []string{testExchangeTargetKey, longExchangeTargetKey} {
+				code, body := postHold(t, server(t).Router(nil, true), route.path, key, "", route.body(uuid.New(), uuid.New()))
+				if code != http.StatusBadRequest || body != reservedKeyBody {
+					t.Errorf("%s with key %q = %d %s, want 400 %s", route.path, key, code, body, reservedKeyBody)
+				}
 			}
 		})
 	}

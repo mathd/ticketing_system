@@ -16,7 +16,7 @@ host Chrome. `make lint-go` installs the pinned linter into `bin/`.
 
 ## Everyday loop
 
-Use `make up` for a new stack, or to start the same build again. Every clone uses the same Compose
+Use `make up` for a new stack, or to start the same build again. Every clone uses the same default Compose
 project, `ticketing`, so `make up` builds the current checkout on the data that this project kept,
 also when another clone made that data. A start after a change of the checkout, or from another
 clone, can thus be an upgrade or a rollback. **Do not use `make up` for an upgrade or a rollback of
@@ -83,20 +83,41 @@ it can hold a reservation that this rule forbids. So the change supports a new s
 
 ### Recreate the stack
 
-**This deletes all data of one Compose project: the five databases and all JetStream messages. There is no backup.** All clones on a Docker daemon share the project `ticketing`, so it also deletes the data that another clone made. `.env` stays. A person decides to run it.
+**This deletes all data of one Compose project: the five databases and all JetStream messages. There is no backup.** All clones on a Docker daemon share the default project, `ticketing`, so it also deletes the data that another clone made. `.env` stays. A person decides to run it.
 
 1. Stop each process outside the containers of the project that uses these databases: a `go run` or a binary on the host, and a container of another project. The script cannot see them, and they would write to the new databases.
-2. Run one command from the checkout that must start:
+2. Read the effective project, in the checkout that must start. `COMPOSE_PROJECT_NAME`, in the environment or in `.env`, changes it:
 
    ```bash
-   make recreate                                # the project ticketing
-   ./scripts/recreate-stack.sh <project>        # another project, with its own ports in the environment
+   docker compose -f compose.yaml -f compose.direct-ports.yaml config --no-interpolate | head -n 1
    ```
 
-3. If it fails, it started nothing, or the start itself failed on empty volumes. Correct the cause and run **the same command** again. Do not run `make up` after a `STOP`.
+   Make sure that this is the project whose data you want to delete. If it is not, correct `COMPOSE_PROJECT_NAME` first.
+3. Run one command from the checkout that must start, in the same shell:
 
-`make recreate` calls [`scripts/recreate-stack.sh`](../scripts/recreate-stack.sh) for the project `ticketing`. The script deletes the
-containers and volumes, checks that both volumes are gone, and only then builds and starts. It stops at each failure.
+   ```bash
+   make recreate                                # the default project, ticketing
+   ./scripts/recreate-stack.sh <project>        # another project: COMPOSE_PROJECT_NAME has the same name
+   ```
+
+   Another project also needs its own ports in the environment.
+4. If it fails, it started nothing, or the start itself failed on empty volumes. Correct the cause and run **the same command** again. Do not run `make up` after a `STOP`.
+
+`make recreate` calls [`scripts/recreate-stack.sh`](../scripts/recreate-stack.sh) for the project `ticketing`. The script first compares
+its argument with the effective project of its checkout, and deletes nothing when they are different. Then it deletes the containers and
+volumes, checks that both volumes are gone, and only then builds and starts. It stops at each failure.
+
+**To go back to a build without TKT-699**, the older checkout must start, and it does not have the script. Do step 1. Do step 2 in
+**both** checkouts: both must print the same project. Then:
+
+1. From a checkout **with** TKT-699, delete the data and start nothing:
+
+   ```bash
+   ./scripts/recreate-stack.sh <project> --no-start
+   ```
+
+   Continue only when it says that the volumes are gone. After a `STOP`, correct the cause and run the same command again.
+2. From the older checkout, in a shell with the same `COMPOSE_PROJECT_NAME` and ports, run its ordinary command: `make up`.
 
 ## Context by task
 
