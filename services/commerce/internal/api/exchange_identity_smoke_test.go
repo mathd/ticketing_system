@@ -26,13 +26,25 @@ func unwindInStore(ctx context.Context, db *sql.DB, org, id uuid.UUID) error {
 	return err
 }
 
+// bindInStore binds an exchange while another session can be paused. The limit stops a bind that waits for that session,
+// because the test opens the pause only after this call.
+func bindInStore(ctx context.Context, db *sql.DB, f exchangeFixture, key string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, err := commercestore.BindOrderExchange(ctx, db, exchangeOf(f, key, "").ExchangeRequest)
+	return err
+}
+
+// bindAndUnwind has the limit of bindInStore for each of its two steps.
 func bindAndUnwind(t *testing.T, db *sql.DB, f exchangeFixture, key string) {
 	t.Helper()
-	if _, err := commercestore.BindOrderExchange(t.Context(), db, exchangeOf(f, key, "").ExchangeRequest); err != nil {
-		t.Error(err)
+	if err := bindInStore(t.Context(), db, f, key); err != nil {
+		t.Fatalf("bind: %v", err)
 	}
-	if err := unwindInStore(t.Context(), db, f.organizer, commercestore.ExchangeID(f.organizer, key)); err != nil {
-		t.Error(err)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := unwindInStore(ctx, db, f.organizer, commercestore.ExchangeID(f.organizer, key)); err != nil {
+		t.Fatalf("unwind: %v", err)
 	}
 }
 
@@ -129,8 +141,8 @@ func TestABindCannotUseAnIdentityThatWasUnwoundMeanwhile(t *testing.T) {
 		gated, points := pausingDBAt(t, "repeatable read", refundCount)
 		bind := s.exchangeOn(ctx, gated, b, key)
 		points[0].await(t, bind)
-		if _, err := commercestore.BindOrderExchange(ctx, s.db, exchangeOf(a, key, "").ExchangeRequest); err != nil {
-			t.Fatal(err)
+		if err := bindInStore(ctx, s.db, a, key); err != nil {
+			t.Fatalf("the bind of A: %v", err)
 		}
 		operator, stops := pausingDBAt(t, "", "FOR UPDATE OF o", "DELETE FROM order_exchanges")
 		unwind := start(func() error {
@@ -162,8 +174,8 @@ func TestAnUnwindWaitsForABindOfTheSameIdentity(t *testing.T) {
 	gated, points := pausingDBAt(t, "", "SELECT count(*) FROM order_refunds", "INSERT INTO order_exchanges(")
 	bind := s.exchangeOn(ctx, gated, b, key)
 	points[0].await(t, bind)
-	if _, err := commercestore.BindOrderExchange(ctx, s.db, exchangeOf(a, key, "").ExchangeRequest); err != nil {
-		t.Fatal(err)
+	if err := bindInStore(ctx, s.db, a, key); err != nil {
+		t.Fatalf("the bind of A: %v", err)
 	}
 	points[0].release()
 	points[1].await(t, bind)
