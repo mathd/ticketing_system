@@ -143,9 +143,20 @@ func (s *Service) Evidence(ctx context.Context, w store.WedgedExchange) (MoneyEv
 // knows yet. Retrying later may resolve it; unwinding must not.
 var ErrMoneyIndeterminate = errors.New("payments evidence is indeterminate")
 
-// ErrTargetNotReleased reports an exchange that IS unwound, but whose target hold inventory did not release. Its capacity
-// stays taken until the same command runs again and inventory answers.
-var ErrTargetNotReleased = errors.New("the exchange is unwound, but its target hold is not released")
+// The exchange IS unwound in each case below. Only the first two are results of a command. The other two are causes inside
+// ErrTargetNotReleased.
+var (
+	// ErrTargetNotReleased reports that Commerce could not confirm the release of the target hold. It says nothing about
+	// the capacity: inventory can have released the hold before the answer was lost.
+	ErrTargetNotReleased = errors.New("the exchange is unwound, but Commerce could not confirm the release of its target hold")
+	// ErrTargetKept reports a target hold that another reservation names. The command did not ask inventory to release it
+	// (ADR-067 §9). It does not wrap ErrTargetNotReleased, because a repeat cannot help.
+	ErrTargetKept = errors.New("the exchange is unwound, but its target hold belongs to another reservation, so it was not released")
+	// ErrTargetOwnerUnread is a failed read of the owner. A repeat of the command reads it again.
+	ErrTargetOwnerUnread = errors.New("commerce could not read which reservation owns the hold")
+	// ErrReleaseRefused is the 409 of inventory, which a confirmed claim gets. The capacity did not change.
+	ErrReleaseRefused = errors.New("inventory refused (409) the release")
+)
 
 // Unwind is the whole operator act: read the exchange, establish the money fact against
 // payments, remove the binding if and only if the answer proves that no money moved, and return
@@ -153,7 +164,8 @@ var ErrTargetNotReleased = errors.New("the exchange is unwound, but its target h
 //
 // The release comes AFTER the removal. Before it, a settlement that is in flight could still need
 // the hold, and only the store's locked check excludes that one. A command that stops between the
-// two leaves the hold taken, so a repeat finds the record of the unwind and releases it.
+// two leaves the hold taken, so a repeat finds the record of the unwind and releases it. Each run first reads which
+// reservation owns the hold, and never releases the hold of another reservation.
 //
 // The read happens BEFORE the transaction and the state is re-checked INSIDE it. Neither
 // half is redundant. The payments call cannot happen under a database lock — it is another
@@ -201,8 +213,15 @@ func (s *Service) releaseTarget(ctx context.Context, w store.WedgedExchange) err
 	if w.TargetHoldID == uuid.Nil {
 		return nil
 	}
+	owned, err := store.ReservationOwnsHold(ctx, s.db, w.OrganizerID, w.ID, w.TargetHoldID)
+	if err != nil {
+		return fmt.Errorf("%w (hold %s): %w: %w", ErrTargetNotReleased, w.TargetHoldID, ErrTargetOwnerUnread, err)
+	}
+	if owned {
+		return fmt.Errorf("%w (hold %s)", ErrTargetKept, w.TargetHoldID)
+	}
 	if err := s.inventory.ReleaseHold(ctx, w.OrganizerID, w.TargetHoldID); err != nil {
-		return fmt.Errorf("%w (hold %s): %v", ErrTargetNotReleased, w.TargetHoldID, err)
+		return fmt.Errorf("%w (hold %s): %w", ErrTargetNotReleased, w.TargetHoldID, err)
 	}
 	return nil
 }

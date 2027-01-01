@@ -5,6 +5,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,13 @@ import (
 // flag on the existing one, so the pre-ADR-061 pool that seatAPIStore builds stays exactly
 // what it is — the shape the unsupported-refusal test needs.
 func bestAvailableAPIStore(t *testing.T, seats int) (*store.Postgres, uuid.UUID, uuid.UUID, func(int) string) {
+	t.Helper()
+	st, _, org, slot, seat := bestAvailableAPIStoreDB(t, seats)
+	return st, org, slot, seat
+}
+
+// bestAvailableAPIStoreDB also returns the database of the store, for a test that counts rows.
+func bestAvailableAPIStoreDB(t *testing.T, seats int) (*store.Postgres, *sql.DB, uuid.UUID, uuid.UUID, func(int) string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
@@ -51,7 +59,7 @@ func bestAvailableAPIStore(t *testing.T, seats int) (*store.Postgres, uuid.UUID,
 	if err := st.ProvisionSeated(ctx, uuid.New(), slot, org, seatMap, 1000, true, adjacency); err != nil {
 		t.Fatal(err)
 	}
-	return st, org, slot, seat
+	return st, db, org, slot, seat
 }
 
 func postBestAvailable(t *testing.T, srv http.Handler, org, slot uuid.UUID, count int, key string) *httptest.ResponseRecorder {

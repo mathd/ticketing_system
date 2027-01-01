@@ -387,6 +387,7 @@ func TestEachExchangeErrorHasItsAnswer(t *testing.T) {
 		{exchanges.ErrAlreadyAdmitted, 409, "source order tickets have already been admitted", "source_tickets_already_admitted"},
 		{exchanges.ErrSourceSeated, 409, "a seated order cannot be exchanged yet (no ticket-to-seat association)", ""},
 		{exchanges.ErrTargetUnavailable, 409, "exchange target is unavailable", ""},
+		{exchanges.ErrTargetOwned, 409, "exchange target belongs to another reservation; do not repeat the request, an operator must handle the exchange", "exchange_target_owned"},
 		{exchanges.ErrTotalOutOfRange, 409, "exchange total out of range", ""},
 		{exchanges.ErrNeedsInstrument, 409, "exchange upgrade requires a payment instrument", ""},
 		{exchanges.ErrUnwoundWhileSettling, 409, "exchange was unwound", ""},

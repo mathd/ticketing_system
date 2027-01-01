@@ -52,7 +52,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-021 | [The ticket lifecycle trail is chained per ticket and checkpointed per organizer](ADR-021-ticket-lifecycle-trail-integrity.md) | Accepted; implemented by TKT-67; rollback residual remains |
 | ADR-022 | [Service migrations run out-of-band, as one-shot jobs](ADR-022-out-of-band-service-migrations.md) | Accepted |
 | ADR-023 | [Operational holds are claims; conversion swaps under the pool lock](ADR-023-operational-holds-and-conversion.md) | Accepted |
-| ADR-024 | [Channel Allocations as Derived-Usage Rows Inside the Pool Lock](ADR-024-channel-allocations.md) | Accepted; amended by TKT-148, TKT-238, TKT-246, TKT-250, TKT-273, TKT-288, TKT-289, TKT-643, TKT-644, TKT-645, TKT-651, TKT-654, TKT-661, TKT-662, TKT-666, TKT-687 |
+| ADR-024 | [Channel Allocations as Derived-Usage Rows Inside the Pool Lock](ADR-024-channel-allocations.md) | Accepted; amended by TKT-148, TKT-238, TKT-246, TKT-250, TKT-273, TKT-288, TKT-289, TKT-643, TKT-644, TKT-645, TKT-651, TKT-654, TKT-661, TKT-662, TKT-666, TKT-687, TKT-699 |
 | ADR-025 | [Admission lifecycle events and offline reconciliation](ADR-025-admission-events-and-offline-reconciliation.md) | Accepted; amended by ADR-085 |
 | ADR-026 | [Inventory Capacity Adjustment — Derived Clamp with a Pending Target](ADR-026-inventory-capacity-adjustment-clamp.md) | Accepted; amended by TKT-674 |
 | ADR-027 | [Group Reservations as Expiring Claims; Draw-Down Reuses the Conversion Carve](ADR-027-group-agency-reservations.md) | Accepted; amended by TKT-636 |
@@ -67,7 +67,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-036 | [Pricing rules are typed declarative rows, not a custom DSL](ADR-036-pricing-rules-representation.md) | Accepted |
 | ADR-037 | [Post-purchase refunds are their own dimension, and their own payments identity](ADR-037-post-purchase-refund-money-protocol.md) | Accepted; §4 ceilings amended by ADR-087 for abandoned refunds |
 | ADR-038 | [A refund's reversal is a set of independent obligations, and voiding tickets is the first](ADR-038-refund-reversal-ticket-voiding.md) | Accepted; amended by TKT-527 |
-| ADR-039 | [An exchange settles the difference — one provider movement, two gross facts](ADR-039-exchange-settles-the-difference.md) | Accepted; §2 amended by TKT-498 and TKT-586 |
+| ADR-039 | [An exchange settles the difference — one provider movement, two gross facts](ADR-039-exchange-settles-the-difference.md) | Accepted; §2 amended by TKT-498 and TKT-586; §2, §3c and §3d amended by TKT-699 |
 | ADR-040 | [A cancellation refund is a durable run with a per-order ledger, and the refund key does not know about the run](ADR-040-event-cancellation-bulk-refund-runs.md) | Accepted; §3 ceiling qualified by ADR-087 for abandoned refunds; amended by TKT-607 |
 | ADR-041 | [Where an orphan-seat rule is arbitrated](ADR-041-orphan-seat-arbitration.md) | Accepted |
 | ADR-042 | [Staff identity lives in catalog; the back office holds the session](ADR-042-staff-identity-and-backoffice-sessions.md) | Accepted; TKT-191/194/197/616/636 amendments |
@@ -95,7 +95,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-064 | [Presale unlock codes](ADR-064-presale-unlock-codes.md) | Accepted |
 | ADR-065 | [Parked recovery orders are a gauge, not an alarm](ADR-065-parked-recovery-order-observability.md) | Accepted |
 | ADR-066 | [Scanners pull a voided-ticket feed, and the staleness ceiling is the scanner's to enforce](ADR-066-scanner-voided-ticket-feed.md) | Accepted; amended by ADR-085 |
-| ADR-067 | [A wedged exchange is unwound by an operator, and the refusal is decided by payments](ADR-067-wedged-exchange-operator-unwind.md) | Accepted; amended by TKT-595, TKT-602, TKT-607, TKT-694, §5 of 2026-12-28 (the window starts at the last attempt) and TKT-728 (§8: no release after a failed bind, one lock for the exchange identity; §5: the unwind locks the exchange row) |
+| ADR-067 | [A wedged exchange is unwound by an operator, and the refusal is decided by payments](ADR-067-wedged-exchange-operator-unwind.md) | Accepted; amended by TKT-595, TKT-602, TKT-607, TKT-694, §5 of 2026-12-28 (the window starts at the last attempt) and TKT-728 (§8: no release after a failed bind, one lock for the exchange identity; §5: the unwind locks the exchange row), and TKT-699 (§7, §9: a claim that another reservation names is not the exchange's) |
 | ADR-068 | [Staff re-delivery of a completed order's tickets](ADR-068-staff-ticket-redelivery.md) | Accepted; amended by TKT-526 |
 | ADR-069 | [The payment token is opaque to commerce, and an exchange upgrade needs a real one](ADR-069-opaque-payment-tokens-and-exchange-upgrade-instruments.md) | Accepted; amended by TKT-285, TKT-651, TKT-661, TKT-687, TKT-702, TKT-703 |
 | ADR-070 | [The reversal claims' organizer check is a column comparison, not a correlated subquery](ADR-070-indexable-reversal-claim-scoping.md) | Accepted |

@@ -54,7 +54,8 @@ same-origin requests to `/api/*`, `/admin/` and `/scanner/`.
 one extra: `security.checkOrigin` defaults to **true** in Astro 7 and the storefront had never set
 it, because it had no form until this ticket. `make check` renders storefront pages and never
 submits one, so the whole "SSR rejects the write before the handler runs" class is invisible to it.
-Drive `make up` and submit register, sign-in and sign-out.
+Drive `make up`, on a new stack or where [the TKT-699 rule](../development.md#commerce-and-inventory-on-kept-data-tkt-699) permits a restart,
+and submit register, sign-in and sign-out.
 
 ### Attributing a purchase to an account (TKT-221)
 

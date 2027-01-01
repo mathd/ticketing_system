@@ -3,7 +3,8 @@
 Local Compose only. These steps assemble existing procedures; they are not a new live demo proof.
 The August [assessment](../demo-readiness.md) remains historical.
 
-1. Use the [toolchain](../development.md#toolchain), run `make deps`, then `make up`.
+1. Use the [toolchain](../development.md#toolchain), run `make deps`, then `make up`, on a new stack or where
+   [the TKT-699 rule](../development.md#commerce-and-inventory-on-kept-data-tkt-699) permits a restart.
    Expect healthy services. If Docker is unavailable, start the host's Docker service before retrying.
    For a port collision, choose free `GATEWAY_PORT` and `POSTGRES_PORT` values before `make up`;
    the test harness chooses its own shifted ports and prints them at startup.

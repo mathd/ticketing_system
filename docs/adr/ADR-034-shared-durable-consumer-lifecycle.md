@@ -390,7 +390,8 @@ its `backoff` must agree with `ACCESS_EVENT_RETRY_BACKOFF`.
   fails its bind and restart-loops (`restart: unless-stopped`) until `nats-init` runs again
   (`docker compose up nats-init`, or `make up`). This is louder than before, not quieter: the old
   self-heal hid a deletion behind a new creation timestamp ([ADR-072](ADR-072-nats-publisher-acls.md)
-  §5).
+  §5). This order does not permit a change between a build with TKT-699 and one without it on kept data: recreate
+  the stack ([ADR-067](ADR-067-wedged-exchange-operator-unwind.md) § 9).
 - **Re-provisioning replays.** A recreated durable starts at `deliver_policy: all`, so it redelivers
   everything the stream retains. That is the recreation case of
   [ADR-017](ADR-017-domain-event-schema-evolution.md) §5(b), not an ordinary restart: dedup makes

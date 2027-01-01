@@ -135,11 +135,12 @@ func (s *Server) registerRoutes(r chi.Router) {
 		w.Header().Set("Cache-Control", "public, max-age=300, s-maxage=300")
 		_, _ = w.Write(apispec.Spec)
 	})
-	r.Post("/holds", s.create)
-	// The reseller-bearing hold, behind /internal/ so the edge refuses it (TKT-246).
+	r.Post("/holds", publicHold(s.create))
+	// The hold that names a reseller or uses the key of an exchange target, behind /internal/ so the edge refuses it
+	// (TKT-246, TKT-699).
 	r.Post("/internal/holds", s.internalOnly(s.createInternalHold))
-	r.Post("/holds/seats", s.createSeatHold)
-	r.Post("/holds/seats/best-available", s.createBestAvailableSeatHold)
+	r.Post("/holds/seats", publicHold(s.createSeatHold))
+	r.Post("/holds/seats/best-available", publicHold(s.createBestAvailableSeatHold))
 	r.Get("/slots/{id}/availability", s.availability)
 	r.Get("/slots/{id}/seat-occupancy", s.seatOccupancy)
 	r.Post("/internal/holds/{id}/confirm", s.internalOnly(s.transition("confirmed")))

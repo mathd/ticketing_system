@@ -26,6 +26,24 @@ func (s *Server) internalOnly(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// exchangeTargetKeyPrefix starts the key of the claim that Commerce holds for an exchange (ADR-024 §Decision 10). Anybody
+// can compute such a key, so only a caller with the service credential may use it.
+const exchangeTargetKeyPrefix = "exchange-target:"
+
+// publicHold refuses the reserved prefix on a hold route that needs no credential. It looks at the trimmed key, which is
+// the one that reaches the store. The answer is static, and it comes before every read, so it says nothing about a claim.
+// Each public route that takes a hold must be registered through it (TestEveryPublicHoldRouteIsWrapped).
+func publicHold(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(strings.TrimSpace(r.Header.Get("Idempotency-Key")), exchangeTargetKeyPrefix) {
+			write(w, http.StatusBadRequest, map[string]string{
+				"error": "Idempotency-Key uses a reserved prefix", "code": "reserved_idempotency_key"})
+			return
+		}
+		h(w, r)
+	}
+}
+
 func idempotencyKey(w http.ResponseWriter, r *http.Request) (string, bool) {
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	if key == "" || len(key) > 200 {

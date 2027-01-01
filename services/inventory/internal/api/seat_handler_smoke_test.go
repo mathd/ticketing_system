@@ -5,6 +5,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,6 +47,13 @@ func (p *recordingPinner) UnpinSeats(_ context.Context, _, _ uuid.UUID, _ []stri
 
 func seatAPIStore(t *testing.T) (*store.Postgres, uuid.UUID, uuid.UUID) {
 	t.Helper()
+	st, _, org, slot := seatAPIStoreDB(t)
+	return st, org, slot
+}
+
+// seatAPIStoreDB also returns the database of the store, for a test that counts rows.
+func seatAPIStoreDB(t *testing.T) (*store.Postgres, *sql.DB, uuid.UUID, uuid.UUID) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
 	db := pgtest.Migrated(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
@@ -54,7 +62,7 @@ func seatAPIStore(t *testing.T) (*store.Postgres, uuid.UUID, uuid.UUID) {
 	if err := st.ProvisionSeated(ctx, uuid.New(), slot, org, seatMap, 100, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	return st, org, slot
+	return st, db, org, slot
 }
 
 func postSeatHold(t *testing.T, srv http.Handler, org, slot uuid.UUID, seats []string, key string) *httptest.ResponseRecorder {

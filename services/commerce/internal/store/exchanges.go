@@ -779,6 +779,21 @@ func RecordExchangeFact(ctx context.Context, db *sql.DB, ex Exchange, id uuid.UU
 	return err
 }
 
+// ReplacementReservationID is the id of the reservation that an exchange writes for its replacement. Stored rows have it,
+// so its bytes must not change.
+func ReplacementReservationID(exchangeID uuid.UUID) uuid.UUID {
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("exchange-reservation:"+exchangeID.String()))
+}
+
+// ReservationOwnsHold reports that a reservation other than the exchange's own replacement names the hold. hold_id is
+// unique, so at most one reservation names it, and that reservation owns it (ADR-067 §9).
+func ReservationOwnsHold(ctx context.Context, db *sql.DB, org, exchangeID, hold uuid.UUID) (bool, error) {
+	var owned bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM reservations WHERE hold_id=$1 AND organizer_id=$2 AND id<>$3)`,
+		hold, org, ReplacementReservationID(exchangeID)).Scan(&owned)
+	return owned, err
+}
+
 // CreateExchangeReplacement writes the replacement reservation and order from the PERSISTED basis, and never from a new
 // price (P2-3). gross is what the buyer paid for it, with the fee that they already paid.
 //

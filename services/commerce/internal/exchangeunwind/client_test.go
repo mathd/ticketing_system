@@ -9,6 +9,7 @@ package exchangeunwind
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -353,4 +354,46 @@ func TestAnUncompletedRefundLegIsIndeterminateNotAbsent(t *testing.T) {
 	if r.evidence != Indeterminate || r.err == nil {
 		t.Errorf("evidence = %v r.err = %v, want indeterminate with an error", r.evidence, r.err)
 	}
+}
+
+// Only the 409 of inventory is a refusal. After any other failure the command does not know if the hold is released, so the
+// two must stay apart (TKT-699).
+func TestAReleaseAnswerIsClassified(t *testing.T) {
+	hold := uuid.MustParse("55555555-5555-5555-5555-555555555555")
+	release := func(url string) error {
+		return NewHTTPInventory(url, "test-token", 5*time.Second).ReleaseHold(t.Context(), uuid.MustParse(testOrg), hold)
+	}
+	for _, tc := range []struct {
+		status  int
+		refused bool
+		message string
+	}{
+		{http.StatusOK, false, ""},
+		{http.StatusConflict, true, "inventory refused (409) the release of hold " + hold.String()},
+		{http.StatusNotFound, false, "inventory answered 404 to the release of hold " + hold.String()},
+		{http.StatusServiceUnavailable, false, "inventory answered 503 to the release of hold " + hold.String()},
+	} {
+		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tc.status) }))
+			defer srv.Close()
+			err := release(srv.URL)
+			if got := errorText(err); got != tc.message || errors.Is(err, ErrReleaseRefused) != tc.refused {
+				t.Errorf("release = %q, refused %t; want %q, %t", got, errors.Is(err, ErrReleaseRefused), tc.message, tc.refused)
+			}
+		})
+	}
+	t.Run("transport", func(t *testing.T) {
+		srv := httptest.NewServer(http.NotFoundHandler())
+		srv.Close()
+		if err := release(srv.URL); err == nil || errors.Is(err, ErrReleaseRefused) {
+			t.Errorf("release without a server = %v, want an error that is not ErrReleaseRefused", err)
+		}
+	})
+}
+
+func errorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }

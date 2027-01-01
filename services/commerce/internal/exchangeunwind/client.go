@@ -113,7 +113,8 @@ func NewHTTPInventory(inventoryURL, token string, timeout time.Duration) HTTPInv
 }
 
 // ReleaseHold returns the capacity of a hold. Inventory answers 200 for a hold that is already released or expired, so a
-// repeat is harmless. It refuses a confirmed hold.
+// repeat is harmless. It refuses a confirmed hold with 409, and only that answer is ErrReleaseRefused: each other error
+// says nothing about the hold.
 func (i HTTPInventory) ReleaseHold(ctx context.Context, org, hold uuid.UUID) error {
 	req := exactcall.Request{Peer: "inventory", Method: http.MethodPost, MaxBody: 64 << 10,
 		URL: fmt.Sprintf("%s/internal/holds/%s/release?organizer_id=%s", i.InventoryURL, hold, org)}
@@ -123,6 +124,9 @@ func (i HTTPInventory) ReleaseHold(ctx context.Context, org, hold uuid.UUID) err
 	status, _, err := exactcall.Send(ctx, i.Client, req)
 	if err != nil {
 		return err
+	}
+	if status == http.StatusConflict {
+		return fmt.Errorf("%w of hold %s", ErrReleaseRefused, hold)
 	}
 	if status != http.StatusOK {
 		return fmt.Errorf("inventory answered %d to the release of hold %s", status, hold)

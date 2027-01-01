@@ -40,6 +40,8 @@ type chargeLedger struct {
 
 	mu       sync.Mutex
 	recorded map[string]chargeRecord
+	// submissions and reads count every request for a charge and for an operation, also a replay and a conflict.
+	submissions, reads int
 }
 
 type chargeRecord struct{ card, outcome, order string }
@@ -50,6 +52,7 @@ func (l *chargeLedger) serve(w http.ResponseWriter, r *http.Request) bool {
 	const factID = "7f1c1f3e-8f53-4b0c-9a51-0f8f0b2f5e11"
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/internal/charges"):
+		l.submissions++
 		key, card := r.Header.Get("Idempotency-Key"), bodyField(r, "payment_token")
 		record, replay := l.recorded[key]
 		if replay && record.card != card {
@@ -78,6 +81,7 @@ func (l *chargeLedger) serve(w http.ResponseWriter, r *http.Request) bool {
 		_, _ = fmt.Fprintf(w, `{"status":%q,"payment_id":%q,"replay":%t}`, record.outcome, factID, replay)
 		return true
 	case strings.HasSuffix(r.URL.Path, "/internal/operations"):
+		l.reads++
 		record, found := l.recorded[r.URL.Query().Get("idempotency_key")]
 		if !found {
 			w.WriteHeader(http.StatusNotFound)
@@ -112,6 +116,13 @@ func (l *chargeLedger) charges() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.recorded)
+}
+
+// requests returns the number of charge submissions and of operation reads.
+func (l *chargeLedger) requests() (submissions, reads int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.submissions, l.reads
 }
 
 // upgradeStack is an upgrade of 1000 whose payments follow the ledger. The evidence reads use the production client.

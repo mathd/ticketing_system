@@ -57,6 +57,8 @@ func exchangeProblem(err error) (status int, message, code string) {
 		return http.StatusNotFound, "not found", ""
 	case errors.Is(err, exchanges.ErrAlreadyAdmitted):
 		return http.StatusConflict, err.Error(), "source_tickets_already_admitted"
+	case errors.Is(err, exchanges.ErrTargetOwned):
+		return http.StatusConflict, err.Error(), "exchange_target_owned"
 	case errors.Is(err, exchanges.ErrSourceSeated), errors.Is(err, exchanges.ErrTargetUnavailable), errors.Is(err, exchanges.ErrTotalOutOfRange),
 		errors.Is(err, exchanges.ErrNeedsInstrument), errors.Is(err, exchanges.ErrUnwoundWhileSettling), errors.Is(err, exchanges.ErrChargeExpired):
 		return http.StatusConflict, err.Error(), ""

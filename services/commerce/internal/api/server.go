@@ -135,7 +135,7 @@ func New(config ServerConfig) *Server {
 	s.accessAdmission = accessadmission.NewCaller(config.Client, config.InternalToken)
 	s.refunds = refunds.New(config.DB, s.call, s.accessAdmission, s.paymentsURL, s.accessURL, s.inventoryURL)
 	s.exchanges = exchanges.New(exchanges.Config{DB: config.DB, Call: s.call, InventoryURL: s.inventoryURL, PaymentsURL: s.paymentsURL,
-		AccessURL: s.accessURL, Admission: s.accessAdmission, Money: config.MoneyEvidence, Price: s.repriceExchangeTarget, HoldRoute: holdEndpoint})
+		AccessURL: s.accessURL, Admission: s.accessAdmission, Money: config.MoneyEvidence, Price: s.repriceExchangeTarget})
 	s.checkouts = checkout.New(config.DB, s.call, s.inventoryURL, s.paymentsURL, config.Publisher)
 	s.limiters = newCustomerLimiters(nil)
 	return s

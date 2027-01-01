@@ -30,6 +30,10 @@ refused proves that no money moved, so it permits the unwind. The unwind now rel
 **Amended by TKT-728 (2027-01-01)** — *§5, §7 and new §8.* A failed bind releases no target hold. The bind and the unwind also
 lock the exchange identity. The unwind locks the exchange row before it reads it, and it releases the hold that this read found.
 
+**Amended by TKT-699 (2027-01-01)** — *§7, §8 and new §9.* Commerce never uses or releases a target claim that another
+reservation names. The command says what it knows about a release that it could not confirm, and nobody returns that capacity by
+hand.
+
 Closes the gap [ADR-039](./ADR-039-exchange-settles-the-difference.md) leaves open and that
 TKT-167's adversarial review found and pinned. Inherits ADR-039's exchange lifecycle,
 [ADR-021](./ADR-021-ticket-lifecycle-trail-integrity.md)'s adversary language,
@@ -258,10 +262,12 @@ A wedged exchange has a terminal target claim, so the first version did not touc
 `finalizing`. It does not expire, so without a release its capacity stays taken for good.
 
 The release comes after the transaction that removes the exchange, not before it. Only that transaction excludes a settlement
-in flight, which still needs the hold. If inventory does not answer, the command reports that the exchange is unwound and the
-hold is not released. The same command, run again, finds the record of the unwind and only releases the hold. Inventory accepts
-a repeated release, also of an expired hold. It refuses a confirmed hold: an even exchange can have confirmed its target before
-it stopped, and that capacity still needs a person. The first release uses the hold that the locked read found, which is also the
+in flight, which still needs the hold. If inventory does not answer, the command reports that the exchange is unwound and that
+Commerce could not confirm the release. The same command, run again, finds the record of the unwind and only releases the hold.
+It does not release a hold that another reservation names (§9). Inventory accepts a repeated release, also of an expired hold. It
+refuses a confirmed hold: an even exchange can have confirmed its target before it stopped, and the command then changes no
+capacity. It does not say how much capacity is left. Nobody returns it by hand: a reservation that names the claim could sell it
+again. The platform owner decides what happens. The first release uses the hold that the locked read found, which is also the
 hold in the record. An earlier version used a read from before the transaction. It could report success and release nothing.
 
 **The key of an unwound exchange is spent.** The exchange id comes from the idempotency key, so the same key would create the same
@@ -293,10 +299,8 @@ read "no record", wait while source A used the same key and was unwound, and the
 PostgreSQL's two-integer form. Checkout takes a one-bigint lock before an order, and in the same space equal values could make a
 deadlock.
 
-**What the release of §7 does not prove.** The unwind record and the lock guarantee one thing: no later exchange bind uses the
-identity. They do not prove that the claim has no other user. A claim that another request shares through the public Inventory route
-(same organizer, key, reseller scope and terms) can be released by `unwind-exchange`, also while it is `finalizing`. That route needs
-no credential and accepts the key of an exchange. TKT-699 holds this risk, and the owner accepted that TKT-728 does not close it.
+**What the unwind record and the lock do not prove.** They guarantee one thing: no later exchange bind uses the identity. §9 decides
+who owns the claim.
 
 **Rejected:**
 
@@ -308,6 +312,53 @@ no credential and accepts the key of an exchange. TKT-699 holds this risk, and t
 **Limits.** The lock binds only callers of these two functions (ADR-021): a writer with the Commerce database can skip it. An older
 Commerce that runs at the same time does not take it. Two different identities with equal hash values wait for each other. In a rare
 combination with a settlement, PostgreSQL can abort one of the transactions, and it can run again.
+
+### 9. A claim that another reservation names is not the exchange's (TKT-699)
+
+**The defect.** Two requests with the same key and terms share one claim. The public routes accepted the key of an exchange
+target, so a buyer's reservation could name the claim of an exchange. The unwind then released that claim, and its seats could
+be sold again (TKT-728 R3:P1).
+
+**First rule: nobody else can make or replay the claim.** Only a caller with the service credential can use the key of a target
+([ADR-024](./ADR-024-channel-allocations.md) §Decision (10)).
+
+**Second rule: a claim belongs to the reservation that names it.** Inventory cannot tell who created a claim. Commerce can tell
+who owns it, because `reservations.hold_id` is unique. "Another reservation" is one that is not the exchange's own replacement.
+One query, `ReservationOwnsHold`, serves three checks:
+
+| Check | Answer when another reservation names the claim |
+|---|---|
+| Before the bind | 409 `exchange target is unavailable`, without a code. No exchange row is written. |
+| The first step of the settlement, before finalize | 409 `exchange_target_owned`, when the attempt reaches this step ([ADR-039](./ADR-039-exchange-settles-the-difference.md) §2). The basis stays, and nothing moves. |
+| Before the release, in the first run of `unwind-exchange` and in a repeat | The unwind stays committed. Commerce does not call Inventory. The command reports `KEPT` and fails. |
+
+A claim that no other reservation names has no other owner: the exchange uses it, and the unwind asks Inventory to release it. When
+the read fails, no step continues. The first two answer 500. The command reports `INCOMPLETE`, and a repeat reads the owner again.
+
+**Why three checks are enough.** Each production caller of finalize, confirm, release and `refund-capacity` uses the hold of a
+reservation, or it is the exchange, its unwind or its abandonment for its own target, or it is Inventory for the claim of the same
+seat request. So each path that can sell a claim with the prefix needs a reservation that names it, or it is the exchange itself. The
+checks take no lock. After the first rule, no target gets another owner later: only a reservation with the reserved key could do that.
+
+**A new stack only.** The owner decided in TKT-699 that local data cannot be carried between a build with TKT-699 and a build
+without it, in either direction. An older build writes reservations that the first rule forbids, and nothing in the data tells
+which builds used it. The rule and the procedure are in
+[Commerce and Inventory on kept data](../development.md#commerce-and-inventory-on-kept-data-tkt-699). **This section wins over each
+deployment or rollback order for Commerce or Inventory in another ADR.**
+
+**Rejected:**
+
+- *A column in Inventory that names the creator of a claim.* It needs a migration and says nothing about the claims that exist.
+- *A new lock between the owner check and the next step.* No request can give the target another owner after the first rule.
+- *A check of old data, or a guard for returned capacity in Inventory.* The owner removed the support for old data instead.
+
+**Limits.**
+
+- The support rule is a procedure and not code. If somebody starts a build with TKT-699 on data of a build without it, nothing
+  stops it, and an old reservation in that data can sell a claim again.
+- A confirmed target claim without an owner can keep its capacity. This is a cost and not a second sale. The platform owner decides.
+- The guarantee is against callers without the service credential, partners included. It is not against a holder of that credential,
+  a writer with the database, or a coordinated rollback of the database (ADR-021).
 
 ## Consequences
 

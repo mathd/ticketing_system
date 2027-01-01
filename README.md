@@ -31,8 +31,9 @@ For cross-service changes, check [ownership](docs/architecture.md),
 
 Use `make up` for a fresh stack or to restart the same build. All clones on a Docker daemon
 share the Compose project `ticketing`. A different checkout can reuse data from another build.
-**Do not use `make up` to upgrade or roll back Payments or Commerce with retained data.**
-First read both deployment procedures for
+**Do not use `make up` for an upgrade or a rollback of Payments, Commerce or Inventory with kept data.**
+For Commerce and Inventory, the [TKT-699 rule](docs/development.md#commerce-and-inventory-on-kept-data-tkt-699) applies.
+For Payments, first read both deployment procedures for
 [refused payment tokens](docs/runbooks/payments.md#deployment-and-rollback-with-refused-payment-tokens-tkt-661)
 and [the charge window](docs/runbooks/payments.md#deployment-and-rollback-with-the-charge-window-tkt-703).
 

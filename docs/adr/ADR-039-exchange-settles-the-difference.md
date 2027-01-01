@@ -15,6 +15,8 @@ was admitted is abandoned by an operator; §6: the abandoned exchange keeps its 
 refuses the key alias, and an operation must name its order).
 **Amended on 2026-12-28 (owner decision)** (§3d: a refused upgrade can be paid with another card, or closed; §2: the
 resume of an upgrade reads the money evidence on each attempt).
+**Amended by TKT-699** (§2: the admission answers come before the ownership of the target; §3c: a resume stops when
+another reservation owns the target, and the target hold always uses the authenticated route; §3d: the release).
 
 Builds on [ADR-037](./ADR-037-post-purchase-refund-money-protocol.md) (refund money protocol) and
 [ADR-038](./ADR-038-refund-reversal-ticket-voiding.md) (reversal obligations and their ordering).
@@ -100,6 +102,12 @@ have been refused, and the buyer can have used a source ticket since. The marker
 was not called. Access's row-locked switch refusal remains the backstop for a scan after the
 admission read. If that race refuses the switch after settlement, the exchange reaches the state
 tracked by TKT-498.
+
+**The admission answers come before the ownership answer (TKT-699).** A repeat of an exchange with a recorded basis gets the
+first answer that applies: the lookup and the bind; then, only when Payments proves that no money moved, the admission of the
+source (409 `source_tickets_already_admitted`, 502 or 503); then 409 `exchange_target_owned` (§3c); then the settlement. So
+`exchange_target_owned` proves that another reservation owns the target, but another answer does not prove that the target is
+free. Each admission answer keeps its own instruction, and nothing moves before the settlement.
 
 The read cannot stop a scan that commits after it. Access therefore keeps the same admission check
 under the source ticket row lock during the switch. If that check refuses, the exchange is already
@@ -289,7 +297,8 @@ tamper-evident within ADR-021's rollback limit, not beyond it.
 **Rollout.** Deploy Payments first, because only it accepts the new fact. Then run Commerce
 migration 0028 out of band and replace the Commerce container. Wait at least 60 s after the old
 container exits before the first abandonment, so that no old refund request without the issuance
-check is still in flight.
+check is still in flight. This order does not permit a change between a build with TKT-699 and one without it on kept
+data: recreate the stack (ADR-067 § 9).
 
 ### 3. `switch_pending` is a real, safe, durable state
 
@@ -355,6 +364,17 @@ the basis. Both re-derivations fail exactly where recovery is needed:
 So an unsettled replay with a recorded basis now **branches before any external call** and drives
 only the steps after the basis. It calls no catalog and takes no new hold.
 
+**One exception: another reservation owns the target (TKT-699).** When a reservation other than the exchange's own
+replacement names the target hold, the resume stops before finalize with 409 and the code `exchange_target_owned`. This is
+also true after the money moved. The attempt makes no finalize, charge, refund, confirm or release, and the exchange keeps
+its basis. Do not repeat the request: the platform owner handles the case
+([ADR-067](./ADR-067-wedged-exchange-operator-unwind.md) § 9). Without this stop, the exchange could take the money and confirm
+the claim of another buyer, and then fail at the insert of its replacement.
+
+**The target hold uses the authenticated route.** `exchanges.HoldTarget` always calls Inventory's `POST /internal/holds` with the
+service credential, with or without a reseller. The public routes refuse the key `exchange-target:<exchange id>`, because a
+buyer can compute it ([ADR-024](./ADR-024-channel-allocations.md) §Decision (10)).
+
 **This does not weaken [ADR-036](./ADR-036-pricing-rules-representation.md).** Catalog *was* the
 single authority for this price; `target_unit_amount` / `target_total` / `target_price_snapshot` are
 that authority's answer, persisted at the moment it was given. Re-resolving would not be more
@@ -414,8 +434,9 @@ and charges in the same request. Every other evidence keeps the 502: the key can
 
 **Before the next charge**, the resume reads the admission of the source again (§2).
 
-**To close the exchange instead**, an operator runs `unwind-exchange`. It now also releases the target hold, because the
-claim of a refused upgrade is healthy and would keep its capacity
+**To close the exchange instead**, an operator runs `unwind-exchange`. It now also releases the target hold, unless another
+reservation names it ([ADR-067](./ADR-067-wedged-exchange-operator-unwind.md) § 9), because the claim of a refused upgrade is
+healthy and would keep its capacity
 ([ADR-067](./ADR-067-wedged-exchange-operator-unwind.md) §7). The source order can then be refunded, or exchanged again with a new
 `Idempotency-Key`.
 
@@ -424,7 +445,8 @@ another card under a refused key* changes the meaning of an idempotency key for 
 
 **Not covered.** An upgrade whose charge has no result, or whose charge window ended (TKT-703), is unchanged. No page sends an
 upgrade token yet. An older Commerce always uses the key of attempt 0, so after a rollback it gets the recorded refusal and
-charges nothing. The rollback of migration 0034 stops while a second attempt exists.
+charges nothing. The rollback of migration 0034 stops while a second attempt exists. This order does not permit a change
+between a build with TKT-699 and one without it on kept data: recreate the stack (ADR-067 § 9).
 
 ### 4. The replacement order deliberately owes no issuance event
 

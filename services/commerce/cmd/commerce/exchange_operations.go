@@ -113,6 +113,55 @@ func nullableUUID(v uuid.UUID) string {
 	return v.String()
 }
 
+// unwindRunbook ends each text that sends the operator to the runbook.
+const unwindRunbook = "See \"Wedged exchange operator unwind\" in the order recovery runbook.\n"
+
+// unwindRefusal is the instruction for an unwind that did not finish, or "" for an error that has none.
+//
+// The refusals are reported distinguishably because they send an operator to different places. The causes of a target hold
+// that Commerce could not release come before the general case, which they also match. No text says how much capacity is
+// free, because the command does not read it.
+func unwindRefusal(exchangeID uuid.UUID, w store.WedgedExchange, err error) string {
+	switch {
+	case errors.Is(err, exchangeunwind.ErrTargetKept):
+		return fmt.Sprintf("KEPT: exchange %s is unwound. Its target hold %s belongs to another reservation, so it was not "+
+			"released. Do not run this command again, and do not release the hold or return its capacity by hand. Stop and "+
+			"give the case to the platform owner. "+unwindRunbook, exchangeID, w.TargetHoldID)
+	case errors.Is(err, exchangeunwind.ErrTargetOwnerUnread):
+		return fmt.Sprintf("INCOMPLETE: exchange %s is unwound. Commerce could not read which reservation owns its target "+
+			"hold %s, so this command did not ask inventory to release it. Fix the database read and run the same command "+
+			"again: it reads the owner first. Do not return the capacity by hand. "+unwindRunbook, exchangeID, w.TargetHoldID)
+	case errors.Is(err, exchangeunwind.ErrReleaseRefused):
+		return fmt.Sprintf("INCOMPLETE: exchange %s is unwound. Inventory refused (409) to release its target hold %s, and "+
+			"this command did not change capacity. A repeat gets the same answer. Do not return the capacity by hand. Stop "+
+			"and give the case to the platform owner. "+unwindRunbook, exchangeID, w.TargetHoldID)
+	case errors.Is(err, exchangeunwind.ErrTargetNotReleased):
+		return fmt.Sprintf("INCOMPLETE: exchange %s is unwound. Inventory did not confirm the release of its target hold %s, "+
+			"so this command does not know if that capacity is free. Fix the reason and run the same command again: it reads "+
+			"the owner first, and a repeated release is safe. Do not return the capacity by hand. If the error stays, give "+
+			"the case to the platform owner. "+unwindRunbook, exchangeID, w.TargetHoldID)
+	case errors.Is(err, store.ErrExchangeMoneyMoved):
+		movement := "a completed refund for the downgrade"
+		if w.DeltaAmount > 0 {
+			movement = "a capture for the upgrade charge"
+		}
+		return fmt.Sprintf("REFUSED: payments has %s of exchange %s (recorded difference %+d %s). This command did not unwind "+
+			"the exchange and compensates nobody. "+unwindRunbook, movement, exchangeID, w.DeltaAmount, w.Currency)
+	case errors.Is(err, store.ErrExchangeSettling):
+		return fmt.Sprintf("REFUSED: a settlement for exchange %s is IN FLIGHT — it has "+
+			"passed inventory's finalize and may be moving money right now. Nothing was "+
+			"changed. Wait and re-run. If this persists for more than a few minutes a "+
+			"settlement crashed after finalize; a retry of the buyer's request can still "+
+			"complete it, so investigate before forcing anything.\n", exchangeID)
+	case errors.Is(err, exchangeunwind.ErrMoneyIndeterminate):
+		return fmt.Sprintf("REFUSED: payments could not give a clean answer for exchange %s, "+
+			"so whether money moved is UNKNOWN. Nothing was changed. Fix the reason payments "+
+			"could not answer and run this again — do not treat an unanswered question as a no.\n",
+			exchangeID)
+	}
+	return ""
+}
+
 // unwindExchange removes a wedged exchange's binding, freeing the source order.
 //
 // Usage: commerce unwind-exchange <organizer-id> <exchange-id> <reason>
@@ -182,31 +231,7 @@ func unwindExchange(args []string) error {
 		exchangeunwind.NewHTTPInventory(inventoryURL, internalToken, paymentsEvidenceTimeout))
 	w, evidence, err := svc.Unwind(ctx, org, exchangeID, args[2])
 	if err != nil {
-		// The refusals are reported distinguishably because they send an operator to
-		// different places. Money-moved is a buyer to compensate; indeterminate is a
-		// payments to fix and a command to re-run; settled is a misreading of the listing.
-		switch {
-		case errors.Is(err, exchangeunwind.ErrTargetNotReleased):
-			fmt.Fprintf(os.Stderr, "INCOMPLETE: exchange %s is unwound, but inventory did not release its target hold %s, "+
-				"so that capacity stays taken. Fix the reason and run the same command again: it then only "+
-				"releases the hold.\n", exchangeID, w.TargetHoldID)
-		case errors.Is(err, store.ErrExchangeMoneyMoved):
-			fmt.Fprintf(os.Stderr, "REFUSED: payments records a provider movement for exchange %s "+
-				"(delta %d %s). The buyer's money moved and this command does not compensate it. "+
-				"The binding is intact and the source order remains blocked; resolving this is a "+
-				"product decision, not an unwind.\n", exchangeID, w.DeltaAmount, w.Currency)
-		case errors.Is(err, store.ErrExchangeSettling):
-			fmt.Fprintf(os.Stderr, "REFUSED: a settlement for exchange %s is IN FLIGHT — it has "+
-				"passed inventory's finalize and may be moving money right now. Nothing was "+
-				"changed. Wait and re-run. If this persists for more than a few minutes a "+
-				"settlement crashed after finalize; a retry of the buyer's request can still "+
-				"complete it, so investigate before forcing anything.\n", exchangeID)
-		case errors.Is(err, exchangeunwind.ErrMoneyIndeterminate):
-			fmt.Fprintf(os.Stderr, "REFUSED: payments could not give a clean answer for exchange %s, "+
-				"so whether money moved is UNKNOWN. Nothing was changed. Fix the reason payments "+
-				"could not answer and run this again — do not treat an unanswered question as a no.\n",
-				exchangeID)
-		}
+		fmt.Fprint(os.Stderr, unwindRefusal(exchangeID, w, err))
 		return err
 	}
 	if w.SourceOrderID == uuid.Nil {

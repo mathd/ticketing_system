@@ -63,7 +63,9 @@ partial-operation mechanics, what a conversion produces, and where the audit tra
   Commerce stores and returns the unit amount and currency of the hold, not the price that it read for the retry. It
   answers 502, and stores nothing, for a hold that has no EUR price. The stored fingerprint bytes do not change, so
   this also repairs sales from before the change. Deploy Commerce before Inventory, or together: an older Commerce
-  with a newer Inventory stores such a retry at the new price.
+  with a newer Inventory stores such a retry at the new price. This order does not permit a
+  change between a build with TKT-699 and one without it on kept data: recreate the stack
+  ([ADR-067](./ADR-067-wedged-exchange-operator-unwind.md) § 9).
 - **Audit.** Append-only `claim_history` records action/actor/reason/quantities for every
   claim mutation, buyer paths included (`create`, `finalize`, `confirm`, `release`,
   `expire` by `system/ttl_elapsed`). History starts at migration 0003 — no invented

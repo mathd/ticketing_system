@@ -34,6 +34,19 @@ func ExchangeChargeKey(exchangeID uuid.UUID, attempt int32) string {
 // so the two must build the same bytes. It names a refund leg and not an operation, so ReservedCheckoutKey does not need it.
 func ExchangeRefundKey(exchangeID uuid.UUID) string { return "exchange-refund:" + exchangeID.String() }
 
+// ExchangeTargetKeyPrefix starts the Inventory key of the hold on an exchange's target. It is not a Payments key, so
+// ReservedCheckoutKey does not need it. Inventory has its own copy of this prefix.
+const ExchangeTargetKeyPrefix = "exchange-target:"
+
+// ExchangeTargetKey is the Inventory key of the hold on an exchange's target.
+func ExchangeTargetKey(exchangeID uuid.UUID) string {
+	return ExchangeTargetKeyPrefix + exchangeID.String()
+}
+
+// ReservedReservationKey reports that key, already trimmed, has the prefix of an exchange target. A reservation sends its
+// key to Inventory without a change, so with such a key it would share the claim of the exchange (ADR-024 §Decision 10).
+func ReservedReservationKey(key string) bool { return strings.HasPrefix(key, ExchangeTargetKeyPrefix) }
+
 // ReplacementOrderKey is the idempotency key of an exchange's replacement order.
 func ReplacementOrderKey(exchangeID uuid.UUID) string {
 	return ReplacementOrderKeyPrefix + exchangeID.String()

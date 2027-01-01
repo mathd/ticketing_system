@@ -13,7 +13,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description A 409 with `code: sold_out` means that inventory found zero public headroom for this GA request at its locked decision (TKT-341, ADR-082). It is point-in-time and retryable. A partial shortage, a closed slot and every other inventory refusal keep the code-less 409, except `seated_pool_unsupported` for a quantity request on a seated pool. A seated request keeps its own codes. */
+        /**
+         * @description A 409 with `code: sold_out` means that inventory found zero public headroom for this GA request at its locked decision (TKT-341, ADR-082). It is point-in-time and retryable. A partial shortage, a closed slot and every other inventory refusal keep the code-less 409, except `seated_pool_unsupported` for a quantity request on a seated pool. A seated request keeps its own codes.
+         *
+         *     An `Idempotency-Key` that starts with `exchange-target:` is refused with 400 `reserved_idempotency_key` (TKT-699).
+         */
         post: operations["createReservation"];
         delete?: never;
         options?: never;
@@ -233,6 +237,8 @@ export interface paths {
          *     GA only: `quantity`, no `seat_identities`. Seated pools do not consult channel allocations at all (TKT-176 owns that seam), so a seated partner sale would claim an authorization this contract cannot deliver.
          *
          *     409 is inventory's refusal, and it is deliberately uniform across "sold out", "not your allocation" and "no allocation configured". A distinguishing code would tell a caller which channels exist and who owns them — the enumeration oracle `presale_code_invalid` was made uniform to prevent. This route therefore never sends `sold_out` (TKT-341, ADR-082), although the shared Error schema lists it.
+         *
+         *     An `Idempotency-Key` that starts with `exchange-target:` is refused with 400 `reserved_idempotency_key` (TKT-699).
          */
         post: operations["createPartnerReservation"];
         delete?: never;
@@ -490,10 +496,10 @@ export interface components {
         Error: {
             error: string;
             /**
-             * @description Machine-readable refusal reason. `seat_taken`: a seated reservation lost seats to a competing claimant (TKT-173). `orphaned_seats`: the selection would strand free seats with no free neighbour (ADR-041, TKT-182). `seated_pool_unsupported`: a quantity claim was made against a SEATED pool, which sells seat by seat and can never satisfy it (TKT-240). `source_tickets_already_admitted`: an exchange source ticket has a recorded admission (TKT-169). `sold_out` (TKT-341, ADR-082): a public GA reservation found zero public headroom at inventory's locked decision. It is point-in-time and retryable, not permanent: holds expire and channel reservations release. Only `POST /reservations` sends it, for a GA request. Partner routes never send it, and an exchange target refusal does not carry it. `refund_abandoned` (TKT-525, ADR-087): a staff refund replay whose refund an operator recorded as abandoned. Only `POST /internal/orders/{id}/refunds` sends it, with 409. Nothing was sent to payments; a new refund needs a new key. Every other 409 of that route has no code. `hold_spent` (TKT-654): a seated reservation replay whose hold has ended (elapsed, released or already expired). Only `POST /reservations` sends it, with 409, for a seated request. Partner routes and exchange targets never send it. The key can never succeed again, so a new reservation needs a new key. A transient seat-pin failure, capacity refusals and transport failures stay code-less. `invalid_payment_token` (TKT-651, ADR-069): payments refused the payment token and no inventory claim is left, because the release answered 200 or recovery proved the claim absent. Only `POST /orders` and `POST /partners/orders` send it, with 400. A failed release answers 202 `release_pending` instead. Every other 400 on those routes stays code-less.
+             * @description Machine-readable refusal reason. `seat_taken`: a seated reservation lost seats to a competing claimant (TKT-173). `orphaned_seats`: the selection would strand free seats with no free neighbour (ADR-041, TKT-182). `seated_pool_unsupported`: a quantity claim was made against a SEATED pool, which sells seat by seat and can never satisfy it (TKT-240). `source_tickets_already_admitted`: an exchange source ticket has a recorded admission (TKT-169). `sold_out` (TKT-341, ADR-082): a public GA reservation found zero public headroom at inventory's locked decision. It is point-in-time and retryable, not permanent: holds expire and channel reservations release. Only `POST /reservations` sends it, for a GA request. Partner routes never send it, and an exchange target refusal does not carry it. `refund_abandoned` (TKT-525, ADR-087): a staff refund replay whose refund an operator recorded as abandoned. Only `POST /internal/orders/{id}/refunds` sends it, with 409. Nothing was sent to payments; a new refund needs a new key. Every other 409 of that route has no code. `hold_spent` (TKT-654): a seated reservation replay whose hold has ended (elapsed, released or already expired). Only `POST /reservations` sends it, with 409, for a seated request. Partner routes and exchange targets never send it. The key can never succeed again, so a new reservation needs a new key. A transient seat-pin failure, capacity refusals and transport failures stay code-less. `invalid_payment_token` (TKT-651, ADR-069): payments refused the payment token and no inventory claim is left, because the release answered 200 or recovery proved the claim absent. Only `POST /orders` and `POST /partners/orders` send it, with 400. A failed release answers 202 `release_pending` instead. Every other 400 on those routes stays code-less. `reserved_idempotency_key` (TKT-699, ADR-024): the trimmed `Idempotency-Key` of a reservation starts with `exchange-target:`, which only an exchange may use. Only `POST /reservations` and `POST /partners/reservations` send it, with 400. The answer does not depend on an existing reservation or claim. Use another key. `exchange_target_owned` (TKT-699, ADR-067): the target hold of an exchange with a recorded basis belongs to another reservation. Only `POST /internal/orders/{id}/exchanges` sends it, with 409. Nothing moved in this request, and a repeat cannot help: an operator must handle the exchange.
              * @enum {string}
              */
-            code?: "seat_taken" | "orphaned_seats" | "seated_pool_unsupported" | "source_tickets_already_admitted" | "sold_out" | "refund_abandoned" | "hold_spent" | "invalid_payment_token";
+            code?: "seat_taken" | "orphaned_seats" | "seated_pool_unsupported" | "source_tickets_already_admitted" | "sold_out" | "refund_abandoned" | "hold_spent" | "invalid_payment_token" | "reserved_idempotency_key" | "exchange_target_owned";
             /** @description With `seat_taken`: the requested seats another buyer already holds, sorted — a SUBSET of the request, forwarded verbatim from the inventory transaction that arbitrated. With `orphaned_seats`: the FREE seats the selection would strand — seats the buyer did NOT request, so the subset rule deliberately does not apply to them and a picker must keep them selectable, since adding one is the repair. Never synthesised by commerce: a refusal without a usable identity list is a 502, not a guess. */
             seat_identities?: string[];
         };
@@ -1719,7 +1725,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["Error"];
-            /** @description Source tickets have already been admitted */
+            /** @description The exchange is refused. `source_tickets_already_admitted` is given when a source ticket was admitted. `exchange_target_owned` is given when the attempt reaches the ownership check. Do not repeat the request. A refusal or a failed read of the admission comes before it, so another answer does not prove that the target is free. Every other 409 has no code. */
             409: {
                 headers: {
                     [name: string]: unknown;
