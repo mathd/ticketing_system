@@ -188,9 +188,12 @@ func (s *Service) Unwind(ctx context.Context, org, exchangeID uuid.UUID, reason 
 	default:
 		return w, evidence, fmt.Errorf("%w for %s", ErrMoneyIndeterminate, exchangeID)
 	}
-	if err := store.UnwindWedgedExchange(ctx, s.db, org, exchangeID, reason); err != nil {
+	hold, err := store.UnwindWedgedExchange(ctx, s.db, org, exchangeID, reason)
+	if err != nil {
 		return w, evidence, err
 	}
+	// w is from before the lock. A settlement can have recorded its hold since then, so release the one in the record.
+	w.TargetHoldID = hold
 	return w, evidence, s.releaseTarget(ctx, w)
 }
 

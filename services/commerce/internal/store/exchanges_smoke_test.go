@@ -995,7 +995,7 @@ func assertSameJSON(t *testing.T, got, want []byte, why string) {
 	}
 }
 
-// The bind race that shares a hold answers CONFLICT, not not-exchangeable (TKT-167,
+// The bind race on one exchange identity answers CONFLICT, not not-exchangeable (TKT-167,
 // ai-review pass 3 [high]).
 //
 // Two requests with the same organizer and idempotency key but DIFFERENT source orders
@@ -1004,16 +1004,14 @@ func assertSameJSON(t *testing.T, got, want []byte, why string) {
 // SOURCE order, so those two lock different rows: both can pass the lookup seeing no
 // exchange and both reach the INSERT. One loses on `order_exchanges_pkey`.
 //
-// What the loser is TOLD decides whether the winner survives. The handler releases the
-// target hold on every bind error except ErrExchangeConflict, and the hold is SHARED — so
-// mapping this collision to ErrOrderNotExchangeable made the loser release the claim the
-// winner had already finalized, and possibly already charged against. That is the buyer-paid
-// wedge, reachable by two ordinary commerce callers rather than by anyone holding a service
-// token.
+// The answer must name the real reason. "Conflict" tells the caller that the key is taken,
+// and "not exchangeable" tells it that the source order is. An earlier version also used this
+// answer to decide a release of the shared hold. A failed bind releases nothing now (ADR-067
+// §8), so the mapping decides the answer only.
 //
 // The distinction is the CONSTRAINT NAME, which is why the code branches on it rather than
-// on isUniqueViolation: order_exchanges_one_per_source means a different exchange owns the
-// order and the hold really is ours to release; order_exchanges_pkey means the opposite.
+// on isUniqueViolation: order_exchanges_one_per_source means that a different exchange has the
+// order; order_exchanges_pkey means that another request has this identity.
 func TestABindCollidingOnTheExchangeIdentityReportsConflict(t *testing.T) {
 	db, ctx := outboxDB(t)
 	winner, _ := seedCompleted(t, db, ctx, "bind-race-winner", 2, 1000)
@@ -1049,15 +1047,12 @@ func TestABindCollidingOnTheExchangeIdentityReportsConflict(t *testing.T) {
 
 	// THE ASSERTION: that collision is a CONFLICT.
 	if !errors.Is(mapBindInsertError(err), ErrExchangeConflict) {
-		t.Fatalf("an identity collision maps to %v, want ErrExchangeConflict. As "+
-			"ErrOrderNotExchangeable the handler releases the SHARED target hold — the winner's "+
-			"finalized, possibly already-charged claim — and the buyer is left paid with no target",
-			mapBindInsertError(err))
+		t.Fatalf("an identity collision maps to %v, want ErrExchangeConflict: another request has "+
+			"this key, and nothing is wrong with the source order", mapBindInsertError(err))
 	}
 
 	// And the sibling constraint still means the opposite, or the fix has merely moved the
-	// defect: a DIFFERENT exchange owning the source order must stay not-exchangeable, since
-	// there the hold really is the caller's to release.
+	// defect: a DIFFERENT exchange owning the source order must stay not-exchangeable.
 	// A DISTINCT identity (new uuid, new key) aimed at the source order the winner already
 	// exchanged: that trips one_per_source instead, and must map the OTHER way. A fix in one
 	// direction that broke the other would be invisible to a test checking only the case
@@ -1076,15 +1071,14 @@ func TestABindCollidingOnTheExchangeIdentityReportsConflict(t *testing.T) {
 	}
 	if !errors.Is(mapBindInsertError(err), ErrOrderNotExchangeable) {
 		t.Fatalf("a one-per-source collision maps to %v, want ErrOrderNotExchangeable — a "+
-			"different exchange owns the order, so this caller's hold IS its own to release",
-			mapBindInsertError(err))
+			"different exchange owns the order, and this key is free", mapBindInsertError(err))
 	}
 
 	// AND the third index, which the first version of this fix missed (pass 4).
 	// `UNIQUE (organizer_id, idempotency_key)` from migration 0010 means the same thing as
-	// the primary key — same identity, shared hold — but a fix that enumerated the pkey and
-	// let everything else fall through to ErrOrderNotExchangeable sent this one to the
-	// releasing branch, so the defect survived through a different constraint.
+	// the primary key — the same identity — but a fix that enumerated the pkey and let
+	// everything else fall through to ErrOrderNotExchangeable gave this one the wrong answer,
+	// so the defect survived through a different constraint.
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO order_exchanges(organizer_id,id,source_order_id,target_ticket_type_id,
 		                            idempotency_key,request_fingerprint,quantity,source_total,
@@ -1099,18 +1093,16 @@ func TestABindCollidingOnTheExchangeIdentityReportsConflict(t *testing.T) {
 	}
 	if !errors.Is(mapBindInsertError(err), ErrExchangeConflict) {
 		t.Fatalf("a (organizer, idempotency_key) collision maps to %v, want ErrExchangeConflict. "+
-			"That pair IS the exchange identity and therefore the target hold key, so the hold is "+
-			"shared and must not be released — the same hazard as the pkey, through another index",
+			"That pair IS the exchange identity, so it must have the same answer as the pkey",
 			mapBindInsertError(err))
 	}
 
-	// And the property the enumeration rests on: an UNKNOWN constraint must fail SAFE. A
+	// And the property the enumeration rests on: an UNKNOWN constraint is a conflict. A
 	// future index on this table is the next version of the bug that reached pass 4, and the
 	// only defence that survives not knowing about it is the default.
 	if !errors.Is(mapBindInsertError(&pgconn.PgError{Code: "23505", ConstraintName: "order_exchanges_some_future_index"}), ErrExchangeConflict) {
-		t.Fatal("an unrecognised unique violation must map to ErrExchangeConflict — the default " +
-			"has to be the answer that does NOT release a possibly-shared hold, or every index " +
-			"added to this table reinstates the defect until someone remembers to enumerate it")
+		t.Fatal("an unrecognised unique violation must map to ErrExchangeConflict — otherwise every " +
+			"identity index added to this table gets the wrong answer until someone enumerates it")
 	}
 }
 
@@ -1157,11 +1149,9 @@ func TestBindOrderExchangeReturnsConflictForAnIdentityCollision(t *testing.T) {
 	}
 	if !errors.Is(err, ErrExchangeConflict) {
 		t.Fatalf("BindOrderExchange returned %v, want ErrExchangeConflict.\n\n"+
-			"This is the WIRING assertion: the handler releases the target hold on every bind "+
-			"error except ErrExchangeConflict, and the hold is keyed on the very identity that "+
-			"just collided — so any other answer here makes a losing request release a claim "+
-			"another request may already have finalized and charged against. Returning the raw "+
-			"INSERT error, or dropping the mapBindInsertError call, both land here.", err)
+			"This is the WIRING assertion: another request has the identity that just collided, so "+
+			"the caller must learn that its key is taken. Returning the raw INSERT error, or "+
+			"dropping the mapBindInsertError call, both land here.", err)
 	}
 }
 

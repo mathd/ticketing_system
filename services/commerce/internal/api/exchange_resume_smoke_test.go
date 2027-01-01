@@ -385,6 +385,47 @@ type stubPolicy struct {
 	// is reproduced" and "the rule is used" is exactly the kind of claim this repo has been
 	// burned by.
 	claims claimStates
+	// replayHolds makes inventory answer a repeated hold key as the real one does. It is off by default, because other
+	// tests derive the target hold from the number of the call.
+	replayHolds atomic.Bool
+	heldTargets heldTargets
+}
+
+// heldTargets reproduces how inventory answers a hold key (CreateHold in services/inventory): one claim for each
+// organizer, reseller and key. The same terms get that claim again, in every state, and other terms are refused. It does
+// not reproduce the expiry.
+type heldTargets struct {
+	mu    sync.Mutex
+	terms map[uuid.UUID]string
+}
+
+func (h *heldTargets) take(key string, body []byte) (status int, hold uuid.UUID) {
+	var scope struct {
+		Organizer string `json:"organizer_id"`
+		Reseller  string `json:"reseller_id"`
+	}
+	if json.Unmarshal(body, &scope) != nil || key == "" {
+		return http.StatusBadRequest, uuid.Nil
+	}
+	hold = heldTargetID(scope.Organizer, scope.Reseller, key)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	terms, found := h.terms[hold]
+	switch {
+	case !found:
+		if h.terms == nil {
+			h.terms = map[uuid.UUID]string{}
+		}
+		h.terms[hold] = string(body)
+		return http.StatusCreated, hold
+	case terms != string(body):
+		return http.StatusConflict, uuid.Nil
+	}
+	return http.StatusOK, hold
+}
+
+func heldTargetID(organizer, reseller, key string) uuid.UUID {
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("replayed-hold:"+organizer+":"+reseller+":"+key))
 }
 
 // claimStates reproduces inventory's claim transition table for the target hold.
@@ -553,6 +594,13 @@ func exchangeStackFor(t *testing.T, db *sql.DB, f exchangeFixture, policy *stubP
 			// second test to write a replacement died on the constraint — a fixture
 			// collision that reads exactly like a product defect in the replacement write.
 			n := c.hit("holds")
+			if policy.replayHolds.Load() {
+				body, _ := io.ReadAll(r.Body)
+				status, hold := policy.heldTargets.take(r.Header.Get("Idempotency-Key"), body)
+				w.WriteHeader(status)
+				_, _ = fmt.Fprintf(w, `{"hold_id":%q}`, hold)
+				return
+			}
 			w.WriteHeader(http.StatusCreated)
 			_, _ = fmt.Fprintf(w, `{"hold_id":%q}`,
 				uuid.NewSHA1(uuid.NameSpaceOID, fmt.Appendf(nil, "stub-hold:%s:%d", f.organizer, n)))
@@ -1752,11 +1800,11 @@ func TestATerminalTargetClaimBeforeFinalizeWedgesTheExchangeAndIsUnwound(t *test
 // refuses forever and the buyer is out of pocket with no target inventory.
 //
 // **Naming the adversary (ADR-021), which is what decides the severity.** Nothing in commerce
-// performs that release. Its three callers are the recovery runner (which claims only orders
+// performs that release on a live exchange. Its three callers are the recovery runner (which claims only orders
 // in created/payment_unknown/confirmation_pending/release_pending/reconciliation_required and
 // acts on that order's OWN hold — an exchange source is `completed`, and the target hold
 // belongs to no order row), checkout's 402/408 path (its own hold), and
-// `exchanges.Service.releaseTarget` on a BIND failure (before any basis exists). Inventory's endpoint is
+// `exchangeunwind.Service` after the exchange row is gone (a failed bind releases nothing, ADR-067 §8). Inventory's endpoint is
 // `internalOnly` and the gateway edge-denies `/internal/`. So reaching this state takes a
 // holder of the service token making a direct, hand-crafted call at a specific instant — the
 // same adversary `exchangeTicketsSwitched` already names when it says "the adversary being
@@ -2090,7 +2138,7 @@ func TestAfterAnUnwindTheSameKeyIsRefusedAndANewKeyWorks(t *testing.T) {
 		t.Fatalf("first attempt = %d, want 409", code)
 	}
 	exchangeID := commercestore.ExchangeID(f.organizer, key)
-	if err := commercestore.UnwindWedgedExchange(ctx, db, f.organizer, exchangeID, "operator abandoned it"); err != nil {
+	if err := unwindInStore(ctx, db, f.organizer, exchangeID); err != nil {
 		t.Fatalf("unwind: %v", err)
 	}
 	t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM order_exchange_unwinds WHERE exchange_id=$1`, exchangeID) })

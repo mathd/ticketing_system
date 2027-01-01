@@ -322,35 +322,85 @@ func (s *exchangeStack) dependencyCalls() int {
 // statement while other requests run on the same server.
 func pausingDB(t *testing.T, marker string) (db *sql.DB, arrived <-chan struct{}, release func()) {
 	t.Helper()
+	db, points := pausingDBAt(t, "", marker)
+	return db, points[0].arrived, points[0].release
+}
+
+// pausingDBAt is pausingDB for more than one statement. Each marker stops one statement, one time. A nonempty isolation
+// is the default isolation level of the sessions of this pool.
+func pausingDBAt(t *testing.T, isolation string, markers ...string) (*sql.DB, []*pausePoint) {
+	t.Helper()
 	cfg, err := pgx.ParseConfig(os.Getenv("COMMERCE_API_TEST_DATABASE_URL"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := &statementGate{marker: marker, arrived: make(chan struct{}), release: make(chan struct{})}
-	db = sql.OpenDB(gatedConnector{Connector: stdlib.GetConnector(*cfg), gate: g})
-	t.Cleanup(func() { _ = db.Close() })
-	var once sync.Once
-	release = func() { once.Do(func() { close(g.release) }) }
-	t.Cleanup(release)
-	return db, g.arrived, release
-}
-
-type statementGate struct {
-	marker           string
-	taken            atomic.Bool
-	arrived, release chan struct{}
-}
-
-func (g *statementGate) wait(query string) {
-	if strings.Contains(query, g.marker) && g.taken.CompareAndSwap(false, true) {
-		close(g.arrived)
-		<-g.release
+	if isolation != "" {
+		cfg.RuntimeParams["default_transaction_isolation"] = isolation
 	}
+	points := make([]*pausePoint, len(markers))
+	for i, marker := range markers {
+		points[i] = &pausePoint{marker: marker, arrived: make(chan struct{}), released: make(chan struct{})}
+	}
+	db := sql.OpenDB(gatedConnector{Connector: stdlib.GetConnector(*cfg), points: points})
+	t.Cleanup(func() { _ = db.Close() })
+	for _, p := range points {
+		t.Cleanup(p.release) // before the pool closes
+	}
+	return db, points
+}
+
+// pausePoint is one statement that stops before it runs.
+type pausePoint struct {
+	marker            string
+	taken             atomic.Bool
+	once              sync.Once
+	arrived, released chan struct{}
+	// pid is the PostgreSQL session of the statement. Read it only after arrived closed.
+	pid int32
+}
+
+func (p *pausePoint) release() { p.once.Do(func() { close(p.released) }) }
+
+// await waits until the statement is reached. It fails at once when the work that had to reach it ended.
+func (p *pausePoint) await(t *testing.T, work *running) {
+	t.Helper()
+	select {
+	case <-p.arrived:
+	case <-work.done:
+		t.Fatalf("the work ended (err %v) before %q", work.err, p.marker)
+	case <-time.After(10 * time.Second):
+		t.Fatalf("nothing reached %q", p.marker)
+	}
+}
+
+// running is work in another goroutine. Read err only after done closed.
+type running struct {
+	done chan struct{}
+	err  error
+}
+
+func start(work func() error) *running {
+	r := &running{done: make(chan struct{})}
+	go func() {
+		defer close(r.done)
+		r.err = work()
+	}()
+	return r
+}
+
+func (r *running) wait(t *testing.T, name string) error {
+	t.Helper()
+	select {
+	case <-r.done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s did not end", name)
+	}
+	return r.err
 }
 
 type gatedConnector struct {
 	driver.Connector
-	gate *statementGate
+	points []*pausePoint
 }
 
 func (c gatedConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -358,22 +408,60 @@ func (c gatedConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return gatedConn{Conn: conn.(*stdlib.Conn), gate: c.gate}, nil
+	return gatedConn{Conn: conn.(*stdlib.Conn), points: c.points}, nil
 }
 
 type gatedConn struct {
 	*stdlib.Conn
-	gate *statementGate
+	points []*pausePoint
+}
+
+func (c gatedConn) pause(query string) {
+	for _, p := range c.points {
+		if strings.Contains(query, p.marker) && p.taken.CompareAndSwap(false, true) {
+			p.pid = int32(c.Conn.Conn().PgConn().PID())
+			close(p.arrived)
+			<-p.released
+		}
+	}
 }
 
 func (c gatedConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	c.gate.wait(query)
+	c.pause(query)
 	return c.Conn.QueryContext(ctx, query, args)
 }
 
 func (c gatedConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	c.gate.wait(query)
+	c.pause(query)
 	return c.Conn.ExecContext(ctx, query, args)
+}
+
+// waitsFor waits until the session `waiter` waits on a lock of the session `blocker`, with exactly this wait event:
+// "advisory" for the lock of the exchange identity, "transactionid" for a row lock. It returns false when a channel of
+// ended closes first. It never stops the test, so that the test can still open its pauses.
+func waitsFor(t *testing.T, ctx context.Context, db *sql.DB, waiter, blocker int32, event string, ended ...<-chan struct{}) bool {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		var waits bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE pid = $1::int AND wait_event_type = 'Lock' AND wait_event = $2 AND $3::int = ANY(pg_blocking_pids($1::int)))`,
+			waiter, event, blocker).Scan(&waits); err != nil {
+			t.Errorf("read the lock waits: %v", err)
+			return false
+		}
+		if waits {
+			return true
+		}
+		for _, end := range ended {
+			select {
+			case <-end:
+				return false
+			default:
+			}
+		}
+	}
+	t.Errorf("session %d did not wait for the %s lock of session %d in 10 seconds", waiter, event, blocker)
+	return false
 }
 
 // waitForExchangeLockWaiters waits until n sessions of this database wait on a lock.
