@@ -523,7 +523,7 @@ paths:
         '422': {description: Payments definitively refused the provider refund, content: {application/json: {schema: {$ref: '#/components/schemas/ProviderRefundFailed'}}}}
         '400': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
-        '409': {description: 'The exchange is refused. `source_tickets_already_admitted` is given when a source ticket was admitted. `exchange_target_owned` is given when the attempt reaches the ownership check. Do not repeat the request. A refusal or a failed read of the admission comes before it, so another answer does not prove that the target is free. Every other 409 has no code.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '409': {description: 'The exchange is refused. `source_tickets_already_admitted` is given when a source ticket was admitted. `exchange_target_owned` is given only when the attempt reaches the ownership check and another reservation names the target hold. For this code only: do not repeat the request. A refusal or a failed read of the admission comes before that check, so another answer does not prove that the target is free. Every other 409 has no code.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         # Issuance gaps are retryable; unusable access responses are dependency failures.
         '500': {$ref: '#/components/responses/Error'}
         '502': {description: Access admission could not be read or validated, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}

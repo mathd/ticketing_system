@@ -162,7 +162,7 @@ func unwindRefusal(exchangeID uuid.UUID, w store.WedgedExchange, err error) stri
 	return ""
 }
 
-// unwindExchange removes a wedged exchange's binding, freeing the source order.
+// unwindExchange removes a wedged exchange's binding, so that it no longer blocks the source order.
 //
 // Usage: commerce unwind-exchange <organizer-id> <exchange-id> <reason>
 //
@@ -238,8 +238,8 @@ func unwindExchange(args []string) error {
 		fmt.Fprintf(os.Stderr, "exchange %s was already unwound. Its target hold is released.\n", exchangeID)
 		return nil
 	}
-	fmt.Fprintf(os.Stderr, "exchange %s unwound (money evidence: %s). The binding is gone: the source "+
-		"order %s can be exchanged again with a NEW idempotency key, and can be refunded. The target hold "+
+	fmt.Fprintf(os.Stderr, "exchange %s unwound (money evidence: %s). The binding is gone: it no longer "+
+		"blocks a refund of the source order %s, or another exchange with a NEW idempotency key. The target hold "+
 		"is released, and the source line's capacity was never released, so nothing is oversold.\n",
 		exchangeID, evidence, w.SourceOrderID)
 	return nil

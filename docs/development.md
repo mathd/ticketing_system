@@ -85,39 +85,29 @@ it can hold a reservation that this rule forbids. So the change supports a new s
 
 **This deletes all data of one Compose project: the five databases and all JetStream messages. There is no backup.** All clones on a Docker daemon share the default project, `ticketing`, so it also deletes the data that another clone made. `.env` stays. A person decides to run it.
 
-1. Stop each process outside the containers of the project that uses these databases: a `go run` or a binary on the host, and a container of another project. The script cannot see them, and they would write to the new databases.
-2. Read the effective project, in the checkout that must start. `COMPOSE_PROJECT_NAME`, in the environment or in `.env`, changes it:
+1. Make sure that you use this project **alone** until the stack is healthy. No other clone, automation or Compose command uses it, and
+   nobody changes the Docker context. If something else starts on this project in that time, do step 2 again: it deletes the data again.
+   Stop each process outside the containers of the project that uses these databases: a `go run` or a binary on the host, and a
+   container of another project. The script cannot see them, and they would write to the new databases.
+2. Run **one** command, in a shell that uses the Docker daemon whose data you want to delete:
 
    ```bash
-   docker compose -f compose.yaml -f compose.direct-ports.yaml config --no-interpolate | head -n 1
+   make recreate                                                      # start this checkout, on the default project, ticketing
+   ./scripts/recreate-stack.sh <project>                              # start this checkout, on another project
+   ./scripts/recreate-stack.sh <project> --start-in <other checkout>  # start another checkout
    ```
 
-   Make sure that this is the project whose data you want to delete. If it is not, correct `COMPOSE_PROJECT_NAME` first.
-3. Run one command from the checkout that must start, in the same shell:
+   **To go back to a build without TKT-699**, use the third form, from a checkout with TKT-699. The older checkout does not have the
+   script. Do not delete the data with one command and start the older checkout with another one.
+   For another project than `ticketing`, set `COMPOSE_PROJECT_NAME`, and its own ports, in the environment or in `.env` of the checkout
+   that starts.
+3. After a `STOP` or another failure, correct the cause and run **the same command** again. It always starts from the deletion. Do not
+   run `make up` before the command succeeded.
 
-   ```bash
-   make recreate                                # the default project, ticketing
-   ./scripts/recreate-stack.sh <project>        # another project: COMPOSE_PROJECT_NAME has the same name
-   ```
-
-   Another project also needs its own ports in the environment.
-4. If it fails, it started nothing, or the start itself failed on empty volumes. Correct the cause and run **the same command** again. Do not run `make up` after a `STOP`.
-
-`make recreate` calls [`scripts/recreate-stack.sh`](../scripts/recreate-stack.sh) for the project `ticketing`. The script first compares
-its argument with the effective project of its checkout, and deletes nothing when they are different. Then it deletes the containers and
-volumes, checks that both volumes are gone, and only then builds and starts. It stops at each failure.
-
-**To go back to a build without TKT-699**, the older checkout must start, and it does not have the script. Do step 1. Do step 2 in
-**both** checkouts: both must print the same project. Then:
-
-1. From a checkout **with** TKT-699, delete the data and start nothing:
-
-   ```bash
-   ./scripts/recreate-stack.sh <project> --no-start
-   ```
-
-   Continue only when it says that the volumes are gone. After a `STOP`, correct the cause and run the same command again.
-2. From the older checkout, in a shell with the same `COMPOSE_PROJECT_NAME` and ports, run its ordinary command: `make up`.
+The script, [`scripts/recreate-stack.sh`](../scripts/recreate-stack.sh), compares its argument with the project that `make up` of the
+starting checkout uses. It deletes nothing when they are different, or when the build fails. It then deletes the containers and volumes
+of the project, and starts only when both volumes are gone and the Docker daemon is still the same one. It cannot see what another
+person starts after that check.
 
 ## Context by task
 

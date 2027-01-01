@@ -683,7 +683,7 @@ resolves it (TKT-255, [ADR-067](../adr/ADR-067-wedged-exchange-operator-unwind.m
 `payment_declined`, `payment_timeout` or `payment_token_refused`. No money moved, and the exchange waits with its price and its
 target hold. The buyer can pay with another card: send the same exchange request, with the same `Idempotency-Key` and another
 payment token. If the buyer does not want to pay, use `unwind-exchange` below. It releases the target hold, unless another
-reservation owns it, and the source order can then be refunded or exchanged again. Until then the target capacity stays taken
+reservation owns it, and this exchange no longer blocks a refund or another exchange of the source order. Until then the target capacity stays taken
 ([ADR-039 §3d](../adr/ADR-039-exchange-settles-the-difference.md)).
 
 **Two commands, and the second refuses more often than it acts:**
@@ -754,12 +754,15 @@ payments, and an even exchange calls nobody. `possible` means only that a call c
 | `money moved` | payments records a provider movement for this exchange | **Stop.** Payments has a movement for this exchange: a capture for an upgrade, or a completed refund for a downgrade. Compensating the buyer is a product decision, not an unwind — see below. |
 | `settlement in flight` | the exchange passed inventory's finalize within the last five minutes and may be at the provider right now | **Wait and re-run.** Past the window the marker stops vetoing and payments decides; a marker much older than that means a settlement crashed after finalize, so check payments before acting. The command asks payments first, so an exchange whose operation has no result or a capture normally gets `indeterminate` or `money moved` instead, also inside the window. |
 | `indeterminate` | payments could not be asked, or gave no clean answer | Fix why payments could not answer, then re-run. **Do not** treat an unanswered question as a no. |
-| `KEPT: … Its target hold … belongs to another reservation` | the exchange is gone and its source order is free. Another reservation names the target hold, so the command did not ask inventory to release it | **Stop, and give the case to the platform owner.** Do not run the command again. Do not release the hold or return its capacity by hand. |
-| `INCOMPLETE: … could not read which reservation owns its target hold` | the exchange is gone and its source order is free. The command did not ask inventory to release the hold | Fix the database read, then run **the same command** again: it reads the owner first. Do not return the capacity by hand. |
-| `INCOMPLETE: … Inventory refused (409) to release its target hold` | the exchange is gone and its source order is free. The hold is confirmed, for example because an even exchange stopped late. The command did not change capacity, and it does not know how much is left | **Stop, and give the case to the platform owner.** A repeat gets the same answer. Do not return the capacity by hand: a reservation that names the hold could sell it again. |
-| `INCOMPLETE: … Inventory did not confirm the release of its target hold` | the exchange is gone and its source order is free. Nobody knows if the target capacity is free, because the answer of inventory is missing | Fix the reason, then run **the same command** again: it reads the owner first, and a repeated release is safe. Do not return the capacity by hand. If the error stays, give the case to the platform owner. |
+| `KEPT: … Its target hold … belongs to another reservation` | the binding of this exchange was removed. Another reservation names the target hold, so the command did not ask inventory to release it | **Stop, and give the case to the platform owner.** Do not run the command again. Do not release the hold or return its capacity by hand. |
+| `INCOMPLETE: … could not read which reservation owns its target hold` | the binding of this exchange was removed. The command did not ask inventory to release the hold | Fix the database read, then run **the same command** again: it reads the owner first. Do not return the capacity by hand. |
+| `INCOMPLETE: … Inventory refused (409) to release its target hold` | the binding of this exchange was removed. The hold is confirmed, for example because an even exchange stopped late. The command did not change capacity, and it does not know how much is left | **Stop, and give the case to the platform owner.** A repeat gets the same answer. Do not return the capacity by hand: a reservation that names the hold could sell it again. |
+| `INCOMPLETE: … Inventory did not confirm the release of its target hold` | the binding of this exchange was removed. Nobody knows if the target capacity is free, because the answer of inventory is missing | Fix the reason, then run **the same command** again: it reads the owner first, and a repeated release is safe. Do not return the capacity by hand. If the error stays, give the case to the platform owner. |
 | `settled` | the exchange settled; it is not wedged | A settled exchange's remaining obligations belong to the sweep above. If Access refused its switch because a source ticket was already admitted, use [Settled exchange without a ticket switch](#settled-exchange-without-a-ticket-switch-tkt-498). |
 | `not found` | no such organizer/exchange pair | Check the ids against the listing. |
+
+A repeat of the command does not read the source order. So it does not show if that order can be exchanged or refunded now: for example,
+a later exchange can have bound it.
 
 **If the exchange has a recorded nonzero delta, Payments must prove that no money moved before Commerce can unwind.** The
 proof is the endpoint's exact 404, `{"error":"operation not found"}` for an upgrade or
@@ -795,8 +798,8 @@ refuses and leaves everything intact. Choosing between refunding them and re-sel
 has not been decided (ADR-039 §2: an exchange has no safe partial state). If you hit this, the exchange row still carries
 what the buyer was charged, which is what makes a manual resolution possible at all.
 
-**After a successful unwind** the binding is gone: the source order can be exchanged again **with a
-new idempotency key** (with the old one, Commerce answers 409 `exchange was unwound`) and can be refunded. The command
+**After a successful unwind** the binding is gone: this exchange no longer blocks a refund of the source order, or another exchange
+**with a new idempotency key** (with the old one, Commerce answers 409 `exchange was unwound`). The command
 releases the target hold that the record of the unwind names, unless another reservation owns it: then it reports `KEPT`. If the
 record names no hold, because no basis was recorded, the command releases nothing, and the unused hold expires. The source
 line's capacity was never released, so nothing is oversold.

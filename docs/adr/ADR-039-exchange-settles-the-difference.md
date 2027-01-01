@@ -437,8 +437,8 @@ and charges in the same request. Every other evidence keeps the 502: the key can
 **To close the exchange instead**, an operator runs `unwind-exchange`. It now also releases the target hold, unless another
 reservation names it ([ADR-067](./ADR-067-wedged-exchange-operator-unwind.md) § 9), because the claim of a refused upgrade is
 healthy and would keep its capacity
-([ADR-067](./ADR-067-wedged-exchange-operator-unwind.md) §7). The source order can then be refunded, or exchanged again with a new
-`Idempotency-Key`.
+([ADR-067](./ADR-067-wedged-exchange-operator-unwind.md) §7). This exchange then no longer blocks a refund of the source order, or
+another exchange with a new `Idempotency-Key`.
 
 **Rejected:** *a new exchange for each card* takes a new price and a new hold, and the row blocks it. *Letting Payments accept
 another card under a refused key* changes the meaning of an idempotency key for checkout too.

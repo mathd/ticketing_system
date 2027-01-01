@@ -1725,7 +1725,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["Error"];
-            /** @description The exchange is refused. `source_tickets_already_admitted` is given when a source ticket was admitted. `exchange_target_owned` is given when the attempt reaches the ownership check. Do not repeat the request. A refusal or a failed read of the admission comes before it, so another answer does not prove that the target is free. Every other 409 has no code. */
+            /** @description The exchange is refused. `source_tickets_already_admitted` is given when a source ticket was admitted. `exchange_target_owned` is given only when the attempt reaches the ownership check and another reservation names the target hold. For this code only: do not repeat the request. A refusal or a failed read of the admission comes before that check, so another answer does not prove that the target is free. Every other 409 has no code. */
             409: {
                 headers: {
                     [name: string]: unknown;
