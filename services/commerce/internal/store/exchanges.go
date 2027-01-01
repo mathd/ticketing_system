@@ -23,8 +23,8 @@ func isUniqueViolation(err error) bool {
 }
 
 // violatedConstraint names the constraint a unique violation broke, or "" for any other
-// error. WHICH index fired is load-bearing here — two of them mean opposite things about
-// who owns the target hold (see BindOrderExchange's INSERT).
+// error. WHICH index fired is load-bearing here: it decides the answer of a refused bind
+// (see mapBindInsertError).
 func violatedConstraint(err error) string {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -242,11 +242,15 @@ func LoadExchangeSource(ctx context.Context, db *sql.DB, org, order uuid.UUID) (
 // The lock is the same one BindOrderRefund takes, and that is deliberate: an order must
 // not be reversed twice, and a refund racing an exchange is exactly how it would be. The
 // two paths contend on the order row rather than on a read either could lose.
+//
+// A new exchange also takes the lock of its identity, because another source order can have
+// the same one (lockExchangeIdentity). READ COMMITTED is explicit: the read after that lock
+// must see what committed while the bind waited for it, whatever the server's default is.
 func BindOrderExchange(ctx context.Context, db *sql.DB, in ExchangeRequest) (Exchange, error) {
 	if in.TargetTicketTypeID == uuid.Nil {
 		return Exchange{}, errors.New("exchange needs a target ticket type")
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Exchange{}, err
 	}
@@ -282,10 +286,6 @@ func BindOrderExchange(ctx context.Context, db *sql.DB, in ExchangeRequest) (Exc
 		return out, tx.Commit()
 	}
 
-	// Under the order lock that the unwind takes, so an unwind that commits first is visible here.
-	if err := refuseUnwoundExchange(ctx, tx, in.OrganizerID, id); err != nil {
-		return Exchange{}, err
-	}
 	if status != "completed" {
 		return Exchange{}, ErrOrderNotExchangeable
 	}
@@ -315,6 +315,14 @@ func BindOrderExchange(ctx context.Context, db *sql.DB, in ExchangeRequest) (Exc
 		return Exchange{}, ErrOrderNotExchangeable
 	}
 
+	// The read comes after the lock, so an unwind of this identity either committed and is visible here, or waits until
+	// this bind ends.
+	if err := lockExchangeIdentity(ctx, tx, in.OrganizerID, id); err != nil {
+		return Exchange{}, err
+	}
+	if err := refuseUnwoundExchange(ctx, tx, in.OrganizerID, id); err != nil {
+		return Exchange{}, err
+	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO order_exchanges(organizer_id,id,source_order_id,target_ticket_type_id,idempotency_key,request_fingerprint,quantity,source_total,source_gross_total,currency,actor,reason)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
@@ -337,6 +345,7 @@ func BindOrderExchange(ctx context.Context, db *sql.DB, in ExchangeRequest) (Exc
 // refuseUnwoundExchange returns ErrExchangeUnwound for an exchange id that an operator unwound. The id comes from the
 // idempotency key, so without this rule the same key would create the same exchange again, with the hold that the unwind
 // released or still has to release. That exchange could never settle, or it could lose the hold after the buyer paid.
+// Only a read under lockExchangeIdentity is final. A read without it only saves work.
 func refuseUnwoundExchange(ctx context.Context, q rowQuerier, org, id uuid.UUID) error {
 	var unwound bool
 	if err := q.QueryRowContext(ctx, `
@@ -347,6 +356,17 @@ func refuseUnwoundExchange(ctx context.Context, q rowQuerier, org, id uuid.UUID)
 		return fmt.Errorf("%w: %s", ErrExchangeUnwound, id)
 	}
 	return nil
+}
+
+// lockExchangeIdentity makes the bind and the unwind of one exchange id wait for each other. The id comes from the
+// organizer and the key, so two source orders can have the same one, and the lock of a source order does not see that.
+// Take it after the lock of the source order and before the exchange row (ADR-067 §8).
+//
+// The two-integer form is necessary. Checkout takes a one-bigint lock BEFORE an order, and this lock comes AFTER one.
+// PostgreSQL keeps the two forms apart, so equal hash values cannot make a deadlock between them.
+func lockExchangeIdentity(ctx context.Context, tx *sql.Tx, org, id uuid.UUID) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))`, org.String(), id.String())
+	return err
 }
 
 func exchangeFingerprint(in ExchangeRequest) string {
@@ -474,34 +494,21 @@ func loadExchangeBasis(ctx context.Context, q rowQuerier, org, exchangeID uuid.U
 	return out, true, nil
 }
 
-// mapBindInsertError turns the exchange INSERT's failure into the error the handler acts on.
+// mapBindInsertError turns the exchange INSERT's failure into the answer of the bind.
 //
-// WHICH unique index fired decides who owns the target hold, and collapsing them was a real
-// defect (TKT-167 ai-review pass 3), while enumerating them the OTHER way round was an
-// incomplete fix for it (pass 4). Both are recorded because the second mistake is the
-// instructive one.
+// Two unique indexes name the identity of the exchange: the primary key, and migration 0010's
+// `UNIQUE (organizer_id, idempotency_key)`. A collision on either one means that another
+// request has this key, which is ErrExchangeConflict. `order_exchanges_one_per_source` means
+// something else: a DIFFERENT exchange has this source order, so the order is not exchangeable.
 //
-// The handler releases the target hold on every bind error except ErrExchangeConflict. The
-// hold is keyed `exchange-target:<ExchangeID(organizer, idempotency_key)>`, so ANY collision
-// on that identity means another request already holds the SAME claim — releasing it kills a
-// claim that may be finalized and already charged against, leaving the buyer paid with no
-// target. Only `order_exchanges_one_per_source` means something different: a DIFFERENT
-// exchange owns this source order, nothing bound under this identity, so the caller's hold is
-// its own and releasing it is the correct cleanup.
+// Only that one index is enumerated, and every other unique violation is a conflict. A first
+// version enumerated the primary key instead and missed the second identity index (TKT-167,
+// ai-review pass 4). BindOrderExchange cannot reach that index today, because the id comes from
+// the same pair and the primary key collides first, but the mapping must not depend on which of
+// two equivalent constraints PostgreSQL reports.
 //
-// **The default is therefore the SAFE answer, and only the one provably-safe-to-release index
-// is enumerated.** The first version of this fix inverted that — it named
-// `order_exchanges_pkey` and let everything else fall through to ErrOrderNotExchangeable —
-// and missed `order_exchanges_organizer_id_idempotency_key_key`, migration 0010's
-// `UNIQUE (organizer_id, idempotency_key)`. That index means the same thing as the primary
-// key (same identity, shared hold) and the catch-all sent it to the releasing branch, so the
-// defect survived the fix through a different constraint. Enumerating the dangerous cases
-// requires knowing all of them; enumerating the safe one requires knowing one, and a future
-// index added to this table fails safe by default.
-//
-// Not reachable via BindOrderExchange today — the id is derived from the same
-// (organizer, key) that index covers, so the pkey collides first — but the mapping must not
-// depend on which of two equivalent constraints PostgreSQL happens to report.
+// The mapping decides the answer and nothing else. A failed bind releases no target hold,
+// whatever its error is (ADR-067 §8).
 func mapBindInsertError(err error) error {
 	switch violatedConstraint(err) {
 	case "":
@@ -535,7 +542,8 @@ func LookupExchangeFor(ctx context.Context, db *sql.DB, in ExchangeRequest) (Exc
 		return Exchange{}, false, err
 	}
 	if !found {
-		// Before the caller takes a target hold: inventory would replay the released one.
+		// Before the caller takes a target hold: inventory would replay the released one. The bind reads it again under
+		// the lock of the identity.
 		return Exchange{}, false, refuseUnwoundExchange(ctx, db, in.OrganizerID, ExchangeID(in.OrganizerID, in.IdempotencyKey))
 	}
 	if stored.fingerprint != exchangeFingerprint(in) {

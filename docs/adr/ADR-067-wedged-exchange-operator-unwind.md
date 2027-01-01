@@ -27,6 +27,9 @@ settings before it opens the database.
 **Amended on 2026-12-28 (owner decision)** — *§3, §7 and the operational section.* A charge that Payments recorded as
 refused proves that no money moved, so it permits the unwind. The unwind now releases the target hold.
 
+**Amended by TKT-728 (2027-01-01)** — *§5, §7 and new §8.* A failed bind releases no target hold. The bind and the unwind also
+lock the exchange identity. The unwind locks the exchange row before it reads it, and it releases the hold that this read found.
+
 Closes the gap [ADR-039](./ADR-039-exchange-settles-the-difference.md) leaves open and that
 TKT-167's adversarial review found and pinned. Inherits ADR-039's exchange lifecycle,
 [ADR-021](./ADR-021-ticket-lifecycle-trail-integrity.md)'s adversary language,
@@ -175,6 +178,11 @@ instead would lock the artefact rather than the identity that arbitrates access 
 [ADR-029](./ADR-029-seat-identity-pinning-contract.md) documents for seat maps, where a blocked
 writer rechecked a stale row.
 
+The unwind also locks the exchange identity (§8), because two source orders can send one key. Then it reads the exchange row with
+`FOR UPDATE` and keeps that lock until the commit. The source order does not stop the writers of the basis and of the settling
+marker. Without the row lock, a settlement could record its basis and finalize its hold between that read and the `DELETE`. The
+record would then have no hold, and no repeat of the command could release it.
+
 **What that does not buy, and what had to be added because of it.** The first implementation stopped
 at the lock, and an adversarial review pass called that **[critical]** — correctly. A resume
 *releases* the source-order lock when `BindOrderExchange` commits, and everything that moves money
@@ -253,14 +261,53 @@ The release comes after the transaction that removes the exchange, not before it
 in flight, which still needs the hold. If inventory does not answer, the command reports that the exchange is unwound and the
 hold is not released. The same command, run again, finds the record of the unwind and only releases the hold. Inventory accepts
 a repeated release, also of an expired hold. It refuses a confirmed hold: an even exchange can have confirmed its target before
-it stopped, and that capacity still needs a person.
+it stopped, and that capacity still needs a person. The first release uses the hold that the locked read found, which is also the
+hold in the record. An earlier version used a read from before the transaction. It could report success and release nothing.
 
 **The key of an unwound exchange is spent.** The exchange id comes from the idempotency key, so the same key would create the same
 exchange again, and inventory would replay the same hold. That exchange could never settle, because its hold is released, and a second
-unwind is refused, because one exchange has one unwind record. The source order would be blocked for good. In a short race, the pending
-release could also take the hold after the buyer paid. So Commerce refuses an id that has an unwind record, with a 409 that asks for
-a new key: before it takes a target hold, and again under the lock of the source order. An older Commerce in a rolling deployment
-does not have this check.
+unwind is refused, because one exchange has one unwind record. The source order would be blocked for good. Without §8, the pending
+release could also take the hold of a new exchange after its buyer paid. So Commerce refuses an id that has an unwind record, with a
+409 that asks for a new key: before it takes a target hold, and again in the bind, under the lock of the exchange identity (§8). A
+request that passed the first check before the unwind can already have a target hold. An older Commerce in a rolling deployment does
+not have this check.
+
+### 8. A failed bind keeps the hold, and one lock covers the exchange identity (TKT-728)
+
+The exchange id, and with it the key of the target hold, comes from the organizer and the idempotency key. So two requests with one
+key, one reseller scope and the same terms share one claim in Inventory, also when they name two source orders.
+
+**A failed bind releases nothing.** A refusal says something about one source order. It does not say that no other request uses the
+claim. Commerce released the claim after most refusals, and a slow release could take the finalized claim of another request after
+its buyer paid. An error of the database proves even less.
+
+**The cost.** A refused request keeps its seats until the original expiry of the hold: `HOLD_TTL` after the hold was made, 10 minutes
+by default. This is also true without a race, for example when the order was already exchanged. Inventory stops counting the hold for
+each transaction that starts after the expiry, and it needs no sweep. A repeat with the same terms and scope does not extend the hold
+and takes no second one. Another reseller scope has its own claim, so the limit is one claim for each organizer, key and reseller
+scope. A `finalizing` claim does not expire, and this limit does not apply to it.
+
+**The lock.** The bind and the unwind take a transaction advisory lock on the organizer and the exchange id. The order is: source
+order, exchange identity, exchange row. The bind reads the unwind record after it has the lock. Before this, a bind for source B could
+read "no record", wait while source A used the same key and was unwound, and then create the unwound exchange again. The lock uses
+PostgreSQL's two-integer form. Checkout takes a one-bigint lock before an order, and in the same space equal values could make a
+deadlock.
+
+**What the release of §7 does not prove.** The unwind record and the lock guarantee one thing: no later exchange bind uses the
+identity. They do not prove that the claim has no other user. A claim that another request shares through the public Inventory route
+(same organizer, key, reseller scope and terms) can be released by `unwind-exchange`, also while it is `finalizing`. That route needs
+no credential and accepts the key of an exchange. TKT-699 holds this risk, and the owner accepted that TKT-728 does not close it.
+
+**Rejected:**
+
+- *A release after a failed bind with a proof of ownership.* The proof must hold in Inventory after the transaction of Commerce
+  ended, and that needs a new Inventory contract.
+- *The source order in the exchange id.* The charge and refund keys and the facts of existing exchanges come from that id.
+- *A reservation table.* The lock needs no migration, and the unwind record is already durable.
+
+**Limits.** The lock binds only callers of these two functions (ADR-021): a writer with the Commerce database can skip it. An older
+Commerce that runs at the same time does not take it. Two different identities with equal hash values wait for each other. In a rare
+combination with a settlement, PostgreSQL can abort one of the transactions, and it can run again.
 
 ## Consequences
 

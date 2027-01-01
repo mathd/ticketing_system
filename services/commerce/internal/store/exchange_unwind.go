@@ -332,13 +332,20 @@ const SettlingGraceWindow = 5 * time.Minute
 // because it is a caller mistake rather than a state problem; then existence, then settled
 // or settling.
 //
-// THE LOCK IS ON THE SOURCE ORDER, not on the exchange row, and that is the load-bearing
-// choice. `BindOrderExchange` and `BindOrderRefund` both take `FOR UPDATE` on `orders`, and
-// `refunds.go` records that this lock is "what makes the check meaningful rather than
-// advisory". A resume cannot reach `exchanges.settle` without passing
-// `BindOrderExchange` first, so it queues behind this lock. Locking `order_exchanges`
-// instead would lock the artefact rather than the identity that arbitrates access to it —
-// the mistake ADR-029 documents for seat maps, where a blocked writer rechecked a stale row.
+// THREE LOCKS, always in this order, and each one stops a different caller (ADR-067 §5, §8):
+//
+//  1. The SOURCE ORDER. `BindOrderExchange` and `BindOrderRefund` both take `FOR UPDATE` on
+//     `orders`, and `refunds.go` records that this lock is "what makes the check meaningful
+//     rather than advisory". A resume cannot reach `exchanges.settle` without passing
+//     `BindOrderExchange` first, so it queues behind this lock.
+//  2. The EXCHANGE IDENTITY. Another source order can send the same key, and its bind does
+//     not take the first lock. It waits here, and then it sees the record of the unwind.
+//  3. The EXCHANGE ROW. The writers of the basis, of the settling marker and of the charge
+//     attempt take neither of the other two. Without this lock, a settlement could record its
+//     basis and finalize its hold after the read below, and the record would have no hold.
+//
+// The returned hold is the target hold in the record, or uuid.Nil when there was no basis. The
+// caller must release that one, and not the hold of a read from before these locks.
 //
 // NAME THE ADVERSARY (ADR-021). What this closes is the concurrency race between two
 // commerce callers. It does NOT make the payments read atomic with the delete — payments is
@@ -346,18 +353,18 @@ const SettlingGraceWindow = 5 * time.Minute
 // true when it was read and the window is one transaction wide. It constrains nobody holding
 // commerce's database credentials, who can delete the row directly and leave no evidence.
 func UnwindWedgedExchange(ctx context.Context, db *sql.DB, org, exchangeID uuid.UUID,
-	reason string) error {
+	reason string) (uuid.UUID, error) {
 	// Refused before the transaction opens, as UnparkOrder refuses its own: the reason is
 	// the only part of this record a later reader cannot reconstruct from what is captured
 	// automatically, and a blank one leaves evidence that looks complete and says nothing.
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
-		return errors.New("a reason is required: it is the only part of the record a later reader cannot reconstruct")
+		return uuid.Nil, errors.New("a reason is required: it is the only part of the record a later reader cannot reconstruct")
 	}
 
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("unwind exchange: %w", err)
+		return uuid.Nil, fmt.Errorf("unwind exchange: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -371,15 +378,20 @@ func UnwindWedgedExchange(ctx context.Context, db *sql.DB, org, exchangeID uuid.
 		WHERE x.organizer_id=$1 AND x.id=$2
 		FOR UPDATE OF o`, org, exchangeID).Scan(&sourceOrder)
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("%w: %s", ErrExchangeNotFound, exchangeID)
+		return uuid.Nil, fmt.Errorf("%w: %s", ErrExchangeNotFound, exchangeID)
 	}
 	if err != nil {
-		return fmt.Errorf("lock source order for %s: %w", exchangeID, err)
+		return uuid.Nil, fmt.Errorf("lock source order for %s: %w", exchangeID, err)
 	}
 
-	// Re-read the exchange UNDER the lock. The caller's earlier read decided the money
-	// question against payments; this one decides the state question against the row as it
-	// stands now, which is the only reading that can be trusted to still be true at COMMIT.
+	if err := lockExchangeIdentity(ctx, tx, org, exchangeID); err != nil {
+		return uuid.Nil, fmt.Errorf("lock exchange identity %s: %w", exchangeID, err)
+	}
+
+	// Re-read the exchange and LOCK it. The caller's earlier read decided the money question
+	// against payments; this one decides the state question against the row as it stands now.
+	// The row lock is what keeps it true until COMMIT: the source order's lock does not stop
+	// the writers of the basis and of the settling marker.
 	var settledAt, basisAt, settlingAt sql.NullTime
 	var hold uuid.NullUUID
 	var delta, target sql.NullInt64
@@ -399,14 +411,14 @@ func UnwindWedgedExchange(ctx context.Context, db *sql.DB, org, exchangeID uuid.
 		       idempotency_key, actor, currency, source_total,
 		       COALESCE(greatest(settling_at, settling_attempted_at) > now() - $3::interval, false),
 		       charge_attempt
-		FROM order_exchanges WHERE organizer_id=$1 AND id=$2`,
+		FROM order_exchanges WHERE organizer_id=$1 AND id=$2 FOR UPDATE`,
 		org, exchangeID, SettlingGraceWindow.String()).
 		Scan(&settledAt, &basisAt, &settlingAt, &hold, &delta, &target,
 			&idempotencyKey, &actor, &currency, &sourceTotal, &settlingFresh, &chargeAttempt); err != nil {
-		return fmt.Errorf("read exchange %s: %w", exchangeID, err)
+		return uuid.Nil, fmt.Errorf("read exchange %s: %w", exchangeID, err)
 	}
 	if settledAt.Valid {
-		return fmt.Errorf("%w: %s", ErrExchangeSettled, exchangeID)
+		return uuid.Nil, fmt.Errorf("%w: %s", ErrExchangeSettled, exchangeID)
 	}
 	// SETTLING, and this predicate is what closes the resume race the source-order lock
 	// cannot (ai-review pass 1 [critical]). It is read under the lock, and the resume writes
@@ -419,7 +431,7 @@ func UnwindWedgedExchange(ctx context.Context, db *sql.DB, org, exchangeID uuid.
 	// means stop and compensate. Reporting the second for the first would send them to the
 	// wrong place.
 	if settlingFresh {
-		return fmt.Errorf("%w: %s (since %s)", ErrExchangeSettling, exchangeID,
+		return uuid.Nil, fmt.Errorf("%w: %s (since %s)", ErrExchangeSettling, exchangeID,
 			settlingAt.Time.UTC().Format(time.RFC3339))
 	}
 
@@ -436,7 +448,7 @@ func UnwindWedgedExchange(ctx context.Context, db *sql.DB, org, exchangeID uuid.
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
 		uuid.New(), org, exchangeID, sourceOrder, reason, idempotencyKey, actor,
 		delta, target, sourceTotal, currency, basisAt.Valid, hold, chargeAttempt); err != nil {
-		return fmt.Errorf("record unwind of %s: %w", exchangeID, err)
+		return uuid.Nil, fmt.Errorf("record unwind of %s: %w", exchangeID, err)
 	}
 
 	result, err := tx.ExecContext(ctx, `
@@ -445,14 +457,17 @@ func UnwindWedgedExchange(ctx context.Context, db *sql.DB, org, exchangeID uuid.
 		  AND COALESCE(greatest(settling_at, settling_attempted_at) <= now() - $3::interval, true)`,
 		org, exchangeID, SettlingGraceWindow.String())
 	if err != nil {
-		return fmt.Errorf("unwind exchange %s: %w", exchangeID, err)
+		return uuid.Nil, fmt.Errorf("unwind exchange %s: %w", exchangeID, err)
 	}
-	// Belt and braces behind the lock, exactly as UnparkOrder does: a zero-row delete after
+	// Belt and braces behind the row lock, exactly as UnparkOrder does: a zero-row delete after
 	// a locked read that saw an unsettled row would mean the row changed under a lock that
 	// should have prevented it, and committing the evidence anyway would record an
 	// intervention that did not happen.
 	if n, _ := result.RowsAffected(); n != 1 {
-		return ErrExchangeUnwindConflict
+		return uuid.Nil, ErrExchangeUnwindConflict
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return uuid.Nil, err
+	}
+	return hold.UUID, nil
 }

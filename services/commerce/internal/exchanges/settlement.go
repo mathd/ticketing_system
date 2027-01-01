@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -124,9 +123,8 @@ func (s *Service) Exchange(ctx context.Context, req Request) (Result, error) {
 	}
 	ex, err := commercestore.BindOrderExchange(ctx, s.DB, req.ExchangeRequest)
 	if err != nil {
-		if holdIsOurs(err) {
-			s.releaseTarget(ctx, req.OrganizerID, hold)
-		}
+		// The hold stays. It has the identity of the exchange and not of this request, so another request can use it
+		// now. A hold that nobody uses expires (ADR-067 §8).
 		return Result{}, err
 	}
 	// Another request with this key settled the exchange while this one held the target (R4-1). The hold stays: it has
@@ -312,20 +310,6 @@ func (s *Service) finish(ctx context.Context, ex commercestore.Exchange, replay 
 	return Result{Exchange: ex, Replay: replay}, nil
 }
 
-// holdIsOurs says if the target hold belongs to this request after a failed bind. On a conflict another request has the
-// exchange, and it shares this hold and is about to finalize it.
-func holdIsOurs(bindErr error) bool { return !errors.Is(bindErr, commercestore.ErrExchangeConflict) }
-
-// releaseTarget returns a hold that nobody will use. A failure costs only its TTL. It uses its own context: the usual
-// reason for a failed bind is a caller that gave up.
-func (s *Service) releaseTarget(ctx context.Context, organizer, hold uuid.UUID) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if err := s.moveTarget(ctx, commercestore.Exchange{OrganizerID: organizer, TargetHoldID: hold}, "release"); err != nil {
-		slog.Default().WarnContext(ctx, "exchange target hold not released; it will expire", "hold_id", hold, "err", err)
-	}
-}
-
 func (s *Service) moveTarget(ctx context.Context, ex commercestore.Exchange, step string) error {
 	code, _, err := s.Call(ctx, http.MethodPost, fmt.Sprintf("%s/internal/holds/%s/%s?organizer_id=%s", s.InventoryURL, ex.TargetHoldID, step, ex.OrganizerID), "", nil, peercred.Internal)
 	if err != nil || code != http.StatusOK {
@@ -349,7 +333,8 @@ func (s *Service) claimIsSeated(ctx context.Context, organizer, hold uuid.UUID) 
 }
 
 // HoldTarget holds the target under the identity of the exchange. That identity exists before the row, so the hold can
-// come before the bind, and two exchanges never share a hold.
+// come before the bind. Two requests with one key, one reseller scope and the same terms share one hold, also when they
+// name different source orders.
 //
 // The channel and the reseller of the source go together or not at all, and the RESELLER decides (TKT-246, TKT-248). An
 // old public row can have a channel that an anonymous buyer typed. Without a reseller nobody proved a right to it, and

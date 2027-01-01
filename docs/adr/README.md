@@ -95,7 +95,7 @@ this register when adding an ADR or changing its status. Preserve existing decis
 | ADR-064 | [Presale unlock codes](ADR-064-presale-unlock-codes.md) | Accepted |
 | ADR-065 | [Parked recovery orders are a gauge, not an alarm](ADR-065-parked-recovery-order-observability.md) | Accepted |
 | ADR-066 | [Scanners pull a voided-ticket feed, and the staleness ceiling is the scanner's to enforce](ADR-066-scanner-voided-ticket-feed.md) | Accepted; amended by ADR-085 |
-| ADR-067 | [A wedged exchange is unwound by an operator, and the refusal is decided by payments](ADR-067-wedged-exchange-operator-unwind.md) | Accepted; amended by TKT-595, TKT-602, TKT-607, TKT-694 and §5 of 2026-12-28 (the window starts at the last attempt) |
+| ADR-067 | [A wedged exchange is unwound by an operator, and the refusal is decided by payments](ADR-067-wedged-exchange-operator-unwind.md) | Accepted; amended by TKT-595, TKT-602, TKT-607, TKT-694, §5 of 2026-12-28 (the window starts at the last attempt) and TKT-728 (§8: no release after a failed bind, one lock for the exchange identity; §5: the unwind locks the exchange row) |
 | ADR-068 | [Staff re-delivery of a completed order's tickets](ADR-068-staff-ticket-redelivery.md) | Accepted; amended by TKT-526 |
 | ADR-069 | [The payment token is opaque to commerce, and an exchange upgrade needs a real one](ADR-069-opaque-payment-tokens-and-exchange-upgrade-instruments.md) | Accepted; amended by TKT-285, TKT-651, TKT-661, TKT-687, TKT-702, TKT-703 |
 | ADR-070 | [The reversal claims' organizer check is a column comparison, not a correlated subquery](ADR-070-indexable-reversal-claim-scoping.md) | Accepted |

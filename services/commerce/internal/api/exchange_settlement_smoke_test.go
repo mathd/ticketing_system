@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"math"
 	"net/http"
@@ -69,41 +70,215 @@ func exchangeOf(f exchangeFixture, key, card string) exchanges.Request {
 		TargetTicketTypeID: f.targetType, IdempotencyKey: key, Actor: "staff:amy", Reason: "buyer request"}}
 }
 
-// The target hold comes before the bind. When the bind fails, the hold is returned, except when another request has this
-// exchange: then it is that request's hold too.
-func TestAFailedBindReturnsOnlyItsOwnTargetHold(t *testing.T) {
+// The target hold comes before the bind, and it has the identity of the exchange and not of the request. So a failed bind
+// releases nothing: another request can use the hold, and a hold that nobody uses expires (ADR-067 §8).
+func TestAFailedBindReleasesNoTargetHold(t *testing.T) {
+	refund := func(t *testing.T, s *exchangeStack, f exchangeFixture) {
+		if _, err := s.db.Exec(`UPDATE orders SET status='refunded' WHERE id=$1`, f.order); err != nil {
+			t.Error(err)
+		}
+	}
 	for _, tc := range []struct {
-		name         string
-		meanwhile    func(*testing.T, *exchangeStack, exchangeFixture, string)
-		message      string
-		wantReleases int
+		name      string
+		meanwhile func(*testing.T, *exchangeStack, exchangeFixture, string)
+		message   string
+		// again is the answer to the same request after the refusal. It is empty when the row does not repeat.
+		again string
 	}{
 		{"the order was refunded", func(t *testing.T, s *exchangeStack, f exchangeFixture, _ string) {
-			if _, err := s.db.Exec(`UPDATE orders SET status='refunded' WHERE id=$1`, f.order); err != nil {
-				t.Error(err)
-			}
-		}, "only a completed, unreversed order can be exchanged", 1},
+			refund(t, s, f)
+		}, "only a completed, unreversed order can be exchanged", ""},
 		{"another request has the key", func(t *testing.T, s *exchangeStack, f exchangeFixture, key string) {
 			f.targetType = uuid.New()
 			if _, err := s.server.exchanges.Exchange(t.Context(), exchangeOf(f, key, "")); err != nil {
 				t.Error(err)
 			}
-		}, "exchange conflicts with an existing request", 0},
+		}, "exchange conflicts with an existing request", ""},
+		// Both refusals apply here. The bind reads the order first, and the lookup of a repeat reads the unwind first.
+		{"the order was refunded and the exchange was unwound", func(t *testing.T, s *exchangeStack, f exchangeFixture, key string) {
+			bindAndUnwind(t, s.db, f, key)
+			refund(t, s, f)
+		}, "only a completed, unreversed order can be exchanged", "exchange was unwound; a new exchange needs a new Idempotency-Key"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, ctx := exchangeAPIDB(t)
 			key := "bind-fails-" + uuid.NewString()
 			f := seedExchangeSource(t, db, ctx, key, 2, 2500)
+			forgetUnwinds(t, db, f.organizer)
 			policy := &stubPolicy{}
 			policy.catalogUnit.Store(2500)
 			s := exchangeStackFor(t, db, f, policy)
 			calls := watchPeers(s, "/holds", func() { tc.meanwhile(t, s, f, key) })
-			code, body := s.exchange(t, f, key)
-			if code != http.StatusConflict || body["error"] != tc.message {
-				t.Errorf("exchange = %d %v, want 409 %s", code, body, tc.message)
+			for _, message := range []string{tc.message, tc.again} {
+				if message == "" {
+					continue
+				}
+				if code, body := s.exchange(t, f, key); code != http.StatusConflict || body["error"] != message {
+					t.Errorf("exchange = %d %v, want 409 %s", code, body, message)
+				}
 			}
-			if got := len(calls.to("/release")); got != tc.wantReleases {
-				t.Errorf("%d release(s) of the target, want %d", got, tc.wantReleases)
+			if got := len(calls.to("/release")); got != 0 {
+				t.Errorf("%d release(s) of the target, want 0", got)
+			}
+		})
+	}
+}
+
+// A request that loses the bind can be slow. Meanwhile another request can bind the same exchange, which has the same
+// target hold, and finalize it. The loser must not release that hold, also when its refusal says nothing about the winner.
+func TestALosingRequestNeverReleasesTheWinnersTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// prepare returns the source of the loser, the source of the winner, and what happens after the loser is refused.
+		prepare func(*testing.T, *exchangeStack, exchangeFixture, string) (loser, winner exchangeFixture, afterLoser func())
+		// afterHold runs when the loser has its target hold.
+		afterHold func(*testing.T, *exchangeStack, exchangeFixture)
+	}{
+		{
+			name: "the same source, and the other exchange is unwound",
+			prepare: func(t *testing.T, s *exchangeStack, f exchangeFixture, key string) (exchangeFixture, exchangeFixture, func()) {
+				other := exchangeOf(f, key+"-other", "").ExchangeRequest
+				if _, err := commercestore.BindOrderExchange(t.Context(), s.db, other); err != nil {
+					t.Fatal(err)
+				}
+				return f, f, func() {
+					if err := unwindInStore(t.Context(), s.db, f.organizer, commercestore.ExchangeID(f.organizer, other.IdempotencyKey)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+			afterHold: func(*testing.T, *exchangeStack, exchangeFixture) {},
+		},
+		{
+			name: "two sources, and the loser was refunded",
+			prepare: func(t *testing.T, s *exchangeStack, f exchangeFixture, key string) (exchangeFixture, exchangeFixture, func()) {
+				return f, sameOrganizerSource(t, s.db, t.Context(), f, key+"-b"), func() {}
+			},
+			afterHold: func(t *testing.T, s *exchangeStack, loser exchangeFixture) {
+				if _, err := s.db.Exec(`UPDATE orders SET status='refunded' WHERE id=$1`, loser.order); err != nil {
+					t.Error(err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, ctx := exchangeAPIDB(t)
+			key := "slow-loser-" + uuid.NewString()
+			f := seedExchangeSource(t, db, ctx, key+"-a", 2, 2500)
+			forgetUnwinds(t, db, f.organizer)
+			policy := &stubPolicy{}
+			policy.replayHolds.Store(true)
+			policy.catalogUnit.Store(3000)
+			s := exchangeStackFor(t, db, f, policy)
+			loser, winner, afterLoser := tc.prepare(t, s, f, key)
+			hold := replayedTarget(f.organizer, key)
+
+			calls := watchPeers(s, "", nil)
+			slow := *s.server.exchanges
+			paused, permitted := make(chan struct{}), make(chan struct{})
+			permit := sync.OnceFunc(func() { close(permitted) })
+			t.Cleanup(permit)
+			real := slow.Call
+			slow.Call = func(ctx context.Context, method, url, key string, in any, kind peercred.Kind) (int, []byte, error) {
+				path, _, _ := strings.Cut(url, "?")
+				if strings.HasSuffix(path, "/release") {
+					close(paused)
+					<-permitted
+					ctx = context.WithoutCancel(ctx) // the pause must not use up the limit of a cleanup
+				}
+				code, out, err := real(ctx, method, url, key, in, kind)
+				if strings.HasSuffix(path, "/holds") {
+					tc.afterHold(t, s, loser)
+				}
+				return code, out, err
+			}
+			lost := start(func() error { _, err := slow.Exchange(ctx, exchangeOf(loser, key, "fake-ok")); return err })
+			select {
+			case <-paused: // it cleans up after the refusal, which is the defect
+			case <-lost.done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the loser neither ended nor released")
+			}
+			afterLoser()
+
+			watchPeers(s, "/finalize", func() {
+				permit()
+				if err := lost.wait(t, "the loser"); !errors.Is(err, commercestore.ErrOrderNotExchangeable) {
+					t.Errorf("loser = %v, want ErrOrderNotExchangeable", err)
+				}
+				if got := policy.claims.state(hold); got != "finalizing" {
+					t.Errorf("after the loser ended, the winner's target is %s, want finalizing", got)
+				}
+			})
+			result, err := s.server.exchanges.Exchange(ctx, exchangeOf(winner, key, "fake-ok"))
+			if err != nil || result.ConfirmationPending || !result.Exchange.Settled {
+				t.Errorf("winner: settled %t, confirmation pending %t, err %v; want a settled exchange",
+					result.Exchange.Settled, result.ConfirmationPending, err)
+			}
+			if holds := calls.to("/holds"); len(holds) != 2 || holds[0].key != holds[1].key {
+				t.Errorf("target holds = %+v, want two requests with one key", holds)
+			}
+			if n := s.inventory.count("release"); n != 0 {
+				t.Errorf("%d release(s) of the shared target, want 0", n)
+			}
+			if n := s.payments.count("charge-movements"); n != 1 {
+				t.Errorf("%d charge movement(s), want 1", n)
+			}
+			if got := policy.claims.state(hold); got != "confirmed" {
+				t.Errorf("the target is %s, want confirmed", got)
+			}
+		})
+	}
+}
+
+// Each other way to lose the bind also leaves the hold as it is.
+func TestAFailedBindKeepsTheTargetHold(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		afterHold func(t *testing.T, db *sql.DB, f exchangeFixture, key string, giveUp context.CancelFunc)
+		want      error
+		// repeat says that the same request must settle afterwards, with the same hold.
+		repeat bool
+	}{
+		{"another request has the key", func(t *testing.T, db *sql.DB, f exchangeFixture, key string, _ context.CancelFunc) {
+			f.targetType = uuid.New()
+			if _, err := commercestore.BindOrderExchange(t.Context(), db, exchangeOf(f, key, "").ExchangeRequest); err != nil {
+				t.Error(err)
+			}
+		}, commercestore.ErrExchangeConflict, false},
+		{"the exchange was unwound", func(t *testing.T, db *sql.DB, f exchangeFixture, key string, _ context.CancelFunc) {
+			bindAndUnwind(t, db, f, key)
+		}, commercestore.ErrExchangeUnwound, false},
+		{"the caller gave up", func(_ *testing.T, _ *sql.DB, _ exchangeFixture, _ string, giveUp context.CancelFunc) {
+			giveUp()
+		}, context.Canceled, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, ctx := exchangeAPIDB(t)
+			key := "keeps-hold-" + uuid.NewString()
+			f := seedExchangeSource(t, db, ctx, key, 2, 2500)
+			forgetUnwinds(t, db, f.organizer)
+			policy := &stubPolicy{}
+			policy.replayHolds.Store(true)
+			policy.catalogUnit.Store(2500)
+			s := exchangeStackFor(t, db, f, policy)
+			caller, giveUp := context.WithCancel(ctx)
+			defer giveUp()
+			watchPeers(s, "/holds", func() { tc.afterHold(t, db, f, key, giveUp) })
+			if _, err := s.server.exchanges.Exchange(caller, exchangeOf(f, key, "")); !errors.Is(err, tc.want) {
+				t.Errorf("exchange = %v, want %v", err, tc.want)
+			}
+			hold := replayedTarget(f.organizer, key)
+			if n, state := s.inventory.count("release"), policy.claims.state(hold); n != 0 || state != "held" {
+				t.Errorf("%d release(s), and the target is %s; want 0 and held", n, state)
+			}
+			if !tc.repeat {
+				return
+			}
+			result, err := s.server.exchanges.Exchange(ctx, exchangeOf(f, key, ""))
+			if err != nil || !result.Exchange.Settled || result.Exchange.TargetHoldID.String() != hold {
+				t.Errorf("repeat: settled %t with hold %s, err %v; want a settled exchange with hold %s",
+					result.Exchange.Settled, result.Exchange.TargetHoldID, err, hold)
 			}
 		})
 	}
@@ -157,7 +332,7 @@ func TestAnExchangeUnwoundBeforeTheMoneyMovesNoMoney(t *testing.T) {
 	policy.catalogUnit.Store(3000)
 	s := exchangeStackFor(t, db, f, policy)
 	watchPeers(s, "/finalize", func() {
-		if err := commercestore.UnwindWedgedExchange(ctx, db, f.organizer, commercestore.ExchangeID(f.organizer, key), "operator"); err != nil {
+		if err := unwindInStore(ctx, db, f.organizer, commercestore.ExchangeID(f.organizer, key)); err != nil {
 			t.Error(err)
 		}
 	})

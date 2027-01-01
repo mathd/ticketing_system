@@ -772,8 +772,40 @@ has not been decided (ADR-039 §2: an exchange has no safe partial state). If yo
 what the buyer was charged, which is what makes a manual resolution possible at all.
 
 **After a successful unwind** the binding is gone: the source order can be exchanged again **with a
-new idempotency key** (with the old one, Commerce answers 409 `exchange was unwound`) and can be refunded. The target hold
-is released. The source line's capacity was never released, so nothing is oversold.
+new idempotency key** (with the old one, Commerce answers 409 `exchange was unwound`) and can be refunded. The command
+releases the target hold that the record of the unwind names. If the record names no hold, because no basis was recorded, the
+command releases nothing, and the unused hold expires. The source line's capacity was never released, so nothing is oversold.
+
+The success message of `unwind-exchange` says that the target hold is released in both cases. Read the record to know which case
+applies. This query only reads:
+
+```sql
+SELECT unwound_at, source_order_id, pre_basis_recorded, pre_target_hold_id
+FROM order_exchange_unwinds
+WHERE organizer_id = '<organizer-id>' AND exchange_id = '<exchange-id>';
+```
+
+`pre_basis_recorded = true` always comes with a `pre_target_hold_id`: the hold that the command released. With `false`, there is no
+hold in the record.
+
+**What the release covers.** `unwind-exchange` releases the target hold in the record of the unwind, and no later exchange can use
+that key. It does not prove that the hold has no other user. A hold that another request shares through the public Inventory route
+(same organizer, key, reseller scope and terms) is released too, also while it is `finalizing`. Commerce cannot see such a request.
+This risk is open in TKT-699 ([ADR-067 §8](../adr/ADR-067-wedged-exchange-operator-unwind.md)).
+
+If the exchange had no recorded basis, the record names no hold and the command releases nothing. That exchange did not finalize the
+hold, and a settlement that comes later fails before it finalizes. An unused hold expires.
+
+**A refused exchange request keeps its target seats for a short time.** Commerce takes the target hold before it binds the exchange,
+and it does not release the hold when the bind fails. The seats come back at the original expiry of the hold: `HOLD_TTL`, 10 minutes
+by default. No action is necessary. Do not release that hold by hand: another request with the same key can use it, also for another
+source order. A `finalizing` hold does not expire, so this paragraph does not apply to it.
+
+**A late repeat of a refused request.** After the expiry, a repeat with the same key and the same terms and reseller scope does not
+get new seats. If the hold is still `held`, the repeat marks it `expired` and gets 409 `exchange target is unavailable`, and no
+exchange is bound. If the hold is already `expired` (an earlier repeat, or a committed sweep of the same Inventory pool), Inventory
+returns it. If the source order passes the other Commerce checks, the exchange is then bound and stops at finalize with the same 409.
+First confirm that the exchange exists. Then use `unwind-exchange` for it, and a new `Idempotency-Key`.
 
 Every unwind writes a row to `order_exchange_unwinds` carrying the reason you gave and the state of
 the exchange at the moment it was removed. That table is the only record the exchange ever existed;
