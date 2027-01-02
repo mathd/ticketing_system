@@ -1267,7 +1267,7 @@ func TestVoidAndExchangeExcludeEachOtherInBothDirections(t *testing.T) {
 		db, ctx := outboxDB(t)
 		c, _ := seedCompleted(t, db, ctx, "exchange-then-void", 1, 0)
 		if _, err := BindOrderExchange(ctx, db, exchangeRequest(c, "etv-1", uuid.New())); err != nil {
-			t.Skipf("exchange fixture unavailable: %v", err)
+			t.Fatalf("bind the exchange: %v", err)
 		}
 		if _, err := BindOrderVoid(ctx, db, VoidRequest{
 			OrderID: c.OrderID, OrganizerID: c.OrganizerID,
