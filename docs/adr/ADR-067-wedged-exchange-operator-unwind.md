@@ -216,9 +216,9 @@ Two changes close it, and the ordering argument explains why neither alone was e
    So inside the window the unwind refuses cheaply, which is correct for the race the marker was
    added for; outside it the marker stops deciding and the authoritative check takes over — payments'
    own records, which is what §2 says must decide this and what a commerce flag can never answer. A
-   movement that the command finds at payments still refuses the unwind, ageing or not. The HTTP calls to
-   payments after a marker take at most 70 seconds, but the database waits and a paused process have no
-   limit (TKT-730, below). Five minutes is short enough not to block an operator working an incident. It
+   movement that the command finds at payments still refuses the unwind, ageing or not. The HTTP calls from
+   a marker through the last charge take at most 70 seconds, but the database waits and a paused process
+   have no limit (TKT-730, below). Five minutes is short enough not to block an operator working an incident. It
    is still not a lease: nothing reclaims the marker, and the age of the first attempt stays visible in
    the listing, so a long-stale one remains a state a human should look at.
 

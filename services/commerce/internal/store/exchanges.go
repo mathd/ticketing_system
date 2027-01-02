@@ -797,7 +797,8 @@ func ReservationOwnsHold(ctx context.Context, db *sql.DB, org, exchangeID, hold 
 // CreateExchangeReplacement writes the replacement reservation and order from the PERSISTED basis, and never from a new
 // price (P2-3). gross is what the buyer paid for it, with the fee that they already paid.
 //
-// Both rows are one transaction, so a checkout can never see the reservation without its order and sell it (TKT-730).
+// Both rows are one transaction (TKT-730). A checkout that sees the reservation without its order makes its own order and
+// charges its buyer, and then it fails.
 //
 // It deliberately does NOT owe an `order.completed` event: Access would issue the new tickets while the old ones still
 // admit (ADR-039 §3). The exchange event switches them together.

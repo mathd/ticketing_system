@@ -453,11 +453,38 @@ func TestAnExchangeWithoutItsMarkerMovesNoMoney(t *testing.T) {
 				t.Errorf("%d charge(s) in %d submission(s) and %d refund(s), want %d and %d", s.charges, s.submissions, s.refunds, kind.charge, kind.refunds)
 			}
 		})
+
+		// Here no marker of an earlier request exists, so nothing at all stops an unwind.
+		t.Run(kind.name+"/the_first_marker", func(t *testing.T) {
+			c := pricedCase(t, "first-marker-"+kind.name, kind.unit)
+			c.server.exchanges.Money = NewMoneyEvidence(exchangeunwind.NewHTTPPayments(c.payments.server.URL, c.token, 5*time.Second))
+			failing, points := pausingDBAt(t, "", "SET settling_at=COALESCE")
+			points[0].fail = errors.New("injected marker failure")
+			points[0].release()
+			c.server.exchanges.DB = failing
+			status, out := c.exchange(t, c.f, c.key)
+			answers(t, "the first request", status, out, http.StatusServiceUnavailable,
+				"exchange settlement could not start; this attempt moved no money, send the same request again", "")
+			got := c.snapshot(t)
+			got.row = ""
+			if want := (targetState{claim: "finalizing", finalizes: 1}); got != want {
+				t.Fatalf("the first request left\n%+v, want\n%+v", got, want)
+			}
+			c.wantMarker(t, false)
+
+			if status, out := c.exchange(t, c.f, c.key); status != http.StatusOK {
+				t.Errorf("the repeat = %d %v, want 200", status, out)
+			}
+			c.wantClaim(t, "confirmed")
+			if s := c.snapshot(t); s.charges != kind.charge || s.submissions != kind.charge || s.refunds != kind.refunds || s.confirms != 1 {
+				t.Errorf("after the repeat %+v, want %d charge(s), %d refund(s) and 1 confirm", s, kind.charge, kind.refunds)
+			}
+		})
 	}
 }
 
-// Checkout sells a reservation that has no order. So nobody can see the reservation of a replacement before its order
-// exists (TKT-730, ADR-039 §4).
+// Checkout makes an order on a reservation that has none, and charges its buyer, also when the reservation is completed. So
+// nobody can see the reservation of a replacement before its order exists (TKT-730, ADR-039 §4).
 func TestTheReplacementAndItsOrderAreOneWrite(t *testing.T) {
 	const replacementOrders = `SELECT count(*) FROM orders WHERE reservation_id=$1`
 	t.Run("the_order_fails", func(t *testing.T) {

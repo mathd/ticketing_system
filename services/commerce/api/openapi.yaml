@@ -527,7 +527,7 @@ paths:
         # Issuance gaps are retryable; unusable access responses are dependency failures.
         '500': {$ref: '#/components/responses/Error'}
         '502': {description: Access admission could not be read or validated, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-        '503': {description: "Not settled yet. Send the same request with the same key again. The source tickets are not issued yet, the settlement could not start, or the journal is not available. An earlier attempt can have moved money. A journal failure can also follow a money movement in this request.", content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '503': {description: "This request could not confirm the settlement. Send the same request with the same key again. The source tickets are not issued yet, the settlement could not start, or the journal is not available. An earlier attempt can have moved money. A journal failure can also follow a money movement in this request.", content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   /internal/orders/{id}/unclaim:
     post:
       operationId: unclaimOrder

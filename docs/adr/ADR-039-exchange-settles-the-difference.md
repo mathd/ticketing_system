@@ -467,10 +467,11 @@ between a build with TKT-699 and one without it on kept data: recreate the stack
 `order.completed` outbox row. Owing one would make access issue the new tickets while the old ones
 still admit — the both-admit window §3 rejects.
 
-**The reservation and its order are one transaction (TKT-730).** They were two separate writes. Checkout sells a reservation that
-has no order, and it does not read the status of the reservation. So after a stop between the two writes, a checkout could take the
-replacement, and its exchange could never settle. Now a stop or an error leaves both rows or none. A repeat with both rows changes
-nothing. A repeat on a reservation without its order, which an earlier build could leave, writes the order.
+**The reservation and its order are one transaction (TKT-730).** They were two separate writes. Checkout reads the status of a
+reservation, but it does not refuse a `completed` one that has no order. So after a stop between the two writes, a checkout could
+create its own order on the replacement and charge its buyer, and only then fail. The exchange could not settle after that. Now a
+stop or an error leaves both rows or none. A repeat with both rows changes nothing. A repeat on a reservation without its order,
+which an earlier build could leave, writes the order. Until that repeat, a checkout can still do this on that older row.
 
 *Rejected:* one SQL statement, because a repeat then needs a second arm for that older row. One transaction with the settlement,
 because it changes the lock order and nothing here needs it. A check of the status in checkout, because the bad state would stay.

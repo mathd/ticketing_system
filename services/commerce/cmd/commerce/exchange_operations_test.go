@@ -429,9 +429,9 @@ func TestEachUnwindRefusalHasItsMessage(t *testing.T) {
 				"difference -800 EUR). This command did not unwind the exchange and compensates nobody. " + runbook},
 		{"in_flight", 1000, fmt.Errorf("%w: %s", store.ErrExchangeSettling, id),
 			"REFUSED: a settlement for exchange 11111111-1111-1111-1111-111111111111 is IN FLIGHT — it has passed inventory's finalize " +
-				"and may be moving money right now. Nothing was changed. Wait and re-run. If this persists for more than a few " +
-				"minutes a settlement crashed after finalize; a retry of the buyer's request can still complete it, so investigate " +
-				"before forcing anything.\n"},
+				"and may be moving money right now. Nothing was changed. Wait and re-run five minutes after the last " +
+				"attempt. If this stays longer, another attempt has marked the exchange; a retry of the buyer's request can still " +
+				"complete it, so investigate before forcing anything.\n"},
 		{"indeterminate", 1000, fmt.Errorf("%w for %s", exchangeunwind.ErrMoneyIndeterminate, id),
 			"REFUSED: payments could not give a clean answer for exchange 11111111-1111-1111-1111-111111111111, so whether money moved " +
 				"is UNKNOWN. Nothing was changed. Fix the reason payments could not answer and run this again — do not treat an " +

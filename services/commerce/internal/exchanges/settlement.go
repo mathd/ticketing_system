@@ -45,8 +45,9 @@ var (
 	// ErrChargeExpired reports an upgrade whose charge payments can no longer send (TKT-703). An earlier attempt can
 	// have moved money, so the exchange stays unsettled.
 	ErrChargeExpired = errors.New("exchange charge can no longer be sent; manual reconciliation required")
-	// ErrSettlementNotStarted reports that the settling marker was not written, so this attempt moved no money (TKT-730). An
-	// earlier attempt can have moved it. The same request tries again.
+	// ErrSettlementNotStarted reports that Commerce could not confirm the write of the settling marker, so this attempt moved
+	// no money (TKT-730). The marker can still be in the row. An earlier attempt can have moved money. The same request tries
+	// again.
 	ErrSettlementNotStarted = errors.New("exchange settlement could not start; this attempt moved no money, send the same request again")
 	// ErrUnresolved means that nobody knows yet if the difference moved. The same request finds out.
 	ErrUnresolved         = errors.New("exchange settlement unresolved")

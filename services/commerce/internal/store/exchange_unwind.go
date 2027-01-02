@@ -102,7 +102,7 @@ type WedgedExchange struct {
 	PaymentSourceKey string
 	// Settling reports that this exchange passed inventory's finalize and may be moving
 	// money right now. An operator must not unwind it, and the unwind refuses. A marker that
-	// is minutes old means a settlement crashed after finalize — a retry can still complete
+	// is minutes old does not show that the settlement stopped, and a retry can still complete
 	// it, so it still must not be unwound silently, and it is a state a human should look at.
 	Settling   bool
 	SettlingAt time.Time
