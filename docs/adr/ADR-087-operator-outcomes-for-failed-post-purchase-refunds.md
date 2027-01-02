@@ -33,6 +33,9 @@ marker can exist after a redirect on the first attempt. The Back Office redirect
 
 **Amended by TKT-586 (2026-12-22)** — *the consequence about the checkout-key alias only.*
 
+**Amended by TKT-734 (2027-01-02)** — *§15, §16 and the same consequence.* Staff cannot replace an abandoned refund of the
+replacement order of an exchange.
+
 ## Context
 
 A staff refund or an event-cancellation (bulk) refund that the provider marks `failed` or
@@ -450,10 +453,18 @@ refusal like the own-key skip: `refund_refused` at positive remaining quantity, 
 zero Payments calls. Valid same-key replays keep their behavior. Staff own any further refund of the
 order. The `(slot, order)` key, attempt charges and terminal report snapshots are unchanged.
 
+This check stays before the refusal of a replacement order (TKT-734,
+[ADR-039](ADR-039-exchange-settles-the-difference.md) §6). So a cancellation run gives the same answer as before for a
+replacement with an abandoned refund.
+
 ### 16. Staff replacement through the Back Office (owner decision of 2026-10-12)
 
 After a recorded `abandoned` outcome, staff can submit a new refund under a new key through the Back
 Office. The platform never re-submits automatically, and no operator command re-submits.
+
+**Exception (TKT-734).** When the order is the replacement of an exchange, a new key gets 409 and the text names the
+[manual refund procedure](../runbooks/order-recovery.md#refund-an-exchanged-order-by-hand). Only an older version could bind
+the abandoned refund of such an order. That procedure stops when a refund row exists, so the platform owner decides.
 
 A valid staff replay of the abandoned refund's key answers Commerce 409 with `code: refund_abandoned`
 and sends nothing to Payments. "Abandoned" here means a finalized `abandoned` outcome: while a
@@ -522,6 +533,7 @@ session's identity.
   with a recorded switch or with issued tickets can still draw on the captured money of an older order
   under the same key, through a refund or through a downgrade that takes the replacement as its source.
   An older checkout that recovery completed on another order's charge can do the same with that charge.
+  Since TKT-734, a replacement can do this only through a refund or an exchange that already exists. A new one is refused.
 
 ## Verification
 

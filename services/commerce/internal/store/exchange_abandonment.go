@@ -398,6 +398,7 @@ type rowsQuerier interface {
 }
 
 // ListReplacementRefunds reads the organizer's refunds of a replacement order, ordered by id.
+// Only an older version could write them: a new one is refused (TKT-734).
 // The caller asks payments about each pending one before it reserves; the reservation reads
 // the same set again under the replacement order's lock.
 func ListReplacementRefunds(ctx context.Context, q rowsQuerier, org, replacementOrder uuid.UUID) ([]ReplacementRefund, error) {

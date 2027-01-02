@@ -47,6 +47,8 @@ func exchangeProblem(err error) (status int, message, code string) {
 		return http.StatusUnprocessableEntity, "provider refund failed", "provider_refund_failed"
 	case errors.Is(err, commercestore.ErrOrderNotExchangeable):
 		return http.StatusConflict, "only a completed, unreversed order can be exchanged", ""
+	case errors.Is(err, commercestore.ErrReplacementNotExchangeable):
+		return http.StatusConflict, commercestore.ErrReplacementNotExchangeable.Error(), ""
 	case errors.Is(err, commercestore.ErrExchangeConflict):
 		return http.StatusConflict, "exchange conflicts with an existing request", ""
 	case errors.Is(err, commercestore.ErrExchangeUnwound):

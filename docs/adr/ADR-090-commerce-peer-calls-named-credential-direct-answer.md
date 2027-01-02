@@ -17,6 +17,8 @@ evidence only for the order that owns it.*
 **Amended by TKT-712 (2026-12-25)** — *rule 7, Delivery and Consequences: the recovery status reader
 decodes exactly and requires its three flags.*
 
+**Amended by TKT-734 (2027-01-02)** — *Consequences: inconclusive evidence stops a repeated upgrade.*
+
 ## Context
 
 Commerce calls Catalog, Inventory, Payments and Access over HTTP. Payments has its own credential,
@@ -152,15 +154,18 @@ kept data: recreate the stack ([ADR-067](./ADR-067-wedged-exchange-operator-unwi
     - A 404 without the exact absence body on the operation read parks a stuck paid order and keeps its
       seats. Before, recovery released them.
     - A generic 404 no longer starts the second admission read of an exchange resume.
-      [ADR-039](./ADR-039-exchange-settles-the-difference.md) requires a resume for an inconclusive
-      answer, so a charge or a refund can settle before Access refuses the switch of an admitted
-      source. The refusal does not undo the settlement. The
+      For an upgrade, an inconclusive answer now stops the repeat with 502 before the charge (TKT-734,
+      [ADR-039](./ADR-039-exchange-settles-the-difference.md) §2). The exchange waits until Payments
+      answers again.
+      For a downgrade, ADR-039 requires a resume for an inconclusive answer, so a refund can settle
+      before Access refuses the switch of an admitted source. The refusal does not undo the settlement:
+      the buyer keeps the refund and the platform writes off the delta.
+    - A scan can still come after the admission answer of an upgrade and before its switch. The
       [abandonment](../runbooks/order-recovery.md#settled-exchange-without-a-ticket-switch-tkt-498)
-      refunds the delta of an upgrade when the provider accepts the refund. If the provider refuses it
+      then refunds the delta when the provider accepts the refund. If the provider refuses it
       permanently, the buyer stays charged and the target claim stays held, and
       [no command resolves that state](../runbooks/order-recovery.md#the-provider-refused-the-delta-refund-tkt-588)
-      until TKT-588 ships. For a downgrade, the buyer keeps the refund and the platform writes off the
-      delta.
+      until TKT-588 ships.
     - Payments answers an empty currency for an operation that has `provider_state='captured'` and no
       `request_currency`. The reader refuses that answer, and the order parks.
     - A capture without a money pair is a valid answer when its owner is valid. An operation from before

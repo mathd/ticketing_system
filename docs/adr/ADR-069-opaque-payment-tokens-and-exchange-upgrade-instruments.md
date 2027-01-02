@@ -24,6 +24,9 @@ Amended by **TKT-703** (2026-12-26, §Amendment below) — a coded 409 says that
 releases and settles nothing on it, and an exchange upgrade answers a permanent 409. A rollback of Payments alone with
 Stripe has a fourth rule, for old open operations.
 
+Amended by **TKT-734** (2027-01-02, §the forms of a 409) — a 409 with a recorded refusal can start the next attempt of an
+exchange upgrade.
+
 Enforces [ADR-032](./ADR-032-stripe-behind-the-psp-port.md) rather than amending it: ADR-032 already
 put provider semantics behind payments' port, and this records that a *different service* had
 foreclosed it. Touches the exchange lifecycle governed by
@@ -237,8 +240,9 @@ no longer send this charge: the provider can have forgotten its key, and a new c
 ([ADR-032](./ADR-032-stripe-behind-the-psp-port.md)). It is not a result, and an earlier attempt can have moved money, so
 nothing is released or settled. Checkout marks the payment unknown and answers 409 `order awaiting payment reconciliation`.
 An exchange upgrade answers 409 `exchange charge can no longer be sent; manual reconciliation required`, stays unsettled and
-keeps its basis. Any other 409 keeps its answer: checkout says that the payment is in progress and advises a repeat, and
-an upgrade answers 502.
+keeps its basis. Any other 409 keeps its answer: checkout says that the payment is in progress and advises a repeat. An
+upgrade reads the evidence of the key. A recorded refusal starts the next attempt, after Access says that the source is not
+admitted ([ADR-039](./ADR-039-exchange-settles-the-difference.md) §3d). Any other evidence answers 502.
 
 The buyer gets 202 `release_pending` after a failed release in both cases of a 400. After a 200 release, a 400 without the
 code gives the coded 400 at once. A recorded refusal gives it after Payments acknowledged `order.failed` and the

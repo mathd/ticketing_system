@@ -37,6 +37,8 @@ type chargeLedger struct {
 
 	// onConflict runs once, when a card finds the key of another one, before the answer.
 	onConflict func(recorded map[string]chargeRecord)
+	// failedReads is the number of the next operation reads that get a 500.
+	failedReads int
 
 	mu       sync.Mutex
 	recorded map[string]chargeRecord
@@ -44,7 +46,14 @@ type chargeLedger struct {
 	submissions, reads int
 }
 
+// chargeRecord is one operation. Two outcomes are incomplete evidence: "unresolved" has no result yet, and
+// "captured without an amount" is a capture from before Payments stored the amount.
 type chargeRecord struct{ card, outcome, order string }
+
+const (
+	unresolvedCharge       = "unresolved"
+	captureWithoutAnAmount = "captured without an amount"
+)
 
 func (l *chargeLedger) serve(w http.ResponseWriter, r *http.Request) bool {
 	l.mu.Lock()
@@ -77,15 +86,31 @@ func (l *chargeLedger) serve(w http.ResponseWriter, r *http.Request) bool {
 			_, _ = w.Write([]byte(`{"error":"invalid payment token","code":"invalid_payment_token"}`))
 			return true
 		}
-		w.WriteHeader(map[string]int{"captured": 200, "declined": 402, "timeout": 408}[record.outcome])
-		_, _ = fmt.Fprintf(w, `{"status":%q,"payment_id":%q,"replay":%t}`, record.outcome, factID, replay)
+		if record.outcome == unresolvedCharge {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"payment unresolved"}`))
+			return true
+		}
+		status := strings.TrimSuffix(record.outcome, " without an amount")
+		w.WriteHeader(map[string]int{"captured": 200, "declined": 402, "timeout": 408}[status])
+		_, _ = fmt.Fprintf(w, `{"status":%q,"payment_id":%q,"replay":%t}`, status, factID, replay)
 		return true
 	case strings.HasSuffix(r.URL.Path, "/internal/operations"):
 		l.reads++
+		if l.failedReads > 0 {
+			l.failedReads--
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"lookup operation"}`))
+			return true
+		}
 		record, found := l.recorded[r.URL.Query().Get("idempotency_key")]
 		if !found {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"operation not found"}`))
+			return true
+		}
+		if record.outcome == unresolvedCharge {
+			_, _ = fmt.Fprintf(w, `{"resolved":false,"order_id":%q,"occurred_at":"2026-12-28T10:00:00Z"}`, record.order)
 			return true
 		}
 		captured := ""
@@ -93,7 +118,7 @@ func (l *chargeLedger) serve(w http.ResponseWriter, r *http.Request) bool {
 			captured = `,"captured_amount":1000,"currency":"EUR"`
 		}
 		_, _ = fmt.Fprintf(w, `{"resolved":true,"order_id":%q,"status":%q,"fact_id":%q,"occurred_at":"2026-12-28T10:00:00Z"%s}`,
-			record.order, record.outcome, factID, captured)
+			record.order, strings.TrimSuffix(record.outcome, " without an amount"), factID, captured)
 		return true
 	}
 	return false
@@ -105,7 +130,7 @@ func (l *chargeLedger) captures() []string {
 	defer l.mu.Unlock()
 	return slices.Sorted(maps.Keys(maps.Collect(func(yield func(string, bool) bool) {
 		for key, record := range l.recorded {
-			if record.outcome == "captured" && !yield(key, true) {
+			if strings.HasPrefix(record.outcome, "captured") && !yield(key, true) {
 				return
 			}
 		}

@@ -62,6 +62,9 @@ func unresolved(ctx context.Context, ex commercestore.Exchange, cause error) err
 // move only once: the next key is used only after payments recorded a final refusal of the previous one, and all requests
 // for one attempt share one key.
 //
+// Each attempt needs its own answer of Access, because a ticket can be used after a refusal (TKT-734). resume has that
+// answer for the first key of this pass, and this function asks before the next one.
+//
 // The charge has no fees. The fee of the source travels with the order (TKT-215), so the difference is a price difference
 // and the organizer gets all of it. Payments needs a plan that says so (ADR-048).
 func (s *Service) charge(ctx context.Context, ex commercestore.Exchange, paymentToken string) error {
@@ -93,20 +96,29 @@ func (s *Service) charge(ctx context.Context, ex commercestore.Exchange, payment
 		//
 		// Payments answers 409 when this key belongs to another card. If that card was refused, an earlier request stopped
 		// before it started the next attempt, or another request has started it since.
-		if code != http.StatusConflict || retried || s.Money == nil {
+		if code != http.StatusConflict || retried {
 			return unresolved(ctx, ex, fmt.Errorf("exchange charge: status %d without a capture", code))
 		}
-		evidence, err := s.Money.MoneyEvidence(ctx, ex)
+		evidence, err := s.readEvidence(ctx, ex)
 		if err != nil || evidence != exchangeunwind.Refused {
 			return unresolved(ctx, ex, fmt.Errorf("exchange charge: status %d without a capture (evidence %s, err %v)", code, evidence, err))
 		}
-		ex.ChargeAttempt, err = commercestore.AdvanceExchangeCharge(ctx, s.DB, ex.OrganizerID, ex.ID, ex.ChargeAttempt)
+		if err := s.CheckSource(ctx, ex.SourceOrderID, ex.OrganizerID, ex.Quantity); err != nil {
+			return err
+		}
+		next, err := commercestore.AdvanceExchangeCharge(ctx, s.DB, ex.OrganizerID, ex.ID, ex.ChargeAttempt)
 		if errors.Is(err, commercestore.ErrExchangeUnwound) {
 			return ErrUnwoundWhileSettling
 		}
 		if err != nil {
 			return unresolved(ctx, ex, err)
 		}
+		// The answer of Access above permits the attempt after this refusal and no other one. A higher attempt says that
+		// another request went further, so its refusal and the use of the tickets are not known here.
+		if next != ex.ChargeAttempt+1 {
+			return unresolved(ctx, ex, fmt.Errorf("another request started charge attempt %d", next))
+		}
+		ex.ChargeAttempt = next
 	}
 }
 

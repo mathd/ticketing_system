@@ -346,6 +346,9 @@ func (s *Service) DriveVoid(ctx context.Context, v commercestore.OrderVoid) comm
 // requireIssuedReplacement lets a refund of an exchange replacement order whose switch Commerce
 // has not recorded reach payments only after Access reports issued replacement tickets.
 //
+// The binder refuses each new refund of a replacement (TKT-734), so this check is for the
+// refunds that an older version wrote. Their replay must stay safe.
+//
 // A replacement refund can move money only through the TKT-586 alias. Payments looks up the
 // exact (organizer, key) pair and does not translate the replacement's key `exchange:<id>` to
 // the exchange's own `exchange-charge:<id>` operation. Checkout does not accept the literal key
@@ -356,8 +359,9 @@ func (s *Service) DriveVoid(ctx context.Context, v commercestore.OrderVoid) comm
 // and returns the target capacity itself. A replacement refund bound before the abandonment
 // reserved must not then move money through the alias.
 //
-// The binder reads the replacement identity and the switch marker under the order lock (D22,
-// supersedes D14). A recorded switch needs no Access read: Commerce writes
+// The binder reads the order's identity and the switch marker under the order lock (D22,
+// supersedes D14). After an unwind of the exchange no marker exists, and this check asks Access.
+// A recorded switch needs no Access read: Commerce writes
 // tickets_exchanged_at only after Access committed the switch, so the replacement has issued
 // tickets and no abandonment can start. Only an unrecorded switch is asked about.
 //

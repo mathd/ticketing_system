@@ -25,6 +25,9 @@ var (
 	// Recovery's `refunded` is in that set: it means a FAILED checkout whose money was
 	// returned, which is not a purchase anyone can refund.
 	ErrOrderNotRefundable = errors.New("only a completed order can be refunded")
+	// ErrReplacementNotRefundable reports the replacement order of an exchange (TKT-734). Payments has no charge under its
+	// key, so only the manual procedure of the order recovery runbook can refund it.
+	ErrReplacementNotRefundable = errors.New("this order is the replacement of an earlier exchange; Commerce cannot refund it, follow the manual refund procedure")
 	// ErrRefundExceedsOrder reports that this refund would take the cumulative refunded
 	// quantity past what was sold. PENDING refunds count — an unresolved refund may yet
 	// settle, and releasing its allowance is how an order gets over-refunded. The one
@@ -70,11 +73,12 @@ type Refund struct {
 	// refund whose money moved but whose tickets are still valid is a real state, and
 	// it has to be visible rather than rounded up to "done".
 	TicketsVoided bool
-	// ExchangeReplacement reports that the order is the replacement of an exchange in this
-	// organizer, found through its reservation under the order lock (TKT-498).
-	// ReplacementSwitched reports that Commerce recorded the switch of every such exchange
-	// (tickets_exchanged_at). The refund service asks Access for issuance only for a replacement
-	// whose switch is not recorded (D22).
+	// ExchangeReplacement reports that the order is the replacement of an exchange, from the
+	// identity of the order (isReplacementOrder), so also after an unwind of that exchange. Only
+	// a refund that an older version wrote has it (TKT-734).
+	// ReplacementSwitched reports that Commerce recorded the switch of every live exchange with
+	// this replacement (tickets_exchanged_at). The refund service asks Access for issuance only
+	// for a replacement whose switch is not recorded (D22).
 	ExchangeReplacement, ReplacementSwitched bool
 	// Abandoned reports a recorded `abandoned` operator outcome for this refund, in its own
 	// organizer (TKT-525 S2, ADR-087). The refund stays pending and is never driven again: the
@@ -154,22 +158,22 @@ func BindOrderRefund(ctx context.Context, db *sql.DB, in RefundRequest) (Refund,
 	// replacement_order_id, in this organizer only. The reservation transaction locks this order
 	// before it writes the marker, so this read sees a reservation entirely or not at all.
 	//
-	// The same read gives the refund service the replacement identity and the switch marker
-	// (D22). The schema does not make the reservation unique across exchanges, so the switch
-	// counts as recorded only when every such exchange recorded it.
-	var replacing int
+	// The same read gives the refund service the switch marker (D22). The schema does not make
+	// the reservation unique across exchanges, so the switch counts as recorded only when every
+	// such exchange recorded it. The identity of a replacement does not come from this read,
+	// because an unwind removes the row and not the replacement (TKT-734).
 	var abandoning, switched bool
 	if err := tx.QueryRowContext(ctx, `
-		SELECT count(*), coalesce(bool_or(abandonment_started_at IS NOT NULL), false),
+		SELECT coalesce(bool_or(abandonment_started_at IS NOT NULL), false),
 		       coalesce(bool_and(tickets_exchanged_at IS NOT NULL), false)
 		FROM order_exchanges WHERE organizer_id=$1 AND replacement_reservation_id=$2`,
-		in.OrganizerID, reservation).Scan(&replacing, &abandoning, &switched); err != nil {
+		in.OrganizerID, reservation).Scan(&abandoning, &switched); err != nil {
 		return Refund{}, err
 	}
 	if abandoning {
 		return Refund{}, ErrExchangeReplacementAbandoned
 	}
-	replacement := replacing > 0
+	replacement := isReplacementOrder(chargeKey, reservation)
 
 	id := RefundID(in.OrganizerID, in.IdempotencyKey)
 	fingerprint := refundFingerprint(in)
@@ -230,6 +234,13 @@ func BindOrderRefund(ctx context.Context, db *sql.DB, in RefundRequest) (Refund,
 		if abandoned {
 			return Refund{}, ErrOrderHasAbandonedRefund
 		}
+	}
+	// After the replay, so a refund that an older version wrote can still end. After the two
+	// refusals above, because a free order gets a void and an abandoned refund keeps its own
+	// answer. Before the ceiling, which says nothing about why no quantity of this order can be
+	// refunded (TKT-734).
+	if replacement {
+		return Refund{}, ErrReplacementNotRefundable
 	}
 	// Every refund of the order counts, pending ones included, EXCEPT one with a matching
 	// `abandoned` operator outcome (TKT-525 S2, ADR-087): payments has proven its provider

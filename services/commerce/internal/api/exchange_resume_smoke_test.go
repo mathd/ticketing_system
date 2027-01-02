@@ -25,7 +25,6 @@ import (
 
 	"ticketing/services/commerce/internal/accessadmission"
 	"ticketing/services/commerce/internal/exchangeunwind"
-	"ticketing/services/commerce/internal/peerevidence"
 	commercestore "ticketing/services/commerce/internal/store"
 )
 
@@ -1035,7 +1034,8 @@ func TestPreProviderDowngradeResumeAsksEvidenceWithTheSourceKey(t *testing.T) {
 	}
 }
 
-// The source is admitted in every case, so an admission read would refuse the resume.
+// The source is admitted in every case, so an admission read would refuse the resume. Each row is a downgrade, which goes on
+// without known evidence (ADR-090). TestAnUpgradeNeedsKnownEvidence has the rule of an upgrade.
 func TestBasisResumeSkipsAdmissionUnlessPaymentsProvesNoMovement(t *testing.T) {
 	const key = "resume-evidence-case"
 	stubbed := func(evidence exchangeunwind.MoneyEvidence) func(*testing.T, *exchangeStack, *stubPolicy, exchangeFixture) func() int {
@@ -1061,29 +1061,6 @@ func TestBasisResumeSkipsAdmissionUnlessPaymentsProvesNoMovement(t *testing.T) {
 			policy.unroutedRefundKey.Store(exchangeunwind.RefundKey(commercestore.ExchangeID(f.organizer, key)))
 			s.server.exchanges.Money = NewMoneyEvidence(exchangeunwind.NewHTTPPayments(s.payments.server.URL, s.token, 5*time.Second))
 			return func() int { return s.payments.count("unrouted-refund-leg-reads") }
-		}},
-		// TKT-586. Payments holds a capture under this exchange's charge key that belongs to
-		// another order. It does not prove a movement here, and it does not prove none. The resume
-		// goes on to the charge, and Payments refuses it there.
-		{"another order's capture", 1500, "charge-submissions", http.StatusBadGateway, func(t *testing.T, s *exchangeStack, _ *stubPolicy, f exchangeFixture) func() int {
-			evidence := NewMoneyEvidence(exchangeunwind.NewHTTPPayments(s.payments.server.URL, s.token, 5*time.Second))
-			exchange := commercestore.ExchangeID(f.organizer, key)
-			chargeKey := exchangeunwind.ChargeKey(exchange, 0)
-			ask := func(owner uuid.UUID) (exchangeunwind.MoneyEvidence, error) {
-				s.payments.reset()
-				s.payments.bindCharge(chargeKey, owner.String())
-				return evidence.MoneyEvidence(t.Context(), commercestore.Exchange{
-					OrganizerID: f.organizer, SourceOrderID: f.order, ID: exchange, DeltaAmount: 1000})
-			}
-			if got, err := ask(f.order); got != exchangeunwind.Present || err != nil {
-				t.Errorf("evidence for the source order = %v, want %v; err = %v", got, exchangeunwind.Present, err)
-			}
-			if got, err := ask(uuid.New()); got != exchangeunwind.Indeterminate || !errors.Is(err, peerevidence.ErrOtherOrder) {
-				t.Errorf("evidence for another order's capture = %v, want %v; err = %v", got, exchangeunwind.Indeterminate, err)
-			}
-			s.server.exchanges.Money = evidence
-			// Less the last ask, and less the read after the 409: it looks for a refusal of the key.
-			return func() int { return s.payments.count("operations-reads") - 2 }
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

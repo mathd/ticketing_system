@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"ticketing/services/commerce/internal/accessadmission"
+	"ticketing/services/commerce/internal/exchangeunwind"
 	"ticketing/services/commerce/internal/peercred"
 	commercestore "ticketing/services/commerce/internal/store"
 )
@@ -148,11 +149,17 @@ func (s *Service) Exchange(ctx context.Context, req Request) (Result, error) {
 	}
 	ex.BuyerID, ex.HoldID, ex.PaymentSourceKey = src.BuyerID, src.HoldID, src.PaymentSourceKey
 	if !ex.BasisRecorded {
-		if ex, err = s.recordBasis(ctx, ex, hold, price); err != nil {
+		var wrote bool
+		if ex, wrote, err = s.recordBasis(ctx, ex, hold, price); err != nil {
 			return Result{}, err
 		}
+		if wrote {
+			return s.settle(ctx, ex, false, req.PaymentToken)
+		}
 	}
-	return s.settle(ctx, ex, false, req.PaymentToken)
+	// Another request wrote the basis, and its charge can already be refused. So the admission answer of this request can be
+	// older than a scan, and resume asks again (TKT-734).
+	return s.resume(ctx, req)
 }
 
 // eligible makes every check that needs no durable state, and prices the target.
@@ -217,26 +224,42 @@ func (s *Service) resume(ctx context.Context, req Request) (Result, error) {
 	if ex.Settled {
 		return s.replaySettled(ctx, ex) // another request settled it since the lookup (R3-5)
 	}
-	// Ask Access again only when payments proves that no money moved. Any other evidence resumes, because a refusal could
-	// strand a charged buyer. The settling marker says that a settlement could start to move money, and not that it did.
+	// Ask Access again only when payments proves that no money moved. A capture resumes, because a refusal would strand a
+	// charged buyer. The settling marker says that a settlement could start to move money, and not that it did.
 	//
 	// An upgrade also asks after an earlier attempt: its charge can have been refused, and a ticket used since. An even
 	// exchange must not ask then, because its evidence is always "absent" and the target can already be confirmed.
-	if (!ex.Settling || ex.DeltaAmount > 0) && s.Money != nil {
-		evidence, err := s.Money.MoneyEvidence(ctx, ex)
-		if err == nil && evidence.NoMoneyMoved() {
+	//
+	// An upgrade stops when its evidence is unknown, because its next step could be a new charge that nobody permitted
+	// (TKT-734). Incomplete evidence is not unknown: payments has the operation, so this request repeats the same key. A
+	// downgrade goes on in both cases, because its one refund key pays the buyer at most once.
+	if !ex.Settling || ex.DeltaAmount > 0 {
+		evidence, err := s.readEvidence(ctx, ex)
+		known := err == nil && evidence != exchangeunwind.Indeterminate
+		switch {
+		case known && evidence.NoMoneyMoved():
 			if err := s.CheckSource(ctx, ex.SourceOrderID, ex.OrganizerID, ex.Quantity); err != nil {
 				return Result{}, err
 			}
+		case ex.DeltaAmount > 0 && !known && !errors.Is(err, exchangeunwind.ErrIncompleteEvidence):
+			return Result{}, unresolved(ctx, ex, fmt.Errorf("payment evidence %s: %v", evidence, err))
 		}
 	}
 	return s.settle(ctx, ex, true, req.PaymentToken)
 }
 
+// readEvidence asks payments about the money of ex. Without a reader the answer is a failed read.
+func (s *Service) readEvidence(ctx context.Context, ex commercestore.Exchange) (exchangeunwind.MoneyEvidence, error) {
+	if s.Money == nil {
+		return exchangeunwind.Indeterminate, errors.New("no reader of the payment evidence")
+	}
+	return s.Money.MoneyEvidence(ctx, ex)
+}
+
 // recordBasis writes everything that the money and the replacement depend on, before the money. When another request
-// wrote it first, that basis is the one that counts (TKT-167).
-func (s *Service) recordBasis(ctx context.Context, ex commercestore.Exchange, hold uuid.UUID, price TargetPrice) (commercestore.Exchange, error) {
-	b, _, err := commercestore.RecordExchangeBasis(ctx, s.DB, ex.OrganizerID, ex.ID, commercestore.ExchangeBasis{
+// wrote it first, that basis is the one that counts (TKT-167), and wrote is false.
+func (s *Service) recordBasis(ctx context.Context, ex commercestore.Exchange, hold uuid.UUID, price TargetPrice) (_ commercestore.Exchange, wrote bool, _ error) {
+	b, wrote, err := commercestore.RecordExchangeBasis(ctx, s.DB, ex.OrganizerID, ex.ID, commercestore.ExchangeBasis{
 		TargetHoldID:             hold,
 		ReplacementReservationID: commercestore.ReplacementReservationID(ex.ID),
 		TargetSlotID:             price.SlotID,
@@ -246,12 +269,12 @@ func (s *Service) recordBasis(ctx context.Context, ex commercestore.Exchange, ho
 		PriceSnapshot:            price.Snapshot,
 	})
 	if err != nil {
-		return ex, failed("record exchange basis", err)
+		return ex, false, failed("record exchange basis", err)
 	}
 	ex.TargetHoldID, ex.ReplacementReservationID, ex.TargetSlotID = b.TargetHoldID, b.ReplacementReservationID, b.TargetSlotID
 	ex.TargetUnitAmount, ex.TargetPriceSnapshot = b.TargetUnitAmount, b.PriceSnapshot
 	ex.TargetTotal, ex.DeltaAmount, ex.BasisRecorded = b.TargetTotal, b.DeltaAmount, true
-	return ex, nil
+	return ex, wrote, nil
 }
 
 // failed hides the kind of a cause on purpose: after the bind, a store error such as "no rows" is a failure here and not

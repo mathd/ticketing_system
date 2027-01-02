@@ -1632,7 +1632,15 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             404: components["responses"]["Error"];
-            409: components["responses"]["Error"];
+            /** @description The refund is refused. `refund_abandoned` is given when an operator abandoned the refund of this key. Every other 409 has no code. A new refund of the replacement order of an exchange is always refused, and the text names the manual refund procedure. A refund that exists keeps its own answer. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description Payments definitively refused the provider refund */
             422: {
                 headers: {
@@ -1725,7 +1733,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["Error"];
-            /** @description The exchange is refused. `source_tickets_already_admitted` is given when a source ticket was admitted. `exchange_target_owned` is given only when the attempt reaches the ownership check and another reservation names the target hold. For this code only: do not repeat the request. A refusal or a failed read of the admission comes before that check, so another answer does not prove that the target is free. Every other 409 has no code. */
+            /** @description The exchange is refused. `source_tickets_already_admitted` is given when a source ticket was admitted. `exchange_target_owned` is given only when the attempt reaches the ownership check and another reservation names the target hold. For this code only: do not repeat the request. A refusal or a failed read of the admission comes before that check, so another answer does not prove that the target is free. Every other 409 has no code. The replacement order of an earlier exchange is always refused, before any hold or charge. An exchange that exists and has a price keeps its own answer. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -1744,7 +1752,7 @@ export interface operations {
                 };
             };
             500: components["responses"]["Error"];
-            /** @description Access admission could not be read or validated */
+            /** @description Inventory, Access or Catalog is not available, or the settlement is unresolved. An unresolved settlement does not say if money moved. Send the same request again with the same key and the original payment token. */
             502: {
                 headers: {
                     [name: string]: unknown;

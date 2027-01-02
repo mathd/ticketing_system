@@ -419,10 +419,10 @@ func UnwindWedgedExchange(ctx context.Context, db *sql.DB, org, exchangeID uuid.
 	// still move money says so, and refusing here is refusing to delete a binding out from
 	// under a charge in flight.
 	//
-	// Ordered before the money check because it is the cheaper, more specific answer: an
-	// operator told "a settlement is in flight" should wait and re-run, while "money moved"
-	// means stop and compensate. Reporting the second for the first would send them to the
-	// wrong place.
+	// The command reads payments before this transaction, so this check comes after that one. A
+	// fresh marker means: wait, and run the command again. "Money moved" alone does not mean that
+	// somebody must compensate, because the same exchange request can still finish the exchange
+	// (TKT-734).
 	if settlingFresh {
 		return uuid.Nil, fmt.Errorf("%w: %s (since %s)", ErrExchangeSettling, exchangeID,
 			settlingAt.Time.UTC().Format(time.RFC3339))
