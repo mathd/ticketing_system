@@ -34,6 +34,9 @@ lock the exchange identity. The unwind locks the exchange row before it reads it
 reservation names. The command says what it knows about a release that it could not confirm, and nobody returns that capacity by
 hand.
 
+**Amended by TKT-730 (2027-01-01)** — *§5, item 1, and one reference to its limits in the Consequences.* A settlement that cannot write its
+marker moves no money. §5 says what the five minutes prove and what they do not prove.
+
 Closes the gap [ADR-039](./ADR-039-exchange-settles-the-difference.md) leaves open and that
 TKT-167's adversarial review found and pinned. Inherits ADR-039's exchange lifecycle,
 [ADR-021](./ADR-021-ticket-lifecycle-trail-integrity.md)'s adversary language,
@@ -213,20 +216,49 @@ Two changes close it, and the ordering argument explains why neither alone was e
    So inside the window the unwind refuses cheaply, which is correct for the race the marker was
    added for; outside it the marker stops deciding and the authoritative check takes over — payments'
    own records, which is what §2 says must decide this and what a commerce flag can never answer. A
-   settlement that really did move money is still refused, by the money guard, ageing or not. Five
-   minutes is comfortably longer than any settlement round trip here and short enough not to block an
-   operator working an incident. It is still not a lease: nothing reclaims the marker, and its age
-   stays visible in the listing, so a long-stale one remains a state a human should look at.
+   movement that the command finds at payments still refuses the unwind, ageing or not. The HTTP calls to
+   payments after a marker take at most 70 seconds, but the database waits and a paused process have no
+   limit (TKT-730, below). Five minutes is short enough not to block an operator working an incident. It
+   is still not a lease: nothing reclaims the marker, and the age of the first attempt stays visible in
+   the listing, so a long-stale one remains a state a human should look at.
 
    `MarkExchangeSettling` also reports the case where its update matched no row **because the row is
    gone** — an unwind won the race — rather than reporting a successful mark. Its caller cannot undo
-   the finalize, but its log line is the only notice anyone gets.
+   the finalize. It stops before the money, and the request gets 409 `exchange was unwound`.
    **Amended 2026-12-28: the window starts at the last attempt.** `settling_at` was write-once, so it dated the
    *first* attempt. A retry more than five minutes later had no protection: an unwind could delete the exchange while
    that retry charged the buyer. `MarkExchangeSettling` now also writes `settling_attempted_at` (migration 0032) on
    every attempt, and the unwind uses the later of the two times, in its read and in its `DELETE`. `settling_at` keeps
    the first attempt, which is what the listing shows. During a rolling deployment, a late retry of an older binary
    still has no protection, because that binary writes `settling_at` only.
+
+   **Amended by TKT-730: no marker, no money.** When the marker cannot be written, for any reason, the settlement stops
+   before the charge, the refund and the confirm, also for an even exchange. The caller gets 503 `exchange settlement could not
+   start; this attempt moved no money, send the same request again`. An earlier attempt can have moved money, so the message
+   speaks about this attempt only. The result of a commit can be unknown, so the marker can be in the row after this answer. The
+   unwind then refuses for up to five minutes, although no money moved. That is the safe direction.
+
+   *Why the earlier choice was wrong.* The settlement logged a failed write and continued. But the unwind reads Payments before
+   its transaction. An operator who read "no payment" could then remove the exchange and release its seats, while Payments
+   captured the charge. Without the marker, nothing under the lock showed it.
+
+   *What the five minutes prove.* The unwind refuses when the later one of the two stored marker times is greater than the start
+   of its transaction minus five minutes. `now()` in PostgreSQL is the start of a transaction, and a delayed marker write can
+   replace a newer attempt time with an older one. So the limit holds only for the times that are stored. With a stable database
+   clock, a marker that the stored maximum represents, and a command inside its 30 seconds, more than 4 min 30 s must pass between
+   that marker time and a later payment operation that the command missed.
+
+   *What they do not prove.* They do not prove that no charge can follow.
+
+   - One request can send two charges under one marker: a charge that gets 409, the evidence read that proves the refusal,
+     `AdvanceExchangeCharge`, and the second charge. Their HTTP limits are 30, 10 and 30 seconds. The database waits on that
+     path and a paused process have no limit, so the code does not bound the time between the marker and the last charge.
+   - The evidence belongs to one attempt. It can be old from the moment when the command loaded the exchange and chose the
+     attempt. The read under the lock does not compare the attempt. So a refusal of an older attempt does not exclude a charge of
+     a later one. The 30 seconds of the command contain this time.
+
+   *Rejected:* a marker write that never goes back (`GREATEST`). It removes one cause only, and it needs its own decision and
+   concurrency test. A lease, a lock or a check before each charge is a larger design, and this amendment does not add one.
 2. **`CompleteExchangeSettlement` distinguishes the two meanings of a missing row.** *"No basis yet"*
    stays a no-op — that is TKT-158's contract, and settlement cannot precede the basis. *"No row"*
    now consults the unwind evidence and returns `ErrExchangeUnwound`, which is the second reason
@@ -382,7 +414,7 @@ deployment or rollback order for Commerce or Inventory in another ADR.**
 ### What an operator can do wrong, named rather than discovered at review
 
 The command will unwind a **healthy** exchange whose target claim is fine, because it cannot check.
-Two things make that acceptable and both are present: the money guard means the worst case is losing
+Two things make that acceptable and both are present: within the limits of §5, the money guard means the worst case is losing
 an unsettled, unpaid binding the buyer can simply re-request with a new idempotency key, and the
 reason is mandatory and durable.
 

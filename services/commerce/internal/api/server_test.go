@@ -398,6 +398,7 @@ func TestEachExchangeErrorHasItsAnswer(t *testing.T) {
 		{exchanges.ErrUnresolved, 502, "exchange settlement unresolved", ""},
 		{exchanges.ErrNotIssued, 503, "source tickets are not issued yet", ""},
 		{exchanges.ErrJournalUnavailable, 503, "journal unavailable", ""},
+		{exchanges.ErrSettlementNotStarted, 503, "exchange settlement could not start; this attempt moved no money, send the same request again", ""},
 		{exchanges.ErrPriceUnusable, 500, "price resolution unusable", ""},
 		{errors.New("connection reset"), 500, "persist exchange", ""},
 	} {

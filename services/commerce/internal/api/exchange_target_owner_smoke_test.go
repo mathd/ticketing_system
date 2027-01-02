@@ -363,19 +363,26 @@ func TestAnExchangeNeverTakesTheClaimOfAReservation(t *testing.T) {
 		})
 	})
 
-	// A stop between the two inserts of the replacement leaves its reservation without an order. That reservation names the
-	// hold of the exchange, and it is not another owner.
+	// A build from before TKT-730 could stop between the two inserts of the replacement, and leave its reservation without an
+	// order. That reservation names the hold of the exchange, and it is not another owner.
 	t.Run("own_replacement_exists", func(t *testing.T) {
 		stopped := func(t *testing.T, name string) *targetCase {
 			t.Helper()
 			c := pricedCase(t, name, 1000)
-			gated, points := pausingDBAt(t, "", "INSERT INTO orders")
-			points[0].fail = errors.New("injected order failure")
+			gated, points := pausingDBAt(t, "", "SELECT settled_at, replacement_order_id, abandoned_at FROM order_exchanges")
+			points[0].fail = errors.New("injected settlement failure")
 			request := c.exchangeOn(t.Context(), gated, c.f, c.key)
 			points[0].await(t, request)
 			points[0].release()
 			if err := request.wait(t, "the first request"); err == nil {
-				t.Fatal("the first request settled, want a stop before the replacement order")
+				t.Fatal("the first request settled, want a stop after the replacement")
+			}
+			res, err := c.db.Exec(`DELETE FROM orders WHERE idempotency_key=$1`, commercestore.ReplacementOrderKey(c.id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n, _ := res.RowsAffected(); n != 1 {
+				t.Fatalf("%d replacement order(s) deleted, want 1", n)
 			}
 			if n := countCommerceRows(t, t.Context(), c.db, `SELECT count(*) FROM reservations r LEFT JOIN orders o ON o.reservation_id=r.id
 				WHERE r.id=$1 AND r.hold_id=$2 AND o.id IS NULL`, commercestore.ReplacementReservationID(c.id), c.hold); n != 1 {

@@ -731,12 +731,21 @@ buyer does not want to pay**. The command cannot check this for you, and it will
 being wedged and becomes able to move money, so `unwind-exchange` refuses it — for **five minutes**
 from the last attempt. The listing shows the FIRST attempt, so the exchange can be refused although that time is long
 past; the refusal names the last one. After that the marker stops vetoing and payments' own records decide, which
-is what keeps a settlement that failed outright from stranding the order forever. An exchange that
-genuinely moved money is still refused, ageing or not.
+is what keeps a settlement that failed outright from stranding the order forever. A movement that the command
+finds at payments still refuses the unwind, ageing or not.
+
+**What the five minutes prove (TKT-730).** The marker says that a settlement could start to move money. It is no proof that money
+moved, and its age is no proof that none will. The command compares the later one of the two stored times with the start of its
+transaction. A delayed marker write can replace a newer time with an older one, so the limit holds only for the times that are
+stored. With a stable database clock, a marker that the later stored time represents, and a command inside its 30 seconds, more
+than 4 min 30 s must pass between that time and a later payment that the command missed. A database wait or a paused process can
+take longer. The command also reads Payments for one charge attempt, and it does not compare the attempt again under its lock. So a
+refusal of an older attempt does not exclude a charge of a later one.
+([ADR-067 § 5](../adr/ADR-067-wedged-exchange-operator-unwind.md)).
 
 A marker much older than the window is not "now safe" — it is a settlement that crashed after
-finalize, or one whose charge was refused or declined. Read the timestamp and check payments before
-unwinding. If the operation has no result, a retry of the buyer's request may still complete it, but only
+finalize, one whose charge was refused or declined, or one whose later attempt could not write its marker. Read the
+timestamp and check payments before unwinding. If the operation has no result, a retry of the buyer's request may still complete it, but only
 inside the configured charge window (`PAYMENTS_STATUS_REPLAY_RETENTION`, at most 23 hours with Stripe). As soon as a
 retry gets the coded 409 `exchange charge can no longer be sent; manual reconciliation required`, stop the retries, also
 with a shorter window, and use [Charge window expired](#charge-window-expired-tkt-703). If the operation is resolved without a capture (`invalid_instrument`, `declined` or `timeout`), use
@@ -752,7 +761,7 @@ payments, and an even exchange calls nobody. `possible` means only that a call c
 | Refusal | Meaning | What to do |
 |---|---|---|
 | `money moved` | payments records a provider movement for this exchange | **Stop.** Payments has a movement for this exchange: a capture for an upgrade, or a completed refund for a downgrade. Compensating the buyer is a product decision, not an unwind — see below. |
-| `settlement in flight` | the exchange passed inventory's finalize within the last five minutes and may be at the provider right now | **Wait and re-run.** Past the window the marker stops vetoing and payments decides; a marker much older than that means a settlement crashed after finalize, so check payments before acting. The command asks payments first, so an exchange whose operation has no result or a capture normally gets `indeterminate` or `money moved` instead, also inside the window. |
+| `settlement in flight` | the exchange passed inventory's finalize within the last five minutes and may be at the provider right now | **Wait and re-run.** Five minutes after the last stored attempt, payments decides. The marker is no proof that money moved, and its age is no proof that none will. A marker much older than that means a settlement crashed after finalize, so check payments before acting. The command asks payments first, so an exchange whose operation has no result or a capture normally gets `indeterminate` or `money moved` instead, also inside the window. |
 | `indeterminate` | payments could not be asked, or gave no clean answer | Fix why payments could not answer, then re-run. **Do not** treat an unanswered question as a no. |
 | `KEPT: … Its target hold … belongs to another reservation` | the binding of this exchange was removed. Another reservation names the target hold, so the command did not ask inventory to release it | **Stop, and give the case to the platform owner.** Do not run the command again. Do not release the hold or return its capacity by hand. |
 | `INCOMPLETE: … could not read which reservation owns its target hold` | the binding of this exchange was removed. The command did not ask inventory to release the hold | Fix the database read, then run **the same command** again: it reads the owner first. Do not return the capacity by hand. |
@@ -786,7 +795,15 @@ that digest, compare the owner in Payments with the source order
 2. 409 `source_tickets_already_admitted`, 502 `access admission unavailable` or 503 `source tickets are not issued yet`. They come only
    when Payments proved that no money moved, and each one keeps its own instruction.
 3. 409 with the code `exchange_target_owned`, or 500 when Commerce could not read the owner.
-4. The normal settlement.
+4. 503 `exchange settlement could not start…`.
+5. The normal settlement.
+
+**For `exchange settlement could not start; this attempt moved no money, send the same request again`** (TKT-730): Commerce could not
+write its settling marker, and the log line `mark exchange settling` has the cause. This attempt moved no money. An earlier attempt
+can have moved it. Send the same request again, with the same key and, for an upgrade, the payment token. After a first failed
+marker, the target hold is `finalizing`. It does not expire, so its seats stay taken until a repeat or an `unwind-exchange`. On a
+repeat, the hold can already be `confirmed`. Before an unwind, check Payments, and follow [the refusals](#wedged-exchange-operator-unwind)
+for a captured, an indeterminate and a confirmed case. The removal of the exchange does not guarantee the release of a confirmed hold.
 
 **For `exchange_target_owned`: stop.** Another reservation owns the target hold. Do not send the request again, and give the case to the
 platform owner. This attempt moved no money and changed no hold, but an earlier attempt can have moved money. The exchange keeps its

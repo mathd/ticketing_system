@@ -797,11 +797,18 @@ func ReservationOwnsHold(ctx context.Context, db *sql.DB, org, exchangeID, hold 
 // CreateExchangeReplacement writes the replacement reservation and order from the PERSISTED basis, and never from a new
 // price (P2-3). gross is what the buyer paid for it, with the fee that they already paid.
 //
+// Both rows are one transaction, so a checkout can never see the reservation without its order and sell it (TKT-730).
+//
 // It deliberately does NOT owe an `order.completed` event: Access would issue the new tickets while the old ones still
 // admit (ADR-039 §3). The exchange event switches them together.
 func CreateExchangeReplacement(ctx context.Context, db *sql.DB, ex Exchange, gross int64) (uuid.UUID, error) {
 	reservation := ex.ReplacementReservationID
 	replacement := uuid.NewSHA1(uuid.NameSpaceOID, []byte("exchange-order:"+ex.ID.String()))
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
 	// The replacement inherits the source's SALES ATTRIBUTION -- channel_code and
 	// reseller_id -- copied in the INSERT from the source reservation (TKT-246).
 	//
@@ -824,7 +831,7 @@ func CreateExchangeReplacement(ctx context.Context, db *sql.DB, ex Exchange, gro
 	// snapshot says HOW this particular price was reached, which is now public
 	// because no credential ever vouched for that channel. Making either follow the
 	// other would falsify one of them.
-	if _, err := db.ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO reservations(id,organizer_id,hold_id,slot_id,ticket_type_id,buyer_id,quantity,unit_amount,total_amount,face_value_amount,currency,status,price_resolution_snapshot,channel_code,reseller_id)
 		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'completed',$12,src.channel_code,src.reseller_id
 		FROM reservations src WHERE src.id=$13
@@ -854,12 +861,15 @@ func CreateExchangeReplacement(ctx context.Context, db *sql.DB, ex Exchange, gro
 	// checkout path does the same thing (ClaimCheckout: SELECT r.channel_code,
 	// r.reseller_id FROM reservations r), so both writers of an order derive
 	// attribution the same way rather than two ways that must be kept in step.
-	if _, err := db.ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO orders(id,reservation_id,status,idempotency_key,request_fingerprint,customer_id,channel_code,reseller_id)
 		SELECT $1,$2,'completed',$3,'exchange',src.customer_id,rep.channel_code,rep.reseller_id
 		FROM orders src, reservations rep WHERE src.id=$4 AND rep.id=$2
 		ON CONFLICT(id) DO NOTHING`,
 		replacement, reservation, ReplacementOrderKey(ex.ID), ex.SourceOrderID); err != nil {
+		return uuid.Nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return uuid.Nil, err
 	}
 	return replacement, nil

@@ -1753,7 +1753,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Source ticket issuance is not confirmed; retry the exchange */
+            /** @description Not settled yet. Send the same request with the same key again. The source tickets are not issued yet, the settlement could not start, or the journal is not available. An earlier attempt can have moved money. A journal failure can also follow a money movement in this request. */
             503: {
                 headers: {
                     [name: string]: unknown;

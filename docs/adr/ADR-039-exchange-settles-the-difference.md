@@ -17,6 +17,8 @@ refuses the key alias, and an operation must name its order).
 resume of an upgrade reads the money evidence on each attempt).
 **Amended by TKT-699** (§2: the admission answers come before the ownership of the target; §3c: a resume stops when
 another reservation owns the target, and the target hold always uses the authenticated route; §3d: the release).
+**Amended by TKT-730** (§2 and §3c: a settlement that cannot write its marker moves no money and answers 503; §4: the
+replacement reservation and its order are one transaction).
 
 Builds on [ADR-037](./ADR-037-post-purchase-refund-money-protocol.md) (refund money protocol) and
 [ADR-038](./ADR-038-refund-reversal-ticket-voiding.md) (reversal obligations and their ordering).
@@ -98,9 +100,9 @@ re-reads admission only when the ADR-067 payments evidence rule proves that no m
 exchange (`Absent` or `Refused`). `Present`, `Indeterminate`, or an evidence lookup error
 preserves the existing resume path, because refusing could strand a charged buyer. For a downgrade and an even
 exchange, a set `settling_at` skips both reads. For an upgrade it does not (§3d): the charge of an earlier attempt can
-have been refused, and the buyer can have used a source ticket since. The marker is best-effort and is not evidence that payments was or
-was not called. Access's row-locked switch refusal remains the backstop for a scan after the
-admission read. If that race refuses the switch after settlement, the exchange reaches the state
+have been refused, and the buyer can have used a source ticket since. The marker comes before the money, and no money moves
+without it (TKT-730). So it proves that a settlement could start to move money, and not that it did. Access's row-locked
+switch refusal remains the backstop for a scan after the admission read. If that race refuses the switch after settlement, the exchange reaches the state
 tracked by TKT-498.
 
 **The admission answers come before the ownership answer (TKT-699).** A repeat of an exchange with a recorded basis gets the
@@ -371,6 +373,17 @@ its basis. Do not repeat the request: the platform owner handles the case
 ([ADR-067](./ADR-067-wedged-exchange-operator-unwind.md) § 9). Without this stop, the exchange could take the money and confirm
 the claim of another buyer, and then fail at the insert of its replacement.
 
+**A settlement that did not start (TKT-730).** After finalize and before the money, Commerce writes the settling marker
+([ADR-067](./ADR-067-wedged-exchange-operator-unwind.md) §5). When that write fails, the attempt makes no charge, refund or
+confirm, and the caller gets 503 `exchange settlement could not start; this attempt moved no money, send the same request again`.
+A repeat takes no new price and no new hold, writes the marker and finishes.
+
+A first failed marker leaves the target claim `finalizing`. On a repeat, the claim can already be `confirmed`, and an earlier
+attempt can have moved money. Send the same request again, with the same key and, for an upgrade, the payment token. Before an
+unwind, check Payments, and follow the existing instructions for a captured, an indeterminate and a confirmed case. The removal of
+the exchange does not guarantee the release of a confirmed claim. The request does not release the target itself, because another
+request with the same key can use the same claim (ADR-067 §8).
+
 **The target hold uses the authenticated route.** `exchanges.HoldTarget` always calls Inventory's `POST /internal/holds` with the
 service credential, with or without a reseller. The public routes refuse the key `exchange-target:<exchange id>`, because a
 buyer can compute it ([ADR-024](./ADR-024-channel-allocations.md) §Decision (10)).
@@ -453,6 +466,14 @@ between a build with TKT-699 and one without it on kept data: recreate the stack
 `persistExchangeReplacement` writes the replacement reservation and order **without** an
 `order.completed` outbox row. Owing one would make access issue the new tickets while the old ones
 still admit — the both-admit window §3 rejects.
+
+**The reservation and its order are one transaction (TKT-730).** They were two separate writes. Checkout sells a reservation that
+has no order, and it does not read the status of the reservation. So after a stop between the two writes, a checkout could take the
+replacement, and its exchange could never settle. Now a stop or an error leaves both rows or none. A repeat with both rows changes
+nothing. A repeat on a reservation without its order, which an earlier build could leave, writes the order.
+
+*Rejected:* one SQL statement, because a repeat then needs a second arm for that older row. One transaction with the settlement,
+because it changes the lock order and nothing here needs it. A check of the status in checkout, because the bad state would stay.
 
 ### 5. TKT-166 publishes a new subject, not `order.completed` schema 2
 

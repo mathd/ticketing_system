@@ -5,9 +5,12 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -342,6 +345,189 @@ func TestAnExchangeUnwoundBeforeTheMoneyMovesNoMoney(t *testing.T) {
 	if n := s.payments.count("charge-submissions"); n != 0 {
 		t.Errorf("%d charge(s) for an exchange that no longer exists", n)
 	}
+}
+
+// The marker is the only thing that tells an operator's unwind about money that is going to move. So without it, no money
+// moves (TKT-730, ADR-067 §5). Here an unwind read "no payment" before the request, and it ends after that read.
+func TestAnExchangeWithoutItsMarkerMovesNoMoney(t *testing.T) {
+	for _, kind := range []struct {
+		name string
+		unit int64
+		// money is the step after the marker. An even exchange has no payment, so that step is the confirm.
+		money           string
+		first           int
+		charge, refunds int
+	}{
+		{"upgrade", 1500, "/internal/charges", http.StatusBadGateway, 1, 0},
+		{"downgrade", 600, "/internal/psp/partial-refund", http.StatusBadGateway, 0, 1},
+		{"even", 1000, "/confirm", http.StatusAccepted, 0, 0},
+	} {
+		// prepare returns an exchange whose marker is old and whose marker write has failed, and an unwind that read
+		// "no payment" before that. finish lets the unwind end. At the money step of the next request, duringMoney gets its
+		// result.
+		prepare := func(t *testing.T) (c *targetCase, finish func() (exchangeunwind.MoneyEvidence, error), duringMoney *error) {
+			t.Helper()
+			c = pricedCase(t, "no-marker-"+kind.name, kind.unit)
+			c.server.exchanges.Money = NewMoneyEvidence(exchangeunwind.NewHTTPPayments(c.payments.server.URL, c.token, 5*time.Second))
+
+			// An earlier request stopped after its marker and before the money step.
+			real := c.server.exchanges.Call
+			c.server.exchanges.Call = func(ctx context.Context, method, url, key string, in any, kindOfPeer peercred.Kind) (int, []byte, error) {
+				if path, _, _ := strings.Cut(url, "?"); strings.HasSuffix(path, kind.money) {
+					return 0, nil, errors.New("injected stop before the money step")
+				}
+				return real(ctx, method, url, key, in, kindOfPeer)
+			}
+			if status, out := c.exchange(t, c.f, c.key); status != kind.first {
+				t.Fatalf("the earlier request = %d %v, want %d", status, out, kind.first)
+			}
+			c.server.exchanges.Call = real
+			c.wantMarker(t, true)
+			c.wantClaim(t, "finalizing")
+			if s := c.snapshot(t); s.submissions != 0 || s.refunds != 0 || s.confirms != 0 {
+				t.Fatalf("the earlier request moved something: %+v", s)
+			}
+			c.age(t)
+
+			operator, stops := pausingDBAt(t, "", "FOR UPDATE OF o")
+			var evidence exchangeunwind.MoneyEvidence
+			unwind := start(func() (err error) {
+				evidence, err = c.operatorUnwind(t.Context(), operator, c.f.organizer, c.id)
+				return err
+			})
+			stops[0].await(t, unwind) // it has read Payments
+			finish = func() (exchangeunwind.MoneyEvidence, error) {
+				stops[0].release()
+				err := unwind.wait(t, "the unwind")
+				return evidence, err
+			}
+			duringMoney = new(error)
+			watchPeers(c.exchangeStack, kind.money, func() { _, *duringMoney = finish() })
+
+			failing, points := pausingDBAt(t, "", "SET settling_at=COALESCE")
+			points[0].fail = errors.New("injected marker failure")
+			points[0].release()
+			c.server.exchanges.DB = failing
+			want := c.snapshot(t)
+			want.finalizes++
+			status, out := c.exchange(t, c.f, c.key)
+			answers(t, "the request without a marker", status, out, http.StatusServiceUnavailable,
+				"exchange settlement could not start; this attempt moved no money, send the same request again", "")
+			if got := c.snapshot(t); got != want {
+				t.Fatalf("the request without a marker left\n%+v, want\n%+v", got, want)
+			}
+			return c, finish, duringMoney
+		}
+
+		t.Run(kind.name+"/the_unwind_ends_first", func(t *testing.T) {
+			c, finish, _ := prepare(t)
+			if evidence, err := finish(); err != nil || evidence != exchangeunwind.Absent {
+				t.Errorf("unwind = %s, %v; want absent and no error", evidence, err)
+			}
+			if c.exchangeRowExists(t, t.Context(), c.f.organizer, c.key) {
+				t.Error("the unwind left the exchange")
+			}
+			if basis, hold := c.unwindRecord(t, t.Context(), c.f.organizer, c.id); !basis || hold.UUID.String() != c.hold {
+				t.Errorf("the record has basis %t and hold %s, want %s", basis, hold.UUID, c.hold)
+			}
+			c.wantClaim(t, "released")
+			c.unchanged(t, "the repeat", 0, 0, func() {
+				status, out := c.exchange(t, c.f, c.key)
+				answers(t, "the repeat", status, out, http.StatusConflict, "exchange was unwound; a new exchange needs a new Idempotency-Key", "")
+			})
+		})
+
+		t.Run(kind.name+"/the_repeat_ends_first", func(t *testing.T) {
+			c, _, duringMoney := prepare(t)
+			if status, out := c.exchange(t, c.f, c.key); status != http.StatusOK {
+				t.Errorf("the repeat = %d %v, want 200", status, out)
+			}
+			if !errors.Is(*duringMoney, commercestore.ErrExchangeSettling) {
+				t.Errorf("the unwind during the money step = %v, want ErrExchangeSettling", *duringMoney)
+			}
+			if settled, _, _, _, _ := c.exchangeRow(t, t.Context(), c.f.organizer, c.key); !settled {
+				t.Error("the repeat did not settle the exchange")
+			}
+			c.wantClaim(t, "confirmed")
+			if s := c.snapshot(t); s.charges != kind.charge || s.submissions != kind.charge || s.refunds != kind.refunds {
+				t.Errorf("%d charge(s) in %d submission(s) and %d refund(s), want %d and %d", s.charges, s.submissions, s.refunds, kind.charge, kind.refunds)
+			}
+		})
+	}
+}
+
+// Checkout sells a reservation that has no order. So nobody can see the reservation of a replacement before its order
+// exists (TKT-730, ADR-039 §4).
+func TestTheReplacementAndItsOrderAreOneWrite(t *testing.T) {
+	const replacementOrders = `SELECT count(*) FROM orders WHERE reservation_id=$1`
+	t.Run("the_order_fails", func(t *testing.T) {
+		c := pricedCase(t, "order-fails", 1500)
+		c.server.exchanges.Money = NewMoneyEvidence(exchangeunwind.NewHTTPPayments(c.payments.server.URL, c.token, 5*time.Second))
+		reservation := commercestore.ReplacementReservationID(c.id)
+		failing, points := pausingDBAt(t, "", "INSERT INTO orders(")
+		points[0].fail = errors.New("injected order failure")
+		points[0].release()
+		c.server.exchanges.DB = failing
+		status, out := c.exchange(t, c.f, c.key)
+		answers(t, "the first request", status, out, http.StatusInternalServerError, "persist exchange", "")
+		if n := countCommerceRows(t, t.Context(), c.db, `SELECT count(*) FROM reservations WHERE id=$1`, reservation); n != 0 {
+			t.Errorf("%d replacement reservation(s) without an order, want 0", n)
+		}
+
+		req := httptest.NewRequest(http.MethodPost, "/checkout", strings.NewReader(fmt.Sprintf(
+			`{"reservation_id":%q,"name":"Ada","email":"ada@example.test","payment_token":"pm_ada"}`, reservation)))
+		req.Header.Set("Idempotency-Key", "takes-the-replacement-"+uuid.NewString())
+		rec := httptest.NewRecorder()
+		c.server.checkout(rec, req)
+		var refusal map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &refusal); err != nil {
+			t.Errorf("checkout answer %q: %v", rec.Body, err)
+		}
+		answers(t, "a checkout of the replacement", rec.Code, refusal, http.StatusNotFound, "reservation not found", "")
+		if n := countCommerceRows(t, t.Context(), c.db, replacementOrders, reservation); n != 0 {
+			t.Errorf("%d order(s) on the replacement before the repeat, want 0", n)
+		}
+
+		if status, out := c.exchange(t, c.f, c.key); status != http.StatusOK {
+			t.Errorf("the repeat = %d %v, want 200", status, out)
+		}
+		if n := countCommerceRows(t, t.Context(), c.db, replacementOrders+` AND idempotency_key=$2`, reservation, commercestore.ReplacementOrderKey(c.id)); n != 1 {
+			t.Errorf("%d replacement order(s), want 1", n)
+		}
+		if n := c.payments.count("charge-movements"); n != 1 {
+			t.Errorf("%d charge movement(s), want 1", n)
+		}
+		c.wantClaim(t, "confirmed")
+	})
+
+	// The repeat of another process waits for the two rows of the first one, and then it finds both.
+	t.Run("a_second_process_waits", func(t *testing.T) {
+		c := pricedCase(t, "second-process", 1000)
+		poolA, a := pausingDBAt(t, "", "INSERT INTO orders(")
+		first := c.exchangeOn(t.Context(), poolA, c.f, c.key)
+		a[0].await(t, first)
+		poolB, b := pausingDBAt(t, "", "INSERT INTO reservations(")
+		second := c.exchangeOn(t.Context(), poolB, c.f, c.key)
+		b[0].await(t, second)
+		b[0].release()
+		if !waitsFor(t, t.Context(), c.db, b[0].pid, a[0].pid, "transactionid", second.done) {
+			t.Error("the second process did not wait for the replacement of the first one")
+		}
+		a[0].release()
+		if err := first.wait(t, "the first process"); err != nil {
+			t.Errorf("the first process = %v", err)
+		}
+		if err := second.wait(t, "the second process"); err != nil {
+			t.Errorf("the second process = %v", err)
+		}
+		reservation := commercestore.ReplacementReservationID(c.id)
+		if n := countCommerceRows(t, t.Context(), c.db, `SELECT count(*) FROM reservations WHERE id=$1 AND hold_id=$2`, reservation, c.hold); n != 1 {
+			t.Errorf("%d replacement reservation(s), want 1", n)
+		}
+		if n := countCommerceRows(t, t.Context(), c.db, replacementOrders, reservation); n != 1 {
+			t.Errorf("%d replacement order(s), want 1", n)
+		}
+	})
 }
 
 // A downgrade refunds exactly the difference against the charge of the SOURCE order. A refund that ended without money is

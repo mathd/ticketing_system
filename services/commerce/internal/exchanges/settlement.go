@@ -45,6 +45,9 @@ var (
 	// ErrChargeExpired reports an upgrade whose charge payments can no longer send (TKT-703). An earlier attempt can
 	// have moved money, so the exchange stays unsettled.
 	ErrChargeExpired = errors.New("exchange charge can no longer be sent; manual reconciliation required")
+	// ErrSettlementNotStarted reports that the settling marker was not written, so this attempt moved no money (TKT-730). An
+	// earlier attempt can have moved it. The same request tries again.
+	ErrSettlementNotStarted = errors.New("exchange settlement could not start; this attempt moved no money, send the same request again")
 	// ErrUnresolved means that nobody knows yet if the difference moved. The same request finds out.
 	ErrUnresolved         = errors.New("exchange settlement unresolved")
 	ErrJournalUnavailable = errors.New("journal unavailable")
@@ -214,7 +217,7 @@ func (s *Service) resume(ctx context.Context, req Request) (Result, error) {
 		return s.replaySettled(ctx, ex) // another request settled it since the lookup (R3-5)
 	}
 	// Ask Access again only when payments proves that no money moved. Any other evidence resumes, because a refusal could
-	// strand a charged buyer. The settling marker is best effort, so its absence proves nothing by itself.
+	// strand a charged buyer. The settling marker says that a settlement could start to move money, and not that it did.
 	//
 	// An upgrade also asks after an earlier attempt: its charge can have been refused, and a ticket used since. An even
 	// exchange must not ask then, because its evidence is always "absent" and the target can already be confirmed.
@@ -299,14 +302,16 @@ func (s *Service) settle(ctx context.Context, ex commercestore.Exchange, replay 
 		return Result{}, ErrTargetUnavailable
 	}
 	// From here an operator must not unwind the exchange (TKT-255, ADR-067 §5). Their command cannot see that money is
-	// about to move, so the marker says it. A failed write only turns that protection off, and it does not refuse the
-	// buyer. But when the row is GONE, the money would have no exchange, so that stops here. The unwind releases the
-	// target itself (§7).
-	if err := commercestore.MarkExchangeSettling(ctx, s.DB, ex.OrganizerID, ex.ID); errors.Is(err, commercestore.ErrExchangeUnwound) {
+	// about to move, so the marker says it. Without the marker no money moves, because an unwind that read "no payment"
+	// before could remove the exchange during the charge (TKT-730). The target stays for the repeat or for the unwind. When
+	// the row is GONE, no repeat can help, and the unwind releases the target itself (§7).
+	switch err := commercestore.MarkExchangeSettling(ctx, s.DB, ex.OrganizerID, ex.ID); {
+	case errors.Is(err, commercestore.ErrExchangeUnwound):
 		slog.Default().WarnContext(ctx, "exchange unwound while settling", "exchange_id", ex.ID)
 		return Result{}, ErrUnwoundWhileSettling
-	} else if err != nil {
+	case err != nil:
 		slog.Default().ErrorContext(ctx, "mark exchange settling", "exchange_id", ex.ID, "err", err)
+		return Result{}, ErrSettlementNotStarted
 	}
 	if err := s.moveDifference(ctx, ex, paymentToken); err != nil {
 		return Result{}, err
