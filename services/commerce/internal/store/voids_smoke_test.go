@@ -278,16 +278,29 @@ func TestBindOrderVoidGuards(t *testing.T) {
 		db, ctx := outboxDB(t)
 		c, _ := seedCompleted(t, db, ctx, "void-exchanged", 1, 0)
 		// An order an exchange already owns would be reversed twice. Mirrors
-		// BindOrderRefund's identical refusal.
-		if _, err := db.ExecContext(ctx, `
-			INSERT INTO order_exchanges(organizer_id,id,source_order_id,idempotency_key,request_fingerprint,
-				target_ticket_type_id,quantity,status,actor,reason)
-			VALUES($1,$2,$3,$4,'fp',$5,1,'switch_pending','staff','upgrade')`,
-			c.OrganizerID, uuid.New(), c.OrderID, "exch-"+c.OrderID.String(), uuid.New()); err != nil {
-			t.Skipf("exchange fixture unavailable: %v", err)
+		// BindOrderRefund's identical refusal. The production writer makes the
+		// exchange, and a fixture that fails is a failure: a skip here hid a column
+		// that does not exist (TKT-631).
+		t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM order_exchanges WHERE source_order_id=$1`, c.OrderID) })
+		if _, err := BindOrderExchange(ctx, db, exchangeRequest(c, "exch-"+c.OrderID.String(), uuid.New())); err != nil {
+			t.Fatalf("bind the exchange: %v", err)
 		}
 		if _, err := BindOrderVoid(ctx, db, voidRequest(c, "void-exchanged-1")); !errors.Is(err, ErrOrderNotVoidable) {
 			t.Fatalf("err = %v, want ErrOrderNotVoidable", err)
+		}
+		var rows int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM order_voids WHERE order_id=$1`, c.OrderID).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		if rows != 0 {
+			t.Fatalf("a refused void wrote %d rows", rows)
+		}
+		// Positive control: only the exchange refused the void.
+		if _, err := db.ExecContext(ctx, `DELETE FROM order_exchanges WHERE source_order_id=$1`, c.OrderID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := BindOrderVoid(ctx, db, voidRequest(c, "void-exchanged-2")); err != nil {
+			t.Fatalf("the order without its exchange could not be voided: %v", err)
 		}
 	})
 }

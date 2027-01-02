@@ -529,7 +529,7 @@ never moves an event to the dead letters.
 **`dead_lettered` is above zero:** a person must act. Read the cause first:
 
 ```bash
-compose exec -T postgres psql -U postgres -d commerce -c \
+docker compose exec -T postgres psql -U postgres -d commerce -c \
   "SELECT event_id, order_id, subject, attempts, dead_lettered_at, last_error
    FROM completion_outbox WHERE published_at IS NULL AND dead_lettered_at IS NOT NULL ORDER BY created_at"
 ```
@@ -577,8 +577,9 @@ Since TKT-163 a background runner in commerce drives them to completion. **No op
 needed for the ordinary case**, and replaying the refund by hand is no longer the recovery path.
 
 The void of a comped order owes the same two obligations, and the same runner drives it. Its rows are in `order_voids`,
-with the same `reversal_*` columns, and the gauges count them with the refunds. For a void, use the query below with
-`order_voids` and without the `status` line. In the log line, `operation_id` is the id of the void.
+with the same `reversal_*` columns, and the gauges count them with the refunds. For a void, put `order_voids` in
+place of `order_refunds` in the query below and remove the line `AND status='completed'`. In the log line, `operation_id`
+is the id of the void.
 
 Reading the state of an outstanding reversal:
 
@@ -588,8 +589,8 @@ SELECT id, order_id, tickets_voided_at IS NOT NULL AS voided,
        capacity_returned_at IS NOT NULL AS capacity_back,
        reversal_attempts, reversal_next_attempt_at, reversal_parked_at, reversal_last_error
 FROM order_refunds
-WHERE status='completed'
-  AND (tickets_voided_at IS NULL OR capacity_returned_at IS NULL)
+WHERE (tickets_voided_at IS NULL OR capacity_returned_at IS NULL)
+  AND status='completed'
 ORDER BY created_at DESC;
 ```
 
@@ -607,9 +608,16 @@ are void; only the seat is stuck. Unparking has no operator command yet (TKT-146
 gap for parked recovery orders).
 
 **A parked void is different.** A void is always for the whole order, so read `tickets_voided_at` first. If it is empty,
-the tickets still admit. Find the refusal in the Commerce WARN, correct its cause, and send the void again to
-`POST /internal/orders/{id}/voids` of Commerce with the staff credential. The back office has no form for it. The call
-continues the first void and does not make a second one. For a parked refund, send the refund again with its own key.
+Commerce has no confirmation that the tickets are void, and they can still admit. Find the refusal in the Commerce WARN,
+correct its cause, and send the void again to `POST /internal/orders/{id}/voids` of Commerce. The request needs:
+
+- the Commerce staff credential in `X-Commerce-Staff-Write-Token`
+- an organizer assertion for the organizer of the order in `X-Catalog-Organizer-Assertion`
+- an `Idempotency-Key` of at most 200 bytes that does not start with `cancel:`
+- a body with `actor` and `reason`, both not blank
+
+The back office has no form for it. The call continues the first void and does not make a second one. For a parked refund,
+send the refund again with its own key.
 
 **An outage does not park a row.** While Access or Inventory is down, each attempt makes the next wait longer, up to five
 minutes, and the row stays in the queue. Only a refusal after ten attempts parks it. A build older than migration 0033
@@ -732,8 +740,8 @@ buyer does not want to pay**. The command cannot check this for you, and it will
 **`settling=YES` means wait.** The exchange passed inventory's finalize, which is the moment it stops
 being wedged and becomes able to move money, so `unwind-exchange` refuses it — for **five minutes**
 from the last attempt. The listing shows the FIRST attempt, so the exchange can be refused although that time is long
-past; the refusal names the last one. After that the marker stops vetoing and payments' own records decide, which
-is what keeps a settlement that failed outright from stranding the order forever. A movement that the command
+past. Only the `settlement in flight` refusal names the last one. After that the marker stops vetoing and payments' own
+records decide, which is what keeps a settlement that failed outright from stranding the order forever. A movement that the command
 finds at payments still refuses the unwind, ageing or not.
 
 **What the five minutes prove (TKT-730).** The marker says that a settlement could start to move money. It is no proof that money
@@ -749,8 +757,10 @@ A marker much older than the window is not "now safe". The settlement can have s
 refused or declined, a later attempt can have failed to write its marker, or a slow or paused request can still be active. The age
 of the marker does not show which one. Read the timestamp and check payments before unwinding. If the operation has no result, a retry of the buyer's request may still complete it, but only
 inside the configured charge window (`PAYMENTS_STATUS_REPLAY_RETENTION`, at most 23 hours with Stripe). As soon as a
-retry gets the coded 409 `exchange charge can no longer be sent; manual reconciliation required`, stop the retries, also
-with a shorter window, and use [Charge window expired](#charge-window-expired-tkt-703). If the operation is resolved without a capture (`invalid_instrument`, `declined` or `timeout`), use
+retry gets HTTP 409 with the exact text `exchange charge can no longer be sent; manual reconciliation required`, stop the
+retries, also with a shorter window, and use [Charge window expired](#charge-window-expired-tkt-703). This answer of
+Commerce has no `code`. Only Payments sends the code `charge_window_expired`. If the operation is resolved without a
+capture (`invalid_instrument`, `declined` or `timeout`), use
 [A refused exchange upgrade](#refused-exchange-upgrade).
 
 **What `money=` in the listing means.** `impossible` means no provider call can have been made — the
@@ -762,7 +772,7 @@ payments, and an even exchange calls nobody. `possible` means only that a call c
 
 | Refusal | Meaning | What to do |
 |---|---|---|
-| `money moved` | payments records a provider movement for this exchange | **Stop.** Payments has a movement for this exchange: a capture for an upgrade, or a completed refund for a downgrade. Compensating the buyer is a product decision, not an unwind — see below. |
+| `money moved` | payments records a provider movement for this exchange | **Stop.** Payments has a movement for this exchange: a capture for an upgrade, or a completed refund for a downgrade. This refusal does not show that the settlement ended. The listing shows the first attempt only. Wait at least five minutes, then read the listing and check Payments again. A retry of the buyer's request can still complete the exchange. Do not decide to compensate from this refusal or from the age of the marker alone. Compensating the buyer is a product decision, not an unwind — see below. |
 | `settlement in flight` | the last stored settling marker is less than five minutes old, so a settlement may be at the provider right now | **Wait and re-run.** Five minutes after the last stored attempt, payments decides. The marker is no proof that money moved, and its age is no proof that none will. A much older marker does not show that the settlement stopped, so check payments before acting. The command asks payments first, so an exchange whose operation has no result or a capture normally gets `indeterminate` or `money moved` instead, also inside the window. |
 | `indeterminate` | payments could not be asked, or gave no clean answer | Fix why payments could not answer, then re-run. **Do not** treat an unanswered question as a no. |
 | `KEPT: … Its target hold … belongs to another reservation` | the binding of this exchange was removed. Another reservation names the target hold, so the command did not ask inventory to release it | **Stop, and give the case to the platform owner.** Do not run the command again. Do not release the hold or return its capacity by hand. |

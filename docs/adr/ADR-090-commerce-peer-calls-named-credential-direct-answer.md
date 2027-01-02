@@ -172,7 +172,13 @@ kept data: recreate the stack ([ADR-067](./ADR-067-wedged-exchange-operator-unwi
       Payments migration 0002 has no stored owner either, so the reader refuses it. Recovery retries,
       then parks the order. There is no backfill.
     - If Payments adds a status member before Commerce declares it, recovery refuses each status answer
-      that carries it. The orders retry, then park. No money moves.
+      that carries it. Commerce does not release a hold, move money or complete an order on the basis of
+      that answer. Payments can already have recorded a capture, or it can record one during the status
+      call. On a later eligible pass, recovery can read the recorded result of the operation. For a
+      `created` or `payment_unknown` order with a capture, recovery can complete the order if Inventory
+      confirms the claim. If the claim is gone, recovery queues compensation. A temporary error can cause
+      another retry. Recovery asks for status again for a queued compensation. An unresolved order can
+      park when the replay window expires or when it uses its last attempt.
 
 ### Limits
 

@@ -89,6 +89,13 @@ func upgradeExchangeID(key string) uuid.UUID {
 	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("exchange:"+organizerID+":"+key))
 }
 
+// reservationIDs are the ids that Commerce gives to a reservation with this key on the public route and on the partner
+// route (reservationID in services/commerce/internal/api/reserve.go).
+func reservationIDs(key string) (public, partner uuid.UUID) {
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("reservation:"+organizerID+":"+key)),
+		uuid.NewSHA1(uuid.NameSpaceOID, []byte("reservation:"+organizerID+":"+partnerReseller()+":"+key))
+}
+
 // refuse starts an upgrade whose card is declined and returns its exchange.
 func (h upgradeHall) refuse(t *testing.T, order, key string) uuid.UUID {
 	t.Helper()
@@ -200,10 +207,60 @@ func TestARefusedExchangeUpgradeIsPaidWithAnotherCardOrClosed(t *testing.T) {
 		terms := map[string]any{"organizer_id": organizerID, "slot_id": h.slot, "ticket_type_id": h.target, "quantity": 1,
 			"unit_amount": upgradeTargetPrice, "currency": "EUR"}
 
+		// Controls: an accepted reservation of each route has the id that reservationIDs gives. Without them, a different
+		// rule for the id would make noReservation pass with a row present. The partner sells on its own slot, so that the
+		// capacity of the exchange does not change.
+		var accepted uuid.UUID
+		if err := h.commerce.QueryRow(ctx, `SELECT reservation_id FROM orders WHERE id=$1`, order).Scan(&accepted); err != nil {
+			t.Fatal(err)
+		}
+		if public, _ := reservationIDs("refused-shared-reserve-" + suffix); accepted != public {
+			t.Fatalf("the public reservation is %s, want %s", accepted, public)
+		}
+		partnerSlot, partnerType := publishedSlotAt(t, "Refused Upgrade Partner Hall "+suffix, 10, upgradeSourcePrice)
+		if code, body := internalJSON(t, http.MethodPut, fmt.Sprintf("%s/internal/slots/%s/channel-allocations", inventoryURL, partnerSlot), "", map[string]any{
+			"organizer_id": organizerID,
+			"allocations":  []map[string]any{{"channel": partnerChannel(), "cap": 2, "sold_by": partnerReseller()}},
+		}); code != http.StatusOK {
+			t.Fatalf("allocate to the partner = %d %s", code, body)
+		}
+		partnerKey := "refused-shared-partner-" + suffix
+		code, body := partnerDo(t, http.MethodPost, "/api/commerce/partners/reservations", partnerKey, map[string]any{
+			"organizer_id": organizerID, "ticket_type_id": partnerType, "quantity": 1,
+		})
+		var sold struct {
+			ID uuid.UUID `json:"reservation_id"`
+		}
+		if err := json.Unmarshal(body, &sold); err != nil || code != http.StatusCreated {
+			t.Fatalf("partner reservation = %d %s (%v), want 201", code, body, err)
+		}
+		if _, partner := reservationIDs(partnerKey); sold.ID != partner {
+			t.Fatalf("the partner reservation is %s, want %s", sold.ID, partner)
+		}
+		// noReservation reads Commerce, because a refusal there can leave a reservation that has no claim in Inventory.
+		noReservation := func(step string) {
+			t.Helper()
+			public, partner := reservationIDs(targetKey)
+			for _, row := range []struct {
+				route string
+				id    uuid.UUID
+			}{{"public", public}, {"partner", partner}} {
+				var exists bool
+				if err := h.commerce.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM reservations WHERE id=$1)`, row.id).Scan(&exists); err != nil {
+					t.Fatal(err)
+				}
+				if exists {
+					t.Errorf("%s: reservation %s of the %s route exists with the key of the exchange", step, row.id, row.route)
+				}
+			}
+		}
+		noReservation("before the first request")
+
 		// shared is the hold of another reservation that got the claim. It stays zero when Commerce refuses the key.
 		var shared uuid.UUID
-		code, body := reserve()
+		code, body = reserve()
 		refused("the reservation with the key", code, body)
+		noReservation("after the public refusal")
 		if code == http.StatusCreated {
 			var reservation struct {
 				ID uuid.UUID `json:"reservation_id"`
@@ -221,6 +278,7 @@ func TestARefusedExchangeUpgradeIsPaidWithAnotherCardOrClosed(t *testing.T) {
 			"organizer_id": organizerID, "ticket_type_id": h.target, "quantity": 1,
 		})
 		refused("the partner reservation with the key", code, body)
+		noReservation("after the partner refusal")
 		var claims int
 		if err := h.inventory.QueryRow(ctx, `SELECT count(*) FROM claims WHERE organizer_id=$1 AND idempotency_key=$2`,
 			organizerID, targetKey).Scan(&claims); err != nil {
@@ -260,6 +318,7 @@ func TestARefusedExchangeUpgradeIsPaidWithAnotherCardOrClosed(t *testing.T) {
 		before := h.claimRow(t, ctx, hold)
 		code, body = reserve()
 		refused("the repeated reservation with the key", code, body)
+		noReservation("after the repeated public refusal")
 		if after := h.claimRow(t, ctx, hold); after != before {
 			t.Errorf("the claim of the exchange changed from %s to %s", before, after)
 		}
