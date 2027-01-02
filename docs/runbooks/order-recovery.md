@@ -606,8 +606,8 @@ are void; only the seat is stuck. Unparking has no operator command yet (TKT-146
 gap for parked recovery orders).
 
 **A parked void is different.** A void is always for the whole order, so read `tickets_voided_at` first. If it is empty,
-the tickets still admit. Find the refusal in the Commerce WARN, correct its cause, and send the void again to
-`POST /internal/orders/{id}/voids` of Commerce. The request needs:
+Commerce has no confirmation that the tickets are void, and they can still admit. Find the refusal in the Commerce WARN,
+correct its cause, and send the void again to `POST /internal/orders/{id}/voids` of Commerce. The request needs:
 
 - the Commerce staff credential in `X-Commerce-Staff-Write-Token`
 - an organizer assertion for the organizer of the order in `X-Catalog-Organizer-Assertion`
