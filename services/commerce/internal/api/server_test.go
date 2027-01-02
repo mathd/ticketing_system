@@ -321,14 +321,18 @@ func TestRefundProblemMapsEveryStoreError(t *testing.T) {
 		name string
 		err  error
 		code int
+		// message is the exact text, when the row is about it.
+		message string
 	}{
-		{"not completed", commercestore.ErrOrderNotRefundable, http.StatusConflict},
-		{"over refund", commercestore.ErrRefundExceedsOrder, http.StatusConflict},
-		{"no money", commercestore.ErrRefundNoMoney, http.StatusConflict},
-		{"key reused", commercestore.ErrRefundConflict, http.StatusConflict},
-		{"provider terminal refusal", refunds.ErrProviderRefundFailed, http.StatusUnprocessableEntity},
-		{"unknown order", sql.ErrNoRows, http.StatusNotFound},
-		{"anything else", errors.New("connection reset"), http.StatusInternalServerError},
+		{"not completed", commercestore.ErrOrderNotRefundable, http.StatusConflict, ""},
+		{"replacement of an exchange", commercestore.ErrReplacementNotRefundable, http.StatusConflict,
+			"this order is the replacement of an earlier exchange; Commerce cannot refund it, follow the manual refund procedure"},
+		{"over refund", commercestore.ErrRefundExceedsOrder, http.StatusConflict, ""},
+		{"no money", commercestore.ErrRefundNoMoney, http.StatusConflict, ""},
+		{"key reused", commercestore.ErrRefundConflict, http.StatusConflict, ""},
+		{"provider terminal refusal", refunds.ErrProviderRefundFailed, http.StatusUnprocessableEntity, ""},
+		{"unknown order", sql.ErrNoRows, http.StatusNotFound, ""},
+		{"anything else", errors.New("connection reset"), http.StatusInternalServerError, ""},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
@@ -341,6 +345,9 @@ func TestRefundProblemMapsEveryStoreError(t *testing.T) {
 			}
 			if strings.Contains(message, "connection reset") {
 				t.Fatalf("message leaks the underlying error: %q", message)
+			}
+			if tt.message != "" && message != tt.message {
+				t.Errorf("message = %q, want %q", message, tt.message)
 			}
 		})
 	}
@@ -378,6 +385,7 @@ func TestEachExchangeErrorHasItsAnswer(t *testing.T) {
 		message, code string
 	}{
 		{commercestore.ErrOrderNotExchangeable, 409, "only a completed, unreversed order can be exchanged", ""},
+		{commercestore.ErrReplacementNotExchangeable, 409, "this order is the replacement of an earlier exchange; Commerce cannot exchange it", ""},
 		{commercestore.ErrExchangeConflict, 409, "exchange conflicts with an existing request", ""},
 		{commercestore.ErrExchangeUnwound, 409, "exchange was unwound; a new exchange needs a new Idempotency-Key", ""},
 		{commercestore.ErrExchangeCurrencyMismatch, 409, "exchange target is priced in a different currency", ""},

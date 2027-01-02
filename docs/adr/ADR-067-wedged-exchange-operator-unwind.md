@@ -37,6 +37,9 @@ hand.
 **Amended by TKT-730 (2027-01-01)** — *§5, item 1, and one reference to its limits in the Consequences.* A settlement that cannot write its
 marker moves no money. §5 says what the five minutes prove and what they do not prove.
 
+**Amended by TKT-734 (2027-01-02)** — *§3 and §4.* Incomplete evidence permits a repeat and no unwind. A replacement order can stay
+after an unwind, and it stays a replacement order.
+
 Closes the gap [ADR-039](./ADR-039-exchange-settles-the-difference.md) leaves open and that
 TKT-167's adversarial review found and pinned. Inherits ADR-039's exchange lifecycle,
 [ADR-021](./ADR-021-ticket-lifecycle-trail-integrity.md)'s adversary language,
@@ -130,7 +133,8 @@ A 404 is absence only with the exact body of its endpoint: `{"error":"operation 
 charge and `{"error":"refund leg not found"}` for a refund leg. The client does not follow a
 redirect, so the target gets no request and no credential. A 404 with any other body, a redirect,
 an incomplete answer and an answer that Payments cannot write are inconclusive. An unresolved charge without
-capture evidence and a bound refund leg are also inconclusive.
+capture evidence and a bound refund leg are also inconclusive. These two name an operation of this exchange, so the exchange
+request can repeat the same key (ADR-039 §2). They still refuse an unwind.
 
 `unwind-exchange` refuses a `PAYMENTS_URL` that is not an absolute base URL, a Payments credential
 that is not valid, and an empty `DATABASE_URL`. The exact body does not prove which service
@@ -168,6 +172,15 @@ the buyer's idempotency key and the actor — because the row it describes is ab
 Its Down fails closed once evidence exists, and that guard is stronger than 0023's for a reason: an
 unpark row describes an order that still exists, while an unwind row is the **only** account of an
 exchange that does not.
+
+**Correction (TKT-734): a replacement order can stay.** The row does not own an order, but the order can exist. An exchange can stop
+after Commerce wrote the replacement order and before the settlement wrote its id on the row. For an even exchange no money
+blocks the unwind, and the row goes. The replacement order stays `completed`, without tickets, and Inventory keeps its confirmed
+claim. Its key and its reservation still name the exchange, so Commerce refuses to refund it or to exchange it
+([ADR-039](./ADR-039-exchange-settles-the-difference.md) §6).
+
+An exchange of a replacement order that an older version bound without a basis also needs this command. Its repeat gets the 409
+of ADR-039 §6, and the row blocks nothing else than a void of that order.
 
 **Cross-reference (TKT-498).** `unwind-exchange` still refuses a settled exchange. A settled exchange
 whose switch Access refused because a source ticket was already admitted has a separate path,

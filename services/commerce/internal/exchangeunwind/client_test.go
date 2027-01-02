@@ -84,6 +84,15 @@ func requestOf(t *testing.T, status int, body string, call func(HTTPPayments) (M
 	return evidenceResult{evidence: ev, req: got[0], err: err}
 }
 
+// wantIncomplete asserts whether err says that Payments has the operation or the leg with incomplete evidence. Only that
+// permits a repeat of an upgrade under the same key (ADR-039 §3d).
+func wantIncomplete(t *testing.T, err error, want bool) {
+	t.Helper()
+	if got := errors.Is(err, ErrIncompleteEvidence); got != want {
+		t.Errorf("incomplete evidence = %t, want %t; err = %v", got, want, err)
+	}
+}
+
 // assertPaymentsCredential requires exactly one credential header, with the payments value.
 func assertPaymentsCredential(t *testing.T, r *http.Request) {
 	t.Helper()
@@ -129,6 +138,7 @@ func TestAnyOther404IsIndeterminate(t *testing.T) {
 				if r.evidence != Indeterminate || r.err == nil {
 					t.Errorf("evidence = %v, err = %v, want indeterminate with an error", r.evidence, r.err)
 				}
+				wantIncomplete(t, r.err, false)
 			})
 		}
 	}
@@ -156,6 +166,7 @@ func TestARedirectIsIndeterminateAndIsNotFollowed(t *testing.T) {
 				if evidence != Indeterminate || err == nil {
 					t.Errorf("evidence = %v, err = %v, want indeterminate with an error", evidence, err)
 				}
+				wantIncomplete(t, err, false)
 				if n := reached.Load(); n != 0 {
 					t.Errorf("the redirect target received %d request(s), want 0", n)
 				}
@@ -190,11 +201,14 @@ func TestACapturedOperationIsPresence(t *testing.T) {
 // does not know either), a capture recorded before payments stored the
 // amount, and a capture of another order under the same key (TKT-586). Refusing is the safe answer for each; the operator is told which they are looking at.
 func TestA200WithoutCaptureEvidenceIsIndeterminate(t *testing.T) {
-	for _, tc := range []struct{ name, body string }{
-		{"bound but unresolved", boundOperation + `}`},
-		{"resolved without a known status", resolvedOperation + `,"status":"voided"}`},
-		{"captured without its amount", resolvedOperation + `,"status":"captured"}`},
-		{"another order's capture", strings.Replace(capturedOperation, testOrder, "55555555-5555-5555-5555-555555555555", 1)},
+	for _, tc := range []struct {
+		name, body string
+		incomplete bool
+	}{
+		{"bound but unresolved", boundOperation + `}`, true},
+		{"resolved without a known status", resolvedOperation + `,"status":"voided"}`, false},
+		{"captured without its amount", resolvedOperation + `,"status":"captured"}`, true},
+		{"another order's capture", strings.Replace(capturedOperation, testOrder, "55555555-5555-5555-5555-555555555555", 1), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := requestOf(t, http.StatusOK, tc.body,
@@ -212,6 +226,7 @@ func TestA200WithoutCaptureEvidenceIsIndeterminate(t *testing.T) {
 			if r.err == nil {
 				t.Error("no error returned; the operator needs to be told WHY this refused")
 			}
+			wantIncomplete(t, r.err, tc.incomplete)
 		})
 	}
 }
@@ -226,6 +241,8 @@ func TestARecordedRefusalIsRefused(t *testing.T) {
 		other := strings.Replace(body, testOrder, "55555555-5555-5555-5555-555555555555", 1)
 		if r := requestOf(t, http.StatusOK, other, evidenceReads[0].call); r.evidence != Indeterminate || r.err == nil {
 			t.Errorf("%s of another order: evidence = %v, err = %v, want indeterminate with an error", status, r.evidence, r.err)
+		} else {
+			wantIncomplete(t, r.err, false)
 		}
 	}
 }
@@ -242,6 +259,7 @@ func TestAServerErrorIsIndeterminate(t *testing.T) {
 	if r.evidence != Indeterminate || r.err == nil {
 		t.Errorf("evidence = %v r.err = %v, want indeterminate with an error", r.evidence, r.err)
 	}
+	wantIncomplete(t, r.err, false)
 }
 
 // A transport failure is indeterminate. Nothing was asked, so nothing is known.
@@ -259,6 +277,7 @@ func TestATransportFailureIsIndeterminate(t *testing.T) {
 	if ev != Indeterminate || err == nil {
 		t.Errorf("evidence = %v err = %v, want indeterminate with an error", ev, err)
 	}
+	wantIncomplete(t, err, false)
 }
 
 // The refund-leg read sends ALL THREE parameters payments requires, to the refund-leg path.
@@ -336,6 +355,7 @@ func TestAnImpossibleRefundLegIsIndeterminate(t *testing.T) {
 			if r.evidence != Indeterminate || r.err == nil || r.err.Error() != want {
 				t.Errorf("evidence = %v, err = %v; want indeterminate and %q", r.evidence, r.err, want)
 			}
+			wantIncomplete(t, r.err, false)
 		})
 	}
 }
@@ -354,6 +374,7 @@ func TestAnUncompletedRefundLegIsIndeterminateNotAbsent(t *testing.T) {
 	if r.evidence != Indeterminate || r.err == nil {
 		t.Errorf("evidence = %v r.err = %v, want indeterminate with an error", r.evidence, r.err)
 	}
+	wantIncomplete(t, r.err, true)
 }
 
 // Only the 409 of inventory is a refusal. After any other failure the command does not know if the hold is released, so the

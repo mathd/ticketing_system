@@ -14,6 +14,9 @@ obligations, void before capacity) and [ADR-039](./ADR-039-exchange-settles-the-
 
 **Amended by TKT-607 (2026-11-23)** — *the seated capacity-return consequence only.*
 
+**Amended by TKT-734 (2027-01-02)** — *§5 and the amendment of TKT-498: a cancellation does not refund the replacement order of
+an exchange.*
+
 ## Context
 
 Refunding one order is solved. Refunding a **book** is a different problem, and the ticket named
@@ -113,6 +116,12 @@ The two are not the same failure and must not share a verdict.
 
 A **definite** refusal — the order is not refundable, there is no captured money — is terminal on
 the first attempt. Retrying it only burns the book.
+
+The **replacement order of an exchange** is such an order (TKT-734,
+[ADR-039](./ADR-039-exchange-settles-the-difference.md) §6). The run writes no refund for it and reports `not_refundable`, and
+the reason names the manual refund procedure, unless an earlier check refuses first (its exchange is being abandoned, or an older
+version exchanged it again). Before, its row used all its attempts and ended as `unavailable`. Its tickets stay
+valid and its seats stay taken. A refund that an older version bound keeps its retries.
 
 A **moved ceiling** is not a refusal even though the ceiling raised it: a staff refund landed between
 the runner reading the remainder and binding it, so the fixed quantity is stale. That quantity is
@@ -513,9 +522,11 @@ orders whose calls all ran to their timeouts took 1,200 s of HTTP against a 1,02
   4 × 1,260 s = 84 minutes after its first drive (was 68 minutes). The main such order is a
   replacement for which Access reports no issued ticket: TKT-498 sends nothing to payments and
   returns the retryable `unavailable`.
+- **Since TKT-734 this path is only for refund rows that an older version wrote.** A new refund of a replacement makes no call.
+  The budget stays at five, because those rows can still run.
 
 **Evidence.** `bulkrefund/runner_replacement_smoke_test.go`
-`TestTheLongestBulkRefundPathFitsTheCallBudget` drives an issued replacement with no Commerce switch
+`TestTheLongestBulkRefundPathFitsTheCallBudget` drives the existing refund of an issued replacement with no Commerce switch
 marker through the real refund unit and a real Commerce database, and asserts the five calls in
 order and `refunded`. `cmd/commerce` `TestProductionWorkerConstructionPassesEachClaimItsBatchAndLease`
 asserts the lease at `Store.Claim`: 225 s at batch 3 and an 11 s timeout. Setting

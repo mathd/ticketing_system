@@ -274,6 +274,8 @@ key of an exchange, or a second checkout under the key of the first. Commerce se
 refund or a downgrade, and Payments does not check the owner, so the money comes out of the other order's
 payment. When the owner in Payments is not the order itself, do not refund or downgrade it. Reconcile by
 hand. A cancellation run refunds without this question, so check the candidates of that event first.
+Commerce refuses a new refund and a new exchange of a replacement order (TKT-734), so for such an order this check is only for
+a refund or an exchange that already exists.
 
 #### The operation has no valid order id
 
@@ -803,10 +805,19 @@ that digest, compare the owner in Payments with the source order
 
 1. 409 `exchange was unwound…` or 409 `exchange conflicts with an existing request`.
 2. 409 `source_tickets_already_admitted`, 502 `access admission unavailable` or 503 `source tickets are not issued yet`. They come only
-   when Payments proved that no money moved, and each one keeps its own instruction.
+   when Payments proved that no money moved, and each one keeps its own instruction. For an upgrade whose evidence in Payments is
+   unknown, 502 `exchange settlement unresolved` comes here.
 3. 409 with the code `exchange_target_owned`, or 500 when Commerce could not read the owner.
 4. 503 `exchange settlement could not start…`.
 5. The normal settlement.
+
+An exchange **without** a recorded basis answers as a new request. When its source is itself a replacement order, that is 409 `this order is the
+replacement of an earlier exchange; Commerce cannot exchange it` (TKT-734). It has no price and no money, and no repeat can help. Run
+`unwind-exchange` for it.
+
+**For a 502 `exchange settlement unresolved`** (TKT-734): this answer does not establish whether money moved. Repeat the same request with the
+same key and the original payment token. Check Payments before any correction. If the log shows that the evidence read failed before the
+settlement (`payment evidence`), this request made no money call. An earlier request can have moved money.
 
 **For `exchange settlement could not start; this attempt moved no money, send the same request again`** (TKT-730): Commerce could not
 confirm the write of its settling marker, and the log line `mark exchange settling` has the cause. The marker can still be in the
@@ -830,7 +841,8 @@ what the buyer was charged, which is what makes a manual resolution possible at 
 **with a new idempotency key** (with the old one, Commerce answers 409 `exchange was unwound`). The command
 releases the target hold that the record of the unwind names, unless another reservation owns it: then it reports `KEPT`. If the
 record names no hold, because no basis was recorded, the command releases nothing, and the unused hold expires. The source
-line's capacity was never released, so nothing is oversold.
+line's capacity was never released, so nothing is oversold. If the source is itself the
+replacement of an earlier exchange, Commerce still refuses its refund and a new exchange (TKT-734).
 
 The success message of `unwind-exchange` says that the target hold is released in both cases. Read the record to know which case
 applies. This query only reads:
@@ -909,8 +921,8 @@ Do these steps once, in this order, when the release that adds `abandon-exchange
 3. After the old Commerce container exits, wait **at least 60 seconds** before the first
    `abandon-exchange`. The longest Commerce outbound HTTP timeout is 30 seconds. The wait lets every
    staff or bulk refund request that the old container sent to Payments finish. Only the new
-   Commerce checks replacement-ticket issuance before it sends a replacement refund (see
-   [Replacement refunds](#replacement-refunds-of-an-abandoned-exchange)).
+   Commerce refuses a new replacement refund, and checks replacement-ticket issuance before it sends one
+   that already exists (see [Replacement refunds](#replacement-refunds-of-an-abandoned-exchange)).
 
 If you deploy Commerce before Payments, the command fails closed: Payments refuses the unknown fact,
 and the abandonment stays started with its target returned. Deploy Payments, then run the same
@@ -1043,7 +1055,7 @@ organizer=… exchange=… source_order=… replacement_order=… target_hold=�
 | `STOPPED: the provider refused the upgrade's delta refund` | The provider failed the delta refund for good. | Stop. See [The provider refused the delta refund](#the-provider-refused-the-delta-refund-tkt-588). |
 | `REFUSED: exchange … is not a candidate` | The exchange is not settled, Access switched its tickets, its rows are inconsistent, or its gross journal facts disagree with it. A started abandonment whose rows became inconsistent is refused the same way before any further step. Nothing changed. | Not settled: use the [wedged exchange unwind](#wedged-exchange-operator-unwind). Switched: the [exchange obligation sweep](#exchange-obligation-sweep) owns it. Inconsistent rows or facts: treat as an incident. |
 | `REFUSED: Access does not prove an admitted source with an unissued replacement` | Access reports the source not admitted or not fully issued, or reports replacement tickets. Nothing changed. | Replacement tickets mean that the switch happened and its Commerce callback is late. Follow the failed-event procedure in [ticket lifecycle](./ticket-lifecycle.md). A source that is not admitted is not this procedure's case. |
-| `REFUSED: payments evidence for exchange … needs reconciliation first` | The delta charge or the downgrade refund does not match the exchange, a refund of the replacement completed, or Payments holds a leg for a pending refund of the replacement. | Reconcile by hand. Money can have moved on the replacement through the TKT-586 checkout-key alias, when an older checkout order used the replacement's key. Do not abandon until it is understood. |
+| `REFUSED: payments evidence for exchange … needs reconciliation first` | The delta charge or the downgrade refund does not match the exchange, a refund of the replacement completed, or Payments holds a leg for a pending refund of the replacement. | Reconcile by hand. Money can have moved on the replacement through the TKT-586 checkout-key alias, when an older checkout order used the replacement's key. Since TKT-734, only an older version can have written such a refund. Do not abandon until it is understood. |
 | `INCOMPLETE: exchange … was not abandoned` | A dependency was unavailable, gave an answer that proves nothing (a redirect, a `404` that is not Payments' own "not found" answer, an answer that is not exactly what the dependency writes, such as a field named twice, a case variant of a field name, a null field or a malformed journal hash, or an Access admission with no issued ticket), or refused one request. Every recorded step stays. | Clear the cause and run the **same** command again. If the text says `the operation belongs to another order`, a repeat does not help: see [Ownership, retries and replay](#ownership-retries-and-replay). |
 
 ### The provider refused the delta refund (TKT-588)
@@ -1065,13 +1077,16 @@ leave the exchange as it is.
 
 ### Replacement refunds of an abandoned exchange
 
+- **A new refund of a replacement order is always refused** (TKT-734), with 409 or `not_refundable` and the text `this order is the
+  replacement of an earlier exchange; Commerce cannot refund it, follow the manual refund procedure`. The other points here are for
+  refund rows that an older version wrote.
 - **After the abandonment starts**, the replacement order cannot bind or replay a refund. A staff
   refund answers `409 only a completed order can be refunded`, and a cancellation run reports
   `not_refundable`.
 - **After the abandonment starts**, the replacement order cannot bind or replay a void either. A
   staff void answers `409 only a completed, unexchanged order can be voided`, and a cancellation run
   reports `refund_refused`. An existing void row stays as history.
-- **A refund of an exchange replacement whose switch Commerce has not recorded reaches Payments only
+- **An existing refund of an exchange replacement whose switch Commerce has not recorded reaches Payments only
   after Access reports issued replacement tickets.** This applies to staff refunds and cancellation
   runs. Without issued tickets, or when Access cannot answer, a staff refund answers
   `502 refund unresolved`, a cancellation run reports `unavailable`, and the refund stays `pending`.
@@ -1083,8 +1098,8 @@ leave the exchange as it is.
   would refund that order's charge. When you reconcile, look for that order, not for the exchange's own
   charge.
 - **The check proves issued tickets, not the owner of the charge.** With a recorded switch or with issued
-  tickets, a refund of the replacement, or a downgrade that takes the replacement as its source, can still
-  draw on the captured money of such an older order. Before either one, when the
+  tickets, an existing refund of the replacement, or an existing downgrade that takes the replacement as its
+  source, can still draw on the captured money of such an older order. Before you repeat either one, when the
   [candidate query](#payment-operation-of-another-order-tkt-586) returns an order with the replacement's
   key, find the owner of the charge in Payments. Do not refund or downgrade when the owner is another
   order. Reconcile by hand.
@@ -1118,6 +1133,107 @@ The abandonment record is **honest-operator evidence, not tamper-evidence** (ADR
 - A restore of the Commerce database can roll the record back. The Payments journal entry is
   hash-chained, so `payments verify-journal` detects an edit of the journal itself, but a coordinated
   restore of both databases removes both records.
+
+## Refund an exchanged order by hand
+
+Use this procedure only for a full refund of a paid replacement order B. A is the original order. Commerce does not lock or
+record this refund. The tickets stay valid and the seats stay taken. This procedure does not check if somebody already used a
+ticket of B. That is a question for the person who approves the refund.
+
+**If a check fails, if evidence is missing, or if a result is uncertain: stop, write down what you know, and ask the platform
+owner.** Never repeat a transfer with an uncertain result.
+
+**1. Identify the exchange.**
+
+In Commerce:
+
+```sql
+SELECT x.id AS exchange_id, so.id AS order_a, x.delta_amount, x.currency,
+       x.settled_at, x.tickets_exchanged_at, x.abandonment_started_at,
+       sr.face_value_amount AS a_face, sr.total_amount AS a_gross,
+       rr.face_value_amount AS b_face, rr.total_amount AS b_gross,
+       (SELECT count(*) FROM order_exchanges o WHERE o.organizer_id = x.organizer_id AND o.id <> x.id
+          AND (o.source_order_id IN (so.id, ro.id)
+            OR o.replacement_reservation_id IN (sr.id, rr.id))) AS other_exchanges,
+       (SELECT count(*) FROM order_refunds f WHERE f.organizer_id = x.organizer_id
+          AND f.order_id IN (so.id, ro.id)) AS refunds,
+       encode(sha256(convert_to(so.idempotency_key, 'UTF8')), 'hex') AS a_key_sha256,
+       encode(sha256(convert_to('exchange-charge:' || x.id || CASE WHEN x.charge_attempt > 0
+         THEN ':' || x.charge_attempt ELSE '' END, 'UTF8')), 'hex') AS upgrade_key_sha256
+FROM orders ro
+JOIN reservations rr ON rr.id = ro.reservation_id
+JOIN order_exchanges x ON x.organizer_id = rr.organizer_id
+ AND x.replacement_order_id = ro.id AND x.replacement_reservation_id = rr.id
+JOIN orders so ON so.id = x.source_order_id
+JOIN reservations sr ON sr.id = so.reservation_id AND sr.organizer_id = x.organizer_id
+WHERE ro.id = '<order-b>' AND rr.organizer_id = '<organizer-id>';
+```
+
+Require exactly one row, and all of these:
+- `settled_at` has a value, `abandonment_started_at` has none, and `other_exchanges` and `refunds` are 0.
+- `tickets_exchanged_at` has a value. If not, use
+  [Settled exchange without a ticket switch](#settled-exchange-without-a-ticket-switch-tkt-498) in place of this procedure.
+- `a_face = a_gross` and `b_face = b_gross`. A difference is a fee that the buyer paid, and no rule exists for its refund.
+- `b_face > 0`, and `a_face + delta_amount = b_face`.
+
+**2. Identify the payments.**
+
+In Payments, use `a_key_sha256`. For a positive delta, use `upgrade_key_sha256` too.
+
+```sql
+SELECT order_id, status, request_amount, request_currency, captured_amount,
+       confirmed_captured_amount, confirmed_currency, provider_payment_ref
+FROM payment_operations WHERE organizer_id = '<organizer-id>'
+  AND encode(sha256(convert_to(idempotency_key, 'UTF8')), 'hex') = '<key-sha256>';
+```
+
+Each positive charge has one captured row, with A as its order, a payment reference, and the currency of the exchange. The
+charge of A is `a_gross`. The upgrade charge is the delta. If A was free, it has no row, and only the upgrade charge exists.
+Stop if a free A has a row.
+
+For a negative delta, also read the refund leg:
+
+```sql
+SELECT status, amount, currency, confirmed_amount, confirmed_currency,
+       provider_ref, provider_idempotency_key AS compensation_stamp
+FROM payment_refund_legs WHERE organizer_id = '<organizer-id>'
+  AND encode(sha256(convert_to(source_idempotency_key, 'UTF8')), 'hex') = '<a-key-sha256>'
+  AND refund_idempotency_key = 'exchange-refund:<exchange-id>';
+```
+
+Require one row with the status `refunded`, the delta without its sign, the currency, a provider reference and a stamp. In
+both tables, a `confirmed_` value can be empty. If it has a value, it must be equal to the amount and the currency beside it.
+
+**3. Agree with the other operators.**
+
+Follow "Agree on the disposition first" in
+[Failed post-purchase refund](#failed-post-purchase-refund-operator-outcome-tkt-525), for A, B and each payment reference.
+Read the support case and the payment records outside the platform. Stop if somebody already sent money to this buyer another way for A or B, if
+such a transfer is in progress, or if you cannot exclude it. Keep the agreement until you recorded the last result.
+
+**4. Compute the balances.**
+
+Even: the charge of A. Upgrade: each positive charge, separately. Downgrade: the charge of A minus the leg. The sum must be
+`b_face`.
+
+**5. Refund each balance one time.**
+
+For each payment, immediately before the transfer, read the payment and all pages of its refunds **at the provider**. The
+records of the platform do not prove the present balance: a refund can fail after the provider reported its success.
+- The captured amount and the currency agree with step 2.
+- The payment has no dispute. If the provider shows one, stop.
+- Use the listing rules in step 2 of [the checks before an outside transfer](#before-an-outside-transfer). Here, the only
+  refund that can have returned money is the downgrade leg. Its `re_` reference and its `metadata.compensation_key` agree
+  with the leg, its status is `succeeded` now, and its amount and currency agree.
+- The balance that remains at the provider is equal to the amount that you will send.
+
+Send the refund on that payment. Immediately record the amount, the currency and the provider reference. Continue with the
+next payment, or close the case, only when the provider shows `succeeded`.
+
+Do not refund A separately, and do not use `record-refund-outcome`. Include the payment references in the provider reconciliation.
+
+**What no check can exclude:** an outside transfer that nobody recorded, an operator outside the agreement, and a refund that
+fails at the provider after you close the case.
 
 ## Failed post-purchase refund: operator outcome (TKT-525)
 
@@ -1485,7 +1601,7 @@ WHERE r.organizer_id = :'organizer_id' AND r.id = :'refund_id';
 
 **Resolve a lost provider reply.** A lost reply can appear as `502 refund unresolved` in staff
 refunds or as `failed` with `failure.code = unavailable` in a bulk report. The Access gate can
-also return a staff 502 on an exchange replacement refund before that request calls Payments.
+also return a staff 502 on an existing exchange replacement refund before that request calls Payments.
 Stripe can create the refund before the reply is lost. Payments puts
 `metadata.compensation_key` on the request before it sends the POST.
 Follow this procedure when the command says a refund with no provider stamp can never be proven.

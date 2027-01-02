@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -52,6 +53,9 @@ var (
 	// not end in `completed`, or it has already been reversed — by a refund or by another
 	// exchange. An order reversed twice is the failure this guards.
 	ErrOrderNotExchangeable = errors.New("only a completed, unreversed order can be exchanged")
+	// ErrReplacementNotExchangeable reports the replacement order of an earlier exchange (TKT-734). It has no guest reference,
+	// so Access would refuse its switch after the money moved.
+	ErrReplacementNotExchangeable = errors.New("this order is the replacement of an earlier exchange; Commerce cannot exchange it")
 	// ErrExchangeConflict reports the same idempotency key used with a different request.
 	ErrExchangeConflict = errors.New("exchange idempotency key reused with a different request")
 	// ErrExchangeCurrencyMismatch reports a target priced in another currency. There is no
@@ -233,6 +237,9 @@ func LoadExchangeSource(ctx context.Context, db *sql.DB, org, order uuid.UUID) (
 	if status != "completed" {
 		return ExchangeSource{}, ErrOrderNotExchangeable
 	}
+	if isReplacementOrder(out.PaymentSourceKey, out.ReservationID) {
+		return ExchangeSource{}, ErrReplacementNotExchangeable
+	}
 	return out, nil
 }
 
@@ -288,6 +295,9 @@ func BindOrderExchange(ctx context.Context, db *sql.DB, in ExchangeRequest) (Exc
 
 	if status != "completed" {
 		return Exchange{}, ErrOrderNotExchangeable
+	}
+	if isReplacementOrder(chargeKey, reservation) {
+		return Exchange{}, ErrReplacementNotExchangeable
 	}
 	// Already reversed by a refund? Then it cannot also be exchanged.
 	var refunds int
@@ -783,6 +793,18 @@ func RecordExchangeFact(ctx context.Context, db *sql.DB, ex Exchange, id uuid.UU
 // so its bytes must not change.
 func ReplacementReservationID(exchangeID uuid.UUID) uuid.UUID {
 	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("exchange-reservation:"+exchangeID.String()))
+}
+
+// isReplacementOrder reports that CreateExchangeReplacement wrote the order (TKT-734). Both values must come from the same
+// exchange: an old checkout can have a key with the same prefix (TKT-586), and its reservation is then a different one. No
+// code updates them, so the answer also stays when an unwind removes the exchange.
+func isReplacementOrder(orderKey string, reservation uuid.UUID) bool {
+	raw, found := strings.CutPrefix(orderKey, ReplacementOrderKeyPrefix)
+	if !found {
+		return false
+	}
+	exchange, err := uuid.Parse(raw)
+	return err == nil && reservation == ReplacementReservationID(exchange)
 }
 
 // ReservationOwnsHold reports that a reservation other than the exchange's own replacement names the hold. hold_id is

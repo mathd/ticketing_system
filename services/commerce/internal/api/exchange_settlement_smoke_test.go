@@ -638,8 +638,13 @@ func TestTheBasisThatWasStoredFirstDecidesTheMoney(t *testing.T) {
 	slow := *s.server.exchanges
 	gated, arrived, release := pausingDB(t, "SET target_hold_id")
 	slow.DB = gated
+	var first exchanges.Result
 	done := make(chan error, 1)
-	go func() { _, err := slow.Exchange(ctx, exchangeOf(f, key, "fake-ok")); done <- err }()
+	go func() {
+		var err error
+		first, err = slow.Exchange(ctx, exchangeOf(f, key, "fake-ok"))
+		done <- err
+	}()
 	select {
 	case <-arrived:
 	case err := <-done:
@@ -652,8 +657,8 @@ func TestTheBasisThatWasStoredFirstDecidesTheMoney(t *testing.T) {
 		t.Fatalf("second request = %+v err=%v, want a difference of 1000", result, err)
 	}
 	release()
-	if err := <-done; err != nil {
-		t.Errorf("first request = %v", err)
+	if err := <-done; err != nil || first.Exchange.DeltaAmount != 1000 {
+		t.Errorf("first request = %+v err=%v, want a difference of 1000: the stored basis", first, err)
 	}
 	for _, charge := range calls.to("/internal/charges") {
 		if charge.body["amount"] != int64(1000) {

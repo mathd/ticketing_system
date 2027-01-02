@@ -75,7 +75,8 @@ type settledReplacement struct {
 func seedSettledReplacement(t *testing.T, ctx context.Context, db *sql.DB) settledReplacement {
 	t.Helper()
 	f := settledReplacement{org: uuid.New(), exchange: uuid.New(), targetSlot: uuid.New(),
-		replacementOrder: uuid.New(), replacement: uuid.New(), sourceOrder: uuid.New(), sourceReservation: uuid.New()}
+		replacementOrder: uuid.New(), sourceOrder: uuid.New(), sourceReservation: uuid.New()}
+	f.replacement = store.ReplacementReservationID(f.exchange)
 	buyer, targetHold, targetType := uuid.New(), uuid.New(), uuid.New()
 	exec := func(q string, args ...any) {
 		t.Helper()
@@ -122,6 +123,25 @@ func cancelTargetSlot(t *testing.T, ctx context.Context, db *sql.DB, f settledRe
 	}
 }
 
+// olderCancellationRefund binds the cancellation refund of the replacement, as only an older version did. The order has
+// another key during the bind, so the production bind writes the row, and a replay then reads the real identity.
+func olderCancellationRefund(t *testing.T, ctx context.Context, db *sql.DB, f settledReplacement) {
+	t.Helper()
+	rekey := func(q string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, q, f.replacementOrder); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rekey(`UPDATE orders SET idempotency_key='older-'||idempotency_key WHERE id=$1`)
+	if _, err := store.BindOrderRefund(ctx, db, store.RefundRequest{OrderID: f.replacementOrder, OrganizerID: f.org, Quantity: 2,
+		IdempotencyKey: store.CancellationRefundKey(f.targetSlot, f.replacementOrder),
+		Actor:          store.CancellationRefundActor, Reason: store.CancellationRefundReason}); err != nil {
+		t.Fatal(err)
+	}
+	rekey(`UPDATE orders SET idempotency_key=substr(idempotency_key,7) WHERE id=$1`)
+}
+
 func replacementVerdict(t *testing.T, ctx context.Context, db *sql.DB, f settledReplacement) (outcome, code string, attempts int) {
 	t.Helper()
 	var o, c sql.NullString
@@ -141,6 +161,7 @@ func TestBulkRefundOfAnUnissuedReplacementNeverReachesPayments(t *testing.T) {
 	db, ctx := runnerDB(t)
 	f := seedSettledReplacement(t, ctx, db)
 	cancelTargetSlot(t, ctx, db, f)
+	olderCancellationRefund(t, ctx, db, f)
 	transport := &replacementTransport{issued: 0}
 	refunder := refunds.New(db, transport.call, transport.admission, "http://payments.test", "http://access.test", "http://inventory.test")
 	New(DBStore{DB: db}, refunder, time.Minute, 10, time.Minute).RunOnce(ctx)
@@ -187,6 +208,21 @@ func TestTheLongestBulkRefundPathFitsTheCallBudget(t *testing.T) {
 	db, ctx := runnerDB(t)
 	f := seedSettledReplacement(t, ctx, db)
 	cancelTargetSlot(t, ctx, db, f)
+	olderCancellationRefund(t, ctx, db, f)
+	// The older attempt also fixed its quantity. So the runner reads the refund as its own, and not as already refunded.
+	var run uuid.UUID
+	if err := db.QueryRowContext(ctx, `SELECT id FROM cancellation_refund_runs WHERE organizer_id=$1`, f.org).Scan(&run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnumerateCancellationBook(ctx, db, f.org, run, 100); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := db.ExecContext(ctx, `UPDATE cancellation_refund_orders SET requested_quantity=2 WHERE organizer_id=$1 AND run_id=$2 AND order_id=$3`,
+		f.org, run, f.replacementOrder); err != nil {
+		t.Fatal(err)
+	} else if n, _ := res.RowsAffected(); n != 1 {
+		t.Fatalf("fixed the quantity on %d rows", n)
+	}
 	transport := &replacementTransport{issued: 2}
 	refunder := refunds.New(db, transport.call, transport.admission, "http://payments.test", "http://access.test", "http://inventory.test")
 	New(DBStore{DB: db}, refunder, time.Minute, 10, time.Minute).RunOnce(ctx)
@@ -312,5 +348,34 @@ func TestBulkVoidOfACompedReplacementAfterTheAbandonmentReservationIsRefused(t *
 				t.Fatalf("%d void rows (err %v), want %d", n, err, want)
 			}
 		})
+	}
+}
+
+// A cancellation cannot refund a replacement (TKT-734). The row ends after one attempt with its own reason, and the run ends
+// too, so an operator finds it in the report.
+func TestBulkRefundOfAReplacementIsNotRefundable(t *testing.T) {
+	db, ctx := runnerDB(t)
+	f := seedSettledReplacement(t, ctx, db)
+	cancelTargetSlot(t, ctx, db, f)
+	transport := &replacementTransport{issued: 2}
+	refunder := refunds.New(db, transport.call, transport.admission, "http://payments.test", "http://access.test", "http://inventory.test")
+	New(DBStore{DB: db}, refunder, time.Minute, 10, time.Minute).RunOnce(ctx)
+
+	if calls := transport.matching(""); len(calls) != 0 {
+		t.Errorf("the refused refund made calls: %v", calls)
+	}
+	if outcome, code, attempts := replacementVerdict(t, ctx, db, f); outcome != "failed" || code != "not_refundable" || attempts != 1 {
+		t.Errorf("verdict = %q/%q after %d attempt(s), want failed/not_refundable after 1", outcome, code, attempts)
+	}
+	var reason, run sql.NullString
+	var rows int
+	if err := db.QueryRowContext(ctx, `SELECT o.failure_reason, r.status, (SELECT count(*) FROM order_refunds WHERE organizer_id=$1)
+		FROM cancellation_refund_orders o JOIN cancellation_refund_runs r ON r.organizer_id=o.organizer_id AND r.id=o.run_id
+		WHERE o.organizer_id=$1 AND o.order_id=$2`, f.org, f.replacementOrder).Scan(&reason, &run, &rows); err != nil {
+		t.Fatal(err)
+	}
+	const want = "this order is the replacement of an earlier exchange; Commerce cannot refund it, follow the manual refund procedure"
+	if reason.String != want || run.String != "completed" || rows != 0 {
+		t.Errorf("reason %q, run %q and %d refund row(s); want %q, completed and 0", reason.String, run.String, rows, want)
 	}
 }

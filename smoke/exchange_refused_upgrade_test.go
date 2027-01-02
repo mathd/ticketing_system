@@ -74,8 +74,13 @@ func (h upgradeHall) buy(t *testing.T, name string) string {
 
 func (h upgradeHall) exchange(t *testing.T, order, key, token string) (int, []byte) {
 	t.Helper()
+	return h.exchangeTo(t, order, h.target, key, token)
+}
+
+func (h upgradeHall) exchangeTo(t *testing.T, order, target, key, token string) (int, []byte) {
+	t.Helper()
 	return internalJSON(t, http.MethodPost, fmt.Sprintf("%s/internal/orders/%s/exchanges", commerceURL, order), key, map[string]any{
-		"organizer_id": organizerID, "target_ticket_type_id": h.target,
+		"organizer_id": organizerID, "target_ticket_type_id": target,
 		"actor": "coverage@example.test", "reason": "wants a better seat", "payment_token": token,
 	})
 }

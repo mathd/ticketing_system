@@ -87,7 +87,18 @@ Reading the outcomes:
 | `already_refunded` | The order was already fully refunded, with every obligation discharged. No provider call was made. |
 | `failed` + `reversal_outstanding` | The money is back but a reversal is not done. `money_refunded`/`tickets_voided`/`capacity_returned` say which half. Inventory releases seats only when one return covers the entire seated claim and the claim has zero quantity already returned. An order refunded in parts stays outstanding for capacity. This includes a cancellation refund of the remainder after a partial staff refund. |
 | `failed` + `no_captured_money` | A zero-price (comped) order. It has no money leg — and therefore got **no reversal at all**, so its tickets still admit. |
-| `failed` + `refund_refused` / `unavailable` / `not_refundable` / `internal` | The refund did not happen. Failures are terminal **for that run**; retry by starting another run, which is safe. |
+| `failed` + `refund_refused` / `unavailable` / `not_refundable` / `internal` | The refund did not happen. Failures are terminal **for that run**; retry by starting another run, which is safe. For an exchanged order, another run does not help: see below. |
+
+**`not_refundable` can mean an exchanged order (TKT-734).** An exchange has an original order A and a replacement order B. When both
+are for the cancelled slot, both are in the report. Read `failure.reason`:
+
+- B has the reason `this order is the replacement of an earlier exchange; Commerce cannot refund it, follow the manual refund procedure`.
+  The buyer is still owed the money of B, its tickets stay valid and its seats stay taken. Use
+  [Refund an exchanged order by hand](order-recovery.md#refund-an-exchanged-order-by-hand).
+- A has the reason `only a completed order can be refunded`. Do not refund A separately: the procedure for B returns the money of both.
+- B has the reason `only a completed order can be refunded: its exchange is being abandoned` when somebody started to
+  [abandon the exchange](order-recovery.md#settled-exchange-without-a-ticket-switch-tkt-498). Continue that procedure.
+- B has the same reason as A when an older version exchanged B again. No procedure exists for that: ask the platform owner.
 
 `incomplete_at_enumeration` on the report is the count of orders that existed on the slot at the run's
 cutoff but were not completed, so this run could not refund them. Non-zero means a later run may owe

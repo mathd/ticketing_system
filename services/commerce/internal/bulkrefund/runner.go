@@ -64,8 +64,10 @@ type Refunder interface {
 
 // MaxCallsPerOrder covers the longest refund path: the Access admission read of an exchange
 // replacement whose switch Commerce has not recorded (TKT-498, D22), payments, the refund fact,
-// ticket voiding, and the capacity return. Other orders skip the admission read; comped-order
-// voids use only the last two. ADR-040 "Amended by TKT-498" records the resulting lease.
+// ticket voiding, and the capacity return. Only a replacement refund that an older version wrote
+// has that read: a new one is refused before each call (TKT-734). Other orders skip the admission
+// read; comped-order voids use only the last two. ADR-040 "Amended by TKT-498" records the
+// resulting lease.
 const MaxCallsPerOrder = 5
 
 // LeaseFor sizes a sequential batch from the refund service client's timeout.
@@ -815,7 +817,7 @@ func refundFailureCode(err error) string {
 		errors.Is(err, store.ErrRefundExceedsOrder),
 		errors.Is(err, store.ErrRefundConflict):
 		return "refund_refused"
-	case errors.Is(err, store.ErrOrderNotRefundable):
+	case errors.Is(err, store.ErrOrderNotRefundable), errors.Is(err, store.ErrReplacementNotRefundable):
 		return "not_refundable"
 	case errors.Is(err, store.ErrRefundNoMoney):
 		return "no_captured_money"

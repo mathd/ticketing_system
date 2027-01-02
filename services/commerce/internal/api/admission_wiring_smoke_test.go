@@ -72,11 +72,13 @@ func productionWiredServer(t *testing.T, db *sql.DB, accessURL, paymentsURL stri
 }
 
 // refundReplacement drives one refund of the fixture's replacement order through the named
-// production caller. The tests judge it by what payments received.
+// production caller. An older version wrote the refund, because a new one is refused before it
+// asks Access (TKT-734). The tests judge it by what payments received.
 func refundReplacement(t *testing.T, ctx context.Context, caller string, s *Server, db *sql.DB, f replacementFixture) {
 	t.Helper()
 	switch caller {
 	case "staff":
+		olderReplacementRefund(t, db, ctx, f.organizer, f.replacementOrder, "wiring-"+f.exchange.String())
 		staffRefund(t, s, f.organizer, f.replacementOrder, "wiring-"+f.exchange.String())
 	case "bulk":
 		if _, err := commercestore.BindCancellationRun(ctx, db, commercestore.CancellationRunRequest{
@@ -89,6 +91,9 @@ func refundReplacement(t *testing.T, ctx context.Context, caller string, s *Serv
 			_, _ = db.Exec(`DELETE FROM cancellation_refund_orders WHERE organizer_id=$1`, f.organizer)
 			_, _ = db.Exec(`DELETE FROM cancellation_refund_runs WHERE organizer_id=$1`, f.organizer)
 		})
+		olderRefund(t, db, ctx, commercestore.RefundRequest{OrderID: f.replacementOrder, OrganizerID: f.organizer, Quantity: 2,
+			IdempotencyKey: commercestore.CancellationRefundKey(f.targetSlot, f.replacementOrder),
+			Actor:          commercestore.CancellationRefundActor, Reason: commercestore.CancellationRefundReason})
 		bulkrefund.New(bulkrefund.DBStore{DB: db}, s.Refunds(), time.Minute, 10, time.Minute).RunOnce(ctx)
 	default:
 		t.Fatalf("unknown caller %q", caller)

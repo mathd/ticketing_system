@@ -39,6 +39,8 @@ func refundProblem(err error) (int, string) {
 	switch {
 	case errors.Is(err, commercestore.ErrOrderNotRefundable):
 		return http.StatusConflict, "only a completed order can be refunded"
+	case errors.Is(err, commercestore.ErrReplacementNotRefundable):
+		return http.StatusConflict, commercestore.ErrReplacementNotRefundable.Error()
 	case errors.Is(err, commercestore.ErrRefundExceedsOrder):
 		return http.StatusConflict, "refund would exceed the order quantity"
 	case errors.Is(err, commercestore.ErrRefundNoMoney):

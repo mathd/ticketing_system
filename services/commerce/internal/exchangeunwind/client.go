@@ -10,6 +10,7 @@ package exchangeunwind
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -20,6 +21,12 @@ import (
 	"ticketing/services/commerce/internal/peercred"
 	"ticketing/services/commerce/internal/peerevidence"
 )
+
+// ErrIncompleteEvidence reports that payments has a valid record of this exchange under the requested key, and that the
+// record does not say if money moved: an operation without a result, a capture from before payments stored the amount, or
+// a refund leg that is not complete. It permits only a repeat under the same key (TKT-734). It does not prove that no money
+// moved, so the value is Indeterminate and an unwind refuses. A failed read and the record of another owner do not have it.
+var ErrIncompleteEvidence = errors.New("payments has the record, but its evidence is incomplete")
 
 // HTTPPayments reads payments' two evidence endpoints.
 type HTTPPayments struct {
@@ -70,8 +77,8 @@ func (p HTTPPayments) LookupChargeOperation(ctx context.Context, org, sourceOrde
 		return Refused, nil
 	default:
 		return Indeterminate, fmt.Errorf(
-			"payments answered 200 for %s without capture evidence (resolved=%t status=%q): "+
-				"this is not proof the charge is absent", key, op.Kind == peerevidence.Resolved, op.Status)
+			"%w: payments answered 200 for %s without capture evidence (resolved=%t status=%q): "+
+				"this is not proof the charge is absent", ErrIncompleteEvidence, key, op.Kind == peerevidence.Resolved, op.Status)
 	}
 }
 
@@ -96,8 +103,8 @@ func (p HTTPPayments) LookupRefundLeg(ctx context.Context, org uuid.UUID, source
 		return Present, nil
 	default:
 		return Indeterminate, fmt.Errorf(
-			"payments holds an uncompleted refund leg for %s (amount=%d): money is bound "+
-				"against this exchange and has not settled", refundKey, leg.Amount.Amount)
+			"%w: payments holds an uncompleted refund leg for %s (amount=%d): money is bound "+
+				"against this exchange and has not settled", ErrIncompleteEvidence, refundKey, leg.Amount.Amount)
 	}
 }
 

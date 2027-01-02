@@ -47,7 +47,7 @@ type Config struct {
 	InventoryURL, PaymentsURL, AccessURL string
 	// Admission reads the scans of the source order from Access.
 	Admission accessadmission.Caller
-	// Money can be nil. A resume then asks nothing, and a 409 of a charge stays unresolved.
+	// Money can be nil. Each read of the evidence then fails, so a repeated upgrade and a 409 of a charge stay unresolved.
 	Money MoneyEvidence
 	Price PriceTarget
 }

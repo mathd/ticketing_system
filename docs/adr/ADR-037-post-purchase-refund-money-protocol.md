@@ -12,6 +12,8 @@ voiding), TKT-158 (exchange), TKT-159 (event-cancellation bulk refund).
 see § 3. Every other clause of ADR-032, including the whole-refund resolution rules, stands
 unchanged.*
 
+**Amended by TKT-734 (2027-01-02)** — *§4 only: the replacement order of an exchange has no refund.*
+
 ## Context
 
 A completed order can now be refunded, in whole or in part, by staff. Two pieces of existing
@@ -101,6 +103,10 @@ allowance until it resolves — is accepted deliberately.
 
 No lock is held across a provider call. The row locks bound a database transaction only; the PSP call
 happens after the commit.
+
+**The replacement order of an exchange is refused before these ceilings (TKT-734).** Commerce writes no row for it, because
+Payments has no charge under its key
+([ADR-039](./ADR-039-exchange-settles-the-difference.md) §6). A row that an older version wrote still counts.
 
 ### 5. Compensating facts are per-refund, and their `occurred_at` is a stored column
 

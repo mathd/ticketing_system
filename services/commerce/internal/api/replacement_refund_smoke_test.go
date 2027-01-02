@@ -28,7 +28,8 @@ import (
 // `exchange:<id>` holds a real charge under the replacement's key. The shared refund service
 // therefore requires Access to report issued replacement tickets before it calls payments,
 // unless Commerce recorded the switch, and the binder refuses once the exchange's abandonment
-// has started. These tests
+// has started. Since TKT-734 the binder refuses each new refund of a replacement, so these rules are for the rows that an
+// older version wrote, and olderReplacementRefund writes them. These tests
 // drive the real staff handler, the real refund service and a real Commerce database. Access,
 // payments and inventory are one recording stub, so every call is asserted with its scope.
 
@@ -49,9 +50,10 @@ func seedSettledReplacement(t *testing.T, db *sql.DB, ctx context.Context) repla
 	f := replacementFixture{
 		organizer: uuid.New(), exchange: uuid.New(),
 		sourceOrder: uuid.New(), sourceReservation: uuid.New(),
-		replacementOrder: uuid.New(), replacementReservation: uuid.New(),
-		targetHold: uuid.New(), targetSlot: uuid.New(), quantity: 2, unit: 1500,
+		replacementOrder: uuid.New(),
+		targetHold:       uuid.New(), targetSlot: uuid.New(), quantity: 2, unit: 1500,
 	}
+	f.replacementReservation = commercestore.ReplacementReservationID(f.exchange)
 	buyer := uuid.New()
 	sourceTotal, targetTotal := int64(1000)*int64(f.quantity), f.unit*int64(f.quantity)
 	exec := func(q string, args ...any) {
@@ -269,6 +271,7 @@ func TestStaffRefundOfAnUnissuedReplacementNeverReachesPayments(t *testing.T) {
 	const key = "staff-replacement-1"
 	refundID := commercestore.RefundID(f.organizer, key)
 	admissionPath := "/access/internal/orders/" + f.replacementOrder.String() + "/admission"
+	olderReplacementRefund(t, db, ctx, f.organizer, f.replacementOrder, key)
 
 	for _, tc := range []struct {
 		name   string
@@ -337,6 +340,7 @@ func TestStaffRefundOfARecordedSwitchDispatchesWithoutAccess(t *testing.T) {
 	stub := newDependencyStub(t)
 	stub.set(0, http.StatusServiceUnavailable)
 	s := replacementRefundServer(t, db, stub)
+	olderReplacementRefund(t, db, ctx, f.organizer, f.replacementOrder, "staff-switched-replacement")
 
 	if code, body := staffRefund(t, s, f.organizer, f.replacementOrder, "staff-switched-replacement"); code != http.StatusOK {
 		t.Fatalf("staff refund of a recorded switch during an Access outage = %d %v, want 200", code, body)
@@ -359,6 +363,7 @@ func TestStaffRefundOfAReplacementAfterTheAbandonmentReservationAnswers409(t *te
 	s := replacementRefundServer(t, db, stub)
 	stub.set(0, http.StatusOK)
 	const bound = "staff-replacement-bound"
+	olderReplacementRefund(t, db, ctx, f.organizer, f.replacementOrder, bound)
 	if code, _ := staffRefund(t, s, f.organizer, f.replacementOrder, bound); code != http.StatusBadGateway {
 		t.Fatalf("first attempt = %d, want 502 with no issued tickets", code)
 	}
@@ -391,6 +396,7 @@ func TestAReplacementRefundPausedAfterBindingStopsBeforePaymentsOnceAbandonmentR
 	s := replacementRefundServer(t, db, stub)
 	stub.set(0, http.StatusOK)
 	const key = "staff-replacement-paused"
+	olderReplacementRefund(t, db, ctx, f.organizer, f.replacementOrder, key)
 
 	arrived, release := stub.pauseNext()
 	defer release()
@@ -452,6 +458,7 @@ func TestAStaffRefundWhoseDeadlineCrossesConvergesOnReplay(t *testing.T) {
 			s := replacementRefundServer(t, db, stub)
 			stub.set(f.quantity, http.StatusOK)
 			refundID := commercestore.RefundID(f.organizer, tc.key)
+			olderReplacementRefund(t, db, ctx, f.organizer, f.replacementOrder, tc.key)
 			admissionPath := "/access/internal/orders/" + f.replacementOrder.String() + "/admission"
 			pausePath := tc.pausePath
 			if pausePath == "" {

@@ -19,6 +19,8 @@ resume of an upgrade reads the money evidence on each attempt).
 another reservation owns the target, and the target hold always uses the authenticated route; §3d: the release).
 **Amended by TKT-730** (§2 and §3c: a settlement that cannot write its marker moves no money and answers 503; §4: the
 replacement reservation and its order are one transaction).
+**Amended by TKT-734 (2027-01-02)** (§2 and §3d: a new charge of an upgrade needs its own admission answer, and unknown
+evidence stops a repeated upgrade; §6: the replacement order cannot be exchanged or refunded again).
 
 Builds on [ADR-037](./ADR-037-post-purchase-refund-money-protocol.md) (refund money protocol) and
 [ADR-038](./ADR-038-refund-reversal-ticket-voiding.md) (reversal obligations and their ordering).
@@ -97,8 +99,9 @@ confirmed and returns retryable 503 before money. An access 404, transport error
 answer, or malformed response returns 502. An admitted source returns 409 with code
 `source_tickets_already_admitted`. A settled replay does not read admission again. A basis resume
 re-reads admission only when the ADR-067 payments evidence rule proves that no money moved for this
-exchange (`Absent` or `Refused`). `Present`, `Indeterminate`, or an evidence lookup error
-preserves the existing resume path, because refusing could strand a charged buyer. For a downgrade and an even
+exchange (`Absent` or `Refused`). `Present` preserves the existing resume path, because refusing could strand a charged
+buyer. Any other evidence does the same for a downgrade, whose one refund key pays the buyer at most once. For an upgrade it
+depends on the cause (TKT-734, below). For a downgrade and an even
 exchange, a set `settling_at` skips both reads. For an upgrade it does not (§3d): the charge of an earlier attempt can
 have been refused, and the buyer can have used a source ticket since. The marker comes before the money, and no money moves
 without it (TKT-730). So it proves that a settlement could start to move money, and not that it did. Access's row-locked
@@ -110,6 +113,22 @@ first answer that applies: the lookup and the bind; then, only when Payments pro
 source (409 `source_tickets_already_admitted`, 502 or 503); then 409 `exchange_target_owned` (§3c); then the settlement. So
 `exchange_target_owned` proves that another reservation owns the target, but another answer does not prove that the target is
 free. Each admission answer keeps its own instruction, and nothing moves before the settlement.
+
+**A new charge needs an admission answer (TKT-734, upgrades only).** No request sends the charge of an attempt without an
+admission answer that comes after the proof for that attempt. The proof is one of these: no basis existed before this request
+wrote it (attempt 0), or Payments reports `Absent` or `Refused` for the current attempt. A request that completes an existing
+operation under its own key starts no new charge, so it needs no answer. Before, a repeat could charge the next attempt after
+it could not read the evidence, and a first request could charge with an admission answer from before another request's
+refusal. In both cases a ticket could be used in between, and Access then refused the switch of a paid exchange.
+
+- **Only the request that wrote the basis settles directly.** Each other request resumes, and so reads the evidence again.
+- **Unknown evidence stops a repeated upgrade** before finalize, the marker and the charge, with 502 `exchange settlement
+  unresolved`. Unknown means a failed read, a malformed answer, an operation of another order, or a Commerce without a reader.
+- **Incomplete evidence does not stop it.** Payments has the operation of this exchange, but without a result, or with a capture
+  from before Payments stored the amount. Commerce repeats the same key, so a capture can finish. This state is not proof that
+  no money moved, and an unwind still refuses it (ADR-067 §3).
+
+The same request can finish the exchange when Payments answers again.
 
 The read cannot stop a scan that commits after it. Access therefore keeps the same admission check
 under the source ticket row lock during the switch. If that check refuses, the exchange is already
@@ -214,6 +233,9 @@ against the delta charge; the buyer still charged; the target still held; the re
 money, issuance and capacity; no terminal marker. The exchange stays in the listing and in the
 reversal backlog. **TKT-588** owns the next disposition.
 
+**A new refund of a replacement order is refused since TKT-734 (§6).** The rest of this text about replacement refunds is
+for the refund rows that an older version wrote. They keep their replay.
+
 **Replacement refunds.** Once the abandonment starts, the refund binder refuses a fresh bind and a
 replay on the replacement order, with the existing staff `409` and bulk `not_refundable`. The same
 locked read gives the replacement identity and the switch marker. A replacement whose switch
@@ -242,6 +264,10 @@ the Access read runs inside that deadline. The deadline stays. When it crosses d
 or during the Payments call, the request is cancelled and the refund stays pending under the same
 key. The same key replayed later sends the refund's own id as the Payments leg key, so Payments binds
 one leg.
+
+The binder reads the replacement identity from the order itself, and not from the exchange row (TKT-734). So it stays after
+an operator unwinds an exchange that stopped between the write of the replacement and the settlement. The replay of an old
+refund of that order then asks Access, finds no issued ticket, and sends nothing to Payments.
 
 **What counts as a Payments or inventory answer.** The command decodes every answer exactly: member
 names matched exactly, no unknown or duplicate member, no trailing content, and no null member.
@@ -442,10 +468,16 @@ token. The token is not part of the request fingerprint. The same token again is
 succeed. So a caller that lost the 402 and repeats its request can charge the buyer, once, for the upgrade that the buyer asked for.
 
 **A lost refusal.** Commerce can stop after Payments recorded the refusal and before it stored the next attempt. Another card
-then gets a 409 from Payments. Commerce reads the evidence of that key. If it is a refusal, Commerce starts the next attempt
-and charges in the same request. Every other evidence keeps the 502: the key can have the buyer's money.
+then gets a 409 from Payments. Commerce reads the evidence of that key. If it is a refusal, Commerce reads the admission of the
+source, starts the next attempt and charges in the same request. One request does this one time: a second such 409 answers 502
+without another read, and a repeat reads again. Every other evidence keeps the 502: the key can have the buyer's money.
 
-**Before the next charge**, the resume reads the admission of the source again (§2).
+**Before the next charge**, Commerce reads the admission of the source again (§2), in the resume and after a 409 with a recorded
+refusal. In the second case it reads before it stores the next attempt, so a refused admission changes nothing. It then charges
+only the attempt after the refused one. A higher attempt means that another request went further, and the answer is 502 without
+a charge (TKT-734). A repeat reads that attempt again.
+
+**A capture can finish only with its original token.** Another token gets a 409 from Payments and then 502.
 
 **To close the exchange instead**, an operator runs `unwind-exchange`. It now also releases the target hold, unless another
 reservation names it ([ADR-067](./ADR-067-wedged-exchange-operator-unwind.md) § 9), because the claim of a refused upgrade is
@@ -520,6 +552,28 @@ tombstone there would have to be excluded from both rules. An abandonment must k
 source, so neither rule changes. Only the reversal backlog read gains a predicate,
 `abandoned_at IS NULL` (ADR-063 §6).
 
+**Amended by TKT-734: the replacement order cannot be exchanged or refunded again.**
+
+- **A second exchange** of a replacement got a new hold and a charge, and then stopped: the replacement has no guest reference,
+  so Access refuses its event as `invalid_contract`. Now Commerce answers 409 `this order is the replacement of an earlier
+  exchange; Commerce cannot exchange it`, before Access, the price, the hold, the row and the money. The bind makes the same check
+  under the order lock.
+- **A refund** of a replacement wrote a pending row that nothing could finish, because Payments has no operation under the key of
+  the replacement. The money is on the charge of the source and on the charge of the upgrade. Now staff get 409 `this order is the
+  replacement of an earlier exchange; Commerce cannot refund it, follow the manual refund procedure`, and a cancellation run
+  reports the same text with `not_refundable`. Commerce writes no row. The
+  [manual procedure](../runbooks/order-recovery.md#refund-an-exchanged-order-by-hand) refunds the provider payments one by one.
+- **What keeps its answer.** A settled exchange replays. An exchange with a basis finishes, and it can still move money. A refund
+  row replays. A zero-price replacement keeps its void. An exchange of a replacement that was bound without a basis has no price,
+  no answer and no money. It gets the new 409, and an operator unwinds it ([ADR-067](./ADR-067-wedged-exchange-operator-unwind.md) §4).
+- **The identity.** An order is a replacement when its key is `exchange:<id>` and its reservation is the one that Commerce
+  derives from the same id. Nothing updates these two values, so an unwind does not change the answer. The key alone is not
+  enough: an old checkout can have it (TKT-586), and its reservation is then a different one.
+
+**Rejected:** *a check in the API handler*, because the cancellation runner does not use it. *A check before the replay*, because a
+refund that already moved money could not finish. *A chain of refunds over the charges of all exchanges*, which needs the allocation
+that the Consequences name.
+
 ## Amendment (2026-12-29): the settlement is a service without HTTP
 
 The steps of this ADR were in the HTTP handler, which wrote an answer at each of them. They are now in
@@ -546,7 +600,8 @@ What a settled exchange still owes has one name, from `Exchange.SettledState`:
 - A seated order cannot be exchanged at all (**TKT-164**). Not narrowed to partial, as the refund
   path was: an exchange of *any* seated line cannot say which seat leaves.
 - Exchanges are whole-line only, preserving quantity. Partial-line and chained exchanges need
-  monetary-basis allocation across historical charges — a different problem.
+  monetary-basis allocation across historical charges — a different problem. Commerce refuses a chained exchange and a refund of
+  a replacement (§6, TKT-734). Such a refund needs an operator and the provider, and a cancellation does not pay it.
 - **Name the adversary (ADR-021).** Honest-caller consistency: the ordering and the one-reversal
   rule are enforced by application logic and constraints inside databases a writer with access can
   edit. What they protect against is concurrency and crash-retry. The hash-chained journal is what
