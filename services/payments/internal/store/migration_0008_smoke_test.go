@@ -74,12 +74,20 @@ func TestMigration0008DownRefusesOverAStoredKey(t *testing.T) {
 		status     sql.NullString
 		concurrent bool
 	}{
-		{"resolved row, concurrent", sql.NullString{String: "declined", Valid: true}, true},
+		{"resolved row", sql.NullString{String: "declined", Valid: true}, false},
 		{"unresolved row", sql.NullString{}, false},
+		// At 0008 and not at the newest schema: a newer Down takes the same lock first, and the test would see that one.
+		{"resolved row, concurrent", sql.NullString{String: "declined", Valid: true}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, ctx := migrationDB(t, migration0008Env)
-			if err := Migrate(ctx, db); err != nil {
+			var err error
+			if tc.concurrent {
+				err = migrateUpTo(ctx, db, 8)
+			} else {
+				err = Migrate(ctx, db)
+			}
+			if err != nil {
 				t.Fatalf("migrate: %v", err)
 			}
 			org := uuid.New()

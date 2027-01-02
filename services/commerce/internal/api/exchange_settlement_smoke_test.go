@@ -236,6 +236,7 @@ func TestALosingRequestNeverReleasesTheWinnersTarget(t *testing.T) {
 
 // Each other way to lose the bind also leaves the hold as it is.
 func TestAFailedBindKeepsTheTargetHold(t *testing.T) {
+	failedBind := errors.New("injected bind failure")
 	for _, tc := range []struct {
 		name      string
 		afterHold func(t *testing.T, db *sql.DB, f exchangeFixture, key string, giveUp context.CancelFunc)
@@ -255,6 +256,7 @@ func TestAFailedBindKeepsTheTargetHold(t *testing.T) {
 		{"the caller gave up", func(_ *testing.T, _ *sql.DB, _ exchangeFixture, _ string, giveUp context.CancelFunc) {
 			giveUp()
 		}, context.Canceled, true},
+		{"the bind failed", func(*testing.T, *sql.DB, exchangeFixture, string, context.CancelFunc) {}, failedBind, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, ctx := exchangeAPIDB(t)
@@ -268,6 +270,13 @@ func TestAFailedBindKeepsTheTargetHold(t *testing.T) {
 			caller, giveUp := context.WithCancel(ctx)
 			defer giveUp()
 			watchPeers(s, "/holds", func() { tc.afterHold(t, db, f, key, giveUp) })
+			if errors.Is(tc.want, failedBind) {
+				// The check of the target's owner comes first. So only a failure inside the bind reaches the code after it.
+				gated, points := pausingDBAt(t, "", "SELECT o.status, o.idempotency_key, r.id, r.buyer_id, r.hold_id, r.slot_id, r.quantity")
+				points[0].fail = failedBind
+				points[0].release()
+				s.server.exchanges.DB = gated
+			}
 			if _, err := s.server.exchanges.Exchange(caller, exchangeOf(f, key, "")); !errors.Is(err, tc.want) {
 				t.Errorf("exchange = %v, want %v", err, tc.want)
 			}
