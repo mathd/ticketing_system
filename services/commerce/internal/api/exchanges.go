@@ -65,7 +65,7 @@ func exchangeProblem(err error) (status int, message, code string) {
 	case errors.Is(err, exchanges.ErrInventoryUnavailable), errors.Is(err, exchanges.ErrAdmissionUnavailable),
 		errors.Is(err, exchanges.ErrCatalogUnavailable), errors.Is(err, exchanges.ErrUnresolved):
 		return http.StatusBadGateway, err.Error(), ""
-	case errors.Is(err, exchanges.ErrNotIssued), errors.Is(err, exchanges.ErrJournalUnavailable):
+	case errors.Is(err, exchanges.ErrNotIssued), errors.Is(err, exchanges.ErrJournalUnavailable), errors.Is(err, exchanges.ErrSettlementNotStarted):
 		return http.StatusServiceUnavailable, err.Error(), ""
 	case errors.Is(err, exchanges.ErrPriceUnusable):
 		return http.StatusInternalServerError, err.Error(), ""

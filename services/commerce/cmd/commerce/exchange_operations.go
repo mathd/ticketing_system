@@ -99,8 +99,8 @@ func listWedgedExchanges(args []string) error {
 		"column, and confirm the claim is terminal in inventory BEFORE unwinding. `money=possible` "+
 		"means only that a provider call could have been made; `unwind-exchange` asks payments and "+
 		"refuses if money moved. `settling=YES` means the exchange passed finalize and may be moving "+
-		"money right now — it CANNOT be unwound for a few minutes after the last attempt, and an older marker means "+
-		"that a settlement crashed after finalize or that the charge was refused.\n", len(wedged))
+		"money right now — it CANNOT be unwound for a few minutes after the last attempt. An older marker does not show "+
+		"that the settlement stopped: it can have failed, its charge can have been refused, or a slow request can still be active.\n", len(wedged))
 	return nil
 }
 
@@ -150,9 +150,9 @@ func unwindRefusal(exchangeID uuid.UUID, w store.WedgedExchange, err error) stri
 	case errors.Is(err, store.ErrExchangeSettling):
 		return fmt.Sprintf("REFUSED: a settlement for exchange %s is IN FLIGHT — it has "+
 			"passed inventory's finalize and may be moving money right now. Nothing was "+
-			"changed. Wait and re-run. If this persists for more than a few minutes a "+
-			"settlement crashed after finalize; a retry of the buyer's request can still "+
-			"complete it, so investigate before forcing anything.\n", exchangeID)
+			"changed. Wait and re-run five minutes after the last attempt. If this stays "+
+			"longer, another attempt has marked the exchange; a retry of the buyer's request can "+
+			"still complete it, so investigate before forcing anything.\n", exchangeID)
 	case errors.Is(err, exchangeunwind.ErrMoneyIndeterminate):
 		return fmt.Sprintf("REFUSED: payments could not give a clean answer for exchange %s, "+
 			"so whether money moved is UNKNOWN. Nothing was changed. Fix the reason payments "+

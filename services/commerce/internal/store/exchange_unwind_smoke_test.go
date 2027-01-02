@@ -837,7 +837,7 @@ func TestAStaleSettlingMarkerNoLongerVetoesTheUnwind(t *testing.T) {
 // Zero rows updated has two meanings: already-marked (ordinary — a resume marks on every
 // retry) and the row is GONE (an unwind won the race while this settlement sat between
 // finalize and the provider). Reporting the second as a successful mark tells the caller it
-// is protected when it is not, and its log line is the only notice anyone gets.
+// is protected when it is not, and money moves for a row that is gone.
 func TestMarkingSettlingReportsAnExchangeThatWasUnwound(t *testing.T) {
 	db, ctx := outboxDB(t)
 	c, ex := seedWedged(t, db, ctx, "settling-vanished")

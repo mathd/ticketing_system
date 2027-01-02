@@ -102,7 +102,7 @@ type WedgedExchange struct {
 	PaymentSourceKey string
 	// Settling reports that this exchange passed inventory's finalize and may be moving
 	// money right now. An operator must not unwind it, and the unwind refuses. A marker that
-	// is minutes old means a settlement crashed after finalize — a retry can still complete
+	// is minutes old does not show that the settlement stopped, and a retry can still complete
 	// it, so it still must not be unwound silently, and it is a state a human should look at.
 	Settling   bool
 	SettlingAt time.Time
@@ -217,8 +217,9 @@ func LoadWedgedExchange(ctx context.Context, db *sql.DB, org, exchangeID uuid.UU
 // Nothing clears either, deliberately: a settlement that crashed after finalize leaves an exchange a retry can
 // still complete.
 //
-// No row means that an unwind won the race and deleted the exchange between finalize and the provider. The caller
-// must know, because it is then not protected.
+// The caller stops before the money for each error (TKT-730): without the marker, an unwind does not know about the
+// settlement. ErrExchangeUnwound means that an unwind already deleted the exchange, so a repeat cannot help. After any other
+// error the marker can still be in the row, because the result of a commit can be unknown.
 func MarkExchangeSettling(ctx context.Context, db *sql.DB, org, exchangeID uuid.UUID) error {
 	result, err := db.ExecContext(ctx, `
 		UPDATE order_exchanges SET settling_at=COALESCE(settling_at,now()), settling_attempted_at=now()
@@ -292,34 +293,26 @@ func UnwoundTargetHold(ctx context.Context, db *sql.DB, org, exchangeID uuid.UUI
 // than the original because it also blocks the operator command.
 //
 // So the marker bounds a WINDOW rather than granting a veto. Inside it, a settlement is
-// plausibly still in flight at the provider and the unwind refuses without asking anything
-// else — cheap, and correct for the case the marker was added for. Outside it, the marker
-// stops deciding and the authoritative check takes over: payments' own records, which is
-// what COS 2 says must decide this and what a commerce flag can never answer. A settlement
-// that really did move money is refused by that check anyway; one that failed before moving
-// any is unwound, which is the outcome an operator needs.
+// plausibly still in flight at the provider and the unwind refuses. Outside it, the marker
+// stops deciding, and payments' own records decide, which a commerce flag can never replace.
+// That is not a permission: a movement that the command finds at payments still refuses it.
 //
-// FIVE MINUTES IS DERIVED, NOT CHOSEN, and the derivation is what makes the window safe
-// rather than a lease in disguise (ai-review pass 3 raised exactly that objection).
+// WHAT THE FIVE MINUTES PROVE (TKT-730). The unwind refuses when the later one of the two stored times is greater than
+// the start of its transaction minus five minutes. now() is the start of a transaction, and a delayed marker write can
+// replace a newer attempt time with an older one, so this holds only for the times that are stored. With a stable
+// database clock, a marker that the stored maximum represents, and a command inside its 30 seconds, more than 4 min 30 s
+// must pass between that marker time and a later payment operation that the command missed.
 //
-// Every cross-service call commerce makes is bounded at `obs.ClientTimeout` = 30 seconds,
-// and the exchange handler uses that client (`obs.Client()` in cmd/commerce/main.go). So a
-// settlement cannot still be at the provider five minutes after it marked: it has either
-// returned or been cut off by the transport bound, ten times over. The window is not a bet
-// on how long a provider takes — it is an order of magnitude above a hard limit the process
-// enforces on itself.
+// WHAT THEY DO NOT PROVE. A charge can follow later. One request can send two charges under one marker: a charge that gets
+// 409, the evidence read that proves the refusal, AdvanceExchangeCharge, and the second charge. Their HTTP limits are 30,
+// 10 and 30 seconds. The database waits on that path and a paused process have no limit.
 //
-// What remains after the window is not permission. The marker merely stops being the thing
-// that decides, and PAYMENTS decides instead — an exchange that moved money is refused by
-// the money guard whatever its marker says, which has its own test. The alternative, a
-// permanent veto, was the first version and was itself a [high] defect: a settlement that
-// failed definitively left the source order un-unwindable forever, which is the wedge this
-// ticket exists to remove.
+// The evidence of the command belongs to one charge attempt, and it can be old from the moment when LoadWedgedExchange
+// chose that attempt. The read under the lock does not compare the attempt. So a refusal of an older attempt does not
+// exclude a charge of a later one. The 30 seconds of the command contain this time.
 //
-// If `obs.ClientTimeout` ever grows past a minute or two, revisit this constant with it.
-//
-// It is still not a lease: nothing reclaims the marker, and its AGE stays visible in the
-// listing so a long-stale one remains a state a human should look at.
+// If one of these HTTP limits grows, look at this constant again. It is not a lease: nothing reclaims the marker. The
+// listing shows the time of the first attempt only.
 const SettlingGraceWindow = 5 * time.Minute
 
 // UnwindWedgedExchange removes a wedged exchange's binding and records why, atomically.
