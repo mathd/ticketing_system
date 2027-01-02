@@ -8,6 +8,8 @@ Accepted
 
 **Sales windows, deferred here, are now decided by [ADR-054](./ADR-054-per-channel-sales-windows.md) (2026-08-10, TKT-238).** This ADR's accounting rules are extended rather than changed: a window gates claims and never releases capacity, so `reservedForChannelsSQL` is untouched, and the same clock_timestamp() discipline applies for the same reason.
 
+**The key of an exchange target is reserved (2027-01-01, TKT-699).** Amended below in §Decision (10). Only a caller with the service credential can use an `Idempotency-Key` that starts with `exchange-target:`. The accounting is untouched.
+
 **The allocation set carries a REVISION (2026-08-15, TKT-250).** Amended below in §Decision (8), §Consequences and §The adversary. This ADR's original §Consequences accepted that the full-set PUT had no stale-write protection, "acceptable while allocation editing is single-operator" — and TKT-244 falsified that premise by shipping the first UI for the endpoint. A replace may now present the revision it is replacing; it is compared under the same pool row lock as everything else here and refused with a coded 409 when stale. The accounting is untouched: a revision says *whether this save may proceed*, never *how much* is left. **It is lost-update protection between honest operators, not authorization and not tamper-evidence.**
 
 **Buyer TTL GRANTS anchor to `clock_timestamp()` (2026-08-23, TKT-148).** Amended below in §Decision (9) and §Consequences. This ADR already used `clock_timestamp()` for the allocation *release* predicate and kept `liveClaims` on `now()`; TKT-148 found the third case was decided wrong. A buyer's TTL was written `now()+ttl` on all five grant paths, and `now()` freezes at transaction start — so a grant that queued on the pool lock spent its TTL waiting and could be handed back **already expired**. The rule is now stated positively: **a duration GRANTED uses advancing time, a snapshot READ uses transaction time.** The accounting is untouched.
@@ -166,6 +168,24 @@ We adopt allocation rows with derived usage. Specifics:
       caller uses this route" — was checked and is false: there is no service-to-service caller.
       The optional arm exists for the smoke suite and for future internal callers, not for an
       existing one.)*
+
+- **(10) The prefix `exchange-target:` is reserved (TKT-699).** Commerce holds the target of an exchange under the key
+  `exchange-target:<exchange id>`. Inventory has one namespace for the keys of all holds without a reseller, and a repeat with
+  equal terms gets the same claim. The exchange id comes from the organizer and the idempotency key of the exchange, so
+  somebody else can compute it. Another request could thus share the claim, and the unwind of the exchange could free it.
+    - **The refusing routes.** Inventory refuses the prefix on its three public hold routes: `POST /holds`, `POST /holds/seats`
+      and `POST /holds/seats/best-available`. Commerce refuses it on `POST /reservations` and `POST /partners/reservations`,
+      which send the key of the caller to Inventory without a change. `POST /internal/holds` accepts it, and it is the route of
+      the exchange target. The staff routes do not refuse it, because their keys have their own namespace (migration 0019).
+    - **The spelling.** The check uses the trimmed key, which is the one that reaches the store. It is an exact prefix match:
+      `Exchange-Target:x` is another key with another claim, so it stays accepted. The prefix alone is refused.
+    - **The answer** is 400 with the code `reserved_idempotency_key`. It is static and comes before every read of a reservation
+      or a claim, so it says nothing about either one.
+    - **The rule holds only because each producer without the service credential refuses the prefix.** A new public hold route
+      must be registered through `publicHold`. `TestEveryPublicHoldRouteIsWrapped` walks the router and fails for a route that
+      is not.
+    - **Limit (ADR-021).** A partner reservation uses the internal route, and Inventory cannot tell it from an exchange. So that
+      path depends on the check in Commerce. A holder of the service credential can still use the prefix.
 
 - **Which clock decides what (amended 2026-08-23 TKT-148; 2026-08-27 TKT-273).** Four cases:
   a value **granted** as a duration uses `clock_timestamp()`; a **snapshot read** uses `now()`;

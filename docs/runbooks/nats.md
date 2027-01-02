@@ -44,6 +44,10 @@ pre-provisioned plural-filter durables).
 
 **Migrating an existing stack.**
 
+This migration keeps the data, and its `make up` also starts Commerce and Inventory. So it cannot go from a build without
+TKT-699 to one with it ([the TKT-699 rule](../development.md#commerce-and-inventory-on-kept-data-tkt-699)).
+Recreate the stack: a new stack already has the new durables and the new ACL.
+
 1. Run `make up`. It re-runs `nats-init`, which creates a durable only when INFO does not find it.
    The durables the old service code created are kept with their cursors. They carry the same
    explicitly set fields, so they pass the startup comparison (this was executed against the
@@ -84,6 +88,8 @@ nats_admin() {
   stream retains. Deduplication makes that safe for the schemas the binary knows. A retained schema
   it does not know parks the consumer unready, which is the recreation case of ADR-017 §5(b).
 
+For each `make up` in this section: `make up` builds the current checkout. [The TKT-699 rule](../development.md#commerce-and-inventory-on-kept-data-tkt-699) must permit it.
+
 **A deleted durable no longer comes back by itself.** Before TKT-327 the service recreated it at
 restart. Now the service exits, and the restarted container fails its bind and restart-loops until
 `nats-init` runs again (`make up`). The recreation replays, as above.
@@ -97,6 +103,8 @@ stack also needs the reconciliation above.
 
 ### Credential rotation
 
+These steps restart the same build of each service.
+
 To rotate a service principal credential:
 1. Generate a new 32-byte hex secret: `od -An -tx1 -N32 /dev/urandom | tr -d ' \n'`.
 2. Update the corresponding `NATS_<SERVICE>_PASSWORD` in `.env`.
@@ -105,6 +113,8 @@ To rotate a service principal credential:
 5. Verify health: `docker compose ps` (confirm all services report healthy).
 
 ### Rollback
+
+These steps restart the same build of each service.
 
 To revert to unauthenticated NATS operation:
 1. In `compose.yaml`, restore `command: ["-js", "-sd", "/data", "-m", "8222"]` on the `nats` service and remove the `deploy/nats/nats-server.conf` volume mount.

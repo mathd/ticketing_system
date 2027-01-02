@@ -293,6 +293,9 @@ answer. The order kept its status and parked after ten attempts. One procedure c
 
 #### Deployment and rollback order
 
+**This procedure is only for builds without TKT-699, on data that no build with TKT-699 used.** To get a build with
+TKT-699, recreate the stack ([the TKT-699 rule](../development.md#commerce-and-inventory-on-kept-data-tkt-699)): a new stack does not need these steps.
+
 This order is only for the step from a build before TKT-586 to a build with it. "New" and "older" in this
 section mean with and without TKT-586. A later release has its own order: see
 [the next section](#deploy-commerce-with-the-refused-token-state-tkt-661) for TKT-661, and
@@ -313,6 +316,9 @@ claim. The same is true while old and new Commerce processes run together. Befor
 until all runners are new again.
 
 #### Deploy Commerce with the refused-token state (TKT-661)
+
+**This procedure is only for builds without TKT-699, on data that no build with TKT-699 used.** To get a build with
+TKT-699, recreate the stack ([the TKT-699 rule](../development.md#commerce-and-inventory-on-kept-data-tkt-699)): a new stack does not need these steps.
 
 Do this before you deploy a Payments build that records refused tokens. During an overlap of two Payments builds, or
 after a Payments rollback, an older Payments process answers 200 for an operation that a newer one refused. An older
@@ -359,7 +365,7 @@ Commerce process takes that 200 as a payment, so it must end first.
 4. After the old container exits, wait **at least 60 seconds**. The longest outbound HTTP timeout of the Commerce
    server is 30 seconds, and `abandon-exchange` waits at most 35 seconds for one answer.
 
-**Rollback of Commerce.** The target must contain TKT-586. The Down of migration 0029 refuses while an order carries
+**Rollback of Commerce.** The first sentence of this section applies to the rollback too. The target must contain TKT-586. The Down of migration 0029 refuses while an order carries
 `invalid_instrument`, and the migration can stay: the older build does not write the value. That says nothing about the
 Payments build. After a Payments build recorded refused tokens, an older Commerce can take the 200 of an older Payments
 as a payment, so never run these two together:
@@ -546,6 +552,8 @@ deployment: an older build stops after ten attempts. It repairs the paid orders 
 Tell the owner first if the list has events of past performances, because their buyers then get tickets that they can no
 longer use.
 
+This repairs data of a build that a build with TKT-699 cannot follow ([the TKT-699 rule](../development.md#commerce-and-inventory-on-kept-data-tkt-699)).
+
 **An order that was refunded or voided in the meantime needs no action.** The publication of the event starts the
 reversal of its refund, or the void of a comped order, again. The reversal worker then voids the new tickets. Confirm
 that `commerce.refund.reversal.outstanding` goes down.
@@ -674,8 +682,8 @@ resolves it (TKT-255, [ADR-067](../adr/ADR-067-wedged-exchange-operator-unwind.m
 **A refused exchange upgrade is the second case.** The charge of an upgrade can be refused: the caller got a 402 with
 `payment_declined`, `payment_timeout` or `payment_token_refused`. No money moved, and the exchange waits with its price and its
 target hold. The buyer can pay with another card: send the same exchange request, with the same `Idempotency-Key` and another
-payment token. If the buyer does not want to pay, use `unwind-exchange` below. It releases the target hold, and the source
-order can then be refunded or exchanged again. Until then the target capacity stays taken
+payment token. If the buyer does not want to pay, use `unwind-exchange` below. It releases the target hold, unless another
+reservation owns it, and this exchange no longer blocks a refund or another exchange of the source order. Until then the target capacity stays taken
 ([ADR-039 §3d](../adr/ADR-039-exchange-settles-the-difference.md)).
 
 **Two commands, and the second refuses more often than it acts:**
@@ -743,12 +751,18 @@ payments, and an even exchange calls nobody. `possible` means only that a call c
 
 | Refusal | Meaning | What to do |
 |---|---|---|
-| `money moved` | payments records a provider movement for this exchange | **Stop.** The buyer paid. Compensating them is a product decision, not an unwind — see below. |
+| `money moved` | payments records a provider movement for this exchange | **Stop.** Payments has a movement for this exchange: a capture for an upgrade, or a completed refund for a downgrade. Compensating the buyer is a product decision, not an unwind — see below. |
 | `settlement in flight` | the exchange passed inventory's finalize within the last five minutes and may be at the provider right now | **Wait and re-run.** Past the window the marker stops vetoing and payments decides; a marker much older than that means a settlement crashed after finalize, so check payments before acting. The command asks payments first, so an exchange whose operation has no result or a capture normally gets `indeterminate` or `money moved` instead, also inside the window. |
 | `indeterminate` | payments could not be asked, or gave no clean answer | Fix why payments could not answer, then re-run. **Do not** treat an unanswered question as a no. |
-| `INCOMPLETE: … is unwound, but inventory did not release its target hold` | the exchange is gone and its source order is free, but the target capacity is still taken | Fix why inventory could not answer, then run **the same command** again. It then only releases the hold. If inventory answers 409, the hold is confirmed: an even exchange stopped late. Return that capacity by hand. |
+| `KEPT: … Its target hold … belongs to another reservation` | the binding of this exchange was removed. Another reservation names the target hold, so the command did not ask inventory to release it | **Stop, and give the case to the platform owner.** Do not run the command again. Do not release the hold or return its capacity by hand. |
+| `INCOMPLETE: … could not read which reservation owns its target hold` | the binding of this exchange was removed. The command did not ask inventory to release the hold | Fix the database read, then run **the same command** again: it reads the owner first. Do not return the capacity by hand. |
+| `INCOMPLETE: … Inventory refused (409) to release its target hold` | the binding of this exchange was removed. The hold is confirmed, for example because an even exchange stopped late. The command did not change capacity, and it does not know how much is left | **Stop, and give the case to the platform owner.** A repeat gets the same answer. Do not return the capacity by hand: a reservation that names the hold could sell it again. |
+| `INCOMPLETE: … Inventory did not confirm the release of its target hold` | the binding of this exchange was removed. Nobody knows if the target capacity is free, because the answer of inventory is missing | Fix the reason, then run **the same command** again: it reads the owner first, and a repeated release is safe. Do not return the capacity by hand. If the error stays, give the case to the platform owner. |
 | `settled` | the exchange settled; it is not wedged | A settled exchange's remaining obligations belong to the sweep above. If Access refused its switch because a source ticket was already admitted, use [Settled exchange without a ticket switch](#settled-exchange-without-a-ticket-switch-tkt-498). |
 | `not found` | no such organizer/exchange pair | Check the ids against the listing. |
+
+A repeat of the command does not read the source order. So it does not show if that order can be exchanged or refunded now: for example,
+a later exchange can have bound it.
 
 **If the exchange has a recorded nonzero delta, Payments must prove that no money moved before Commerce can unwind.** The
 proof is the endpoint's exact 404, `{"error":"operation not found"}` for an upgrade or
@@ -766,15 +780,29 @@ this exchange, and a repeat does not help. Read
 that digest, compare the owner in Payments with the source order
 ([query 2](#payment-operation-of-another-order-tkt-586)) and reconcile by hand.
 
+**The answers to a repeat of the exchange request (TKT-699).** An exchange with a recorded basis answers the first one that applies:
+
+1. 409 `exchange was unwound…` or 409 `exchange conflicts with an existing request`.
+2. 409 `source_tickets_already_admitted`, 502 `access admission unavailable` or 503 `source tickets are not issued yet`. They come only
+   when Payments proved that no money moved, and each one keeps its own instruction.
+3. 409 with the code `exchange_target_owned`, or 500 when Commerce could not read the owner.
+4. The normal settlement.
+
+**For `exchange_target_owned`: stop.** Another reservation owns the target hold. Do not send the request again, and give the case to the
+platform owner. This attempt moved no money and changed no hold, but an earlier attempt can have moved money. The exchange keeps its
+basis. Another answer does not prove that the target is free
+([ADR-067 § 9](../adr/ADR-067-wedged-exchange-operator-unwind.md)).
+
 **A charged buyer of an UNSETTLED exchange is NOT compensated by this command, by design.** It
 refuses and leaves everything intact. Choosing between refunding them and re-selling them a target
 has not been decided (ADR-039 §2: an exchange has no safe partial state). If you hit this, the exchange row still carries
 what the buyer was charged, which is what makes a manual resolution possible at all.
 
-**After a successful unwind** the binding is gone: the source order can be exchanged again **with a
-new idempotency key** (with the old one, Commerce answers 409 `exchange was unwound`) and can be refunded. The command
-releases the target hold that the record of the unwind names. If the record names no hold, because no basis was recorded, the
-command releases nothing, and the unused hold expires. The source line's capacity was never released, so nothing is oversold.
+**After a successful unwind** the binding is gone: this exchange no longer blocks a refund of the source order, or another exchange
+**with a new idempotency key** (with the old one, Commerce answers 409 `exchange was unwound`). The command
+releases the target hold that the record of the unwind names, unless another reservation owns it: then it reports `KEPT`. If the
+record names no hold, because no basis was recorded, the command releases nothing, and the unused hold expires. The source
+line's capacity was never released, so nothing is oversold.
 
 The success message of `unwind-exchange` says that the target hold is released in both cases. Read the record to know which case
 applies. This query only reads:
@@ -785,13 +813,14 @@ FROM order_exchange_unwinds
 WHERE organizer_id = '<organizer-id>' AND exchange_id = '<exchange-id>';
 ```
 
-`pre_basis_recorded = true` always comes with a `pre_target_hold_id`: the hold that the command released. With `false`, there is no
+`pre_basis_recorded = true` always comes with a `pre_target_hold_id`: the hold that the command released, kept or could not
+release. The output of the command says which one. With `false`, there is no
 hold in the record.
 
 **What the release covers.** `unwind-exchange` releases the target hold in the record of the unwind, and no later exchange can use
-that key. It does not prove that the hold has no other user. A hold that another request shares through the public Inventory route
-(same organizer, key, reseller scope and terms) is released too, also while it is `finalizing`. Commerce cannot see such a request.
-This risk is open in TKT-699 ([ADR-067 §8](../adr/ADR-067-wedged-exchange-operator-unwind.md)).
+that key. Each run first reads which reservation owns the hold, and it never releases the hold of another reservation. A request
+without the service credential cannot use the key of an exchange target
+([ADR-067 § 9](../adr/ADR-067-wedged-exchange-operator-unwind.md)).
 
 If the exchange had no recorded basis, the record names no hold and the command releases nothing. That exchange did not finalize the
 hold, and a settlement that comes later fails before it finalizes. An unused hold expires.
@@ -806,6 +835,9 @@ get new seats. If the hold is still `held`, the repeat marks it `expired` and ge
 exchange is bound. If the hold is already `expired` (an earlier repeat, or a committed sweep of the same Inventory pool), Inventory
 returns it. If the source order passes the other Commerce checks, the exchange is then bound and stops at finalize with the same 409.
 First confirm that the exchange exists. Then use `unwind-exchange` for it, and a new `Idempotency-Key`.
+
+A 409 `exchange target is unavailable` without a code can also come from a hold that another reservation owns. Commerce then binds no
+exchange, and a new `Idempotency-Key` gets another hold.
 
 Every unwind writes a row to `order_exchange_unwinds` carrying the reason you gave and the state of
 the exchange at the moment it was removed. That table is the only record the exchange ever existed;
@@ -827,6 +859,9 @@ Access records the refusal as a failed-event record with reason `exchange_refuse
 (`commerce.exchange.reversal.outstanding` and `awaiting_switch`) until the abandonment completes.
 
 ### Before the first use: rollout order
+
+**This procedure is only for builds without TKT-699, on data that no build with TKT-699 used.** To get a build with
+TKT-699, recreate the stack ([the TKT-699 rule](../development.md#commerce-and-inventory-on-kept-data-tkt-699)): a new stack does not need these steps.
 
 Do these steps once, in this order, when the release that adds `abandon-exchange` is deployed:
 

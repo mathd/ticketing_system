@@ -250,7 +250,9 @@ That clause was true until TKT-366 and is no longer exactly true.
   Both languages share one recovery budget for an address.
 - **Deploy commerce before the storefront.** Commerce before TKT-366 refuses a body that has a
   `locale` field. A new storefront in front of an old commerce therefore gets a 400 on every
-  reset request. The other order is safe because the field is optional.
+  reset request. The other order is safe because the field is optional. This order does not permit a
+  change between a build with TKT-699 and one without it on kept data: recreate the stack
+  ([ADR-067](./ADR-067-wedged-exchange-operator-unwind.md) § 9).
 - **The copy states the lifetime in words** ("one hour", "une heure"), not as a Go duration
   (`1h0m0s`). The message selects its phrase by `ResetTokenTTL`, and a test requires a phrase
   for `ResetTokenTTL` in every locale, so a TTL change fails the test until the words are

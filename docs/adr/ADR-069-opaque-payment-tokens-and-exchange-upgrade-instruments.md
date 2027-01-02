@@ -260,6 +260,8 @@ there is no other member than the optional `sequence`. Any other 200 is an ambig
 Payments build that records refused tokens. During an overlap of two Payments builds, or after a Payments rollback,
 an older Payments answers 200 for a refusal that a newer one recorded. An older Commerce takes that 200 as a payment.
 The Payments runbook has [the table of the build pairs and the rollback rule](../runbooks/payments.md#deployment-and-rollback-with-refused-payment-tokens-tkt-661).
+This order does not permit a change between a build with TKT-699 and one without it on
+kept data: recreate the stack ([ADR-067](./ADR-067-wedged-exchange-operator-unwind.md) § 9).
 
 These checks constrain an honest Payments that is older or has a defect. They prove nothing against a writer who holds the
 Payments credential or the database (ADR-021).

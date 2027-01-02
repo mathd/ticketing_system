@@ -593,17 +593,28 @@ func exchangeStackFor(t *testing.T, db *sql.DB, f exchangeFixture, policy *stubP
 			// call-number-only id made every test's first hold the same uuid, and the
 			// second test to write a replacement died on the constraint — a fixture
 			// collision that reads exactly like a product defect in the replacement write.
+			//
+			// Each answer is counted as hold:<status>:<hold id>, so a test can prove which claim the exchange got.
 			n := c.hit("holds")
+			// Inventory accepts the key of an exchange target only on the internal route, with the credential (TKT-699).
+			if strings.HasPrefix(r.Header.Get("Idempotency-Key"), "exchange-target:") &&
+				(r.URL.Path != "/internal/holds" || r.Header.Get("X-Internal-Token") != token) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"Idempotency-Key uses a reserved prefix","code":"reserved_idempotency_key"}`))
+				return
+			}
 			if policy.replayHolds.Load() {
 				body, _ := io.ReadAll(r.Body)
 				status, hold := policy.heldTargets.take(r.Header.Get("Idempotency-Key"), body)
+				c.hit(fmt.Sprintf("hold:%d:%s", status, hold))
 				w.WriteHeader(status)
 				_, _ = fmt.Fprintf(w, `{"hold_id":%q}`, hold)
 				return
 			}
+			hold := uuid.NewSHA1(uuid.NameSpaceOID, fmt.Appendf(nil, "stub-hold:%s:%d", f.organizer, n))
+			c.hit(fmt.Sprintf("hold:%d:%s", http.StatusCreated, hold))
 			w.WriteHeader(http.StatusCreated)
-			_, _ = fmt.Fprintf(w, `{"hold_id":%q}`,
-				uuid.NewSHA1(uuid.NameSpaceOID, fmt.Appendf(nil, "stub-hold:%s:%d", f.organizer, n)))
+			_, _ = fmt.Fprintf(w, `{"hold_id":%q}`, hold)
 		default:
 			c.hit("unexpected:" + r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)

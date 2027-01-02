@@ -369,8 +369,19 @@ func raceSettledExchange(t *testing.T, ctx context.Context, spec abandonSpec) ra
 // commerceCLI runs one commerce operator command inside the commerce container.
 func commerceCLI(t *testing.T, args ...string) (string, string, error) {
 	t.Helper()
+	return commerceCLIWith(t, nil, args...)
+}
+
+// commerceCLIWith runs the command with other settings, each one as NAME=value.
+func commerceCLIWith(t *testing.T, env []string, args ...string) (string, string, error) {
+	t.Helper()
+	docker := []string{"exec"}
+	for _, setting := range env {
+		docker = append(docker, "-e", setting)
+	}
+	docker = append(docker, project+"-commerce-1", "/app")
 	var stdout, stderr bytes.Buffer
-	cmd := exec.Command("docker", append([]string{"exec", project + "-commerce-1", "/app"}, args...)...)
+	cmd := exec.Command("docker", append(docker, args...)...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	return stdout.String(), stderr.String(), err

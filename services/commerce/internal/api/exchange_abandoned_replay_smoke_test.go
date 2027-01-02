@@ -355,6 +355,8 @@ type pausePoint struct {
 	taken             atomic.Bool
 	once              sync.Once
 	arrived, released chan struct{}
+	// fail, when it is set before the first statement, is the result of the statement. The statement then does not run.
+	fail error
 	// pid is the PostgreSQL session of the statement. Read it only after arrived closed.
 	pid int32
 }
@@ -416,23 +418,31 @@ type gatedConn struct {
 	points []*pausePoint
 }
 
-func (c gatedConn) pause(query string) {
+func (c gatedConn) pause(query string) error {
 	for _, p := range c.points {
 		if strings.Contains(query, p.marker) && p.taken.CompareAndSwap(false, true) {
 			p.pid = int32(c.Conn.Conn().PgConn().PID())
 			close(p.arrived)
 			<-p.released
+			if p.fail != nil {
+				return p.fail
+			}
 		}
 	}
+	return nil
 }
 
 func (c gatedConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	c.pause(query)
+	if err := c.pause(query); err != nil {
+		return nil, err
+	}
 	return c.Conn.QueryContext(ctx, query, args)
 }
 
 func (c gatedConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	c.pause(query)
+	if err := c.pause(query); err != nil {
+		return nil, err
+	}
 	return c.Conn.ExecContext(ctx, query, args)
 }
 

@@ -1,6 +1,6 @@
 # Docker and Compose
 
-Base stack: [compose.yaml](../compose.yaml), project `ticketing`. It publishes only the gateway.
+Base stack: [compose.yaml](../compose.yaml), default project `ticketing`. It publishes only the gateway.
 `make up` bootstraps local credentials and adds the direct-port overlay.
 
 | Overlay | Role |

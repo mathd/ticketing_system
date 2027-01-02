@@ -126,18 +126,10 @@ func TestAPublicExchangeTargetCarriesNoChannelEvenWhenTheSourceNamedOne(t *testi
 	if v, present := got.body["reseller_id"]; present {
 		t.Fatalf("a public source sent reseller_id=%v, want the field absent entirely", v)
 	}
-	// And it stays on the PUBLIC route: routing a public exchange internally would work,
-	// but it would spend the service credential on a request that has no seller to
-	// authorize and quietly widen what the internal route is used for.
-	if got.path != "/holds" {
-		t.Fatalf("a public exchange target went to %q, want /holds", got.path)
-	}
-	if got.token != "" {
-		t.Fatalf("a public exchange target carried an internal token (%q)", got.token)
-	}
+	assertInternalHoldRoute(t, got)
 }
 
-// And a source with neither stays exactly as it was.
+// And a source with neither sends neither.
 func TestAnUnchannelledExchangeTargetIsUnchanged(t *testing.T) {
 	got := capturedExchangeHold(t, commercestore.ExchangeSource{Currency: "EUR"})
 	if _, present := got.body["channel"]; present {
@@ -145,6 +137,19 @@ func TestAnUnchannelledExchangeTargetIsUnchanged(t *testing.T) {
 	}
 	if _, present := got.body["reseller_id"]; present {
 		t.Fatal("an unchannelled source sent a reseller_id")
+	}
+	assertInternalHoldRoute(t, got)
+}
+
+// assertInternalHoldRoute: a target without a reseller also uses the internal route with the credential. Inventory refuses
+// the key of a target on its public routes, because a buyer can compute it (TKT-699, ADR-024 §Decision 10).
+func assertInternalHoldRoute(t *testing.T, got exchangeHoldRequest) {
+	t.Helper()
+	if got.path != "/internal/holds" {
+		t.Errorf("the exchange target went to %q, want /internal/holds", got.path)
+	}
+	if got.token != "secret" {
+		t.Errorf("the exchange target carried the token %q, want the service credential", got.token)
 	}
 }
 

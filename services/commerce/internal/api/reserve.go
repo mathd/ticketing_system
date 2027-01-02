@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"ticketing/services/commerce/internal/peercred"
+	commercestore "ticketing/services/commerce/internal/store"
 )
 
 type reserveRequest struct {
@@ -239,9 +240,10 @@ func addSellerScope(body map[string]any, scope *partnerScope) {
 // the edge, and an authorization input taken from an unauthenticated body is the exact
 // defect TKT-240 was reverted for.
 //
-// Returned as a pair rather than set at each call site: there are three GA hold paths
-// (first attempt, persisted replay, exchange target), and the previous two rounds of
-// this ticket were both defects of one path being updated and the others not.
+// Returned as a pair rather than set at each call site: there are two GA hold paths
+// (first attempt, persisted replay), and the previous two rounds of this ticket were both
+// defects of one path being updated and the others not. An exchange target does not come
+// here: it always uses the internal route (TKT-699).
 func holdEndpoint(base string, body map[string]any) (string, peercred.Kind) {
 	if _, named := body["reseller_id"]; named {
 		return base + "/internal/holds", peercred.Internal
@@ -398,6 +400,14 @@ func (s *Server) reserveWithScope(w http.ResponseWriter, r *http.Request, scope 
 func decodeReservation(w http.ResponseWriter, r *http.Request, scope *partnerScope) (string, reserveRequest, bool) {
 	var in reserveRequest
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	// The key goes to Inventory without a change, and the partner route reaches the internal hold there. So this is the
+	// only place that can refuse the key of an exchange target for a partner (TKT-699, ADR-024 §Decision 10). The answer
+	// is static and comes before every read. It also comes before the length check: the contract counts
+	// characters and len counts bytes, so a long key with the prefix can pass the contract.
+	if commercestore.ReservedReservationKey(key) {
+		write(w, 400, map[string]string{"error": "Idempotency-Key uses a reserved prefix", "code": "reserved_idempotency_key"})
+		return "", in, false
+	}
 	if key == "" || len(key) > 200 {
 		write(w, 400, map[string]string{"error": "Idempotency-Key required"})
 		return "", in, false

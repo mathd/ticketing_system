@@ -32,3 +32,25 @@ func TestReservedCheckoutKeysCoverEveryMintedKey(t *testing.T) {
 		t.Error("checkout refuses a key that only contains a reserved prefix")
 	}
 }
+
+// Inventory has the key of a target in its claims and its own copy of the prefix, so the bytes must not change (TKT-699).
+func TestExchangeTargetKeySpelling(t *testing.T) {
+	const want = "exchange-target:22222222-2222-2222-2222-222222222222"
+	got := ExchangeTargetKey(uuid.MustParse("22222222-2222-2222-2222-222222222222"))
+	if got != want {
+		t.Errorf("exchange target key = %q, want %q", got, want)
+	}
+	for key, reserved := range map[string]bool{got: true, "exchange-target:": true, "Exchange-Target:x": false, "my-exchange-target:x": false} {
+		if ReservedReservationKey(key) != reserved {
+			t.Errorf("reserved(%q) = %t, want %t", key, !reserved, reserved)
+		}
+	}
+}
+
+// Stored reservations have this id, and ReservationOwnsHold uses it to know the exchange's own replacement.
+func TestReplacementReservationIDKeepsItsBytes(t *testing.T) {
+	const want = "cd06b15f-7ca4-5b4f-99d3-b3ede0e3f6b5"
+	if got := ReplacementReservationID(uuid.MustParse("00000000-0000-0000-0000-000000000001")); got.String() != want {
+		t.Errorf("replacement reservation id = %s, want %s", got, want)
+	}
+}

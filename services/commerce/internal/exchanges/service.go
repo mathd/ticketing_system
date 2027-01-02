@@ -50,8 +50,6 @@ type Config struct {
 	// Money can be nil. A resume then asks nothing, and a 409 of a charge stays unresolved.
 	Money MoneyEvidence
 	Price PriceTarget
-	// HoldRoute gives the inventory route and the credential for a hold body.
-	HoldRoute func(inventoryURL string, body map[string]any) (string, peercred.Kind)
 }
 
 // Service settles exchanges and discharges their capacity.

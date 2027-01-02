@@ -93,7 +93,8 @@ same change.
 **An existing `.env` is preserved.** A run adds only what is missing; it never rotates a value you
 already have. So a developer who once set `INVENTORY_STAFF_WRITE_TOKEN` equal to
 `INTERNAL_SERVICE_TOKEN` by hand keeps that value, so Inventory will still refuse startup.
-Delete the line from `.env` and re-run `make up` to get a fresh independent draw.
+Delete the line from `.env` and re-run `make up` to get a fresh independent draw. After a credential change, `make up` must start the
+same build. It builds the current checkout, so [the TKT-699 rule](../development.md#commerce-and-inventory-on-kept-data-tkt-699) applies.
 
 **The organizer assertion is signed with an Ed25519 pair (TKT-287, ADR-058 § Amendment).** `make up`
 writes three values together: `CATALOG_ORGANIZER_ASSERTION_SIGNING_KEY` (the private seed, catalog
@@ -107,7 +108,8 @@ in a common text form (raw bytes, any base64 spelling, hex).
 To rotate, delete the seed and keyring lines from `.env` and run `make up`. **Every live assertion
 then fails, and staff must sign in again.** The same is true of the deploy that first ships v2:
 there is no v1 window, and catalog and the back office must be redeployed together. The back office
-holds assertions only in its in-process session map, so restarting it clears them.
+holds assertions only in its in-process session map, so restarting it clears them. To a build with TKT-699, this deploy is only possible
+with a new stack.
 
 **Verifying a change here needs a real browser.** The smoke suite submits the login and logout
 forms through the real gateway and Astro SSR layer. It sets `Origin` itself, so it cannot

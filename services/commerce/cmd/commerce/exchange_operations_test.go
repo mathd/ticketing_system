@@ -3,12 +3,16 @@ package main
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/google/uuid"
+
+	"ticketing/services/commerce/internal/exchangeunwind"
+	store "ticketing/services/commerce/internal/store"
 )
 
 // TKT-255. Argument and environment validation for the wedged-exchange commands, asserted
@@ -380,6 +384,64 @@ func TestCommandRegistryInvokesEveryCommerceCallback(t *testing.T) {
 				if len(capturedArgs) != 2 || capturedArgs[0] != "tail-arg-1" || capturedArgs[1] != "tail-arg-2" {
 					t.Fatalf("captured args = %v, want [tail-arg-1 tail-arg-2]", capturedArgs)
 				}
+			}
+		})
+	}
+}
+
+// Each refusal of unwind-exchange sends the operator to another place, so each one has its own text (TKT-255, TKT-699). The
+// rows have the full text: no text may say how much capacity is free, or tell an operator to return it by hand.
+func TestEachUnwindRefusalHasItsMessage(t *testing.T) {
+	const runbook = "See \"Wedged exchange operator unwind\" in the order recovery runbook.\n"
+	id := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	hold := uuid.MustParse("22222222-2222-2222-2222-222222222222")
+	notReleased := func(cause error) error {
+		return fmt.Errorf("%w (hold %s): %w", exchangeunwind.ErrTargetNotReleased, hold, cause)
+	}
+	for _, tc := range []struct {
+		name  string
+		delta int64
+		err   error
+		want  string
+	}{
+		{"kept", 1000, fmt.Errorf("%w (hold %s)", exchangeunwind.ErrTargetKept, hold),
+			"KEPT: exchange 11111111-1111-1111-1111-111111111111 is unwound. Its target hold 22222222-2222-2222-2222-222222222222 " +
+				"belongs to another reservation, so it was not released. Do not run this command again, and do not release the hold " +
+				"or return its capacity by hand. Stop and give the case to the platform owner. " + runbook},
+		{"incomplete_owner_unread", 1000, notReleased(fmt.Errorf("%w: %w", exchangeunwind.ErrTargetOwnerUnread, errors.New("connection reset"))),
+			"INCOMPLETE: exchange 11111111-1111-1111-1111-111111111111 is unwound. Commerce could not read which reservation owns its " +
+				"target hold 22222222-2222-2222-2222-222222222222, so this command did not ask inventory to release it. Fix the " +
+				"database read and run the same command again: it reads the owner first. Do not return the capacity by hand. " + runbook},
+		{"incomplete_refused", 1000, notReleased(fmt.Errorf("%w of hold %s", exchangeunwind.ErrReleaseRefused, hold)),
+			"INCOMPLETE: exchange 11111111-1111-1111-1111-111111111111 is unwound. Inventory refused (409) to release its target hold " +
+				"22222222-2222-2222-2222-222222222222, and this command did not change capacity. A repeat gets the same answer. Do " +
+				"not return the capacity by hand. Stop and give the case to the platform owner. " + runbook},
+		{"incomplete_unconfirmed", 1000, notReleased(errors.New("connection refused")),
+			"INCOMPLETE: exchange 11111111-1111-1111-1111-111111111111 is unwound. Inventory did not confirm the release of its target " +
+				"hold 22222222-2222-2222-2222-222222222222, so this command does not know if that capacity is free. Fix the reason " +
+				"and run the same command again: it reads the owner first, and a repeated release is safe. Do not return the " +
+				"capacity by hand. If the error stays, give the case to the platform owner. " + runbook},
+		{"money_moved_upgrade", 1000, fmt.Errorf("%w: %s", store.ErrExchangeMoneyMoved, id),
+			"REFUSED: payments has a capture for the upgrade charge of exchange 11111111-1111-1111-1111-111111111111 (recorded " +
+				"difference +1000 EUR). This command did not unwind the exchange and compensates nobody. " + runbook},
+		{"money_moved_downgrade", -800, fmt.Errorf("%w: %s", store.ErrExchangeMoneyMoved, id),
+			"REFUSED: payments has a completed refund for the downgrade of exchange 11111111-1111-1111-1111-111111111111 (recorded " +
+				"difference -800 EUR). This command did not unwind the exchange and compensates nobody. " + runbook},
+		{"in_flight", 1000, fmt.Errorf("%w: %s", store.ErrExchangeSettling, id),
+			"REFUSED: a settlement for exchange 11111111-1111-1111-1111-111111111111 is IN FLIGHT — it has passed inventory's finalize " +
+				"and may be moving money right now. Nothing was changed. Wait and re-run. If this persists for more than a few " +
+				"minutes a settlement crashed after finalize; a retry of the buyer's request can still complete it, so investigate " +
+				"before forcing anything.\n"},
+		{"indeterminate", 1000, fmt.Errorf("%w for %s", exchangeunwind.ErrMoneyIndeterminate, id),
+			"REFUSED: payments could not give a clean answer for exchange 11111111-1111-1111-1111-111111111111, so whether money moved " +
+				"is UNKNOWN. Nothing was changed. Fix the reason payments could not answer and run this again — do not treat an " +
+				"unanswered question as a no.\n"},
+		{"anything_else", 1000, store.ErrExchangeSettled, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := store.WedgedExchange{ID: id, TargetHoldID: hold, DeltaAmount: tc.delta, Currency: "EUR"}
+			if got := unwindRefusal(id, w, tc.err); got != tc.want {
+				t.Errorf("text = %q\nwant   %q", got, tc.want)
 			}
 		})
 	}

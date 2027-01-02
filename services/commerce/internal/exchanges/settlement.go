@@ -34,6 +34,9 @@ var (
 	ErrPriceUnusable        = errors.New("price resolution unusable")
 	ErrTargetUnavailable    = errors.New("exchange target is unavailable")
 	ErrTotalOutOfRange      = errors.New("exchange total out of range")
+	// ErrTargetOwned reports a recorded basis whose target hold another reservation names (ADR-067 §9). Nothing moves, and
+	// the exchange keeps its basis. A repeat cannot help.
+	ErrTargetOwned = errors.New("exchange target belongs to another reservation; do not repeat the request, an operator must handle the exchange")
 	// ErrNeedsInstrument reports an upgrade without a payment token (TKT-301, ADR-069). It is permanent for this
 	// request, so it is not a settlement failure that a caller should repeat.
 	ErrNeedsInstrument = errors.New("exchange upgrade requires a payment instrument")
@@ -121,6 +124,13 @@ func (s *Service) Exchange(ctx context.Context, req Request) (Result, error) {
 		slog.Default().WarnContext(ctx, "hold exchange target", "exchange_id", exchangeID, "err", err)
 		return Result{}, ErrTargetUnavailable
 	}
+	owned, err := s.targetOwned(ctx, req.OrganizerID, exchangeID, hold)
+	if err != nil {
+		return Result{}, err
+	}
+	if owned {
+		return Result{}, ErrTargetUnavailable
+	}
 	ex, err := commercestore.BindOrderExchange(ctx, s.DB, req.ExchangeRequest)
 	if err != nil {
 		// The hold stays. It has the identity of the exchange and not of this request, so another request can use it
@@ -190,6 +200,9 @@ func (s *Service) CheckSource(ctx context.Context, order, organizer uuid.UUID, q
 // resume finishes an exchange whose basis is durable and whose settlement is not (TKT-167). The difference can already be
 // charged. So it takes no new price and no new hold: both can fail in exactly the cases that this must survive, and a new
 // price is not what the buyer agreed to. The basis on the row is catalog's answer from before the money.
+//
+// The order of the answers is part of the contract (ADR-039 §2): first the bind, then the admission when payments proves
+// that no money moved, and only then the owner of the target, which is the first step of settle.
 func (s *Service) resume(ctx context.Context, req Request) (Result, error) {
 	// The bind and not LoadExchangeSource: for an existing row it returns the fields of the source before it checks that
 	// the source is still eligible. A source that changed since must not strand a charge.
@@ -221,7 +234,7 @@ func (s *Service) resume(ctx context.Context, req Request) (Result, error) {
 func (s *Service) recordBasis(ctx context.Context, ex commercestore.Exchange, hold uuid.UUID, price TargetPrice) (commercestore.Exchange, error) {
 	b, _, err := commercestore.RecordExchangeBasis(ctx, s.DB, ex.OrganizerID, ex.ID, commercestore.ExchangeBasis{
 		TargetHoldID:             hold,
-		ReplacementReservationID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("exchange-reservation:"+ex.ID.String())),
+		ReplacementReservationID: commercestore.ReplacementReservationID(ex.ID),
 		TargetSlotID:             price.SlotID,
 		TargetTotal:              price.Total,
 		DeltaAmount:              commercestore.ExchangeDelta(ex.SourceTotal, price.Total),
@@ -241,9 +254,23 @@ func (s *Service) recordBasis(ctx context.Context, ex commercestore.Exchange, ho
 // an answer about the request.
 func failed(step string, cause error) error { return fmt.Errorf("%s: %v", step, cause) }
 
-// settle does everything after the basis: finalize, the one money movement, confirm, the facts, the replacement and the
-// settlement. The first request and a repeat both use it, because two copies of a money sequence would get different
-// retry rules. Each step is idempotent under the identity of the exchange:
+// targetOwned reports that another reservation names the target hold. That reservation owns the claim, so the exchange must
+// not use it (ADR-067 §9). A failed read stops the caller: it says nothing about the owner.
+func (s *Service) targetOwned(ctx context.Context, organizer, exchangeID, hold uuid.UUID) (bool, error) {
+	owned, err := commercestore.ReservationOwnsHold(ctx, s.DB, organizer, exchangeID, hold)
+	if err != nil {
+		slog.Default().WarnContext(ctx, "read the owner of the exchange target", "exchange_id", exchangeID, "hold_id", hold, "err", err)
+		return false, fmt.Errorf("read the owner of the exchange target: %w", err)
+	}
+	if owned {
+		slog.Default().WarnContext(ctx, "another reservation owns the exchange target", "exchange_id", exchangeID, "hold_id", hold)
+	}
+	return owned, nil
+}
+
+// settle does everything after the basis: the check of the target's owner, finalize, the one money movement, confirm, the
+// facts, the replacement and the settlement. The first request and a repeat both use it, because two copies of a money
+// sequence would get different retry rules. Each step is idempotent under the identity of the exchange:
 //
 //   - inventory answers a transition to the current state as done;
 //   - payments joins a repeat to the one provider operation, by the key of the attempt;
@@ -253,6 +280,14 @@ func failed(step string, cause error) error { return fmt.Errorf("%s: %v", step, 
 // ex must have the basis and the source fields that the row does not have. replay is only for the answer: the row looks
 // the same in both cases.
 func (s *Service) settle(ctx context.Context, ex commercestore.Exchange, replay bool, paymentToken string) (Result, error) {
+	// The owner of the claim comes first, so that a claim of somebody else is never finalized, paid for or confirmed.
+	owned, err := s.targetOwned(ctx, ex.OrganizerID, ex.ID, ex.TargetHoldID)
+	if err != nil {
+		return Result{}, failed("check the exchange target", err)
+	}
+	if owned {
+		return Result{}, ErrTargetOwned
+	}
 	// Before anything that is hard to undo: a total that cannot be stored would otherwise refuse each repeat with the
 	// target claim out of the expiry sweep.
 	gross, err := replacementGross(ex, ex.TargetTotal)
@@ -339,6 +374,9 @@ func (s *Service) claimIsSeated(ctx context.Context, organizer, hold uuid.UUID) 
 // The channel and the reseller of the source go together or not at all, and the RESELLER decides (TKT-246, TKT-248). An
 // old public row can have a channel that an anonymous buyer typed. Without a reseller nobody proved a right to it, and
 // the target stays public, as the source's own hold did.
+//
+// The route is always the internal one, with or without a reseller. Inventory refuses the key of a target on its public
+// routes, because a buyer can compute it (ADR-024 §Decision 10).
 func (s *Service) HoldTarget(ctx context.Context, exchangeID, organizer, ticketType uuid.UUID, src commercestore.ExchangeSource, price TargetPrice) (uuid.UUID, error) {
 	body := map[string]any{"organizer_id": organizer, "slot_id": price.SlotID, "ticket_type_id": ticketType, "quantity": src.Quantity,
 		"unit_amount": price.UnitAmount, "currency": price.Currency}
@@ -346,8 +384,7 @@ func (s *Service) HoldTarget(ctx context.Context, exchangeID, organizer, ticketT
 		body["channel"] = *src.ChannelCode
 		body["reseller_id"] = *src.ResellerID
 	}
-	url, credential := s.HoldRoute(s.InventoryURL, body)
-	code, out, err := s.Call(ctx, http.MethodPost, url, "exchange-target:"+exchangeID.String(), body, credential)
+	code, out, err := s.Call(ctx, http.MethodPost, s.InventoryURL+"/internal/holds", commercestore.ExchangeTargetKey(exchangeID), body, peercred.Internal)
 	if err != nil || (code != http.StatusOK && code != http.StatusCreated) {
 		return uuid.Nil, fmt.Errorf("target hold: status %d: %w", code, err)
 	}

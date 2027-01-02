@@ -5,6 +5,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,13 @@ import (
 // soldOutAPIStore is a migrated, empty inventory schema with one GA pool.
 func soldOutAPIStore(t *testing.T, capacity int32) (*store.Postgres, uuid.UUID, uuid.UUID) {
 	t.Helper()
+	st, _, org, slot := soldOutAPIStoreDB(t, capacity)
+	return st, org, slot
+}
+
+// soldOutAPIStoreDB also returns the database of the store, for a test that counts rows.
+func soldOutAPIStoreDB(t *testing.T, capacity int32) (*store.Postgres, *sql.DB, uuid.UUID, uuid.UUID) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
 	db := pgtest.Migrated(t, ctx, "INVENTORY_MIGRATION_TEST_DATABASE_URL", store.Migrate)
@@ -29,7 +37,7 @@ func soldOutAPIStore(t *testing.T, capacity int32) (*store.Postgres, uuid.UUID, 
 	if err := st.Provision(ctx, uuid.New(), slot, org, capacity); err != nil {
 		t.Fatal(err)
 	}
-	return st, org, slot
+	return st, db, org, slot
 }
 
 // TKT-341 / ADR-082 at the tier that decides the wire body: the real router, with

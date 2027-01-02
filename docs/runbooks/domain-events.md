@@ -55,8 +55,9 @@ this binary *does* understand keep flowing (TKT-68). Readiness still latches fal
 quarantined event and stays down across restarts while unresolved rows exist — the alarm is
 Postgres-backed, not ack-window-backed.
 
-To recover: deploy an inventory binary whose schema registry covers the quarantined variants,
-then run `inventory reprocess-quarantine`. It is a one-shot subcommand. Since TKT-326 it applies
+To recover: deploy an inventory binary whose schema registry covers the quarantined variants. With kept data,
+[the TKT-699 rule](../development.md#commerce-and-inventory-on-kept-data-tkt-699) must permit the new Inventory binary. In each other
+case, recreate the stack: it then has no quarantined events. Then run `inventory reprocess-quarantine`. It is a one-shot subcommand. Since TKT-326 it applies
 each stored envelope **in-process**: it runs the live consumer's handler on the exact stored bytes,
 against inventory's own database. It publishes nothing, and it needs no NATS connection and no NATS
 credential. It needs `DATABASE_URL`, `CATALOG_URL` and `INTERNAL_SERVICE_TOKEN`, because the

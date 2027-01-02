@@ -500,6 +500,8 @@ session's identity.
   existing service database. In that database, run
   `SELECT max(version_id) FROM goose_db_version WHERE is_applied`. Continue only after the job
   succeeds and the result matches the latest migration version in the new image.
+  This order does not permit a change between a build with TKT-699 and one without it on
+  kept data: recreate the stack ([ADR-067](./ADR-067-wedged-exchange-operator-unwind.md) § 9).
 - Roll forward, not back, once either migration holds outcome or marker history. Both Downs refuse.
 - The quantity and money reports that read only `order_facts` or the Payments journal do not see an
   outside refund.

@@ -16,12 +16,12 @@ host Chrome. `make lint-go` installs the pinned linter into `bin/`.
 
 ## Everyday loop
 
-Use `make up` for a new stack, or to start the same build again. Every clone uses the same Compose
+Use `make up` for a new stack, or to start the same build again. Every clone uses the same default Compose
 project, `ticketing`, so `make up` builds the current checkout on the data that this project kept,
 also when another clone made that data. A start after a change of the checkout, or from another
 clone, can thus be an upgrade or a rollback. **Do not use `make up` for an upgrade or a rollback of
-Payments or Commerce with kept data.** Use the Payments runbook instead, and read both of its
-deployment sections before you start:
+Payments, Commerce or Inventory with kept data.** For Commerce and Inventory, the [TKT-699 rule](#commerce-and-inventory-on-kept-data-tkt-699) applies. For Payments, use the Payments
+runbook instead, and read both of its deployment sections before you start:
 [refused payment tokens](runbooks/payments.md#deployment-and-rollback-with-refused-payment-tokens-tkt-661)
 and [the charge window](runbooks/payments.md#deployment-and-rollback-with-the-charge-window-tkt-703).
 
@@ -55,9 +55,59 @@ To stop the dev stack while keeping data:
 docker compose -f compose.yaml -f compose.direct-ports.yaml down
 ```
 
-`make down` runs `down -v` and deletes the dev volumes. Use it only when a data reset is intended.
+The [TKT-699 rule](#commerce-and-inventory-on-kept-data-tkt-699) applies to the next start on that data.
+
+`make down` runs `down -v` and deletes the two dev volumes, `pgdata` (all five databases) and `natsdata`. All clones share them. Use
+it only when a data reset is intended. To start again on empty volumes, use `make recreate`. It checks that the volumes are gone.
 The base Compose file publishes only the gateway; `make up` adds diagnostic ports on loopback.
 Do not omit the overlay when diagnosing published ports.
+
+## Commerce and Inventory on kept data (TKT-699)
+
+TKT-699 reserves the key of an exchange target ([ADR-067](adr/ADR-067-wedged-exchange-operator-unwind.md) § 9). Data of a build without
+it can hold a reservation that this rule forbids. So the change supports a new stack only. A "build with TKT-699" contains the change.
+
+- A build of Commerce or Inventory with TKT-699 starts only on empty volumes, or on data that only builds with TKT-699 used.
+- A build without TKT-699 never starts on data that a build with TKT-699 used.
+- Both rules are true for each way to start a process: `make up`, `docker compose`, a one-off container, and a `go run` or a binary on the host. They are also true for the loopback ports 8091 and 8092 and with a stopped gateway.
+- **To change between the two, in either direction, or if you do not know which builds used the data: recreate the stack.** Nothing in the data tells which builds used it, and no check can make the data usable.
+- A restart is permitted when only builds with TKT-699 used the data, for example the same build after a credential rotation. `make up` builds the current checkout, so first make sure that it contains TKT-699. The first command must print `contained`, and the second one nothing:
+
+  ```bash
+  git grep -q reserved_idempotency_key HEAD -- services/inventory/internal/api && echo contained
+  git status --porcelain
+  ```
+
+- A deployment whose data must be kept needs its own ticket first.
+- This rule is only about Commerce and Inventory. The rules of the [Payments runbook](runbooks/payments.md#deployment-and-rollback-with-refused-payment-tokens-tkt-661) also apply. Payments alone can change with its own procedure.
+
+### Recreate the stack
+
+**This deletes all data of one Compose project: the five databases and all JetStream messages. There is no backup.** All clones on a Docker daemon share the default project, `ticketing`, so it also deletes the data that another clone made. `.env` stays. A person decides to run it.
+
+1. Make sure that you use this project **alone** until the stack is healthy. No other clone, automation or Compose command uses it, and
+   nobody changes the Docker context. If something else starts on this project in that time, do step 2 again: it deletes the data again.
+   Stop each process outside the containers of the project that uses these databases: a `go run` or a binary on the host, and a
+   container of another project. The script cannot see them, and they would write to the new databases.
+2. Run **one** command, in a shell that uses the Docker daemon whose data you want to delete:
+
+   ```bash
+   make recreate                                                      # start this checkout, on the default project, ticketing
+   ./scripts/recreate-stack.sh <project>                              # start this checkout, on another project
+   ./scripts/recreate-stack.sh <project> --start-in <other checkout>  # start another checkout
+   ```
+
+   **To go back to a build without TKT-699**, use the third form, from a checkout with TKT-699. The older checkout does not have the
+   script. Do not delete the data with one command and start the older checkout with another one.
+   For another project than `ticketing`, set `COMPOSE_PROJECT_NAME`, and its own ports, in the environment or in `.env` of the checkout
+   that starts.
+3. After a `STOP` or another failure, correct the cause and run **the same command** again. It always starts from the deletion. Do not
+   run `make up` before the command succeeded.
+
+The script, [`scripts/recreate-stack.sh`](../scripts/recreate-stack.sh), compares its argument with the project that `make up` of the
+starting checkout uses. It deletes nothing when they are different, or when the build fails. It then deletes the containers and volumes
+of the project, and starts only when both volumes are gone and the Docker daemon is still the same one. It cannot see what another
+person starts after that check.
 
 ## Context by task
 
@@ -110,7 +160,8 @@ See [Exchange obligation sweep](runbooks/order-recovery.md).
 
 ## Wedged exchange operator unwind
 
-See [Wedged exchange operator unwind](runbooks/order-recovery.md).
+See [Wedged exchange operator unwind](runbooks/order-recovery.md). When `unwind-exchange` prints `KEPT`, another reservation owns the
+target hold: do not run the command again, and give the case to the platform owner.
 
 ## Access ticket lifecycle trail operations
 

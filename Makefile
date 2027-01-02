@@ -16,7 +16,7 @@ GOLANGCI := $(BIN)/golangci-lint-$(GOLANGCI_VERSION)
 # The smoke stack runs isolated (own compose project + shifted ports);
 # lifecycle and env live in scripts/smoke.sh.
 
-.PHONY: env-bootstrap check lint test build smoke smoke-hermetic browser onsale-load-full lint-go lint-ts test-go test-ts build-go build-ts build-gate-linux generate check-generate check-workflows check-scan-allowlist check-adr-numbers check-markdown-links check-hooks check-go-toolchain check-astro-image-premise check-all check-ci-static check-smoke-part gate-lock-held check-required-env up down clean
+.PHONY: env-bootstrap check lint test build smoke smoke-hermetic browser onsale-load-full lint-go lint-ts test-go test-ts build-go build-ts build-gate-linux generate check-generate check-workflows check-scan-allowlist check-adr-numbers check-markdown-links check-hooks check-go-toolchain check-astro-image-premise check-all check-ci-static check-smoke-part gate-lock-held check-required-env up down recreate clean
 
 # `make check` IS the wrapper. It holds .gate.lock so nothing edits the tree
 # mid-run (TKT-240), captures the log, and writes .gate.verdict from the exit
@@ -242,6 +242,11 @@ up: env-bootstrap
 
 down:
 	docker compose -f compose.yaml -f compose.direct-ports.yaml down -v
+
+# Deletes ALL data of the dev stack (the default project, ticketing), checks that the volumes are gone, and starts this
+# checkout on empty ones. When to use it: docs/development.md, "Commerce and Inventory on kept data (TKT-699)".
+recreate:
+	./scripts/recreate-stack.sh ticketing
 
 clean: down
 	rm -rf bin web/scanner/dist web/storefront/dist web/backoffice/dist

@@ -101,6 +101,9 @@ Why a second run cannot double-refund, and why the refund key ignores the run:
 
 ## Deployment and rollback with refused payment tokens (TKT-661)
 
+**Commerce in these steps.** A change of Commerce between a build with TKT-699 and one without it is not possible with kept data:
+recreate the stack ([the TKT-699 rule](../development.md#commerce-and-inventory-on-kept-data-tkt-699)). A change of Payments alone is not affected.
+
 The code that reads this outcome, and the test of each reader, are in [ADR-032](../adr/ADR-032-stripe-behind-the-psp-port.md#payment-outcomes-and-their-readers-tkt-717).
 
 Payments records a refused payment token as the result of the operation, with the status `invalid_instrument`. This
@@ -180,7 +183,8 @@ From a build before TKT-586, first deploy TKT-586 in
 
 1. Deploy Commerce first, with
    [its procedure](order-recovery.md#deploy-commerce-with-the-refused-token-state-tkt-661). Do all four steps. They
-   check that the capture check runs, and that the old Commerce process and its requests ended.
+   check that the capture check runs, and that the old Commerce process and its requests ended. The
+   [TKT-699 rule](../development.md#commerce-and-inventory-on-kept-data-tkt-699) applies to this step.
 2. Then deploy Payments, from a checkout with no local change:
 
    ```bash
@@ -257,10 +261,12 @@ behaviour comes back: a missing Stripe payment method parks the order, and the S
 fake provider, a later attempt that is refused gets a 400 without a code, and Commerce then tries to release the hold. A
 refusal whose write failed still gets a 500, and Commerce keeps the hold.
 
-**Commerce alone** can go back to TKT-586, with the effect in the table. Payments must then stay at TKT-661. Test the
+**Commerce alone** can go back to TKT-586, with the effect in the table, when the
+[TKT-699 rule](../development.md#commerce-and-inventory-on-kept-data-tkt-699) permits it. Payments must then stay at TKT-661. Test the
 Payments container that runs first: the `invalid_payment_token` command above must not print 0.
 
-**Both services** can go back only when no refused operation exists. In this procedure, both services stay stopped
+**Both services** can go back only when no refused operation exists and the
+[TKT-699 rule](../development.md#commerce-and-inventory-on-kept-data-tkt-699) permits the change of Commerce. In this procedure, both services stay stopped
 until the last check passes:
 
 1. Check both targets before you stop a service. Run this for each one. It must print `contained`:
@@ -314,6 +320,9 @@ possible. With Stripe, a rollback of Payments alone to such a build is not possi
 
 ## Deployment and rollback with the charge window (TKT-703)
 
+**Commerce in these steps.** A change of Commerce between a build with TKT-699 and one without it is not possible with kept data:
+recreate the stack ([the TKT-699 rule](../development.md#commerce-and-inventory-on-kept-data-tkt-699)). A change of Payments alone is not affected.
+
 Payments stops an unresolved charge that is older than 23 hours with Stripe, because Stripe can have forgotten its key
 ([ADR-032](../adr/ADR-032-stripe-behind-the-psp-port.md)). Such a build is **guarded**.
 
@@ -339,12 +348,14 @@ Start from a pair with TKT-661 or later. From an older pair, first do [its own o
    docker cp "$(compose ps -q payments)":/app - | grep -ac charge_window_expired
    ```
 
-3. Deploy Commerce. Test it with the same command and `commerce`. Until then, the money is safe, but an old checkout still
+3. Deploy Commerce, when the [TKT-699 rule](../development.md#commerce-and-inventory-on-kept-data-tkt-699) permits it.
+   Test it with the same command and `commerce`. Until then, the money is safe, but an old checkout still
    gives the advice to repeat, and an old upgrade answers 502.
 
 ### Roll back past the charge window
 
-**Commerce alone:** the money guard stays. The wrong advice comes back.
+**Commerce alone:** the money guard stays. The wrong advice comes back. The
+[TKT-699 rule](../development.md#commerce-and-inventory-on-kept-data-tkt-699) must permit the change.
 
 **Payments to a build without the guard, with Stripe:** the second create is possible again at once. A provider reference
 does not protect a charge. All rules of [Roll back](#roll-back) stay: stop Payments first, no session on the database, the

@@ -106,7 +106,8 @@ We adopt option 1.
    unknown member. For the step from a build before TKT-586 to a build with it, deploy Payments first and
    roll back Commerce first. A later release has its own order: the
    [table of the build pairs](../runbooks/payments.md#deployment-and-rollback-with-refused-payment-tokens-tkt-661)
-   gives the result of each pair (TKT-661). Until Payments answers the owner,
+   gives the result of each pair (TKT-661). This order does not permit a change between a build with TKT-699 and one without it on
+   kept data: recreate the stack ([ADR-067](./ADR-067-wedged-exchange-operator-unwind.md) § 9). Until Payments answers the owner,
    Commerce refuses every operation that it finds. The check is in Commerce, so a rollback of Commerce,
    or an older Commerce process beside a new one, acts on another order's operation as before.
 
@@ -128,6 +129,8 @@ reader. TKT-712 delivers the exact decoder and the three required flags of the s
 
 The status reader refuses an undeclared member. So a Payments build that adds a member to the status
 answer needs a Commerce build that declares it first, and the rollback order is Payments first.
+This order does not permit a change between a build with TKT-699 and one without it on
+kept data: recreate the stack ([ADR-067](./ADR-067-wedged-exchange-operator-unwind.md) § 9).
 
 ## Consequences
 
