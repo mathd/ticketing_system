@@ -213,7 +213,7 @@ Two changes close it, and the ordering argument explains why neither alone was e
    That is exactly the wedge this ticket exists to remove, reintroduced, and worse than the original
    because it also blocked the operator command.
 
-   So inside the window the unwind refuses cheaply, which is correct for the race the marker was
+   So inside the window the unwind refuses, which is correct for the race the marker was
    added for; outside it the marker stops deciding and the authoritative check takes over — payments'
    own records, which is what §2 says must decide this and what a commerce flag can never answer. A
    movement that the command finds at payments still refuses the unwind, ageing or not. The HTTP calls from
@@ -277,16 +277,26 @@ latency. The honest guarantee is *"the evidence was true when it was read, and t
 one transaction wide"* — never *"impossible"*, which the acceptance criteria's wording invites and
 which nothing here can deliver.
 
-### 6. Five predicates, five refusals, reported separately
+### 6. Six refusals, in this order
 
-Non-blank reason, existence, unsettled, not-settling, no-money. The order matters the way `UnparkOrder`'s does:
-reporting *"money moved"* for an exchange that does not exist sends an operator hunting for a charge
-that was never made, and reporting it for one that is merely mid-settlement sends them to compensate
-a buyer who is about to be settled normally — *"wait and re-run"* and *"stop and compensate"* are
-different instructions. The blank reason is refused before a transaction opens; the state is re-read
-**under the lock** rather than trusted from the caller's earlier read; the `DELETE` carries
-`settled_at IS NULL` and the same settling window as defence in depth, and a zero-row result aborts rather than committing
-evidence for an intervention that did not happen.
+1. **Blank reason.** The command refuses it before it reads its settings or opens the database. The store refuses it again
+   before its transaction.
+2. **Not found, then settled.** The command reads both without a lock. An exchange that already has an unwind record is not
+   refused (§7).
+3. **`indeterminate` or `money moved`.** Payments decides. The command sends no request to Payments when the exchange has no
+   basis or a zero delta.
+4. **Not found and settled again, then `settlement in flight`.** The store reads them under the lock. The `DELETE` carries
+   `settled_at IS NULL` and the same window. Zero rows abort the transaction, so no evidence is stored for an intervention
+   that did not happen.
+
+Existence comes before money, because *"money moved"* for an exchange that does not exist sends an operator to look for a
+charge that was never made. Payments comes before the window, because the command holds no lock during a call to another
+service (§5). So inside the window the command normally answers `indeterminate` when the operation has no result, and
+`money moved` when Payments has a capture. `settlement in flight` appears only when the Payments answer permits the unwind,
+or when the command sends no request to Payments, as for an even exchange.
+
+Thus `money moved` alone does not prove that the settlement ended, and it does not alone call for compensation. A repeat of
+the request can still complete the exchange.
 
 ### 7. The unwind releases the target hold (2026-12-28)
 
