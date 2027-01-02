@@ -119,7 +119,8 @@ the first attempt. Retrying it only burns the book.
 
 The **replacement order of an exchange** is such an order (TKT-734,
 [ADR-039](./ADR-039-exchange-settles-the-difference.md) §6). The run writes no refund for it and reports `not_refundable`, and
-the reason names the manual refund procedure. Before, its row used all its attempts and ended as `unavailable`. Its tickets stay
+the reason names the manual refund procedure, unless an earlier check refuses first (its exchange is being abandoned, or an older
+version exchanged it again). Before, its row used all its attempts and ended as `unavailable`. Its tickets stay
 valid and its seats stay taken. A refund that an older version bound keeps its retries.
 
 A **moved ceiling** is not a refusal even though the ceiling raised it: a staff refund landed between

@@ -469,8 +469,8 @@ succeed. So a caller that lost the 402 and repeats its request can charge the bu
 
 **A lost refusal.** Commerce can stop after Payments recorded the refusal and before it stored the next attempt. Another card
 then gets a 409 from Payments. Commerce reads the evidence of that key. If it is a refusal, Commerce reads the admission of the
-source, starts the next attempt and charges in the same request. Every other evidence keeps the 502: the key can have the
-buyer's money.
+source, starts the next attempt and charges in the same request. One request does this one time: a second such 409 answers 502
+without another read, and a repeat reads again. Every other evidence keeps the 502: the key can have the buyer's money.
 
 **Before the next charge**, Commerce reads the admission of the source again (§2), in the resume and after a 409 with a recorded
 refusal. In the second case it reads before it stores the next attempt, so a refused admission changes nothing. It then charges

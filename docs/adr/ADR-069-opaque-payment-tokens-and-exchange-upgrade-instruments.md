@@ -242,7 +242,8 @@ nothing is released or settled. Checkout marks the payment unknown and answers 4
 An exchange upgrade answers 409 `exchange charge can no longer be sent; manual reconciliation required`, stays unsettled and
 keeps its basis. Any other 409 keeps its answer: checkout says that the payment is in progress and advises a repeat. An
 upgrade reads the evidence of the key. A recorded refusal starts the next attempt, after Access says that the source is not
-admitted ([ADR-039](./ADR-039-exchange-settles-the-difference.md) §3d). Any other evidence answers 502.
+admitted ([ADR-039](./ADR-039-exchange-settles-the-difference.md) §3d). Any other evidence answers 502. One request does this
+one time: a second such 409 answers 502 without another read, and a repeat of the request reads the evidence again.
 
 The buyer gets 202 `release_pending` after a failed release in both cases of a 400. After a 200 release, a 400 without the
 code gives the coded 400 at once. A recorded refusal gives it after Payments acknowledged `order.failed` and the

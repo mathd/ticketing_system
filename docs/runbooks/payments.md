@@ -96,8 +96,9 @@ are for the cancelled slot, both are in the report. Read `failure.reason`:
   The buyer is still owed the money of B, its tickets stay valid and its seats stay taken. Use
   [Refund an exchanged order by hand](order-recovery.md#refund-an-exchanged-order-by-hand).
 - A has the reason `only a completed order can be refunded`. Do not refund A separately: the procedure for B returns the money of both.
-- B has the reason of A when somebody started to [abandon the exchange](order-recovery.md#settled-exchange-without-a-ticket-switch-tkt-498).
-  Continue that procedure.
+- B has the reason `only a completed order can be refunded: its exchange is being abandoned` when somebody started to
+  [abandon the exchange](order-recovery.md#settled-exchange-without-a-ticket-switch-tkt-498). Continue that procedure.
+- B has the same reason as A when an older version exchanged B again. No procedure exists for that: ask the platform owner.
 
 `incomplete_at_enumeration` on the report is the count of orders that existed on the slot at the run's
 cutoff but were not completed, so this run could not refund them. Non-zero means a later run may owe

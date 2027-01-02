@@ -1632,7 +1632,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             404: components["responses"]["Error"];
-            /** @description The refund is refused. `refund_abandoned` is given when an operator abandoned the refund of this key. Every other 409 has no code. A new refund of the replacement order of an exchange is always refused, and the text names the manual refund procedure. A refund that exists keeps its own answer. */
+            /** @description The refund is refused. `refund_abandoned` is given when an operator abandoned the refund of this key. Every other 409 has no code. A new refund of the replacement order of an exchange is always refused. The text names the manual refund procedure, unless an earlier check refuses first: the order is free, another exchange owns it, or somebody started to abandon its exchange. A refund that exists keeps its own answer. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -1733,7 +1733,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["Error"];
-            /** @description The exchange is refused. `source_tickets_already_admitted` is given when a source ticket was admitted. `exchange_target_owned` is given only when the attempt reaches the ownership check and another reservation names the target hold. For this code only: do not repeat the request. A refusal or a failed read of the admission comes before that check, so another answer does not prove that the target is free. Every other 409 has no code. The replacement order of an earlier exchange is always refused, before any hold or charge. An exchange that exists and has a price keeps its own answer. */
+            /** @description The exchange is refused. `source_tickets_already_admitted` is given when a source ticket was admitted. `exchange_target_owned` is given only when the attempt reaches the ownership check and another reservation names the target hold. For this code only: do not repeat the request. Another answer does not prove that the target is free: the first read of the admission comes before that check. The read before the next charge attempt comes after it, when Commerce already finalized the hold. Every other 409 has no code. The replacement order of an earlier exchange is always refused, before any hold or charge. An exchange that exists and has a price keeps its own answer. */
             409: {
                 headers: {
                     [name: string]: unknown;
