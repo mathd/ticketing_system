@@ -8,7 +8,8 @@ stop() { echo "STOP: $1" >&2; exit 1; }
 checkout=$(dirname "$0")/..
 case $# in
   1) ;;
-  3) if [ "$2" != "--start-in" ] || [ -z "$3" ]; then usage; fi; checkout=$3 ;;
+  # cd reads a lone "-" as the previous directory, which can be another checkout. "./-" is a directory with that name.
+  3) if [ "$2" != "--start-in" ] || [ -z "$3" ] || [ "$3" = "-" ]; then usage; fi; checkout=$3 ;;
   *) usage ;;
 esac
 project=$1

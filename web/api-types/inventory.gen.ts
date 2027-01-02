@@ -41,7 +41,7 @@ export interface paths {
          *
          *     That the public `POST /holds` must NOT take this field is the whole point. Accepting it there would let any caller who knows a reseller's id consume that reseller's bound allocation — the defect TKT-240 was reverted for, one service further down. Inventory does not authenticate the RESELLER; it authenticates the CALLER and trusts it (commerce takes the value from the partner credential, ADR-056). Honest-writer authorization, not tamper-evidence (ADR-021).
          *
-         *     It is also the only operation that accepts an `Idempotency-Key` that starts with `exchange-target:`, with or without a `reseller_id`. Commerce holds the target of an exchange with such a key. The public hold routes refuse it, because a buyer can compute it and would share the claim of the exchange (TKT-699, ADR-024).
+         *     For a buyer hold, it is also the only operation that accepts an `Idempotency-Key` that starts with `exchange-target:`, with or without a `reseller_id`. Commerce holds the target of an exchange with such a key. The public hold routes refuse it, because a buyer can compute it and would share the claim of the exchange (TKT-699, ADR-024). The keys of staff operations are separate, so the same spelling there names another claim.
          */
         post: operations["createInternalHold"];
         delete?: never;
